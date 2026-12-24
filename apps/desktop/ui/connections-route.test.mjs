@@ -351,7 +351,7 @@ test("native focus and background scans report new logins before the next collec
   const { readFile } = await import("node:fs/promises");
   const source = await readFile(new URL("../src-tauri/src/provider_detection.rs", import.meta.url), "utf8");
   const scans = source.slice(source.indexOf("pub struct DetectionStore"), source.indexOf("impl DetectionStore"));
-  assert.match(scans, /emit\(crate::collector_runtime::COLLECTOR_UPDATED_EVENT, \(\)\)/u, "a completed scan cannot wake the dialog");
+  assert.match(scans, /emit\(COLLECTOR_UPDATED_EVENT, \(\)\)/u, "a completed scan cannot wake the dialog");
   assert.match(scans, /spawn_rescans[\s\S]*rescan_and_notify[\s\S]*request_focus_scan[\s\S]*rescan_and_notify/u);
 });
 
