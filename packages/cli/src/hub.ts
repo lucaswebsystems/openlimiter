@@ -169,6 +169,19 @@ export function cliLoginPollRequest(
 /** Shape of a refresh credential this build will still spend. */
 const REFRESH_CREDENTIAL_PATTERN = /^[\x21-\x7E]{16,4096}$/u;
 
+export function cliLogoutRequest(
+  environment: Readonly<Record<string, string | undefined>>,
+  deviceId: string,
+  refreshCredential: string
+): HubRequest | null {
+  if (!REFRESH_CREDENTIAL_PATTERN.test(refreshCredential)) return null;
+  return buildRequest(environment, "cli_login", {
+    action: "logout",
+    device_id: deviceId,
+    refresh_credential: refreshCredential
+  });
+}
+
 /** Trade a refresh credential for a new token, rotating the credential. */
 export function grantRenewRequest(
   environment: Readonly<Record<string, string | undefined>>,

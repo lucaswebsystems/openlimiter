@@ -783,14 +783,24 @@ fn clear_entitlement_and_context_locked() -> Result<(), ProFailure> {
 }
 
 pub(crate) fn clear_local_authorization(store: &dyn SecretStore) -> Result<(), ProFailure> {
+    clear_authorization_for_logout(store, None).map(|_| ())
+}
+
+pub(crate) fn clear_authorization_for_logout(
+    store: &dyn SecretStore,
+    account_id: Option<&str>,
+) -> Result<Option<String>, ProFailure> {
     coordinate_trust(|| {
+        // Only return existing trust for this account. Loading would mint a new device.
+        let device = account_id.and_then(|id| existing_trust_locked(store, id).ok().flatten());
         let trust_cleared: Result<(), ProFailure> = match store.delete_secret(TRUST_CREDENTIAL_ID) {
             Ok(()) | Err(CredentialError::NotFound) => Ok(()),
             Err(error) => Err(error.into()),
         };
         let files_cleared = clear_entitlement_and_context_locked();
         trust_cleared?;
-        files_cleared
+        files_cleared?;
+        Ok(device.map(|trust| trust.device_id))
     })
 }
 
@@ -2864,6 +2874,19 @@ mod tests {
         assert!(countable_refresh_failure(ProFailure::Service));
         assert!(countable_refresh_failure(ProFailure::EntitlementRequired));
         assert!(!countable_refresh_failure(ProFailure::NoSession));
+    }
+
+    #[test]
+    fn logout_forgets_trust_and_returns_only_this_accounts_device() {
+        let store = InMemorySecrets::new();
+        for owner in [Some(ACCOUNT_ID), Some("00000000-0000-4000-8000-000000000099"), None] {
+            save_trust(&store, &trust(1_800_000_000)).unwrap();
+            let device = clear_authorization_for_logout(&store, owner).unwrap();
+            assert_eq!(device.as_deref(), owner.filter(|id| *id == ACCOUNT_ID).map(|_| DEVICE_ID));
+            assert_eq!(store.stored_count(), 0);
+            assert_eq!(clear_authorization_for_logout(&store, owner).unwrap(), None);
+            assert_eq!(store.stored_count(), 0);
+        }
     }
 
     #[test]

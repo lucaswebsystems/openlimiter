@@ -98,7 +98,7 @@ fn pid_alive(pid: u64) -> bool {
     }
     #[cfg(windows)]
     {
-        return std::process::Command::new("tasklist").args(["/FI", &format!("PID eq {pid}")]).output().map(|output| String::from_utf8_lossy(&output.stdout).contains(&pid.to_string())).unwrap_or(false);
+        return std::process::Command::new(crate::windows_system_tool::tool(&["tasklist.exe"])).args(["/FI", &format!("PID eq {pid}")]).output().map(|output| String::from_utf8_lossy(&output.stdout).contains(&pid.to_string())).unwrap_or(false);
     }
     #[allow(unreachable_code)]
     true
