@@ -481,7 +481,7 @@ export function ProPortal({
       )}
 
       <div className="flex justify-end">
-        <Button tone="quiet" onClick={() => { clearIntent(); void supabase.auth.signOut(); }}>
+        <Button tone="quiet" onClick={() => { clearIntent(); void supabase.auth.signOut({ scope: "local" }); }}>
           {t("signOut")}
         </Button>
       </div>

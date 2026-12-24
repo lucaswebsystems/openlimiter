@@ -1,5 +1,5 @@
 import type { SupabaseClient } from "@supabase/supabase-js";
-import { cleanCliCode, validateCliCode } from "./cli-login";
+import { cliReturnPath } from "./cli-login";
 
 /**
  * The Pro account layer, as the website talks to it.
@@ -345,12 +345,7 @@ export function authRedirectUrl(
   url.pathname = safeRedirectPath(pathname);
   if (url.origin !== origin) return `${origin}/app`;
   const params = new URLSearchParams(search);
-  const rawCode = params.get("code");
-  const code = rawCode === null ? "" : cleanCliCode(rawCode);
-  const boundedCode = code.length <= 64 ? code : "";
-  if (url.pathname === "/app/cli" && validateCliCode(boundedCode).valid) {
-    url.searchParams.set("code", boundedCode);
-  }
+  if (url.pathname === "/app/cli") return origin + cliReturnPath(params);
   if (url.pathname === "/app" && params.get("trial") === "1") url.searchParams.set("trial", "1");
   return url.href;
 }
