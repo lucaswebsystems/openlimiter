@@ -163,12 +163,12 @@ describe("P1 audit regressions", () => {
     expect(output.match(/^Looking for your AI tools$/gm)?.length).toBe(1);
     expect(output.match(/^1\. Claude Code/gm)?.length).toBe(1);
     expect(output.match(/on your phone/gm)?.length).toBe(1);
-    expect(output.match(/^CODEX/gm)?.length).toBe(1);
+    expect(output.match(/^Codex$/gm)?.length).toBe(1);
     const acquired = timeline.indexOf("acquire:codex_usage");
-    const table = timeline.findIndex(entry => entry.startsWith("PROVIDER"));
+    const block = timeline.findIndex(entry => entry.startsWith("Codex\n"));
     expect(acquired).toBeGreaterThan(0);
-    expect(table).toBeGreaterThan(acquired);
-    expect(timeline.findIndex(entry => entry.startsWith("prompt:"))).toBeGreaterThan(table);
+    expect(block).toBeGreaterThan(acquired);
+    expect(timeline.findIndex(entry => entry.startsWith("prompt:"))).toBeGreaterThan(block);
     const cache = await readSnapshotCache(d.stateDirectory);
     expect(cache.ok && cache.snapshots.length > 0).toBe(true);
   }, 20_000);

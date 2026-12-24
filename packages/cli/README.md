@@ -14,7 +14,7 @@ npm install --global openlimiter
 npx openlimiter@latest
 ```
 
-After installation, `openlimiter` and `openlimiter setup` do the same thing. They find your tools, read your existing logins and show the bars they can read before asking anything. If Codex needs a login, you can sign in and see its bars right away.
+After installation, `openlimiter` and `openlimiter setup` do the same thing. They show saved readings first, then each tool's bars as they arrive. You see usage and reset times before any questions. If Codex needs a login, you can sign in and see its bars right away.
 
 Choose where to show bars. Press Enter for the recommended status lines, type numbers such as `1 3` to pick specific ones, or type `n` for none. A new status line saves and replaces your previous one. For example, `openlimiter terminal uninstall claude` restores your Claude Code line. The shell prompt changes every terminal you open, so you must select its number to add it.
 
@@ -77,7 +77,7 @@ openlimiter status --agent-context
 | Grok | Use the login already there | The login the Grok CLI stored |
 | Kimi | Use the login already there | The usage response the Kimi CLI defines |
 | OpenRouter | Real OAuth from the hub, or your own key | OpenRouter's documented key and usage report |
-| OpenCode | Import only | `openlimiter ingest --provider opencode` |
+| OpenCode | Run the [OpenLimiter desktop app](https://openlimiter.com/download) on this computer | The terminal shows the readings the app saves |
 | Manual | You write the numbers | `manual.json` in the OpenLimiter state directory, or `openlimiter ingest --provider manual` |
 
 `openlimiter refresh` reads your tools' logins and asks each provider for usage at most once every fifteen minutes per provider, except the direct Claude usage request below. It leaves recent desktop readings alone. Setup waits for the readings. `statusline` and `snapshot` start a refresh in the background. OpenLimiter never asks for a vendor password, never impersonates a vendor tool, and never uploads a token.

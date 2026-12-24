@@ -4,10 +4,11 @@ import path from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { detectAgentInstallation, type AgentId } from "@openlimiter/adapters";
 import { FIXTURE_NOW } from "@openlimiter/connectors";
-import { acquireRefreshLock, readAcquisitionCredential } from "@openlimiter/core";
+import { acquireRefreshLock, readAcquisitionCredential, readSnapshotCache, writeSnapshotCache } from "@openlimiter/core";
 import { runCli, type CliDependencies } from "../src/cli.js";
 import { readSession, writeSession } from "../src/session.js";
 import { credentialDocuments, recordedResponses } from "./fixtures/acquisition.js";
+import { GOLDEN_SNAPSHOTS } from "./fixtures/statusline-snapshots.js";
 
 vi.mock("@openlimiter/adapters", async (original) => ({
   ...await original<typeof import("@openlimiter/adapters")>(),
@@ -99,7 +100,7 @@ it("looks first, reports progress during acquisition and prints bars before any 
   expect(during[0]).toBe("Looking for your AI tools");
   expect(during.join("\n")).toContain("Claude Code");
   expect(m.questions).toHaveLength(2);
-  const order = [/^Looking/, /^Read usage from Codex/, /^PROVIDER/, /^Claude Code.*next message/, /^1\. Claude Code/,
+  const order = [/^Looking/, /^Codex\n  5 hour limit  ########\.\.  84%  resets in 5h$/, /^Claude Code.*next message/, /^1\. Claude Code/,
     /Enter.*recommended/, /upload.*phone.*computers.*free/i, /Sign in.*OpenLimiter/, /run openlimiter/i];
   let previous = -1;
   for (const pattern of order) {
@@ -107,8 +108,9 @@ it("looks first, reports progress during acquisition and prints bars before any 
     expect(index, pattern.source).toBeGreaterThan(previous);
     previous = index;
   }
-  expect(m.events.indexOf(m.questions[0]!)).toBeGreaterThan(m.events.findIndex(line => line.startsWith("PROVIDER")));
-  expect(m.output()).not.toMatch(/\bhub\b|wir(ed|e)|hosts|bounded quota|verified on install|Shown:|Enter to accept/i);
+  expect(m.events.indexOf(m.questions[0]!)).toBeGreaterThan(m.events.findIndex(line => line.startsWith("Codex\n")));
+  expect(m.output()).not.toMatch(/\bhub\b|wir(ed|e)|hosts|bounded quota|verified on install|Shown:|Enter to accept|Read usage|PROVIDER|PERCENT|AMOUNT|2026-|\[connected\]|codex-/i);
+  expect(m.output()).toContain("Not on this computer: Gemini CLI, Antigravity, Grok Build, Kimi, OpenCode, Cursor.");
 });
 
 it("uses one probe and one credential lookup per tool even when the provider refuses", async () => {
@@ -130,26 +132,32 @@ it("uses one probe and one credential lookup per tool even when the provider ref
   expect(retry.output()).toContain("codex login");
 });
 
-it("distinguishes a login it could not read from a signed out tool", async () => {
+it.each([
+  ["unreadable", "the local login file could not be read"],
+  ["invalid", "the local login file was not in a shape this build understands"]
+] as const)("distinguishes an %s login from a signed out tool", async (reason, detail) => {
   const m = machine(["codex"]);
-  vi.mocked(readAcquisitionCredential).mockImplementationOnce(async () => ({ ok: false, reason: "absent" }))
-    .mockImplementationOnce(async () => ({ ok: false, reason: "unreadable" }));
-  await runCli([], m.options);
-  expect(m.output()).toContain("openlimiter doctor");
-  expect(m.questions).toHaveLength(1);
-  expect(m.output()).not.toContain("codex login");
+  const read = vi.mocked(readAcquisitionCredential);
+  await read.withImplementation(async provider => ({ ok: false, reason: provider === "CODEX" ? reason : "absent" }), async () => {
+    await runCli([], m.options);
+    expect(m.output()).toContain("openlimiter doctor");
+    expect(m.questions).toHaveLength(1);
+    expect(m.output()).not.toContain("codex login");
+    const doctor = await runCli(["doctor"], { ...m.options, emit: () => undefined });
+    expect(doctor.stdout).toContain("codex yes stale NONE " + detail);
+  });
 });
 
 it("does not present an old cached bar as an installed tool", async () => {
   await put(".codex/auth.json", credentialDocuments.codex);
   const first = machine(["codex"]);
   await runCli([], first.options);
-  expect(first.output()).toContain("CODEX");
+  expect(first.output()).toContain("Codex\n  5 hour limit");
   await rm(path.join(home, ".codex/auth.json"));
   const m = machine([]);
   await runCli([], m.options);
   expect(m.questions).toEqual([]);
-  expect(m.output()).not.toMatch(/PROVIDER|codex login/);
+  expect(m.output()).not.toMatch(/PROVIDER|codex login|5 hour limit|Codex is waiting/);
   expect(m.output()).toContain("No AI tools found");
 });
 
@@ -229,7 +237,7 @@ it.each([false, true])("only prints instructions without a terminal or in CI (%s
   expect(m.questions).toEqual([]);
   expect(m.hub).not.toHaveBeenCalled();
   expect(m.start).not.toHaveBeenCalled();
-  expect(m.output()).toContain("KIMI");
+  expect(m.output()).toContain("Kimi\n  Weekly limit");
   for (const command of ["codex login", "Open Gemini CLI and sign in", "grok login", "openlimiter login",
     "openlimiter terminal install claude", "openlimiter terminal install codex", "openlimiter terminal install shell"]) {
     expect(m.output()).toContain(command);
@@ -248,10 +256,12 @@ it("keeps the other bars when one provider fails and reports the result before t
     progress = m.output();
     return m.options.acquisitionTransport(request);
   } });
-  expect(progress).toMatch(/Codex.*could not/i);
-  expect(m.output()).toContain("KIMI");
-  expect(m.output()).not.toMatch(/private failure|codex login/);
+  expect(progress).toMatch(/Codex did not answer\. Run openlimiter refresh in \d+[ms]/);
+  expect(m.output()).toContain("Kimi\n  Weekly limit");
+  expect(m.output()).not.toMatch(/private failure|codex login|openlimiter doctor/);
   expect(m.requests).toEqual(["kimi_usage"]);
+  const doctor = await runCli(["doctor"], m.options);
+  expect(doctor.stdout).toMatch(/codex yes waiting \S+ this machine could not reach the provider/);
 });
 
 it("stops on Ctrl+C before acting on the interrupted answer", async () => {
@@ -300,14 +310,14 @@ it("shows just the new Codex bars after login and before the install question", 
   });
   expect(m.requests).toEqual(["kimi_usage", "codex_usage"]);
   expect(m.questions).toHaveLength(2);
-  const tables = m.events.filter(line => line.startsWith("PROVIDER"));
-  expect(tables).toHaveLength(2);
-  expect(tables[0]).toContain("KIMI");
-  expect(m.events.indexOf(tables[0]!)).toBeLessThan(m.events.indexOf(m.questions[0]!));
-  expect(tables[1]).toContain("CODEX");
-  expect(tables[1]).not.toContain("KIMI");
-  expect(tables[1]).toContain("4h59m");
-  expect(m.events.indexOf(tables[1]!)).toBeLessThan(m.events.indexOf(m.questions[1]!));
+  const blocks = m.events.filter(line => line.includes("\n  5 hour limit"));
+  expect(blocks).toHaveLength(2);
+  expect(blocks[0]).toMatch(/^Kimi\n/);
+  expect(m.events.indexOf(blocks[0]!)).toBeLessThan(m.events.indexOf(m.questions[0]!));
+  expect(blocks[1]).toMatch(/^Codex\n/);
+  expect(blocks[1]).not.toContain("Kimi");
+  expect(blocks[1]).toContain("resets in 4h 59m");
+  expect(m.events.indexOf(blocks[1]!)).toBeLessThan(m.events.indexOf(m.questions[1]!));
   const reads = vi.mocked(readAcquisitionCredential).mock.calls.map(([id]) => id);
   expect(reads.filter(id => id === "CODEX")).toHaveLength(2);
   expect(reads.filter(id => id === "KIMI")).toHaveLength(1);
@@ -332,8 +342,8 @@ it("reports a saved login before waiting for usage even if the tool is off PATH"
     return m.options.acquisitionTransport(request);
   } });
   expect(progress).toContain("Kimi");
-  expect(m.output()).toContain("KIMI");
-  expect(m.output()).not.toMatch(/Could not find.*Kimi/);
+  expect(m.output()).toContain("Kimi\n  Weekly limit");
+  expect(m.output()).not.toMatch(/Not on this computer:.*Kimi/);
 });
 
 it("has no questions when lines are already installed and the account is signed in", async () => {
@@ -356,4 +366,214 @@ it("has no questions when lines are already installed and the account is signed 
   expect(m.output()).toContain("shell prompt");
   expect(m.requests).toHaveLength(0);
   expect(sync).toHaveBeenCalledTimes(1);
+});
+
+it("prints saved readings before the first request, each new block before the next request and no tool twice", async () => {
+  const imported = GOLDEN_SNAPSHOTS.find(row => row.provider === "OPENCODE")!;
+  const cached = GOLDEN_SNAPSHOTS.find(row => row.provider === "GEMINI_CLI")!;
+  await writeSnapshotCache([imported, { ...cached, writer: "desktop" }], state);
+  await put(".codex/auth.json", credentialDocuments.codex);
+  await put(".kimi/credentials/kimi-code.json", credentialDocuments.kimi);
+  await put(".gemini/oauth_creds.json", credentialDocuments.gemini);
+  const m = machine(["opencode", "gemini", "codex", "kimi"]);
+  const before: string[] = [];
+  let inFlight = 0;
+  let peak = 0;
+  const saved: string[] = [];
+  await runCli([], { ...m.options, acquisitionTransport: async request => {
+    peak = Math.max(peak, ++inFlight);
+    before.push(m.output());
+    const cache = await readSnapshotCache(state);
+    if (cache.ok) saved.push(...cache.snapshots.filter(row => row.writer === "cli").map(row => row.provider));
+    const result = await m.options.acquisitionTransport(request);
+    inFlight--;
+    return result;
+  } });
+  expect(m.requests.slice().sort()).toEqual(["codex_usage", "kimi_usage"]);
+  expect(peak).toBe(1);
+  expect(before[0]).toContain("OpenCode\n  5 hour limit");
+  expect(before[0]).toContain("Gemini CLI\n  Gemini 3");
+  const first = m.requests[0] === "codex_usage" ? "Codex" : "Kimi";
+  expect(saved).toEqual([first.toUpperCase()]);
+  expect(before[1]).toContain(first + "\n  ");
+  for (const name of ["OpenCode", "Gemini CLI", "Codex", "Kimi"]) {
+    expect(m.events.filter(line => line.startsWith(name + "\n"))).toHaveLength(1);
+  }
+  expect(m.output()).not.toMatch(/^Found .*OpenCode|^Found .*Gemini CLI|ingest --provider|download/m);
+});
+
+it("shows Kimi before a stalled Codex version probe times out and waits for that probe to read Codex", async () => {
+  await put(".kimi/credentials/kimi-code.json", credentialDocuments.kimi);
+  const m = machine(["kimi"]);
+  const stalled = Promise.withResolvers<void>();
+  const timeout = setTimeout(stalled.resolve, 2500);
+  let waiting = false;
+  vi.mocked(detectAgentInstallation).mockImplementation(async id => {
+    if (id === "codex") {
+      waiting = true;
+      await stalled.promise;
+      waiting = false;
+      return null;
+    }
+    return id === "kimi" ? installation : null;
+  });
+  let early = false;
+  let earlyReads: string[] = [];
+  try {
+    await runCli([], { ...m.options, emit: line => {
+      m.events.push(line);
+      if (line.includes("Weekly limit") && waiting) {
+        early = true;
+        earlyReads = vi.mocked(readAcquisitionCredential).mock.calls.map(([id]) => id);
+        stalled.resolve();
+      }
+    } });
+  } finally {
+    clearTimeout(timeout);
+    stalled.resolve();
+  }
+  expect(early).toBe(true);
+  expect(earlyReads).toContain("KIMI");
+  expect(earlyReads).not.toContain("CODEX");
+  expect(m.requests).toEqual(["kimi_usage"]);
+  expect(m.output()).not.toMatch(/^Found .*Kimi/m);
+});
+
+it("groups tools without printed bars once and points OpenCode users to the desktop app", async () => {
+  const m = machine(["claude", "codex", "opencode"]);
+  await runCli([], m.options);
+  expect(m.events.filter(line => line.startsWith("Found "))).toEqual(["Found Claude Code, Codex and OpenCode."]);
+  expect(m.output()).toMatch(/OpenCode.*OpenLimiter desktop app.*on this computer.*openlimiter\.com\/download/);
+  expect(m.output()).not.toMatch(/ingest|Pipe |Could not find|openlimiter doctor/);
+});
+
+it("starts a ready tool without waiting for a different login", async () => {
+  await put(".kimi/credentials/kimi-code.json", credentialDocuments.kimi);
+  const m = machine(["kimi"]);
+  const read = vi.mocked(readAcquisitionCredential);
+  const original = read.getMockImplementation()!;
+  const held = Promise.withResolvers<void>();
+  const timer = setTimeout(held.resolve, 2500);
+  let finished = false;
+  let early = false;
+  try {
+    await read.withImplementation(async (provider, options) => {
+      if (provider === "GEMINI_CLI") {
+        await held.promise;
+        finished = true;
+      }
+      return original(provider, options);
+    }, async () => {
+      await runCli([], { ...m.options, emit: line => {
+        if (line.startsWith("Kimi\n")) {
+          early = !finished;
+          held.resolve();
+        }
+      } });
+    });
+  } finally {
+    clearTimeout(timer);
+    held.resolve();
+  }
+  expect(early).toBe(true);
+  expect(m.requests).toEqual(["kimi_usage"]);
+});
+
+it("lines up windows and shows safe account labels, stale age, unknown readings and past resets within 80 columns", async () => {
+  const base = GOLDEN_SNAPSHOTS.find(row => row.provider === "CODEX")!;
+  const work = { ...base, accountId: "internal-one", accountLabel: "Work" };
+  const homeRow = { ...base, accountId: "internal-two", accountLabel: "internal-two" };
+  await writeSnapshotCache([
+    { ...work, value: 84, resetAt: "2026-01-01T05:00:00.000Z" },
+    { ...work, meter: "SEVEN_DAY", value: 31, resetAt: "2026-01-05T02:00:00.000Z" },
+    { ...homeRow, observedAt: "2025-12-31T22:00:00.000Z", expiresAt: "2025-12-31T22:02:00.000Z" },
+    { ...homeRow, meter: "SEVEN_DAY", value: 0, observedAt: "2026-01-01T00:01:00.000Z" },
+    { ...homeRow, meter: "MONTHLY_CREDIT_LIMIT", value: 0, resetAt: FIXTURE_NOW },
+    { ...homeRow, meter: "CREDITS", value: 0, availability: "missing_credentials" },
+    { ...homeRow, meter: "LIMIT_" + "A".repeat(26), observedAt: "2025-12-31T22:00:00.000Z", expiresAt: "2025-12-31T22:02:00.000Z" }
+  ], state);
+  const m = machine([]);
+  await runCli([], m.options);
+  const block = m.events.find(line => line.startsWith("Codex\n")) ?? "";
+  expect(block).toContain("Work");
+  expect(block).toContain("Account 2");
+  expect(block).not.toMatch(/internal|0%|NONE|PERCENT|\[connected\]/);
+  expect(block).toMatch(/5 hour limit +########\.\. +84% +resets in 5h/);
+  expect(block).toMatch(/Weekly +###\.{7} +31% +resets in 4d 2h/);
+  expect(block).toMatch(/51%.*stale.*2h ago/);
+  expect(block).toMatch(/Weekly +unknown/);
+  expect(block).toMatch(/Monthly credit limit +reset passed/);
+  expect(block).toMatch(/Credits +(?:unknown|signed out|unavailable)/);
+  const rows = block.split("\n");
+  const bars = rows.filter(row => row.includes("#"));
+  expect(bars).toHaveLength(4);
+  expect(new Set(bars.map(row => row.indexOf("#"))).size).toBe(1);
+  expect(new Set(bars.map(row => row.indexOf("%"))).size).toBe(1);
+  expect(rows.every(row => row.length <= 80)).toBe(true);
+});
+
+it("shows money with its currency and distinguishes spend from remaining balances", async () => {
+  const money = GOLDEN_SNAPSHOTS.filter(row => row.provider === "OPENROUTER");
+  await writeSnapshotCache([...money, { ...money[0]!, meter: "MONTHLY", currency: "CNY" }], state);
+  const m = machine([]);
+  await runCli([], m.options);
+  const block = m.events.find(line => line.startsWith("OpenRouter\n")) ?? "";
+  expect(block).toMatch(/Key allowance +\$5\.00 of \$20\.00/);
+  expect(block).toMatch(/Account balance +\$7\.53/);
+  expect(block).toMatch(/Monthly +CNY 5\.00 of CNY 20\.00/);
+  expect(block).not.toMatch(/%|#|PERCENT/);
+});
+
+it("uses status line blocks and band colours only on terminals that allow them", async () => {
+  await writeSnapshotCache([{ ...GOLDEN_SNAPSHOTS[2]!, value: 1 }], state);
+  const m = machine([]);
+  await runCli([], { ...m.options, colorOutput: true, environment: { ...environment, TERM: "xterm-256color" } });
+  expect(m.output()).toContain("\x1b[32m█░░░░░░░░░\x1b[0m");
+  const plain = machine([]);
+  await runCli([], { ...plain.options, colorOutput: true, environment: { ...environment, NO_COLOR: "" } });
+  expect(plain.output()).toContain("#.........");
+  expect(plain.output()).not.toMatch(/[\x1b█░]/);
+});
+
+it("uses the saved retry time for a busy provider without asking doctor to fix it", async () => {
+  await put(".kimi/credentials/kimi-code.json", credentialDocuments.kimi);
+  const m = machine(["kimi"]);
+  const busy = vi.fn(async () => ({ status: 429, body: "", retryAfterSeconds: 180 }));
+  await runCli([], { ...m.options, acquisitionTransport: busy });
+  expect(m.output()).toContain("Kimi asked us to wait. Run openlimiter refresh in 3m.");
+  expect(m.output()).not.toContain("openlimiter doctor");
+  const doctor = await runCli(["doctor"], m.options);
+  expect(doctor.stdout).toContain("kimi yes waiting 2026-01-01T00:03:00.000Z the provider asked for fewer requests");
+  const again = machine(["kimi"]);
+  await runCli([], { ...again.options, acquisitionTransport: busy });
+  expect(again.output()).toContain("Kimi asked us to wait. Run openlimiter refresh in 3m.");
+  expect(busy).toHaveBeenCalledTimes(1);
+});
+
+it("does not tell someone to retry before a vendor deadline", async () => {
+  await put(".kimi/credentials/kimi-code.json", credentialDocuments.kimi);
+  const m = machine(["kimi"]);
+  const unavailable = vi.fn(async () => ({ status: 503, body: "", retryAfterSeconds: 91 }));
+  await runCli([], { ...m.options, acquisitionTransport: unavailable });
+  expect(m.output()).toContain("Kimi did not answer. Run openlimiter refresh in 2m.");
+  expect(m.output()).not.toContain("openlimiter doctor");
+  expect(unavailable).toHaveBeenCalledTimes(1);
+  const doctor = await runCli(["doctor"], m.options);
+  expect(doctor.stdout).toContain("kimi yes waiting 2026-01-01T00:01:31.000Z the provider could not answer this time");
+});
+
+it("waits for the new reading instead of leaving an old one on screen", async () => {
+  await put(".kimi/credentials/kimi-code.json", credentialDocuments.kimi);
+  await runCli([], machine(["kimi"]).options);
+  const later = { now: () => "2026-01-01T03:00:00.000Z" };
+  const down = machine(["kimi"]);
+  await runCli([], { ...down.options, ...later, acquisitionTransport: async () => { throw new Error("down"); } });
+  // With no answer the old reading is better than none, and says its age.
+  expect(down.events.filter(line => line.startsWith("Kimi\n"))).toEqual([expect.stringContaining("stale, 3h ago")]);
+  const m = machine(["kimi"]);
+  await runCli([], { ...m.options, now: () => "2026-01-01T04:00:00.000Z" });
+  expect(m.requests).toEqual(["kimi_usage"]);
+  const blocks = m.events.filter(line => line.startsWith("Kimi\n"));
+  expect(blocks).toHaveLength(1);
+  expect(blocks[0]).not.toContain("stale");
 });

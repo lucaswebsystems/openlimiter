@@ -10,7 +10,9 @@ import {
   clearRefreshSpawnFailure,
   credentialRevision,
   persistAcquiredReport,
+  providerMeterLabel,
   providerMeterVisible,
+  resetPassed,
   createFetchTransport,
   readRefreshSpawnFailure,
   buildAdvice,
@@ -21,6 +23,7 @@ import {
   dedupeFailures,
   desktopHoldsCache,
   failureFromConnectorReason,
+  floorFixed,
   freshness,
   geminiCliSpec,
   grokSpec,
@@ -149,14 +152,21 @@ import {
 import {
   failureLine,
   failureLines,
+  orderSnapshots,
   renderTable,
-  supportsColor
+  supportsColor,
+  supportsEighthBlocks,
+  windowName
 } from "./render.js";
 import {
+  availabilityText,
   claudeWeeklyHint,
+  compactResetDuration,
   detectTerminalColumns,
+  isBalanceSnapshot,
   isStatuslineHost,
   HOST_PROVIDER,
+  paintBand,
   STATUSLINE_HOSTS,
   renderPlainStatusline,
   renderStatuslineLayout,
@@ -166,6 +176,7 @@ import {
   statuslineUnicode,
   statuslineWide,
   statuslineWidth,
+  tenBlockBar,
   type StatuslineHost
 } from "./statusline.js";
 import { parseStatuslineSession } from "./statusline-ingest.js";
@@ -941,7 +952,9 @@ const ACQUISITION_HEADER = "PROVIDER DETECTED STATUS NEXT NOTE";
 
 interface SetupRefresh {
   credentials: ReadonlyMap<AcquisitionProvider, CredentialResult>;
-  onRow: (row: AcquisitionRow) => void;
+  ready: ReadonlyMap<AcquisitionProvider, Promise<void>>;
+  onCache: (snapshots: readonly Snapshot[], beforeReading?: true) => void;
+  onRow: (row: AcquisitionRow, entry: AcquisitionSchedule[ProviderCode] | undefined) => void;
   codexOnly: boolean;
   snapshots?: readonly Snapshot[];
 }
@@ -974,6 +987,7 @@ async function refreshCommand(dependencies: CliDependencies, setup?: SetupRefres
   try {
     const claudePoll = await readClaudePoll(dependencies.stateDirectory);
     const settled = await readSnapshotCache(dependencies.stateDirectory, claudePoll);
+    if (setup && !setup.codexOnly) setup.onCache(settled.ok ? settled.snapshots : [], true);
     const now = dependencies.now();
     /* No desktop row stands this tool down for Claude: the shared lease and its
        persisted deadline, which both processes honour, decide who asks and
@@ -1020,6 +1034,11 @@ async function refreshCommand(dependencies: CliDependencies, setup?: SetupRefres
       if (!report.ok) return;
       try {
         await persistAcquiredReport(report, dependencies.stateDirectory, dependencies.now());
+        if (setup) {
+          // The cache honours removals, other accounts and newer desktop readings.
+          const saved = await readSnapshotCache(dependencies.stateDirectory, claudePoll);
+          if (saved.ok) setup.onCache(saved.snapshots.filter(row => row.provider === report.provider));
+        }
       } catch {
         /* One provider's write failing is that provider's problem. The rest of
            the round still has readings worth keeping. */
@@ -1030,14 +1049,7 @@ async function refreshCommand(dependencies: CliDependencies, setup?: SetupRefres
       : credentialReader(dependencies);
     const rows: AcquisitionRow[] = [];
     const started = dependencies.now();
-    // An absent login with no local deadline has nothing to read or clear.
-    const groups = setup ? specs.filter(spec => {
-      const saved = setup.credentials.get(spec.credentialProvider);
-      return spec.enabled === false || schedule[spec.provider] !== undefined || saved?.ok || saved?.reason !== "absent";
-    }).map(spec => [spec]) : [specs];
-    // Report each completed read without moving persistence outside its lease.
-    for (const group of groups) {
-      if (setup && (lostLock || dependencies.interruptSignal?.aborted)) break;
+    const acquire = async (group: AcquisitionSpec[]): Promise<void> => {
       const result = await runAcquisition(group, {
         stateDirectory: dependencies.stateDirectory ?? resolveStateDirectory(),
         clock: () => Date.parse(dependencies.now()),
@@ -1053,12 +1065,32 @@ async function refreshCommand(dependencies: CliDependencies, setup?: SetupRefres
       if (setup) {
         const login = setup.credentials.get(group[0]!.credentialProvider);
         for (const row of result.rows) {
+          // A saved deadline can outlive the tool and its login.
+          if (row.status === "waiting" && !login?.ok) continue;
           const entry = schedule[row.provider];
           // A pending deadline can hide a refusal. Only the same login still needs replacing.
           const refused = row.status === "waiting" && entry?.outcome === "unauthorized" &&
             login?.ok && entry.refusalRevision === credentialRevision(login.credential.secret);
-          setup.onRow(refused ? { ...row, availability: "expired_credentials" } : row);
+          setup.onRow(refused ? { ...row, availability: "expired_credentials" } : row, entry);
         }
+      }
+    };
+    if (!setup) {
+      await acquire(specs);
+    } else {
+      // Only local checks race. Each acquisition finishes under the same lock
+      // before the next provider gets the updated schedule.
+      const pending = new Map(specs.map(spec => [
+        spec.provider, setup.ready.get(spec.credentialProvider)!.then(() => spec)
+      ]));
+      while (pending.size && !lostLock && !dependencies.interruptSignal?.aborted) {
+        const spec = await Promise.race(pending.values());
+        pending.delete(spec.provider);
+        if (dependencies.interruptSignal?.aborted) break;
+        const saved = setup.credentials.get(spec.credentialProvider);
+        // An absent login with no local deadline has nothing to read or clear.
+        if (spec.enabled !== false && !schedule[spec.provider] && !saved?.ok && saved?.reason === "absent") continue;
+        await acquire([spec]);
       }
     }
     if (lostLock || !(await lock.stillOwned())) {
@@ -2369,6 +2401,85 @@ const SETUP_TOOLS = [
   { id: "cursor", provider: "CURSOR", name: "Cursor" }
 ] as const;
 
+function setupName(provider: ProviderCode): string {
+  return SETUP_TOOLS.find(tool => tool.provider === provider)?.name ??
+    (provider === "MANUAL" ? "Manual" : "OpenRouter");
+}
+
+function setupDuration(seconds: number): string {
+  return compactResetDuration(seconds).replace(/([dh])(?=\d)/u, "$1 ");
+}
+
+function setupBlock(provider: ProviderCode, snapshots: Snapshot[], dependencies: CliDependencies): string {
+  const { environment, platform } = dependencies;
+  const now = dependencies.now();
+  const color = supportsColor(environment, dependencies.colorOutput) && statuslineColor("auto", environment, true);
+  const unicode = supportsEighthBlocks(environment, color, platform) && statuslineUnicode(environment);
+  const rows = orderSnapshots(snapshots, now).map(({ snapshot, state }) => {
+    const { meter, accountId, accountLabel, resetAt, usedAmount, limitAmount, currency, unit, value } = snapshot;
+    const label = providerMeterLabel(provider, meter) ??
+      (meter === "FIVE_HOUR" ? "5 hour limit" : windowName(meter, provider));
+    const money = usedAmount !== undefined && limitAmount !== undefined && currency !== undefined;
+    const balance = isBalanceSnapshot(snapshot) || snapshot.kind === "money_balance";
+    let text = "";
+    let bar = "";
+    const notes: string[] = [];
+    if (resetPassed(snapshot, now)) {
+      text = "reset passed";
+    } else if (snapshot.availability !== undefined) {
+      text = availabilityText(snapshot, now);
+    } else if (state === "unknown" || snapshot.kind === "runtime_info" ||
+      (snapshot.window.kind === "unknown" && !money && !balance)) {
+      text = "unknown";
+    } else {
+      if (money) {
+        const amount = (n: number) => (currency === "USD" ? "$" : "CNY ") + floorFixed(n, 2);
+        text = balance ? amount(Math.max(0, limitAmount - usedAmount)) : amount(usedAmount) + " of " + amount(limitAmount);
+      } else if (balance || unit !== "PERCENT" || snapshot.kind === "spend") {
+        text = provider === "OPENROUTER" && balance && unit === "CREDITS" ? "$" + floorFixed(value, 2)
+          : unit === "PERCENT" ? "unknown" : String(value) + " " + unit.toLowerCase();
+      } else {
+        bar = tenBlockBar(value, unicode).slice(1, -1);
+        if (color) bar = paintBand(bar, value, state, statuslineWide(environment));
+        text = Math.round(value) + "%";
+      }
+      if (state === "stale") {
+        notes.push("stale, " + setupDuration(Math.floor((Date.parse(now) - Date.parse(snapshot.observedAt)) / 1000)) + " ago");
+      }
+      if (resetAt) notes.push("resets in " + setupDuration(Math.ceil((Date.parse(resetAt) - Date.parse(now)) / 1000)));
+    }
+    return { label, accountId, accountLabel, bar, text, notes };
+  });
+  const accounts = [...new Set(rows.map(row => row.accountId))];
+  const indent = accounts.length > 1 ? "    " : "  ";
+  const width = Math.max(...rows.map(row => row.label.length));
+  const percentWidth = Math.max(...rows.map(row => row.bar ? row.text.length : 0));
+  const lines = [setupName(provider)];
+  for (const [index, row] of rows.entries()) {
+    if (accounts.length > 1 && (!index || rows[index - 1]!.accountId !== row.accountId)) {
+      // Use the same public labels and numbered fallback as the account list.
+      const label = row.accountLabel?.trim();
+      lines.push("  " + (label && label !== row.accountId && label !== "default" && !label.includes("@")
+        ? label : "Account " + (accounts.indexOf(row.accountId) + 1)));
+    }
+    const prefix = indent + row.label.padEnd(width) + "  ";
+    let line = prefix + (row.bar ? row.bar + "  " + row.text.padStart(percentWidth) : row.text);
+    let cells = prefix.length + (row.bar ? 12 + percentWidth : row.text.length);
+    for (const [i, note] of row.notes.entries()) {
+      if (cells + 2 + note.length > 80) {
+        lines.push(line);
+        line = indent + note;
+        cells = line.length;
+      } else {
+        line += (i ? ", " : "  ") + note;
+        cells += 2 + note.length;
+      }
+    }
+    lines.push(line);
+  }
+  return lines.join(NEWLINE);
+}
+
 async function answer(dependencies: CliDependencies, question: string): Promise<string | null> {
   if (!dependencies.interactive || !dependencies.promptChoice || dependencies.interruptSignal?.aborted) return null;
   let input: string | null;
@@ -2565,61 +2676,95 @@ async function setupCommand(dependencies: CliDependencies): Promise<CliResult> {
   const done = succeed("");
   if (interruptSignal?.aborted) return done;
   const installations: Partial<Record<AgentId, AgentInstallation | null>> = {};
-  await Promise.all(SETUP_TOOLS.map(async ({ id, name }) => {
+  const probes = new Map<AgentId, Promise<void>>();
+  for (const { id } of SETUP_TOOLS) {
     // Cursor is a desktop session. It has no executable probe.
-    const installed = id === "cursor" ? dependencies.detectedAgentInstallations.cursor ?? null
-      : await findInstallation(dependencies, id).catch(() => null);
-    installations[id] = installed;
-    if (installed && !interruptSignal?.aborted) emit("Found " + name + ".");
-  }));
-  if (interruptSignal?.aborted) return done;
+    if (id === "cursor") installations[id] = dependencies.detectedAgentInstallations.cursor ?? null;
+    else probes.set(id, findInstallation(dependencies, id).catch(() => null).then(found => {
+      installations[id] = found;
+    }));
+  }
   const local = { ...dependencies, detectedAgentInstallations: installations };
   const read = credentialReader(local);
   const credentials = new Map<AcquisitionProvider, CredentialResult>();
-  await Promise.all(ACQUISITION_PROVIDERS.map(async provider => {
-    if (provider === "ANTIGRAVITY") return;
-    const login = await read(provider).catch(() => ({ ok: false, reason: "unreadable" } as const));
-    credentials.set(provider, login);
-    if (!login.ok || interruptSignal?.aborted) return;
-    const tool = SETUP_TOOLS.find(candidate => candidate.provider === provider);
-    if (tool && !installations[tool.id]) emit(`Found a ${tool.name} login.`);
-    if (provider === "OPENROUTER") emit("Found an OpenRouter key.");
-  }));
-  if (interruptSignal?.aborted) return done;
+  const ready = new Map<AcquisitionProvider, Promise<void>>();
+  for (const provider of ACQUISITION_PROVIDERS) {
+    if (provider === "ANTIGRAVITY") continue;
+    // Only Codex needs its own trusted executable to use the login.
+    const login = provider === "CODEX" ? probes.get("codex")!.then(() => read(provider)) : read(provider);
+    ready.set(provider, login.then(
+      result => { credentials.set(provider, result); },
+      () => { credentials.set(provider, { ok: false, reason: "unreadable" }); }
+    ));
+  }
 
-  const present = SETUP_TOOLS.filter(({ id, provider }) => {
+  const list = new Intl.ListFormat("en");
+  const printed = new Set<ProviderCode>();
+  const firstCache = Promise.withResolvers<readonly Snapshot[]>();
+  const isPresent = ({ id, provider }: typeof SETUP_TOOLS[number]) => {
     const login = provider === "OPENCODE" ? undefined : credentials.get(provider);
     return installations[id] || (login && (login.ok || !["absent", "keychain_not_read"].includes(login.reason)));
+  };
+  const show = (cache: readonly Snapshot[], beforeReading?: true): void => {
+    const visible = cache.filter(row => row.meter !== "ACQUISITION" && providerMeterVisible(row.provider, row.meter));
+    for (const [provider, snapshots] of Map.groupBy(visible, row => row.provider)) {
+      if (interruptSignal?.aborted || printed.has(provider)) continue;
+      // A tool prints once, so an old reading waits for the new one.
+      if (beforeReading && snapshots.some(row => freshness(row.observedAt, row.expiresAt, local.now()) === "stale")) continue;
+      // A past CLI request alone cannot establish that a tool is still here.
+      if (snapshots.every(row => row.writer === "cli") && !(provider === "OPENROUTER" && credentials.get(provider)?.ok) &&
+          !SETUP_TOOLS.some(tool => tool.provider === provider && isPresent(tool))) continue;
+      emit(setupBlock(provider, snapshots, local));
+      printed.add(provider);
+    }
+  };
+  const scan = Promise.all([firstCache.promise, ...probes.values(), ...ready.values()]).then(([cache]) => {
+    // Include saved CLI readings whose tool was still being detected on the first pass.
+    show(cache, true);
+    const present = SETUP_TOOLS.filter(isPresent);
+    const found: string[] = present.filter(tool => !printed.has(tool.provider)).map(tool => tool.name);
+    if (credentials.get("OPENROUTER")?.ok && !printed.has("OPENROUTER")) found.push("OpenRouter");
+    if (found.length && !interruptSignal?.aborted) emit("Found " + new Intl.ListFormat("en-GB").format(found) + ".");
+    return present;
   });
-  const sources = new Set<ProviderCode>(present.map(tool => tool.provider));
-  if (credentials.get("OPENROUTER")?.ok) sources.add("OPENROUTER");
   const rows = new Map<ProviderCode, AcquisitionRow>();
-  const onRow = (row: AcquisitionRow): void => {
+  const onRow: SetupRefresh["onRow"] = (row, entry) => {
     rows.set(row.provider, row);
-    if (interruptSignal?.aborted || !sources.has(row.provider) || row.status === "off" || row.status === "not_detected") return;
-    const name = SETUP_TOOLS.find(tool => tool.provider === row.provider)?.name ?? "OpenRouter";
-    if (row.status === "read") emit("Read usage from " + name + ".");
-    else if (row.availability === "expired_credentials") emit(name + " needs a new login.");
-    else if (row.status === "waiting") emit(name + " is waiting for the next update.");
-    else emit(name + " could not provide usage this time.");
+    if (interruptSignal?.aborted || row.status === "off" || row.status === "not_detected" || row.status === "read") return;
+    const name = setupName(row.provider);
+    if (row.availability === "expired_credentials") {
+      emit(name + " needs a new login.");
+      return;
+    }
+    if (!entry || entry.outcome === "ok") {
+      if (row.status === "waiting" && !printed.has(row.provider)) emit(name + " is waiting for the next update.");
+      return;
+    }
+    const reason = entry.outcome === "rate_limited" ? " asked us to wait."
+      : entry.outcome === "transport" || entry.outcome === "remote_error" ? " did not answer."
+      : " could not provide usage this time.";
+    // Never round a vendor's wait down to an earlier retry.
+    const delay = (Date.parse(entry.nextAttemptAt) - Date.parse(local.now())) / 1000;
+    const unit = delay >= 86400 ? 3600 : delay >= 60 ? 60 : 1;
+    const wait = delay > 0 ? " in " + setupDuration(Math.ceil(delay / unit) * unit) : "";
+    emit(name + reason + " Run openlimiter refresh" + wait + ".");
   };
   let refreshed = false;
-  const collect = async (codexOnly = false): Promise<Snapshot[]> => {
-    const refresh: SetupRefresh = { credentials, codexOnly, onRow };
+  const collect = async (codexOnly = false): Promise<void> => {
+    const onCache: SetupRefresh["onCache"] = (cache, beforeReading) => {
+      show(codexOnly ? cache.filter(row => row.provider === "CODEX") : cache, beforeReading);
+      firstCache.resolve(cache);
+    };
+    const refresh: SetupRefresh = { credentials, ready, codexOnly, onRow, onCache };
     const result = await refreshCommand(local, refresh);
-    if (interruptSignal?.aborted) return [];
+    if (interruptSignal?.aborted) return;
     refreshed ||= refresh.snapshots !== undefined;
     if (result.exitCode !== EXIT_OK) emit("Could not update usage. Run openlimiter refresh to try again.");
-    // Keep imports and desktop readings. A past CLI request cannot establish that a tool is still here.
-    const cache = refresh.snapshots ?? await cachedSnapshots(local.stateDirectory);
-    const snapshots = cache.filter(row => (!codexOnly || row.provider === "CODEX") &&
-      (row.writer !== "cli" || sources.has(row.provider)) && row.meter !== "ACQUISITION" &&
-      providerMeterVisible(row.provider, row.meter));
-    if (snapshots.length) emit(renderTable(snapshots, local.now(), local.colorOutput));
-    return snapshots;
+    onCache(refresh.snapshots ?? await cachedSnapshots(local.stateDirectory));
   };
-  const snapshots = await collect();
+  await collect();
   if (interruptSignal?.aborted) return done;
+  const present = await scan;
   const { hostStatus, STATUS_WIRED, STATUS_OWN_LINE_FOUND } = await import("./terminal.js");
   const connected = [...credentials].filter(([, result]) => result.ok).map(([id]) => id.toLowerCase());
   const context = terminalContext(local, connected);
@@ -2636,8 +2781,7 @@ async function setupCommand(dependencies: CliDependencies): Promise<CliResult> {
     }
   }
 
-  const list = new Intl.ListFormat("en");
-  if (!sources.size && !snapshots.length) {
+  if (!present.length && !credentials.get("OPENROUTER")?.ok && !printed.size) {
     await setupLines(local, context, active, [], foreign);
     emit("No AI tools found on this computer (" + list.format(SETUP_TOOLS.map(tool => tool.name)) + ").");
     emit("Install or sign in to one, then run openlimiter again.");
@@ -2647,7 +2791,7 @@ async function setupCommand(dependencies: CliDependencies): Promise<CliResult> {
   let codexLogin = false;
   for (const { id, provider, name } of present) {
     const row = rows.get(provider);
-    const hasBars = snapshots.some(snapshot => snapshot.provider === provider);
+    const hasBars = printed.has(provider);
     const install = isStatuslineHost(id) && choices.includes(id);
     const command = "openlimiter terminal install " + id;
     let step = "";
@@ -2660,7 +2804,7 @@ async function setupCommand(dependencies: CliDependencies): Promise<CliResult> {
           (isStatuslineHost(id) && active.has(id) ? "Send" : action + "send") + " your next message or type /usage.";
       }
     } else if (provider === "OPENCODE") {
-      if (!hasBars) step = "Pipe OpenCode usage JSON to openlimiter ingest --provider opencode.";
+      if (!hasBars) step = "OpenCode bars appear when the OpenLimiter desktop app runs on this computer. Get it at https://openlimiter.com/download";
     } else {
       const credential = credentials.get(provider);
       if (credential && !credential.ok && (credential.reason === "unreadable" || credential.reason === "invalid")) {
@@ -2669,17 +2813,14 @@ async function setupCommand(dependencies: CliDependencies): Promise<CliResult> {
         codexLogin ||= id === "codex";
         step = id === "codex" || id === "grok" || id === "kimi"
           ? `For ${name}, run ${id} login.` : `Open ${name} and sign in.`;
-      } else if (row?.status === "stale") {
-        step = `Run openlimiter doctor to check the next ${name} update.`;
       }
       if (install && !local.interactive) step += step ? ` Then run ${command}.` : `For bars in ${name}, run ${command}.`;
     }
     if (step) emit(step);
   }
-  const missing = SETUP_TOOLS.filter(tool => !sources.has(tool.provider) && !snapshots.some(row => row.provider === tool.provider));
-  if (missing.length) emit("Could not find " + list.format(missing.map(tool => tool.name)) + ".");
+  const missing = SETUP_TOOLS.filter(tool => !present.includes(tool) && !printed.has(tool.provider));
+  if (missing.length) emit("Not on this computer: " + missing.map(tool => tool.name).join(", ") + ".");
 
-  let shown = snapshots.length > 0;
   if (codexLogin && installations.codex && await confirm(local, "Sign in to Codex now?")) {
     const failure = await runCodexDeviceSignIn(local, installations.codex);
     if (interruptSignal?.aborted) return done;
@@ -2690,9 +2831,8 @@ async function setupCommand(dependencies: CliDependencies): Promise<CliResult> {
       else {
         emit("Codex: signed in.");
         credentials.set("CODEX", credential);
-        const codex = await collect(true);
-        if (codex.length) shown = true;
-        else emit("Codex has no bars yet. Run openlimiter refresh to try again.");
+        await collect(true);
+        if (!printed.has("CODEX")) emit("Codex has no bars yet. Run openlimiter refresh to try again.");
       }
     }
   }
@@ -2703,7 +2843,7 @@ async function setupCommand(dependencies: CliDependencies): Promise<CliResult> {
   if (interruptSignal?.aborted) return done;
   const locations = [...active].map(host => host === "shell" ? "your shell prompt" : hostName(host));
   const summary = locations.length ? "Bars are set up in " + list.format(locations) + "."
-    : shown ? "Your bars are shown above." : "No bars yet.";
+    : printed.size ? "Your bars are shown above." : "No bars yet.";
   emit(summary + " Run openlimiter to check again.");
   return done;
 }
