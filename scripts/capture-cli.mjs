@@ -7,126 +7,77 @@
  * packages/connectors fixtures, and the scratch directory is thrown away by the
  * operating system.
  *
+ * The commands run in this process through `runCli`, never through the
+ * executable. The executable starts a detached refresh behind a status line,
+ * and on Windows that refresh can ask the real Credential Manager for a saved
+ * sign in. The library starts nothing and opens no socket.
+ *
  * Usage, from the repository root, after `pnpm build`:
  *
  *   node scripts/capture-cli.mjs
  */
-import { execFileSync } from "node:child_process";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 
 const root = path.resolve(import.meta.dirname, "..");
-const binary = path.join(root, "packages", "cli", "dist", "bin.js");
-const fixtures = await import(
-  pathToFileURL(path.join(root, "packages", "connectors", "dist", "fixtures.js")).href
-);
-const core = await import(
-  pathToFileURL(path.join(root, "packages", "core", "dist", "index.js")).href
-);
+const load = (...parts) => import(pathToFileURL(path.join(root, "packages", ...parts)).href);
+const { runCli } = await load("cli", "dist", "index.js");
+const { parseClaudePayload } = await load("connectors", "dist", "claude.js");
+const fixtures = await load("connectors", "dist", "fixtures.js");
+const core = await load("core", "dist", "index.js");
 
 const scratch = mkdtempSync(path.join(tmpdir(), "openlimiter-capture-"));
-
-/** The state directory the CLI resolves for each platform, pointed at scratch. */
-const stateEnvironment = process.platform === "win32"
-  ? { LOCALAPPDATA: scratch }
-  : process.platform === "darwin"
-    ? { HOME: scratch }
-    : { XDG_STATE_HOME: scratch };
-const stateDirectory = process.platform === "win32"
-  ? path.join(scratch, "openlimiter")
-  : process.platform === "darwin"
-    ? path.join(scratch, "Library", "Application Support", "openlimiter")
-    : path.join(scratch, "openlimiter");
-
-function run(argumentsList, environment = {}) {
-  return execFileSync(process.execPath, [binary, ...argumentsList], {
-    encoding: "utf8",
-    stdio: ["ignore", "pipe", "pipe"],
-    env: { ...process.env, ...stateEnvironment, ...environment }
-  }).replace(/\r?\n$/u, "");
-}
-
-function banner(title, command) {
-  console.log("\n=== " + title + " ===");
-  console.log("$ " + command);
-}
-
 const now = new Date().toISOString();
-const payloads = [
-  ["claude", fixtures.claudeFixture(now)],
-  ["openrouter", fixtures.openrouterFixture()],
-  ["codex", fixtures.codexFixture(now)],
-  ["antigravity", fixtures.antigravityFixture(now)],
-  ["opencode", fixtures.opencodeFixture(now)],
-  ["manual", fixtures.manualFixture(now)]
-];
+
+async function run(...argumentsList) {
+  const result = await runCli(argumentsList, {
+    stateDirectory: scratch,
+    homeDirectory: scratch,
+    environment: { NO_COLOR: "1", LANG: "en_US.UTF-8" },
+    colorOutput: false,
+    now: () => now,
+    // Only the state above is read. No tool on this computer is looked for.
+    detectedAgentInstallations: {}
+  });
+  if (result.exitCode !== 0) throw new Error(argumentsList.join(" ") + ": " + result.stderr);
+  return result.stdout.replace(/\r?\n$/u, "");
+}
+
+async function capture(title, ...argumentsList) {
+  console.log("\n=== " + title + " ===\n$ openlimiter " + argumentsList.join(" "));
+  console.log(await run(...argumentsList));
+}
 
 try {
-  for (const [provider, payload] of payloads) {
-    run(["ingest", "--provider", provider, "--payload", JSON.stringify(payload)]);
+  for (const [provider, payload] of [
+    ["claude", fixtures.claudeFixture(now)],
+    ["openrouter", fixtures.openrouterFixture()],
+    ["codex", fixtures.codexFixture(now)],
+    ["antigravity", fixtures.antigravityFixture(now)],
+    ["opencode", fixtures.opencodeFixture(now)],
+    ["manual", fixtures.manualFixture(now)]
+  ]) {
+    await run("ingest", "--provider", provider, "--payload", JSON.stringify(payload));
   }
-  const pollRows = core.normalizeMeters(fixtures.parseClaudePayload({
+  const pollRows = core.normalizeMeters(parseClaudePayload({
     five_hour: { utilization: 42, resets_at: new Date(Date.parse(now) + 18_000 * 1000).toISOString() },
-    seven_day: { utilization: 64, resets_at: new Date(Date.parse(now) + 604_800 * 1000).toISOString() },
+    seven_day: { utilization: 64, resets_at: new Date(Date.parse(now) + 604_800 * 1000).toISOString() }
   }, now) ?? []);
-  await core.mergeAuthoritativeSnapshotCache(pollRows, stateDirectory, now);
+  await core.mergeAuthoritativeSnapshotCache(pollRows, scratch, now);
 
-  banner("demo", "NO_COLOR=1 node packages/cli/dist/bin.js demo");
-  console.log(run(["demo"], { NO_COLOR: "1" }));
-
-  banner("statusline, default layout", "node packages/cli/dist/bin.js statusline");
-  console.log(run(["statusline"], { NO_COLOR: "1" }));
-
-  banner(
-    "statusline, one row at width 200",
-    "openlimiter config set statusline.width 200 && node packages/cli/dist/bin.js statusline"
-  );
-  run(["config", "set", "statusline.width", "200"]);
-  console.log(run(["statusline"], { NO_COLOR: "1" }));
-  run(["config", "set", "statusline.width", "140"]);
-
-  banner(
-    "statusline, one narrow row",
-    "openlimiter config set statusline.rows 1 && openlimiter config set " +
-    "statusline.width 100 && node packages/cli/dist/bin.js statusline"
-  );
-  run(["config", "set", "statusline.rows", "1"]);
-  run(["config", "set", "statusline.width", "100"]);
-  console.log(run(["statusline"], { NO_COLOR: "1" }));
-  run(["config", "set", "statusline.rows", "2"]);
-  run(["config", "set", "statusline.width", "140"]);
-
-  banner(
-    "statusline, every meter",
-    "openlimiter config set statusline.meters all && node packages/cli/dist/bin.js statusline"
-  );
-  run(["config", "set", "statusline.meters", "all"]);
-  console.log(run(["statusline"], { NO_COLOR: "1" }));
-  run(["config", "set", "statusline.meters", "worst"]);
-
-  banner(
-    "statusline, the 0.1.0 line",
-    "openlimiter config set statusline.bars false && node packages/cli/dist/bin.js statusline"
-  );
-  run(["config", "set", "statusline.bars", "false"]);
-  console.log(run(["statusline"], { NO_COLOR: "1" }));
-  run(["config", "set", "statusline.bars", "true"]);
-
-  banner(
-    "statusline in colour",
-    "openlimiter config set statusline.color always && node packages/cli/dist/bin.js statusline"
-  );
-  console.log(run(["config", "set", "statusline.color", "always"]));
-  console.log(run(["statusline"]));
-  run(["config", "set", "statusline.color", "auto"]);
-
-  banner("config get", "openlimiter config get statusline");
-  console.log(run(["config", "get", "statusline"]));
-
-  banner("hook", "node packages/cli/dist/bin.js hook");
-  console.log(run(["hook"]));
+  await capture("demo", "demo");
+  await capture("config get", "config", "get", "statusline");
+  await capture("hook", "hook");
+  await capture("statusline, as it ships", "statusline");
+  await run("config", "set", "statusline.style", "cells");
+  await capture("statusline, style cells", "statusline");
+  await run("config", "set", "statusline.rows", "1");
+  await capture("statusline, style cells, rows 1", "statusline");
+  await run("config", "set", "statusline.rows", "2");
+  await run("config", "set", "statusline.bars", "false");
+  await capture("statusline, style cells, bars false", "statusline");
 } finally {
   rmSync(scratch, { recursive: true, force: true });
 }

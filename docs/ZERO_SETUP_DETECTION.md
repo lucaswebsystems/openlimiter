@@ -11,10 +11,6 @@ following symbolic links. It never starts a provider CLI.
 `rescan_detected_providers` repeats the scan after a person signs in or changes
 profiles.
 
-`refresh_detected_claude` accepts one opaque `account_id`. It can only reach the
-fixed Claude OAuth usage endpoint. It cannot accept a URL, header, token or file
-path.
-
 Every provider has one of three states.
 
 1. `present` means at least one supported local credential file was decoded.
@@ -32,54 +28,75 @@ The default home paths are always checked. Bounded sibling profiles named with
 `.claude_`, `.claude-`, `.codex_` or `.codex-` are checked too. This is how two
 accounts of the same provider remain separate.
 
-Windows checks these roots:
+Every system checks these places in the home folder:
 
 ```text
-%USERPROFILE%\.claude
-%USERPROFILE%\.codex
-%USERPROFILE%\.antigravity
-%USERPROFILE%\.openrouter
+~/.claude
+~/.codex
+~/.gemini/oauth_creds.json
+~/.gemini/antigravity-cli/settings.json
+~/.openrouter/config.json
+~/.grok/auth.json
+~/.kimi-code/credentials
+~/.kimi/credentials
+```
+
+Every system also checks `$XDG_CONFIG_HOME` and `$XDG_DATA_HOME`, or `~/.config`
+and `~/.local/share` when they are not set, for folders named `claude`,
+`claude-code`, `codex`, `opencode` and `openrouter`. OpenCode's own `opencode.db`
+in its data folder comes first.
+
+Windows adds these roots:
+
+```text
 %APPDATA%\Claude
 %APPDATA%\OpenAI\Codex
+%APPDATA%\Codex
 %APPDATA%\Antigravity
+%APPDATA%\Cursor
 %APPDATA%\opencode
 %APPDATA%\OpenRouter
 %LOCALAPPDATA%\Claude
 %LOCALAPPDATA%\OpenAI\Codex
-%LOCALAPPDATA%\Antigravity
+%LOCALAPPDATA%\Codex
 %LOCALAPPDATA%\opencode
 %LOCALAPPDATA%\OpenRouter
 ```
 
-macOS checks the same home folders plus these roots:
+macOS adds these roots:
 
 ```text
 ~/Library/Application Support/Claude
 ~/Library/Application Support/Claude Code
 ~/Library/Application Support/Codex
 ~/Library/Application Support/Antigravity
+~/Library/Application Support/Cursor
 ~/Library/Application Support/opencode
 ~/Library/Application Support/OpenRouter
 ```
 
-Linux checks the same home folders plus the configured XDG roots and their
-standard defaults:
+On Linux, Cursor is read from its folder under `$XDG_CONFIG_HOME`.
 
-```text
-$XDG_CONFIG_HOME
-$XDG_DATA_HOME
-~/.config
-~/.local/share
-```
+An explicit `CLAUDE_CONFIG_DIR`, `CODEX_HOME`, `GROK_HOME`, `KIMI_CODE_HOME` or
+`KIMI_SHARE_DIR` is checked too, and `OPENCODE_DB` replaces every other OpenCode
+path.
 
-Each XDG root is checked for provider folders named `claude`, `claude-code`,
-`codex`, `antigravity`, `opencode` and `openrouter` as applicable. An explicit
-`CODEX_HOME` is checked before the default Codex home, and an explicit
-`OPENCODE_DB` before OpenCode's own `opencode.db` in its data folder.
+Six tools are new and not yet confirmed with a real account. Their logins are
+looked for here:
 
-The executable scan checks `claude`, `codex`, `antigravity`, `opencode` and
-`openrouter` in the inherited executable path. Windows also checks the ordinary
-`.exe`, `.cmd` and `.bat` forms.
+| Tool | Place |
+| --- | --- |
+| Hermes | `%LOCALAPPDATA%\hermes` on Windows, `~/.hermes` elsewhere |
+| Command Code | `~/.commandcode` |
+| GitHub Copilot | `%LOCALAPPDATA%\github-copilot` on Windows, the XDG config folder elsewhere |
+| Amp | `~/.local/share/amp` on Windows and macOS, the XDG data folder on Linux |
+| Kiro | `kiro-cli` in Application Support on macOS or the XDG data folder on Linux, not read on Windows |
+| Crush | `%LOCALAPPDATA%\crush` on Windows, the XDG data folder elsewhere |
+
+The executable scan checks `claude`, `codex`, `antigravity`, `gemini`,
+`opencode`, `openrouter`, `grok`, `kimi` and `cursor` in the inherited
+executable path. Windows also checks the ordinary `.exe`, `.cmd` and `.bat`
+forms.
 
 macOS Keychain is intentionally not read. If Claude Code keeps a login only in
 Keychain, the provider is reported as installed without a readable login and

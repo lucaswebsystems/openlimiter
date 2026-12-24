@@ -81,7 +81,11 @@ export default async function WhyPage({ params }: LocaleParams) {
               <Sub id="truncated-not-rounded">
                 {t("design-rules.truncated-not-rounded.title")}
               </Sub>
-              <P>{t("design-rules.truncated-not-rounded.body")}</P>
+              <P>
+                {t.rich("design-rules.truncated-not-rounded.body", {
+                  code: (chunks) => <Code>{chunks}</Code>,
+                })}
+              </P>
               <Sub id="one-bad-row">{t("design-rules.one-bad-row.title")}</Sub>
               <P>{t("design-rules.one-bad-row.body")}</P>
               <Sub id="local-first">{t("design-rules.local-first.title")}</Sub>

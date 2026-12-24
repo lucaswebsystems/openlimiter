@@ -29,7 +29,7 @@ OpenLimiter is a free, open source meter that shows how much of each AI coding t
 2. Connect your tools. Connect Tools lists the AI coding tools on this computer, and most connect with the login their own tool already stored. OpenLimiter never asks for a vendor password.
 3. Watch the bars in the edge tab, the tray and your terminal status line. Desktop alerts arrive at 60, 80 and 90 percent and when a window resets.
 
-Signing in is optional. A free account syncs the same bars to your browser and phone, and Pro adds history and remote alerts.
+Signing in is optional: in the web app with GitHub, Google, Microsoft or a six digit code sent to your email. A free account syncs the same bars to your browser and phone, and Pro adds history and remote alerts.
 
 ## What leaves your machine
 
@@ -38,7 +38,7 @@ Signing in is optional. A free account syncs the same bars to your browser and p
 | **Stays local** | Readings, settings, agent activity and alerts stay on this computer. Claude Code and Antigravity hand their numbers to OpenLimiter through their own documented status lines, with no network request. |
 | **Each provider's own request** | The login or key a tool already stored on this computer is used for that provider's own usage request and goes to that provider, nowhere else. Codex answers through its own `codex app-server`. |
 | **The Claude request** | Off until you turn it on, and nothing asks you to. Until then, Claude bars come from Claude Code's documented status line. Turn it on with Read my Claude usage from Anthropic in Connect Tools, or with `openlimiter config set providers.claude.poll true` in the terminal: OpenLimiter then sends your own Claude Code login to Anthropic's `api/oauth/usage`, to Anthropic and nowhere else, about every five minutes, and every Claude bar comes from that one source. Anthropic's policy for tools like this is unresolved. Turn it off with the same switch, or with `openlimiter config set providers.claude.poll false`. |
-| **Signed in sync** | Nothing goes to OpenLimiter until you sign in. Then sync carries bounded readings: provider, an opaque account label, window, percentage, reset time, the amount and currency of balance meters, and an opaque device identifier, never prompts, code or credentials. Each API spend key adds a row with a random key identifier, the name you gave the key, its provider, the month, the amount spent in US dollars, your budget if you set one, the period that amount covers and whether that period is complete. Sync can be turned off. Separately, with Pro cloud metering, which is opt in, the API spend keys you choose are stored encrypted on the server. |
+| **Signed in sync** | Nothing goes to OpenLimiter until you sign in. Then sync carries bounded readings: provider, an opaque account label, window, percentage, reset time, the amount and currency of balance meters, and an opaque device identifier, never prompts, code or credentials. Each API spend key adds a row with a random key identifier, the name you gave the key, its provider, the month, the amount spent in US dollars, your budget if you set one, the period that amount covers and whether that period is complete. Sync can be turned off, in the app menu or with `openlimiter sync off` in the terminal. Your data, on the account page, gives you a copy of what the hosted service holds and deletes the account. Separately, with Pro cloud metering, which is opt in, the API spend keys you choose are stored encrypted on the server. |
 
 The desktop app also checks GitHub for updates and asks before installing one. On Windows, the installer downloads Microsoft's WebView2 runtime when it is missing. The local product has no analytics or tracking.
 
@@ -57,23 +57,25 @@ The desktop app also checks GitHub for updates and asks before installing one. O
 | Cursor | The local Cursor session, against an internal endpoint | Experimental |
 | API spend keys | Each provider's documented cost or balance API, with a key you add | Experimental |
 
+Hermes, Command Code, GitHub Copilot, Amp, Kiro and Crush are new in the desktop app and not yet confirmed with a real account.
+
 Provisional means the provider does not document the interface, so it can change or stop working without notice. `openlimiter doctor` labels every connector `UNVERIFIED`, and a response that stops matching its expected shape makes that provider unknown rather than a guess. Anthropic's policy for tools like this is unresolved.
 
 OpenLimiter never asks for a vendor password, never impersonates a vendor tool, never writes to a provider's login files and never uploads a subscription login. Every request identifies itself as OpenLimiter. API spend keys live in this device's keyring unless you opt in to cloud metering.
 
 ## Terminal
 
-Claude Code, Grok Build and the Antigravity CLI draw bars through their own status line. Codex draws its own built in items instead. Gemini CLI, OpenCode, Kimi and any other terminal read a shell prompt segment. The status line uses the same band colours as the meters. `openlimiter terminal` wires whichever hosts a machine supports, and `openlimiter terminal show` and `terminal hide` pick which connected providers draw a bar.
+Claude Code, Grok Build and the Antigravity CLI draw bars through their own status line. Codex draws its own built in items instead. Gemini CLI, OpenCode, Kimi and any other terminal read a shell prompt segment. The status line uses the same band colours as the meters. `openlimiter terminal` lists the hosts a machine supports, `openlimiter terminal install <host>` wires one, and `openlimiter terminal show` and `terminal hide` pick which connected providers draw a bar.
 
 ## Phone
 
-With an account, pair from the hub with a QR code, nothing typed. Add it to your home screen from there: Android offers to install it, and iOS uses Share, then Add to Home Screen. A phone shows the latest synchronised reading, which can be stale when its computer is offline.
+Open the web app on your phone and sign in, which is free. With Pro you can pair instead: choose Pair your phone in the desktop app and scan the QR code, nothing typed. Add the web app to your home screen from there: Android offers to install it, and iOS uses Share, then Add to Home Screen. A phone shows the latest synchronised reading, which can be stale when its computer is offline.
 
 ## Free and Pro
 
 Free, with no account: local meters, the edge tab, the tray, agent activity, desktop alerts at 60, 80 and 90 percent and at reset, the terminal status line and the command line tool, with one account per provider. A free account adds sync of current readings to your browser and phone. The complete local product is open source under Apache 2.0.
 
-Pro costs USD 5 a month or USD 50 a year, with a 30 day trial and no card required. It adds history, email and phone push alerts, more than one account per provider, and cloud metering for API spend keys. A full refund is available on request within 14 days of a charge. When Pro ends, every connector, meter and alert keeps working for one account per provider, cosmetic presets return to the default look, and nothing is deleted. [PRO.md](PRO.md) sets out what is public, what runs on the private server, and the contract between them.
+Pro costs USD 5 a month or USD 50 a year, with a 30 day trial and no card required. It adds history, email and phone push alerts, more than one account per provider, and cloud metering for API spend keys. A full refund is available on request within 14 days of a charge. When Pro ends, every connector, meter and alert keeps working for one account per provider, the Ember theme preset returns to the default look, and nothing is deleted. [PRO.md](PRO.md) sets out what is public, what runs on the private server, and the contract between them.
 
 ## Build and contribute
 

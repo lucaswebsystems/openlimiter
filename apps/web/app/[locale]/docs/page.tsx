@@ -60,13 +60,21 @@ export default async function GettingStartedPage({ params }: LocaleParams) {
           id: "hub",
           title: t("hub.title"),
           body: (
-            <P>
-              {t.rich("hub.body", {
-                hub: (chunks) => (
-                  <ExternalLink href="https://openlimiter.com/app">{chunks}</ExternalLink>
-                ),
-              })}
-            </P>
+            <>
+              <P>
+                {t.rich("hub.body", {
+                  hub: (chunks) => (
+                    <ExternalLink href="https://openlimiter.com/app">{chunks}</ExternalLink>
+                  ),
+                })}
+              </P>
+              <P>{t("hub.history")}</P>
+              <P>
+                {t.rich("hub.data", {
+                  account: (chunks) => <DocLink href="/pro">{chunks}</DocLink>,
+                })}
+              </P>
+            </>
           ),
         },
         {

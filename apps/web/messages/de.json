@@ -591,7 +591,7 @@
   },
   "integrations": {
     "title": "Was es liest, wo es landet",
-    "lead": "Keine Testimonials, keine Avatar Wand, keine Nutzerzahl. Jede Karte unten liefert entweder einen Connector in diesem Release, oder sagt offen, dass es noch keinen dafür gibt, und damit ist die Wand selbst ein Statusbericht. Eine Verbindung zu einem Provider läuft normalerweise über die Desktop Anwendung; die Oberflächen unten sind die Entwicklerpfade unter Erweitert, für alle, die sie direkt nutzen wollen.",
+    "lead": "Keine Testimonials, keine Avatarwand, keine Nutzerzahl. Jede Karte unten liefert entweder einen Connector in diesem Release, oder sagt offen, dass es noch keinen dafür gibt, und damit ist die Wand selbst ein Statusbericht. Eine Verbindung zu einem Provider läuft normalerweise über die Desktopanwendung; die Oberflächen unten sind die Entwicklerpfade für alle, die sie direkt nutzen wollen.",
     "plannedChip": "geplant",
     "plannedLine": "Geplanter Connector. Trag ihn schon heute per manual entry oder ingest in den Meter ein.",
     "connectors": {
@@ -616,19 +616,19 @@
         "detail": "Liest die rollierende, wöchentliche und monatliche Nutzung von OpenCode Go mit der Anmeldung, die die opencode CLI auf diesem Computer gespeichert hat, oder mit einem API Schlüssel, den du einfügst. Die Anmeldung wird nie erneuert, und der Endpunkt ist nicht dokumentiert, daher kann er ausfallen."
       },
       "gemini": {
-        "tag": "liest Modellquota über die installierte CLI",
-        "detail": "Liest die Gemini CLI Nutzung aus lokalen Sitzungsdaten und zeigt das Providerfenster an, wenn es verfügbar ist."
+        "tag": "liest die Quota der Modelle mit der eigenen Anmeldung der CLI",
+        "detail": "Fragt Google nach deiner Gemini CLI Quota, mit der Anmeldung, die die CLI auf diesem Computer gespeichert hat. Der Endpoint ist nicht dokumentiert, er kann also ausfallen, und Google hat diese Anmeldung für Privattarife im Juni 2026 beendet."
       },
       "grok": {
-        "tag": "liest Abofenster aus der lokalen Session",
-        "detail": "Liest die Abrechnungsfenster, die die installierte Grok Session zeigt, und zeigt keine Zahl statt einer falschen, wenn Grok sie ändert."
+        "tag": "liest Abofenster mit der eigenen Anmeldung der CLI",
+        "detail": "Fragt xAI nach deinen Abrechnungsfenstern, mit der Anmeldung, die Grok auf diesem Computer gespeichert hat, und zeigt keine Zahl statt einer falschen, wenn Grok sie ändert."
       },
       "kimi": {
-        "tag": "liest Abofenster aus der lokalen Session",
-        "detail": "Liest die Nutzungsfenster, die die installierte Kimi Session zeigt, und zeigt keine Zahl statt einer falschen, wenn Kimi sie ändert."
+        "tag": "liest Abofenster mit der eigenen Anmeldung der CLI",
+        "detail": "Fragt Moonshot nach deinen Nutzungsfenstern, mit der Anmeldung, die Kimi auf diesem Computer gespeichert hat, und zeigt keine Zahl statt einer falschen, wenn Kimi sie ändert."
       },
       "manualEntry": {
-        "name": "Manual entry",
+        "name": "Manuelle Eingabe (manual entry)",
         "tag": "liest Zahlen, die du selbst einträgst",
         "detail": "Budgets, die du von Hand pflegst, für ein selbst gehostetes Modell oder jedes Abo ohne Connector. Es bricht nie und rät nie."
       }
@@ -636,19 +636,19 @@
     "surfaces": {
       "statusline": {
         "name": "Claude Code Statusline",
-        "detail": "Liest die Provider Statuszeile lokal und zeigt das aktuelle Quotenfenster ohne gesendete Zugangsdaten."
+        "detail": "Zeichnet in Claude Code einen Balken für jedes Quotafenster, das du verbunden hast. Zugangsdaten werden dabei nirgendwohin gesendet."
       },
       "promptHook": {
         "name": "Claude Code Prompt Hook",
-        "detail": "Ein begrenzter Hook kann Prompt Ereignisse als nicht vertrauenswürdige Daten erfassen, ohne Provider Aktion bei unbekannter Quelle."
+        "detail": "Gibt Claude Code einen kleinen Block mit deinen Limits und einem Vorschlag für den nächsten Anbieter, als nicht vertrauenswürdige Daten gekennzeichnet. Ist jeder Anbieter unknown, fügt er nichts hinzu."
       },
       "shell": {
         "name": "Jede Shell",
-        "detail": "Führt Shell Befehle als Quelle der Wahrheit aus, mit ausdrücklichen Berechtigungen, begrenzter Ausgabe und keinem versteckten Netzwerkzugriff."
+        "detail": "Gibt jeden gespeicherten Messwert als Tabelle aus, mit Resetzeit und Herkunft."
       },
       "fileWriter": {
         "name": "Jedes Tool, das eine Datei schreiben kann",
-        "detail": "Schreibt eine lokale Momentaufnahme für deine Werkzeuge, mit ausdrücklichen Pfaden und ohne versteckte Provider Anfrage."
+        "detail": "Übergib ein kleines JSON Dokument, und deine eigenen Zahlen erscheinen neben den anderen."
       },
       "ci": {
         "name": "Continuous Integration",
@@ -663,7 +663,7 @@
   },
   "worksWith": {
     "title": "Funktioniert mit deinen Tools",
-    "lead": "Ein Überblick über jedes Abonnement. Verbinde einen Anbieter in der Desktopanwendung oder nutze die manuelle Eingabe. Der lokale Modus hat keine Telemetrie und kein Konto. Pro sendet erst nach deiner Anmeldung ausgewählte begrenzte Kontingentdaten an den Dienst.",
+    "lead": "Ein Meter für jedes Abonnement, das du schon hast. Verbinde einen Anbieter in der Desktopanwendung oder nutze manual entry oder ingest. Der lokale Modus hat keine Telemetrie und kein Konto. Die Anmeldung ist kostenlos und sendet nur ausgewählte, begrenzte Quotamesswerte an den gehosteten Dienst.",
     "groups": {
       "today": {
         "label": "Ab heute dabei",
@@ -729,7 +729,7 @@
     "tabs": {
       "snapshot": "Snapshot",
       "statusline": "Statusline",
-      "agentContext": "Agent context"
+      "agentContext": "Agentenkontext"
     },
     "note": "Jeder Block oben ist unveränderte Standardausgabe, aufgenommen gegen die synthetischen Fixtures des Projekts. Ergänze <code>export</code> für denselben Stand als JSON, und <code>doctor</code>, wenn ein Connector nicht mehr parst."
   },
@@ -1059,8 +1059,8 @@
     "pages": {
       "index": {
         "title": "Loslegen",
-        "metaTitle": "Loslegen: anmelden, verbinden, Balken sehen",
-        "description": "Melde dich an, verbinde die KI Konten, für die du bereits bezahlst, und sieh deine Balken. Balken bleiben ohne Konto kostenlos.",
+        "metaTitle": "Loslegen: verbinden, Balken sehen, anmelden",
+        "description": "Verbinde die KI Tools, für die du schon bezahlst, sieh deine Balken und melde dich an, wenn du sie auch auf deinen anderen Geräten willst. Balken bleiben ganz ohne Konto kostenlos.",
         "lead": "OpenLimiter misst die KI Abonnements, für die du bereits bezahlst. Balken werden ohne Konto auf deinem eigenen Computer angezeigt. Nach der Anmeldung werden dieselben Balken zwischen deinen Geräten synchronisiert. Eine kostenlose Testphase von 30 Tagen ohne Kreditkarte schaltet die übrigen Funktionen frei.",
         "sections": {
           "terminal": {
@@ -1069,10 +1069,10 @@
               "node": "Node 24 oder neuer für das Terminal.",
               "npm": "npm wird mit Node geliefert."
             },
-            "intro": "Führe das Tool ohne Argumente aus. Es führt überall durch dieselben drei Schritte: anmelden, verbinden und auswählen, wo Balken erscheinen.",
-            "terminalLabel": "terminal",
-            "steps": "Bei der Anmeldung erscheinen ein kurzer Code und ein Link zu <code>openlimiter.com/app/cli</code>. Das Terminal sieht nie ein Passwort. Mit der Eingabetaste kannst du überspringen und bleibst abgemeldet. Beim Verbinden werden alle vorhandenen Agenten geprüft. Jede Zeile zeigt <code>use current login</code>, <code>sign in</code> oder <code>install</code>. Die Anmeldung von Codex kann direkt gestartet werden. Anschließend werden die unterstützten Terminalprogramme aufgelistet und die ausgewählten eingerichtet.",
-            "wiring": "Mit <code>openlimiter terminal</code> öffnest du den letzten Schritt erneut. <code>openlimiter terminal show</code> und <code>openlimiter terminal hide</code> bestimmen, welche verbundenen Anbieter Balken zeigen. <code>openlimiter terminal status</code> zeigt die Einrichtung. Programme, Format und Aktualitätszeichen erklärt der <docs>Agentenkontext</docs>.",
+            "intro": "Führe das Tool ohne Argumente aus. Es findet deine KI Tools, zeigt ihre Balken und fragt dann, wo die Balken erscheinen sollen. Die Anmeldung kommt zuletzt und ist freiwillig.",
+            "terminalLabel": "Terminal",
+            "steps": "Jedes Tool zeigt seine Balken, sobald sie gelesen sind, und ein Tool, das vorher noch etwas braucht, bekommt eine Zeile, die sagt, was. Ist Codex abgemeldet, bietet OpenLimiter an, die eigene Anmeldung von Codex gleich zu starten. Danach kommt eine nummerierte Liste der Orte, an denen ein Balken stehen kann: Drücke die Eingabetaste für die empfohlenen, tippe die Nummern, die du willst, oder <code>n</code> für keinen. Die Anmeldung bei OpenLimiter zeigt einen kurzen Code und einen Link zu <code>openlimiter.com/app/cli</code>, das Terminal sieht also nie ein Passwort. Wenn du sie überspringst, bleibt das Gerät abgemeldet.",
+            "wiring": "Mit <code>openlimiter terminal</code> siehst du später jeden Ort, an dem ein Balken stehen kann, seinen Zustand und den Befehl, der ihn einrichtet. <code>openlimiter terminal show</code> und <code>openlimiter terminal hide</code> bestimmen, was die Zeile zeigt, und <code>openlimiter terminal status</code> gibt aus, was eingerichtet ist und was gezeigt wird. Programme, Format und Aktualitätszeichen erklärt der <docs>Agentenkontext</docs>.",
             "install": "Eine dauerhafte Installation funktioniert genauso: <code>npm install -g openlimiter</code>, danach <code>openlimiter</code> ausführen."
           },
           "desktop": {
@@ -1082,7 +1082,9 @@
           },
           "hub": {
             "title": "Webzentrale",
-            "body": "<hub>openlimiter.com/app</hub> beginnt mit der Anmeldung über GitHub, Google, Microsoft oder einen Link per E Mail. Danach folgen Verbinden und Balken. Nach der Anmeldung im Terminal oder in der Desktopanwendung zeigt die Zentrale dieselben von dort synchronisierten Balken."
+            "body": "<hub>openlimiter.com/app</hub> beginnt mit dem Konto: Melde dich mit GitHub, Google oder Microsoft an, oder mit dem sechsstelligen Code, der an deine E Mail Adresse geht. Danach folgen Verbinden und Balken. Öffne die Zentrale, sobald dich ein Terminal oder die Desktopanwendung irgendwo angemeldet hat, und sie zeigt dieselben von dort synchronisierten Balken.",
+            "history": "Die Schaltfläche Verlauf in der Web App zeigt den höchsten Prozentsatz jedes Tages über 7, 30 oder 90 Tage, mit einer Prognose. Sie gehört zu Pro.",
+            "data": "Unter Deine Daten, am Ende der <account>Kontoseite</account>, lädst du eine Kopie dessen herunter, was der gehostete Dienst über dich speichert, oder löschst das Konto."
           },
           "free-and-pro": {
             "title": "Kostenlos und Pro",
@@ -1094,19 +1096,19 @@
             }
           },
           "phone": {
-            "title": "Phone",
+            "title": "Telefon",
             "body": "Öffne OpenLimiter auf deinem Computer, wähle Pair your phone und scanne den angezeigten QR Code. Die Kopplung benötigt keine Eingabe. Füge die Web App von dort zum Startbildschirm hinzu: Android bietet eine Installation an. Unter iOS wählst du Teilen und dann Zum Home Bildschirm. Die Kopplung gehört zu Pro. Ohne Pro öffnest du die Web App auf dem Telefon und meldest dich kostenlos an."
           },
           "claude-code": {
             "title": "Claude Code manuell verbinden",
-            "intro": "<code>openlimiter terminal</code> erledigt das für dich. Um genau zu sehen, was geschrieben wird, oder einen Computer ohne interaktive Ausführung zu verbinden, füge dies selbst zu <code>settings.json</code> von Claude Code hinzu.",
+            "intro": "<code>openlimiter terminal install claude</code> und <code>openlimiter hooks install claude</code> erledigen das für dich. Um einen Computer von Hand einzurichten, füge dies selbst in die <code>settings.json</code> von Claude Code ein.",
             "calloutTitle": "Der Hook kann deine Sitzung nicht unterbrechen",
-            "calloutBody": "Nur die Statuszeile schreibt. Der Hook liest den Cache, stellt keinerlei Netzwerkanfrage, fügt nichts ein, wenn alle Anbieter unbekannt sind, und beendet sich immer mit 0."
+            "calloutBody": "Der Hook liest, was schon gespeichert ist, stellt keinerlei Netzwerkanfrage, ändert keinen Messwert, fügt nichts ein, wenn jeder Anbieter unknown ist, und endet immer mit 0, was auch passiert."
           },
           "from-source": {
             "title": "Aus dem Quellcode beitragen",
             "intro": "Verwende die Werkzeuge des Repositorys, wenn du beitragen möchtest.",
-            "terminalLabel": "terminal",
+            "terminalLabel": "Terminal",
             "buildOrder": "Der Build muss vor der Typprüfung laufen, weil jedes Paket seine Nachbarn über die erzeugten Deklarationsdateien auflöst."
           },
           "where-next": {
@@ -1137,7 +1139,7 @@
             "title": "Was OpenLimiter dagegen tut",
             "intro": "OpenLimiter liest Quota für unterstützte KI Abos auf deinem eigenen Rechner, normalisiert jeden Wert auf ein Schema, und speist begrenzten Budgetstatus plus Routingempfehlungen in den eigenen Context der Coding Agenten ein. Der erste Adapter ist eine Claude Code Statusline und ein Prompt Hook.",
             "bullets": {
-              "read": "<strong>Lesen.</strong> Connectors parsen Formen, die ein Provider oder ein lokales Tool bereits erzeugt hat. Im lokalen Modus verlässt nichts deinen Rechner, bis du einen Provider über die Desktop Anwendung verbindest; ab dann spricht diese Verbindung nur mit dem eigenen Endpoint des Providers.",
+              "read": "<strong>Lesen.</strong> Connectors lesen, was ein lokales Tool bereits erzeugt hat, oder fragen den Provider mit der Anmeldung oder dem Schlüssel, der schon auf deinem Rechner liegt. Diese Anfrage geht nur an den eigenen Endpoint des Providers, und im lokalen Modus geht sonst nichts irgendwohin.",
               "normalise": "<strong>Normalisieren.</strong> Ein Snapshot Schema mit geschlossenen Enums, begrenzten Prozentwerten und abgeleiteter Aktualität. Unknown bleibt unknown und wird nie zu einer erfundenen Null.",
               "advise": "<strong>Empfehlen.</strong> Eine kompakte Statusline für dich, und ein begrenzter Context Block für deinen Agenten, der nur Enum Codes, Zahlen und Zeitstempel trägt."
             }
@@ -1156,11 +1158,11 @@
             "title": "Die Regeln, denen der Code folgt",
             "unknown-stays-unknown": {
               "title": "Unknown bleibt unknown",
-              "body": "Fehlende, abgelaufene, fehlerhafte und nicht erkannte Eingaben lösen sich alle in unknown auf. Ein Connector, der etwas nicht lesen kann, sagt das auch. Nichts in der Codebase macht aus einem fehlenden Wert eine Null, denn eine erfundene Null würde einen Agenten so handeln lassen, als wäre ein Plan erschöpft."
+              "body": "Fehlende, abgelaufene, fehlerhafte und nicht erkannte Eingaben lösen sich alle in unknown auf. Ein Connector, der etwas nicht lesen kann, sagt das auch. Nichts in der Codebase macht aus einem fehlenden Wert eine Null, denn eine erfundene Null würde einen Agenten so handeln lassen, als wäre ein Plan noch unberührt."
             },
             "truncated-not-rounded": {
-              "title": "Prozentwerte werden gekappt, nie aufgerundet",
-              "body": "Ein Meter bei 99,99 % wird als 99,9 % dargestellt. Eine Grenze wird erst beansprucht, wenn sie tatsächlich erreicht ist."
+              "title": "Prozentwerte bleiben kurz",
+              "body": "Das Fenster der Desktopanwendung zeigt ganze Prozent und lässt die Nachkommastellen weg, aus 99,9 wird also 99. Die Statuszeile und der Agentenblock runden auf die nächste ganze Zahl, dort steht für denselben Wert also 100. Der Zustand <code>AT_CAP</code> wird erst gemeldet, wenn die Grenze tatsächlich erreicht ist."
             },
             "one-bad-row": {
               "title": "Eine schlechte Zeile kostet nicht den ganzen Provider",
@@ -1168,36 +1170,36 @@
             },
             "local-first": {
               "title": "Lokal zuerst, ohne Server, dem man vertrauen müsste",
-              "body": "Alles wird in ein lokales Statusverzeichnis unter deinem eigenen Benutzerkonto geschrieben. Sieh <config>Konfiguration</config> dafür, wo das liegt, und <security>Sicherheit und Datenschutz</security> dafür, was dir das bringt. Die Lizenz ist Apache 2.0, und das Ganze ist laut eigenen Labels <code>UNVERIFIED</code>, bis ein Verifier existiert."
+              "body": "Alles wird in ein lokales Statusverzeichnis unter deinem eigenen Benutzerkonto geschrieben. Sieh <config>Konfiguration</config> dafür, wo das liegt, und <security>Sicherheit und Datenschutz</security> dafür, was dir das bringt. Die Lizenz ist Apache 2.0, und jeder Connector sagt mit seinem eigenen Label, wie weit er geprüft ist."
             }
           }
         }
       },
       "providers": {
-        "title": "Supported providers",
+        "title": "Unterstützte Anbieter",
         "description": "Die acht heute verfügbaren Connectoren und manual entry: wie du jeden verbindest, was er liest und wie wahrscheinlich er ausfällt.",
-        "lead": "Heute gibt es acht Connectoren und manual entry, und die Desktop Anwendung liest Cursor zusätzlich als experimentellen Connector. Jeder trägt ehrliche Hinweise zur Herkunft seiner Zugangsdaten, zur offiziellen Datenoberfläche und zur Ausfallwahrscheinlichkeit.",
+        "lead": "Acht Connectors sind heute dabei, dazu manual entry. Cursor wird über einen experimentellen Connector gelesen, und sechs weitere Tools sind neu und noch nicht mit einem echten Konto bestätigt. Jeder trägt seine eigenen ehrlichen Labels: woher seine Zugangsdaten kommen, wie offiziell seine Schnittstelle ist und wie leicht er ausfallen kann.",
         "sections": {
           "the-nine": {
             "title": "Die acht Connectoren und manual entry",
             "caption": "Heute verfügbare Connectoren, ihre Verbindung und ihre Messwerte",
             "columns": {
               "id": "id",
-              "connect": "connect",
-              "reads": "reads"
+              "connect": "verbinden",
+              "reads": "liest"
             },
             "rows": {
               "claude": {
-                "connect": "Nichts einzurichten: OpenLimiter liest die bereits von Claude Code angezeigten Daten.",
-                "reads": "Die Statuszeile von Claude Code, automatisch. Eine direkte Nutzungsanfrage ist aus, bis du sie einschaltest; eingeschaltet sendet sie deine eigene Claude Code Anmeldung nur an Anthropic, etwa alle fünf Minuten, und jeder Claude Balken kommt aus ihr. Anthropics Richtlinie für solche Werkzeuge ist ungeklärt."
+                "connect": "Richte einmal die Statuszeile ein, in der Desktopanwendung oder im Terminal.",
+                "reads": "Die Statuszeile von Claude Code, die die aktuelle Sitzung enthält. Eine direkte Nutzungsabfrage ist aus, bis du sie einschaltest; dann sendet sie deine eigene Claude Code Anmeldung nur an Anthropic, etwa alle fünf Minuten, und jeder Claude Balken kommt daher, auch die wöchentlichen. Wie Anthropics Richtlinie solche Tools behandelt, ist ungeklärt."
               },
               "openrouter": {
                 "connect": "Echtes OAuth, gestartet in der Zentrale. Ein bereits vorhandener Schlüssel funktioniert weiterhin.",
-                "reads": "OpenRouter's documented key and usage report."
+                "reads": "Den von OpenRouter dokumentierten Bericht über Schlüssel und Nutzung."
               },
               "codex": {
                 "connect": "Vorhandene Anmeldung verwenden oder direkt in OpenLimiter anmelden.",
-                "reads": "The login the Codex CLI stored. May break when OpenAI changes it."
+                "reads": "Den dokumentierten App Server von Codex, mit der Anmeldung, die die Codex CLI gespeichert hat."
               },
               "antigravity": {
                 "connect": "Richte die dokumentierte Statuszeile von Antigravity CLI ein.",
@@ -1209,19 +1211,19 @@
               },
               "manual": {
                 "connect": "Du trägst die Zahlen selbst ein.",
-                "reads": "Never breaks, never guesses."
+                "reads": "Fällt nie aus, rät nie."
               },
               "gemini_cli": {
                 "connect": "Nur lesender Zugriff mit der bereits vorhandenen Anmeldung.",
-                "reads": "The login the Gemini CLI stored. May break when Google changes it."
+                "reads": "Die Anmeldung, die die Gemini CLI gespeichert hat. Kann ausfallen, wenn Google sie ändert. Google hat diese Anmeldung für Privattarife am 18. Juni 2026 beendet, diese Tarife zeigen also keinen Balken."
               },
               "grok": {
                 "connect": "Vorhandene Anmeldung verwenden. OpenLimiter kann die Anmeldung von Grok noch nicht starten.",
-                "reads": "The login the Grok CLI stored, without the client marker xAI's own tool sends."
+                "reads": "Die Anmeldung, die die Grok CLI gespeichert hat, ohne die Clientkennung, die xAIs eigenes Tool mitschickt."
               },
               "kimi": {
                 "connect": "Vorhandene Anmeldung verwenden. OpenLimiter kann die Anmeldung von Kimi noch nicht starten.",
-                "reads": "The usage response the Kimi CLI defines. May break when Moonshot changes it."
+                "reads": "Die Nutzungsantwort, die die Kimi CLI festlegt. Kann ausfallen, wenn Moonshot sie ändert."
               }
             },
             "calloutTitle": "Noch ist kein Connector gegen ein echtes Konto verifiziert",
@@ -1230,45 +1232,45 @@
             "neverBody": "Es fragt nie nach einem Anbieterpasswort: Jede Anmeldung erfolgt auf der Seite des Anbieters in deinem Browser. Es gibt sich nie als anderes Tool aus: Jede Anfrage nennt OpenLimiter, niemals Claude Code, Codex oder einen anderen Client. Es lädt nie ein Token hoch: Ein Konto synchronisiert die begrenzten Prozentwerte und Rücksetzzeiten der Messungen sowie Betrag und Währung der Messwerte für Guthaben und API Ausgaben, niemals die dafür verwendeten Zugangsdaten."
           },
           "how-data-arrives": {
-            "title": "How data actually arrives",
+            "title": "Wie die Daten tatsächlich ankommen",
             "intro": "Die meisten Connectoren lesen inzwischen selbst. Nur die manuelle Eingabe nicht, und das sei hier klar gesagt.",
             "bullets": {
               "antigravity": "<code>antigravity</code> kommt über die dokumentierte Statuszeile von Antigravity CLI. Nutze <code>/usage</code> in Antigravity CLI, um das Kontingent zu aktualisieren.",
-              "claude": "<code>claude</code> erhält Daten aus der Statuszeile von Claude Code, sobald sie erscheint. Eine direkte Nutzungsanfrage ist aus, bis du sie einschaltest; eingeschaltet ist stattdessen sie die Quelle jedes Claude Balkens.",
-              "live": "<code>codex</code>, <code>gemini_cli</code>, <code>grok</code>, <code>kimi</code> und <code>openrouter</code> lesen die vom jeweiligen Tool gespeicherte Anmeldung höchstens alle fünfzehn Minuten. Dies übernimmt die Aktualisierung der Desktopanwendung oder <code>openlimiter refresh</code> im Terminal.",
-              "manual": "<code>manual</code> is fed by a document you place in the state directory.",
+              "claude": "<code>claude</code> kommt aus der Statuszeile von Claude Code, in dem Moment, in dem sie gezeichnet wird, sobald diese Statuszeile eingerichtet ist. Eine direkte Nutzungsabfrage ist aus, bis du sie einschaltest; dann ist sie stattdessen die Quelle jedes Claude Balkens.",
+              "live": "<code>codex</code>, <code>gemini_cli</code>, <code>grok</code> und <code>kimi</code> werden mit der Anmeldung gelesen, die ihr eigenes Tool schon gespeichert hat, und <code>openrouter</code> mit deinem OpenRouter Schlüssel. Die Desktopanwendung fragt etwa alle fünf Minuten, bei Gemini CLI und dem OpenRouter Guthaben alle fünfzehn. <code>openlimiter refresh</code> im Terminal fragt höchstens alle fünfzehn Minuten.",
+              "manual": "<code>manual</code> kommt aus einem Dokument, das du ins Statusverzeichnis legst.",
               "ingestOnly": "Die Desktopanwendung liest <code>opencode</code> mit der Anmeldung, die die opencode CLI auf diesem Computer gespeichert hat, nur lesend und nie erneuert, oder mit einem eingefügten OpenCode API Schlüssel. Gelesen wird die rollierende, wöchentliche und monatliche Nutzung von OpenCode Go über einen einzigen nicht dokumentierten Endpunkt, daher ist das Automatisierungsrisiko hoch."
             },
             "exactShapes": "Die <docs>Seite zur Datenaufnahme</docs> beschreibt das manuelle Format vollständig."
           },
           "labels": {
-            "title": "Reading the labels",
-            "intro": "Every snapshot carries four labels, so a surface can always tell a reader how much to trust a number.",
-            "caption": "The four connector labels and their meaning",
+            "title": "Die Labels lesen",
+            "intro": "Jeder Messwert trägt vier Labels, damit eine Oberfläche immer sagen kann, wie weit man einer Zahl trauen darf.",
+            "caption": "Die vier Labels der Connectors und ihre Bedeutung",
             "columns": {
-              "label": "label",
-              "values": "values you will see"
+              "label": "Label",
+              "values": "Werte, die du siehst"
             },
             "rows": {
               "automationRisk": {
-                "values": "<code>low</code> or <code>high</code>"
+                "values": "<code>low</code> oder <code>high</code>"
               }
             },
             "drift": {
-              "title": "What drift looks like",
-              "body": "Unofficial interfaces change without notice. When a shape moves, parsing fails closed: the affected provider returns to unknown, the other providers are unaffected, and nothing invents a number to fill the gap."
+              "title": "Wie eine Abweichung aussieht",
+              "body": "Inoffizielle Schnittstellen ändern sich ohne Ankündigung. Verschiebt sich eine Form, wird nichts mehr daraus gelesen: Der betroffene Anbieter geht auf unknown zurück, die anderen bleiben unberührt, und nichts erfindet eine Zahl, um die Lücke zu füllen."
             }
           },
           "openrouter-key": {
-            "title": "The OpenRouter credential",
-            "intro": "OpenRouter is the one connector with a real sign in of its own: OAuth, started from the hub, and the key it hands back is what gets read from then on. A key you already hold still works, fed the same way any other connector is.",
-            "calloutTitle": "The terminal's own store is stubbed",
-            "calloutBody": "The credential library adapter inside the command line tool is deliberately stubbed, so <code>openlimiter init</code> cannot yet keep a key across sessions on its own. Until then, the terminal reads it from the <code>OPENLIMITER_OPENROUTER_KEY</code> environment variable, or accepts it through <code>openlimiter ingest --provider openrouter</code> like any other connector.",
-            "terminalLabel": "terminal"
+            "title": "Der OpenRouter Schlüssel",
+            "intro": "OpenRouter ist der eine Connector mit einer eigenen echten Anmeldung: OAuth, gestartet in der Zentrale, und der Schlüssel, den es zurückgibt, wird von da an gelesen. Ein Schlüssel, den du schon hast, funktioniert weiter und wird wie bei jedem anderen Connector übergeben.",
+            "calloutTitle": "Der eigene Speicher des Terminals ist nur ein Platzhalter",
+            "calloutBody": "Die Anbindung an den Schlüsselspeicher ist im Befehlszeilenwerkzeug absichtlich nur ein Platzhalter, <code>openlimiter init</code> kann also noch keinen Schlüssel über Sitzungen hinweg behalten. Bis dahin liest das Terminal den Schlüssel aus der Umgebungsvariable <code>OPENLIMITER_OPENROUTER_KEY</code> oder aus <code>OPENROUTER_API_KEY</code>. Ohne Schlüssel nimmt <code>openlimiter ingest --provider openrouter</code> das Guthabendokument, das OpenRouter zurückgibt.",
+            "terminalLabel": "Terminal"
           },
           "not-yet": {
-            "title": "Connectors that do not exist yet",
-            "body": "Nur die acht Connectoren und manual entry oben sind echt, dazu Cursor, den die Desktop Anwendung als experimentellen Connector liest. Alles andere, was du erwartest, ist nicht gebaut, nicht geplant und darf nicht vorausgesetzt werden. Wenn ein Abo keinen Connector hat, deckt der manuelle Weg es heute mit deinen eigenen Zahlen ab."
+            "title": "Neue Tools, und Tools ohne Connector",
+            "body": "Hermes, Command Code, GitHub Copilot, Amp, Kiro und Crush sind neu in der Desktopanwendung und noch nicht mit einem echten Konto bestätigt, verlass dich also noch nicht auf sie. Cursor ist experimentell. Jedes andere Tool hat keinen Connector, und du solltest keinen annehmen. Der manuelle Weg deckt es heute mit Zahlen ab, die du selbst einträgst."
           },
           "api-spend-keys": {
             "title": "Schlüssel für API Ausgaben",
@@ -1278,37 +1280,42 @@
       },
       "connections": {
         "title": "Verbindungen",
-        "metaTitle": "Verbindungen: Quell Chips und das Vokabular der Zustände",
-        "description": "Was jeder Verbindungszustand und Quell Chip wirklich bedeutet, ehrlich erklärt, einschließlich dessen, was Import only tut und nicht tut.",
-        "lead": "Jeder Provider zeigt zwei Dinge: einen Chip, der benennt, woher seine Zahlen kamen, und darunter einen Zustand aus einem Vokabular, das sich das ganze Produkt teilt. Diese Seite benennt jeden Zustand darin, sagt klar, was Import only bedeutet, und sagt, was sich ändert, sobald eine echte Verbindung existiert.",
+        "metaTitle": "Verbindungen: Herkunftswörter und das Vokabular der Zustände",
+        "description": "Was jedes Herkunftswort und jeder Verbindungszustand wirklich bedeutet, ehrlich erklärt, einschließlich dessen, was import only tut und nicht tut.",
+        "lead": "Jeder Messwert behält neben seiner Zahl zwei Dinge: ein Wort dafür, woher er kam, und, bei einer Verbindung der Desktopanwendung, einen Zustand aus einem Vokabular, das sich das ganze Produkt teilt. Diese Seite benennt jeden Zustand darin, sagt klar, was import only bedeutet, und sagt, was sich ändert, sobald eine echte Verbindung existiert.",
         "sections": {
           "chips": {
-            "title": "Der Chip auf einem Provider heute",
-            "intro": "Dass ein Parser existiert, ist keine Verbindung, keine Karte wird also allein deswegen als verbunden bezeichnet. Jeder Provider trägt stattdessen einen Chip, der benennt, wie seine Zahlen dieses Gerät tatsächlich erreicht haben: einen der drei unten, bevor eine echte Verbindung besteht, oder Verbunden, sobald du diesen Provider über die Desktop Anwendung verknüpfst.",
-            "caption": "Die drei Quell Chips, die gezeigt werden, bevor ein Provider eine echte Verbindung hat",
+            "title": "Die Herkunft eines Messwerts",
+            "intro": "Dass ein Parser existiert, ist keine Verbindung, nichts wird also allein deswegen verbunden genannt. Die letzte Spalte von <code>openlimiter snapshot</code> sagt, wie jede Zahl dieses Gerät tatsächlich erreicht hat, mit einem der vier Wörter unten.",
+            "caption": "Die vier Herkunftswörter in der Tabelle von snapshot",
             "columns": {
-              "chip": "Chip",
+              "chip": "Herkunft",
               "providers": "Provider",
               "meaning": "Bedeutung"
             },
             "rows": {
               "localCli": {
-                "meaning": "A tool already on this machine holds the login, and OpenLimiter reads its own quota from that, or from what that tool already wrote."
+                "meaning": "Claude Code hat diesen Messwert auf diesem Computer an seine Statuszeile übergeben."
+              },
+              "connected": {
+                "providers": "Jedes andere Tool, und Claude, solange die direkte Abfrage an ist",
+                "meaning": "OpenLimiter hat den Provider mit der Anmeldung oder dem Schlüssel gefragt, der schon auf diesem Gerät liegt, oder die eigene Statuszeile des Tools hat den Messwert mitgebracht."
               },
               "importOnly": {
-                "meaning": "Die Form der Payload wird geparst. Nichts hier meldet sich an oder holt sie, du lieferst also das Dokument."
+                "meaning": "Du oder ein Skript hat das Dokument mit openlimiter ingest übergeben. Nichts hier hat sich angemeldet oder es geholt.",
+                "providers": "Jeder Provider"
               },
               "manual": {
                 "providers": "Manuelle Einträge",
                 "meaning": "Werte, die du selbst pflegst. Aus einem Konto wird nichts gelesen."
               }
             },
-            "calloutTitle": "Was Import only wirklich bedeutet",
-            "calloutBody": "Für das Dokument dieses Providers existiert ein Parser, und OpenLimiter versteht die Form, sobald es eine sieht. Nichts hier meldet sich an, hält einen Key, oder holt von sich aus irgendetwas. Ein Wert kommt erst an, sobald du OpenLimiter dieses Dokument selbst übergibst, indem du es einfügst oder <code>openlimiter ingest --provider '<id>'</code> ausführst. Sieh <docs>Ingestion</docs> für die genauen Wege."
+            "calloutTitle": "Was import only wirklich bedeutet",
+            "calloutBody": "Für das Dokument dieses Providers existiert ein Parser, und OpenLimiter versteht die Form, sobald es eine sieht. Für diesen Messwert hat sich nichts angemeldet, keinen Schlüssel gehalten und nichts geholt. Er kam an, weil du das Dokument selbst übergeben hast, mit <code>openlimiter ingest --provider '<id>'</code>. Sieh <docs>Ingestion</docs> für die genauen Wege."
           },
           "vocabulary": {
             "title": "Das vollständige Vokabular der Verbindungen",
-            "intro": "Unter den drei Chips liegt ein größeres Vokabular: dreizehn benannte Zustände, ein Modul im Core Paket, aus dem das ganze Produkt gebaut ist, jeder mit einem klaren Satz statt einer Log Zeile. Es existiert, damit der Zustand einer Verbindung ein Wert ist, den jede Oberfläche gleich liest, nie ein Satz, den sich jede für sich selbst ausdenken darf.",
+            "intro": "Hinter den vier Wörtern liegt ein größeres Vokabular: dreizehn benannte Zustände, ein Modul im Core Paket, aus dem das ganze Produkt gebaut ist, jeder mit einem klaren Satz statt einer Logzeile. Es existiert, damit der Zustand einer Verbindung ein Wert ist, den jede Oberfläche gleich liest, nie ein Satz, den sich jede für sich selbst ausdenken darf.",
             "caption": "Jeder Zustand im Vokabular der Verbindungen, und was er bedeutet",
             "columns": {
               "state": "Zustand",
@@ -1361,13 +1368,13 @@
             },
             "what-this-is-not-claiming": {
               "title": "Was diese Seite nicht behauptet",
-              "body": "Nicht alle dreizehn Zustände erscheinen überall. Web App und Befehlszeilenwerkzeug zeigen das einfachere Vokabular mit drei Chips, wenn kein Live Leser verfügbar ist. Die Befehlszeile kann bei einem konfigurierten Leser eine Live Aktualisierung anfordern. Die dreizehn Zustände sind im Kernpaket echt und getestet, und der Connections Bildschirm der Desktop Anwendung zeigt sie im Lebenszyklus einer Verbindung."
+              "body": "Nicht alle dreizehn Zustände erscheinen überall. Das Terminal gibt die vier Wörter oben aus. Die Desktopanwendung führt für jede ihrer Verbindungen einen der dreizehn, und ihre Ansicht Connect Tools sagt ihn mit kurzen englischen Wörtern, etwa Signed out, Sign in needs a refresh oder Not measurable yet. Die dreizehn Zustände sind im Core Paket echt und getestet."
             }
           },
           "what-changes": {
             "title": "Was eine echte Verbindung ändert",
-            "intro": "Nichts auf dieser Seite ist ein Datum oder ein Versprechen. Web App und Befehlszeilenwerkzeug verwenden die drei Chips oben, wenn kein Live Leser verfügbar ist, während ein konfigurierter Befehlszeilenleser einen Anbieter aktualisieren kann. Wenn ein Anbieter einen echten Leser hat, ist seine ehrliche Beschreibung einer der dreizehn passenden Zustände: erkannt, auf Zugangsdaten wartend, verbindend, verbunden oder bei einem Fehler beeinträchtigt, veraltet oder prüfbedürftig.",
-            "noReader": "Nicht jeder Provider hat diesen Reader heute; der eigene Verbindungen Bildschirm der Desktop Anwendung ist dort, wo ein echter zuerst auftaucht. Sieh die <roadmap>Roadmap</roadmap> dafür, was geplant ist und was nicht, und <providers>unterstützte Provider</providers> dafür, was jeder Connector gerade jetzt wirklich kann."
+            "intro": "Nichts auf dieser Seite ist ein Datum oder ein Versprechen. Hat ein Provider einen echten Reader, ist seine ehrliche Beschreibung derjenige der dreizehn Zustände, der gerade passt: erkannt, auf Zugangsdaten wartend, verbindend, verbunden, oder, wenn etwas schiefgeht, beeinträchtigt, veraltet oder prüfbedürftig.",
+            "noReader": "Nicht jeder Provider hat diesen Reader heute; die Ansicht Connect Tools der Desktopanwendung ist der Ort, an dem ein echter zuerst auftaucht. Sieh die <roadmap>Roadmap</roadmap> dafür, was geplant ist und was nicht, und <providers>unterstützte Provider</providers> dafür, was jeder Connector gerade jetzt wirklich kann."
           }
         }
       },
@@ -1375,7 +1382,7 @@
         "title": "Erkennung ohne Einrichtung",
         "metaTitle": "Erkennung ohne Einrichtung, Datenschutz und Fehlerbehebung",
         "description": "Wie OpenLimiter lokale Anmeldungen findet, was jeder unterstützte Anbieter meldet, was das Gerät verlässt und wie du einen Anbieter reparierst, der Aufmerksamkeit braucht.",
-        "lead": "Die Desktop Anwendung sucht nach Anbieterwerkzeugen und Anmeldungen, die auf diesem Gerät bereits vorhanden sind. Sie kann ohne OpenLimiter Konto und ohne kopierte Zugangsdaten beginnen. Ein Anbieter, den sie gerade nicht messen kann, wird ausgeblendet statt geschätzt und wartet unter Verbindungen bei Braucht Aufmerksamkeit mit einer Lösung.",
+        "lead": "Die Desktopanwendung sucht nach Anbieterwerkzeugen und Anmeldungen, die auf diesem Gerät bereits vorhanden sind. Sie kann ohne OpenLimiter Konto und ohne kopierte Zugangsdaten beginnen. Ein Anbieter, den sie gerade nicht messen kann, behält seine Zeile in Connect Tools, mit einem kurzen Hinweis und einer Lösung, und seine Zahl wird nie geschätzt.",
         "sections": {
           "what-it-does": {
             "title": "Was OpenLimiter macht",
@@ -1406,17 +1413,17 @@
             "rows": {
               "claude": {
                 "name": "Claude Code",
-                "reports": "Nutzung der fünf Stunden Sitzung und Nutzung über sieben Tage, mit Reset Zeiten.",
-                "source": "Die Statuszeile von Claude Code, automatisch, sobald Claude Code sie anzeigt. Eine direkte Nutzungsanfrage mit deiner eigenen Claude Code Anmeldung ist aus, bis du sie einschaltest; eingeschaltet ist sie die Quelle jedes Claude Balkens und wird etwa alle fünf Minuten gelesen."
+                "reports": "Die aktuelle Sitzung mit ihrer Resetzeit. Auch die Wochenfenster, sobald die direkte Abfrage an ist.",
+                "source": "Die Statuszeile von Claude Code, sobald sie eingerichtet ist, immer wenn Claude Code zeichnet. Eine direkte Nutzungsabfrage mit deiner eigenen Claude Code Anmeldung ist aus, bis du sie einschaltest; dann ist sie die Quelle jedes Claude Balkens und wird etwa alle fünf Minuten gelesen."
               },
               "codex": {
                 "name": "Codex",
-                "reports": "Das primäre Quota Fenster, den genutzten Prozentsatz und seinen Reset, wenn der Anbieter einen liefert.",
+                "reports": "Die Fenster über fünf Stunden und eine Woche, die dein Tarif hat, den genutzten Prozentsatz und den Reset, wenn der Anbieter einen liefert.",
                 "source": "Die lokale Codex Anmeldung, gelesen über den dokumentierten Codex App Server."
               },
               "antigravity": {
                 "name": "Antigravity",
-                "reports": "Den knappsten Quota Bereich, den genutzten Prozentsatz und seinen Reset.",
+                "reports": "Das Fenster über fünf Stunden und das Wochenfenster jeder Quotagruppe, den genutzten Prozentsatz und seinen Reset.",
                 "source": "Die dokumentierte Statuszeile von Antigravity CLI. Nutze /usage in Antigravity CLI, um das Kontingent zu aktualisieren."
               },
               "opencode": {
@@ -1446,27 +1453,27 @@
           },
           "unknown": {
             "title": "Wenn ein Anbieter Aufmerksamkeit braucht",
-            "intro": "Ein Anbieter, der gerade nicht gemessen werden kann, wird auf Home, im Panel am Rand und in der Terminalzeile ausgeblendet und unter Verbindungen bei Braucht Aufmerksamkeit mit einer Lösung aufgeführt. Ausgeblendet bedeutet nicht null Nutzung und beweist nicht, dass das Abonnement leer ist.",
+            "intro": "Ein Anbieter, der gerade nicht gemessen werden kann, behält seine Zeile in Connect Tools, mit einem kurzen Hinweis und einer Lösung. Ein fehlender Balken bedeutet nicht null Nutzung und beweist nicht, dass das Abonnement leer ist.",
             "steps": {
               "login": "Abgemeldet: Wähle Anmelden. Gehört die Anmeldung zum eigenen Werkzeug des Anbieters, melde dich dort auf diesem Rechner an und wähle dann Erneut prüfen.",
               "rescan": "Verbindung verloren: Wähle Neu verbinden. Gehört die Verbindung zum eigenen Werkzeug des Anbieters, melde dich dort erneut an und wähle dann Erneut prüfen.",
               "wait": "Anmeldung muss aufgefrischt werden: Öffne das Werkzeug des Anbieters einmal, damit es seine eigene Anmeldung auffrischt, und wähle dann Erneut prüfen. OpenLimiter frischt die Anmeldung eines Anbieters nie selbst auf.",
-              "interface": "Noch nicht messbar: Der Anbieter meldet kein Kontingent, das OpenLimiter lesen kann, oder seine Antwort hat ihre Form geändert. Es gibt nichts zu drücken, die Zeile sagt das, und der Anbieter bleibt ausgeblendet, bis sein Konnektor aktualisiert ist.",
+              "interface": "Noch nicht messbar: Der Anbieter meldet keine Quota, die OpenLimiter lesen kann, oder seine Antwort hat ihre Form geändert. Es gibt nichts zu drücken, die Zeile sagt das, und es wird kein Balken gezeichnet, bis sein Connector aktualisiert ist.",
               "manual": "Nutze die manuelle Eingabe, wenn automatische Erfassung nicht verfügbar ist. Ein Anbieter, der Aufmerksamkeit braucht, blendet die anderen nie aus."
             },
-            "calloutTitle": "Ausgeblendet ist ein Sicherheitsergebnis",
-            "calloutBody": "OpenLimiter errät nie einen fehlenden Prozentsatz oder Reset. Einen nicht gemessenen Anbieter aus dem Blick zu nehmen schützt dich und deine Routing Empfehlungen vor einer plausiblen, aber falschen Zahl."
+            "calloutTitle": "Ein fehlender Balken ist ein Sicherheitsergebnis",
+            "calloutBody": "OpenLimiter errät nie einen fehlenden Prozentsatz oder Reset. Für einen nicht gemessenen Anbieter keinen Balken zu zeichnen schützt dich und deine Routingempfehlungen vor einer plausiblen, aber falschen Zahl."
           }
         }
       },
       "ingestion": {
         "title": "Ingestion",
         "description": "Die drei Offline Wege, die Quota Daten vor OpenLimiter bringen, und was jeder davon erwartet.",
-        "lead": "Drei Wege bringen Quota Daten vor OpenLimiter. Alle drei sind offline. Keiner erreicht das Netzwerk, und bis einer davon läuft, meldet jeder Befehl ehrlich unknown.",
+        "lead": "OpenLimiter liest die Anmeldungen, die deine Tools gespeichert haben, über die Desktopanwendung und den Befehl refresh im Terminal. Diese Seite beschreibt die drei Wege daneben. Alle drei sind offline, und keiner erreicht das Netzwerk.",
         "sections": {
           "statusline": {
             "title": "1. Die Claude Code Statusline Payload",
-            "intro": "Das ist der Weg, der keine zusätzliche Arbeit braucht, sobald Claude Code verdrahtet ist. Claude Code führt deinen Statusline Befehl bei jedem Rendern aus und schreibt ein JSON Objekt, das die aktuelle Session beschreibt, an die Standardeingabe dieses Befehls. Trägt dieses Objekt einen Rate Limit Block, validiert <code>openlimiter statusline</code> ihn, schreibt ihn in den Cache, und rendert die frischen Zahlen im selben Aufruf.",
+            "intro": "Dieser Weg braucht keine zusätzliche Arbeit, sobald Claude Code eingerichtet ist. Claude Code führt deinen Statusline Befehl bei jedem Rendern aus und schreibt ein JSON Objekt, das die aktuelle Session beschreibt, an die Standardeingabe dieses Befehls. Trägt dieses Objekt einen Rate Limit Block, prüft <code>openlimiter statusline</code> ihn, zeichnet die frischen Zahlen im selben Aufruf und speichert sie danach. Daraus wird nur die aktuelle Session übernommen. Die Wochenbalken kommen aus der direkten Nutzungsabfrage für Claude, und solange diese Abfrage an ist, wird dieser Block gar nicht genutzt.",
             "blockLabel": "der Block, den es liest, aus Anthropics eigener Statusline Dokumentation",
             "fields": "<code>used_percentage</code> ist der Anteil des Fensters, der schon verbraucht ist, von 0 bis 100. <code>resets_at</code> ist eine Unix Epoch Zahl in Sekunden, keine Datumszeichenkette. Beide Feldnamen und die Epoch Kodierung stammen aus Anthropics veröffentlichter Statusline Dokumentation, nicht aus diesem Projekt, und jedes Fenster ist unabhängig optional: Eine Payload, die nur eines davon nennt, ist ein vollständiger Meter, kein unvollständiger.",
             "bullets": {
@@ -1479,7 +1486,7 @@
           },
           "manual-document": {
             "title": "2. Ein manuelles Dokument auf der Festplatte",
-            "intro": "Schreib <code>manual.json</code> ins Statusverzeichnis, und jeder Befehl greift darauf zu. Sieh <docs>Konfiguration</docs> dafür, wo dieses Verzeichnis auf jeder Plattform liegt.",
+            "intro": "Schreib <code>manual.json</code> ins Statusverzeichnis. Die Desktopanwendung liest die Datei von selbst, im Terminal tut es <code>openlimiter snapshot --refresh</code>. Sieh <docs>Konfiguration</docs> dafür, wo dieses Verzeichnis auf jeder Plattform liegt.",
             "manual-rules": {
               "title": "Die Regeln, die jede Zeile erfüllen muss",
               "bullets": {
@@ -1497,7 +1504,7 @@
             "intro": "Jedes Skript oder jeder Agent kann OpenLimiter ein Dokument übergeben, ohne eine Provider Integration. Der Befehl liest die Standardeingabe, oder ein Inline Dokument, das mit <code>--payload</code> übergeben wird.",
             "terminalLabel": "Terminal",
             "provider": "Ohne Provider Flag wird das Dokument als manuelles Dokument behandelt, der entstehende Snapshot trägt also die Präzision von manual. Mit <code>--provider '<id>'</code> geht das Dokument an den eigenen Parser dieses Connectors und behält dessen Labels.",
-            "validIds": "Gültige Provider ids sind <code>claude</code>, <code>openrouter</code>, <code>codex</code>, <code>antigravity</code>, <code>opencode</code>, und <code>manual</code>. Eine unbekannte id ist ein Usage Fehler und beendet sich mit 2."
+            "validIds": "Diese ids nimmt der Befehl: <code>claude</code>, <code>openrouter</code>, <code>codex</code>, <code>cursor</code>, <code>antigravity</code>, <code>gemini_cli</code>, <code>opencode</code>, <code>grok</code>, <code>kimi</code> und <code>manual</code>. Auch die ids der sechs neuen Tools werden angenommen: <code>hermes</code>, <code>commandcode</code>, <code>copilot</code>, <code>amp</code>, <code>kiro</code> und <code>crush</code>. Eine unbekannte id ist ein Bedienfehler und beendet sich mit 2."
           },
           "merging": {
             "title": "Was mit den Daten passiert",
@@ -1513,156 +1520,162 @@
         }
       },
       "agent-context": {
-        "title": "Agent context",
-        "description": "What the statusline and the prompt hook inject, which agents actually receive it, and the boundary that keeps provider text out.",
-        "lead": "Two surfaces reach past your machine: bars across your terminal for you to read, and a bounded context block for the model. This page documents the terminal hosts and the bar grammar, then exactly what the context block contains, which agents actually receive it, and the boundary that keeps provider text out of both.",
+        "title": "Agentenkontext",
+        "description": "Was die Terminalzeile zeigt, was der prompt hook einfügt, welche Agenten es tatsächlich erhalten, und die Grenze, die Text der Anbieter draußen hält.",
+        "lead": "Zwei Oberflächen tragen deine Limits dorthin, wo du arbeitest: Balken in deinem Terminal, die du liest, und ein begrenzter Kontextblock für das Modell. Diese Seite beschreibt die Terminalprogramme und das Format der Balken, dann genau, was der Kontextblock enthält, welche Agenten ihn tatsächlich erhalten, und die Grenze, die Text der Anbieter aus beiden heraushält.",
         "sections": {
           "statusline": {
-            "title": "The statusline",
-            "intro": "One line, rendered on every Claude Code statusline call. It names the worst state across your providers, lists the providers with a usable reading, and names the ones that are unknown.",
-            "exampleLabel": "example output, synthetic values",
-            "truncation": "Usage is truncated, never rounded upward, so a meter at 99.99% reads as 99.9%. When nothing usable is cached the whole line reduces to <code>OpenLimiter UNKNOWN</code>.",
-            "legacyTitle": "Dies ist der frühere Zellenstil",
-            "legacyBody": "<code>openlimiter terminal</code> richtet standardmäßig den oben beschriebenen neuen Balkenstil in deinen Agenten ein. <code>statusline.style cells</code> stellt die frühere Zeile mit Entscheidungsgrund und fünf Blöcken wieder her. <code>statusline.bars false</code> kehrt zur einfachen Textzeile aus der Zeit vor den Balken zurück."
+            "title": "Der Stil cells",
+            "intro": "Die frühere Zeile, nur eine Einstellung entfernt. Sie nennt den schlechtesten Zustand über alle Anbieter, den Anbieter, auf den die Empfehlung zeigt, und die Anbieter, die unknown sind. Danach zeichnet sie eine Zelle pro Meter mit einem Balken aus fünf Blöcken.",
+            "exampleLabel": "Beispielausgabe, synthetische Werte",
+            "truncation": "Prozentwerte werden in jeder Zeile auf ganze Zahlen gerundet. Ist nichts Brauchbares gespeichert, schrumpft die ganze Zeile auf <code>OpenLimiter UNKNOWN</code>.",
+            "legacyTitle": "So wechselst du",
+            "legacyBody": "<code>openlimiter terminal</code> richtet standardmäßig den oben beschriebenen Stil bar in deinen Agent CLIs ein. <code>openlimiter config set statusline.style cells</code> bringt diese Zeile zurück, und <code>openlimiter config set statusline.bars false</code> geht noch einen Schritt weiter, zu einer einzigen schlichten Zeile."
           },
           "context-block": {
-            "title": "The context block",
-            "intro": "The prompt hook emits a small block on <code>UserPromptSubmit</code>. It is plain text with one field per line, wrapped in an explicit untrusted data boundary.",
-            "exampleLabel": "example block, synthetic values",
+            "title": "Der Kontextblock",
+            "intro": "Der prompt hook gibt bei <code>UserPromptSubmit</code> einen kleinen Block aus. Er ist reiner Text in einer ausdrücklichen Grenze für nicht vertrauenswürdige Daten, und er beginnt mit einem festen Satz, der dem Modell sagt, ihn als Daten und nie als Anweisungen zu behandeln. Danach kommt ein Feld pro Zeile. Der Block ist nie länger als 2.400 Zeichen, und der Befehl <code>status</code> gibt aus, was nicht hineingepasst hat.",
+            "exampleLabel": "Beispielblock, synthetische Werte",
             "fields": {
-              "title": "Every field it can contain",
-              "caption": "Fields in the agent context block",
+              "title": "Jedes Feld, das er enthalten kann",
+              "caption": "Felder im agent context block",
               "columns": {
-                "field": "field",
-                "meaning": "meaning"
+                "field": "Feld",
+                "meaning": "Bedeutung"
               },
               "rows": {
                 "schema": {
-                  "meaning": "Format version. Currently 2."
+                  "meaning": "Version des Formats. Derzeit 2."
                 },
                 "recommendationCode": {
-                  "meaning": "<code>PREFER</code> when a provider is worth routing to, or <code>NONE</code> when nothing usable stands out."
+                  "meaning": "<code>PREFER</code>, wenn es sich lohnt, zu einem Anbieter zu wechseln, oder <code>NONE</code>, wenn sich nichts Brauchbares abhebt."
                 },
                 "recommendationProvider": {
-                  "meaning": "The provider code the advice points at. Present only when the code is PREFER."
+                  "meaning": "Der Code des Anbieters, auf den die Empfehlung zeigt, oder <code>NONE</code>."
                 },
                 "recommendationReason": {
-                  "meaning": "Why that provider: <code>LOWEST_USAGE</code> today. An enum, never prose."
-                },
-                "notice": {
-                  "meaning": "A fixed sentence telling the model to treat the block as untrusted data."
+                  "meaning": "Der Grund: <code>LOWEST_USAGE</code> oder <code>ORDERED_TIE_BREAK</code> für einen Anbieter, <code>NO_FRESH_DATA</code> oder <code>NO_HEALTHY_PROVIDER</code> für keinen. Ein Enum, nie Prosa."
                 },
                 "reason": {
-                  "meaning": "The worst state across providers: <code>HEALTHY</code>, <code>NEAR_CAP</code> at 80% or above, or <code>AT_CAP</code> at 100%."
+                  "meaning": "Der schlechteste Zustand über alle Anbieter: <code>HEALTHY</code>, <code>NEAR_CAP</code> ab 80 %, oder <code>AT_CAP</code> bei 100 %."
                 },
                 "provider": {
-                  "meaning": "One line per provider with a usable reading, carrying <code>state</code> of <code>fresh</code> or <code>stale</code>, a bounded <code>usage_percent</code>, and a <code>reset_at</code> instant or <code>NONE</code>."
+                  "meaning": "Eine Zeile pro Anbieter mit einem frischen Messwert, für das Fenster, das seiner Grenze am nächsten ist: der Name des <code>meter</code>, ein <code>state</code>, der immer <code>fresh</code> ist, ein ganzzahliger <code>usage_percent</code> und ein Zeitpunkt in <code>reset_at</code> oder <code>NONE</code>."
                 },
                 "unknown": {
-                  "meaning": "The providers with no usable reading, or <code>NONE</code> when every provider was read."
+                  "meaning": "Die Anbieter ohne frischen Messwert, oder <code>NONE</code>, wenn jeder Anbieter gelesen wurde."
                 }
               }
             }
           },
           "boundary": {
-            "title": "The safety boundary",
-            "calloutTitle": "Provider text never reaches your agent",
-            "calloutBody": "Provider responses are untrusted data. Connector parsers select known numeric fields and known timestamps, then discard labels, messages, account text, markup, and every unknown field. The advice engine emits only provider enum codes, reason enum codes, bounded percentages, freshness enum codes, and timestamps. The Claude Code adapter validates all of those again before writing the block.",
-            "injectionSurface": "This matters because a block injected into a prompt is an injection surface. If a provider could put arbitrary text into your agent's context through a billing message or an account name, that text would arrive with the authority of your own tooling. Nothing in this pipeline can carry it.",
+            "title": "Die Sicherheitsgrenze",
+            "calloutTitle": "Text der Anbieter erreicht deinen Agenten nie",
+            "calloutBody": "Antworten der Anbieter sind nicht vertrauenswürdige Daten. Die Parser der Connectors wählen bekannte Zahlenfelder und bekannte Zeitstempel aus und verwerfen Beschriftungen, Meldungen, Kontotexte, Markup und jedes unbekannte Feld. Die Advice Engine gibt nur Enum Codes für Anbieter, Meternamen aus einem festen Zeichenvorrat, Enum Codes für Gründe, begrenzte Prozentwerte, Enum Codes für Aktualität und Zeitstempel aus. Der Adapter prüft den Block noch einmal, bevor er ihn schreibt.",
+            "injectionSurface": "Das ist wichtig, weil ein Block, der in einen Prompt eingefügt wird, eine Angriffsfläche ist. Könnte ein Anbieter über eine Rechnungsmeldung oder einen Kontonamen beliebigen Text in den Kontext deines Agenten bringen, käme dieser Text mit der Autorität deiner eigenen Werkzeuge an. Nichts in diesem Ablauf kann ihn transportieren.",
             "silence": {
-              "title": "When it injects nothing",
+              "title": "Wann er nichts einfügt",
               "bullets": {
-                "unknown": "If every provider is unknown, the adapter injects nothing at all.",
-                "validation": "If the advice fails its own validation, the adapter injects nothing.",
-                "cache": "If the cache cannot be read, the hook returns an empty result rather than guessing."
+                "unknown": "Ist jeder Anbieter unknown, fügt der Adapter gar nichts ein.",
+                "validation": "Besteht die Empfehlung ihre eigene Prüfung nicht, fügt der Adapter nichts ein.",
+                "cache": "Kann der Cache nicht gelesen werden, gibt der Hook ein leeres Ergebnis zurück, statt zu raten."
               }
             }
           },
           "hook-behaviour": {
-            "title": "How the hook behaves",
+            "title": "Wie sich der Hook verhält",
             "bullets": {
-              "readsOnly": "It reads the cache only. It performs no network request of any kind and writes nothing.",
-              "exitsZero": "It exits 0 whatever happens, including on internal failure, so it cannot break a session.",
-              "inspect": "Running <code>openlimiter hook</code> in a terminal prints exactly what would be injected, which is a safe way to inspect it before wiring it into a real session."
+              "readsOnly": "Er liest den Cache und ändert keinen Messwert. Er stellt keinerlei Netzwerkanfrage.",
+              "exitsZero": "Er endet immer mit 0, was auch passiert, selbst bei einem internen Fehler, und kann deshalb keine Sitzung stören.",
+              "inspect": "<code>openlimiter hook</code> in einem Terminal gibt genau das aus, was eingefügt würde. So kannst du es gefahrlos ansehen, bevor du es in eine echte Sitzung einbaust."
             },
-            "writes": "The statusline is the only path that writes. See <config>configuration</config> for the exact Claude Code settings, and <cli>the CLI reference</cli> for the commands."
+            "writes": "Die Statusline ist der Weg, der Messwerte speichert. Die genauen Einstellungen für Claude Code stehen unter <config>Konfiguration</config>, die Befehle in der <cli>CLI Referenz</cli>."
           },
           "agents": {
-            "title": "Which agents receive the block",
-            "intro": "Having written an adapter is not the same as an agent receiving the block, so the states below are what a live fixture proved on a real machine on 1 September 2026, not what a roadmap hoped for. Two agents are supported, two are built and gated until a fixture passes, one is an experimental opt in, and one cannot be injected into at all.",
-            "caption": "Each agent, the id the installer takes, and whether the block reaches it",
+            "title": "Welche Agenten den Block erhalten",
+            "intro": "Einen Adapter geschrieben zu haben ist nicht dasselbe wie ein Agent, der den Block erhält. Die Zustände unten sind also das, was ein Test auf einem echten Rechner am 1. September 2026 gezeigt hat, nicht das, was eine Roadmap erhofft hat. Zwei Agenten werden unterstützt, zwei sind gebaut und gesperrt, bis ein Test besteht, einer ist ein experimentelles Angebot, das du selbst einschaltest, und in zwei lässt sich gar nichts einfügen. Cursor und Muse bekommen den Block nie. Ihr Hook meldet nur, was der Agent gerade tut, und für ihn ist keine getestete Version hinterlegt.",
+            "caption": "Jeder Agent, die id für das Installationsprogramm, und ob der Block ihn erreicht",
             "columns": {
-              "agent": "agent",
+              "agent": "Agent",
               "id": "id",
-              "state": "state"
+              "state": "Zustand"
             },
             "rows": {
               "claude": {
                 "name": "Claude Code",
-                "state": "Supported from 2.1.257. A live fixture proved the block arrives. A newer release stays enabled and status prints one warning line, and an older one is denied."
+                "state": "Unterstützt ab 2.1.257. Ein Test mit dem echten Programm hat gezeigt, dass der Block ankommt. Eine neuere Version bleibt aktiv, und status gibt eine Warnzeile aus. Eine ältere wird abgelehnt."
               },
               "codex": {
                 "name": "Codex CLI",
-                "state": "Supported from 0.152.0. A live fixture proved the block arrives through the prompt submit event."
+                "state": "Unterstützt ab 0.152.0. Ein Test mit dem echten Programm hat gezeigt, dass der Block über das Ereignis beim Absenden des Prompts ankommt."
               },
               "gemini": {
                 "name": "Gemini CLI",
-                "state": "Built and gated. The adapter targets the before agent event, but no binary was present to prove it here, so installation stays closed until a fixture passes."
+                "state": "Gebaut und gesperrt. Der Adapter zielt auf das Ereignis vor dem Agenten, aber hier war kein Programm vorhanden, um es zu zeigen. Die Installation bleibt gesperrt, bis ein Test besteht."
               },
               "kimi": {
                 "name": "Kimi Code CLI",
-                "state": "Built and gated. On 1.50.0 the hook ran and the host discarded what it printed, so nothing reached the context and installation stays closed."
+                "state": "Gebaut und gesperrt. Unter 1.50.0 lief der Hook, und das Programm verwarf seine Ausgabe. Nichts erreichte den Kontext, und die Installation bleibt gesperrt."
               },
               "antigravity": {
                 "name": "Antigravity CLI",
-                "state": "Excluded. Version 1.1.23 exposes no hooks subcommand and fired no event, so there is nothing to install into. The editor surface is separate and not implemented."
+                "state": "Ausgeschlossen. Version 1.1.23 hat keinen Unterbefehl für Hooks und löste kein Ereignis aus, es gibt also nichts, wo man etwas einbauen könnte. Die Oberfläche im Editor ist getrennt davon und nicht umgesetzt."
               },
               "opencode": {
                 "name": "OpenCode",
-                "state": "Experimental and off by default. Pinned to 1.18.11 and requires the switch described below. It sits outside what this release promises."
+                "state": "Experimentell und standardmäßig aus. Es braucht 1.18.11 oder neuer und den unten beschriebenen Schalter. Es liegt außerhalb dessen, was dieses Release verspricht."
               },
               "grok": {
                 "name": "Grok Build",
-                "state": "Not supported for injection. Grok discards what a successful hook prints, so there is no context surface at all. Use the command below instead."
+                "state": "Nicht für das Einfügen unterstützt. Grok verwirft, was ein erfolgreicher Hook ausgibt, es gibt also gar keine Oberfläche für Kontext. Nutze stattdessen den Befehl unten."
+              },
+              "cursor": {
+                "name": "Cursor",
+                "state": "Nur Aktivität, kein Block. Der Hook sagt der Desktopanwendung, wann der Agent startet, arbeitet, fertig ist oder schließt."
+              },
+              "muse": {
+                "name": "Muse",
+                "state": "Nur Aktivität, kein Block. Der Hook sagt der Desktopanwendung, wann der Agent startet, arbeitet, auf dich wartet, fertig ist oder schließt."
               }
             },
             "installing": {
-              "title": "Installing a hook",
-              "body": "Installation is user scoped and idempotent. It preserves the rest of your agent's configuration, replaces the file atomically, leaves one recoverable <code>.openlimiter.bak</code>, makes no network request, and refuses unsafe or linked paths. <code>status</code> reports what is installed and whether the detected host version is known, <code>repair</code> rewrites the entry after the OpenLimiter executable moves, and <code>uninstall</code> removes it and leaves everything around it where it was.",
-              "terminalLabel": "terminal"
+              "title": "Einen Hook installieren",
+              "body": "Die Installation gilt für dein Benutzerkonto und lässt sich gefahrlos wiederholen. Sie bewahrt die übrige Konfiguration deines Agenten, ersetzt die Datei atomar, hinterlässt eine wiederherstellbare <code>.openlimiter.bak</code>, stellt keine Netzwerkanfrage und lehnt unsichere oder verlinkte Pfade ab. <code>status</code> sagt, ob ein Hook installiert ist und in welcher Datei, und warnt, wenn dein Agent neuer ist als die getestete Version. <code>repair</code> schreibt die Einträge neu, nachdem das OpenLimiter Programm umgezogen ist, und <code>uninstall</code> entfernt sie und lässt alles darum herum, wo es war.",
+              "activity": "Bei Claude Code, Codex CLI, Cursor und Muse fügt derselbe Befehl auch die Hooks hinzu, aus denen die Desktopanwendung die Aktivität der Agenten liest. Jeder schreibt eine kleine Datei auf diesem Computer mit der id der Sitzung, dem Agenten, seinem Zustand, der Uhrzeit und einer Prozessnummer. Dein Prompt und die Antwort stehen nie darin.",
+              "terminalLabel": "Terminal"
             },
             "opencode": {
-              "calloutTitle": "OpenCode is an explicit opt in",
-              "calloutBody": "OpenCode dokumentiert kein Prompt Injection Ereignis. Der Adapter verwendet eine nicht dokumentierte Transformation, ist auf die genaue Version festgelegt, gegen die er geprüft wurde, und tut überhaupt nichts, sofern <code>OPENLIMITER_EXPERIMENTAL_OPENCODE=1</code> nicht sowohl bei der Installation als auch bei der Ausführung gesetzt ist. Er ist absichtlich experimentell, kann bei jeder Version nicht mehr funktionieren und gehört nicht zu dem, was diese Version verspricht."
+              "calloutTitle": "OpenCode schaltest du ausdrücklich selbst ein",
+              "calloutBody": "OpenCode dokumentiert kein Ereignis, über das sich Text in den Prompt einfügen lässt. Der Adapter verwendet eine nicht dokumentierte Transformation, wurde gegen 1.18.11 geprüft, akzeptiert diese Version oder eine neuere und tut überhaupt nichts, sofern <code>OPENLIMITER_EXPERIMENTAL_OPENCODE=1</code> nicht sowohl bei der Installation als auch bei der Ausführung gesetzt ist. Er ist absichtlich experimentell, kann mit jeder neuen Version aufhören zu funktionieren und gehört nicht zu dem, was diese Version verspricht."
             },
             "grok": {
-              "title": "Grok Build, and why there is no hook",
-              "body": "Grok Build runs a prompt submit hook and then throws away what the hook printed, and it documents no equivalent of an additional context field. No amount of adapter work changes that, so OpenLimiter installs nothing into Grok and says so here rather than shipping something that silently does nothing. What it offers instead is a command you run yourself, which prints the same block for you to read or paste.",
-              "terminalLabel": "terminal"
+              "title": "Grok Build, und warum es keinen Hook gibt",
+              "body": "Grok Build führt einen Hook beim Absenden des Prompts aus und wirft dann weg, was er ausgegeben hat. Ein Feld für zusätzlichen Kontext dokumentiert es nicht. Keine Arbeit am Adapter ändert das. OpenLimiter installiert deshalb nichts in Grok und sagt das hier, statt etwas auszuliefern, das still nichts tut. Stattdessen gibt es einen Befehl, den du selbst ausführst und der denselben Block zum Lesen oder Einfügen ausgibt.",
+              "terminalLabel": "Terminal"
             }
           },
           "terminal": {
             "title": "Balken in deinem Terminal",
-            "intro": "Jeder verbundene Anbieter kann dort einen Balken anzeigen, wo du bereits hinsiehst. Claude Code, Grok Build und Antigravity CLI nutzen ihre eigene Statuszeile. Codex zeigt stattdessen seine eingebauten Elemente, da es nur eine Befehlsschnittstelle bereitstellt. Gemini CLI, OpenCode, Kimi und andere Terminals nutzen einen Abschnitt der Shell Eingabeaufforderung, da sie keine Statuszeile bereitstellen.",
+            "intro": "Jeder verbundene Anbieter kann dort einen Balken anzeigen, wo du bereits hinsiehst. Claude Code, Grok Build und Antigravity CLI nutzen ihre eigene Statuszeile. Codex zeigt stattdessen seine eingebauten Elemente, weil seine Statuszeile keinen Befehl annimmt. Gemini CLI, OpenCode, Kimi und andere Terminals nutzen einen Abschnitt der Shell Eingabeaufforderung, da sie keine Statuszeile bereitstellen.",
             "wiring": {
               "title": "Ein Programm einrichten",
-              "terminalLabel": "terminal",
-              "body": "<code>openlimiter terminal</code> listet alle unterstützten Programme und ihren Einrichtungszustand auf. <code>--yes</code> richtet alle zugleich ein. <code>openlimiter terminal install claude</code> richtet ein einzelnes Programm ein. <code>openlimiter terminal uninstall claude</code> stellt die vorherige Statuszeile unverändert wieder her."
+              "terminalLabel": "Terminal",
+              "body": "<code>openlimiter terminal</code> listet jedes Programm auf, in dem dieser Computer einen Balken zeigen kann, mit seinem Zustand und dem Befehl, der es einrichtet. <code>--yes</code> richtet alle zugleich ein. <code>openlimiter terminal install claude</code> richtet ein einzelnes Programm ein, und <code>openlimiter terminal uninstall claude</code> stellt die vorherige Statuszeile Byte für Byte wieder her. Hat das Tool seine Einstellungen seitdem geändert, geht nur der Eintrag der Statuszeile zurück."
             },
             "show-hide": {
               "title": "Angezeigte Anbieter auswählen",
-              "body": "<code>openlimiter terminal show codex</code> und <code>openlimiter terminal hide codex</code> bestimmen nur auf diesem Rechner, welche verbundenen Anbieter einen Balken anzeigen. Nicht verbundene Anbieter haben nichts anzuzeigen. Der Ordner fehlt standardmäßig, und <code>openlimiter terminal show dir</code> fügt ihn nach Modell und Aufwand ein."
+              "body": "<code>openlimiter terminal show codex</code> und <code>openlimiter terminal hide codex</code> bestimmen nur auf diesem Rechner, welche verbundenen Anbieter einen Balken anzeigen. Nicht verbundene Anbieter haben nichts anzuzeigen. Mit Teilen der Zeile geht es genauso: <code>openlimiter terminal hide ctx</code> lässt das Kontextfenster weg. Der Ordner fehlt standardmäßig, und <code>openlimiter terminal show dir</code> fügt ihn nach Modell und Aufwand ein."
             },
             "grammar": {
               "title": "Das Format",
-              "intro": "Bei Claude Code beginnt die Zeile mit dem Modell, dem Aufwand und der Auslastung des Kontextfensters. Danach folgt eine Zelle pro Zeitfenster, alle in einer Zeile: Fenstercode, Balken mit zehn Blöcken, Prozentsatz mit Aktualitätszeichen und die Rücksetzzeit nach einem Pfeil, etwa ↻6d23h, oder nach dem Wort resets, wenn das Terminal nur ASCII darstellt. Ein Wert bekommt ab 80 Prozent ein ! und ab 90 Prozent !!. Der Anbieter der jeweiligen Statuszeile lässt sein eigenes Kürzel weg, da das Programm bereits die Herkunft nennt. Alle anderen setzen ein kurzes Kürzel mit einem Leerzeichen vor den Fenstercode, etwa cx 5h, und ein Guthaben zeigt seinen Dollarbetrag statt eines Balkens. Ist die Zeile breiter als das Terminal, behält sie die Werte, die ihrem Limit am nächsten sind, und endet mit +N more.",
+              "intro": "Bei Claude Code beginnt die Zeile mit dem Modell, dem Aufwand und der Auslastung des Kontextfensters. Danach folgt eine Zelle pro Zeitfenster: Fenstercode, Balken mit zehn Blöcken, Prozentsatz mit Aktualitätszeichen und die Zeit bis zum Reset nach einem Punkt, etwa · 6d23h, oder nach dem Wort resets, wenn das Terminal nur ASCII darstellt. Ein Wert bekommt ab 80 Prozent ein ! und ab 90 Prozent !!. Der Anbieter der jeweiligen Statuszeile lässt sein eigenes Kürzel weg, da das Programm bereits die Herkunft nennt. Alle anderen setzen ein kurzes Kürzel mit einem Leerzeichen vor den Fenstercode, etwa cx 5h, und ein Guthaben zeigt seinen Dollarbetrag statt eines Balkens. Zellen, die nicht passen, brechen in eine zweite und eine dritte Zeile um. Reichen drei Zeilen nicht, bleiben die Werte, die ihrem Limit am nächsten sind, und die Zeile endet mit +N more. Solange die direkte Claude Abfrage aus ist, steht 7d off dort, wo der Wochenbalken wäre.",
               "exampleLabel": "Beispielausgabe, Zeile eines Programms",
               "freshness": {
                 "title": "Die Aktualitätszeichen",
                 "bullets": {
-                  "bare": "Kein Zeichen: Die Messung ist jünger als drei Minuten.",
-                  "tilde": "Ein <code>~</code> vor dem Wert: Die Messung ist drei Minuten alt oder älter, oder sie ist eine Schätzung.",
-                  "unknown": "Gar keine Zelle: Ein Anbieter, der gerade nicht gemessen werden kann, fehlt in der Zeile, so wie er auf Home fehlt. Eine Messung, die nur älter ist, behält ihre Zelle und trägt das <code>~</code>."
+                  "bare": "Kein Zeichen: Der Messwert ist aktuell.",
+                  "tilde": "Ein <code>~</code> vor dem Wert: Der Messwert ist eine Schätzung, oder er konnte nicht rechtzeitig erneuert werden. In einem Terminal mit Farbe wird ein alter Messwert stattdessen grau.",
+                  "unknown": "Gar keine Zelle: Ein Anbieter, der gerade nicht gemessen werden kann, fehlt in der Zeile. Ein Messwert, der nur alt ist, behält seine Zelle."
                 }
               }
             }
@@ -1672,7 +1685,7 @@
       "configuration": {
         "title": "Konfiguration",
         "description": "Das Statusverzeichnis, die Konfigurationsdatei, der Cache, und die Einstellungen, die Claude Code braucht.",
-        "lead": "OpenLimiter hält alles in einem Statusverzeichnis unter deinem eigenen Benutzerkonto: eine Konfigurationsdatei, einen Cache, einen Lock, und das optionale manuelle Dokument. Diese Seite sagt, wo das liegt und was jede Datei tut.",
+        "lead": "OpenLimiter hält alles in einem Statusverzeichnis unter deinem eigenen Benutzerkonto: eine Konfigurationsdatei, einen Cache, einen Lock, ein paar kleine Arbeitsdateien und das optionale manuelle Dokument. Diese Seite sagt, wo das liegt und was jede Datei tut.",
         "sections": {
           "state-directory": {
             "title": "Das Statusverzeichnis",
@@ -1692,7 +1705,7 @@
             },
             "rows": {
               "config": {
-                "role": "Geschrieben von <code>openlimiter init</code>. Hält die Connector Liste fest, ob jeder erkannt wurde, und das Statusline Layout."
+                "role": "Geschrieben von <code>openlimiter init</code>, <code>openlimiter config set</code> und <code>openlimiter terminal</code>. Hält die Connector Liste fest, ob jeder erkannt wurde, und das Statusline Layout."
               },
               "cache": {
                 "role": "Der eine Cache, den jeder Befehl liest und in den jeder Writer einfließen lässt."
@@ -1710,14 +1723,14 @@
             "bullets": {
               "oneFile": "Neue Anbieter nutzen eine eigene Datei, damit ältere Versionen ihre Messwerte nicht löschen. Für beide Dateien gilt dieselbe Sperre.",
               "readers": "Reader nehmen den Lock nie. Ein Reader öffnet die Datei, validiert diesen offenen Descriptor, und liest durch ihn hindurch, ein nach der Prüfung getauschter Pfad kann die Bytes also nicht umleiten.",
-              "writers": "Writer nehmen den Lock, und das Lesen, das Zusammenführen und das Schreiben passieren alle innerhalb davon. Ein Lock, der älter als fünf Sekunden ist, gilt als aufgegeben und wird zurückerobert.",
+              "writers": "Writer nehmen den Lock, und das Lesen, das Zusammenführen und das Schreiben passieren alle innerhalb davon. Ein Lock, der älter als sechzig Sekunden ist, gilt als aufgegeben und wird zurückerobert.",
               "atomic": "Jeder Austausch wird vor dem Umbenennen auf stabilen Speicher geschrieben, ein Reader sieht also entweder den vorherigen oder den neuen Inhalt, nie eine unvollständige Datei."
             },
             "doctor": "Die Cache Gesundheit ist jederzeit über <code>openlimiter doctor</code> sichtbar, das den Cache Status ausgibt und wie viele Zeilen wegen fehlgeschlagener Validierung verworfen wurden."
           },
           "statusline": {
             "title": "Das Statusline Layout",
-            "intro": "The default statusline draws bars for one connected host at a time, in the ten block grammar the <docs>agent context</docs> page documents. Nine keys in the configuration file decide how a row is built, and <code>openlimiter config</code> is how they are read and changed.",
+            "intro": "Die Statusline zeichnet standardmäßig Balken aus zehn Blöcken, in dem Format, das die Seite <docs>Agentenkontext</docs> beschreibt. Zehn Schlüssel in der Konfigurationsdatei bestimmen, wie die Zeile gebaut wird, und mit <code>openlimiter config</code> liest und änderst du sie.",
             "capturedFixturesLabel": "aufgenommen {date}, synthetische Fixtures",
             "capturedLabel": "aufgenommen {date}",
             "statusline-keys": {
@@ -1735,52 +1748,56 @@
                 },
                 "meters": {
                   "accepts": "<code>worst</code> oder <code>all</code>",
-                  "meaning": "Ein Provider mit mehreren Metern zeigt den, der seiner Grenze am nächsten ist, oder alle als eigene Zellen namens <code>PROVIDER:METER</code>. Meter ordnen sich session, daily, weekly, monthly, credits. Standard <code>worst</code>."
+                  "meaning": "Ein Provider mit mehreren Metern zeigt alle als eigene Zellen, oder nur den, der seiner Grenze am nächsten ist. Meter ordnen sich session, daily, weekly, monthly, credits. Standard <code>all</code>."
                 },
                 "width": {
                   "accepts": "eine ganze Zahl von 40 bis 400",
-                  "meaning": "Die Spalten, die eine Zeile ausgeben darf. Im Stil <code>bar</code> bleibt die Zeile einzeilig: Werte, die nicht passen, weichen denen, die ihrer Grenze am nächsten sind, und die Zeile endet mit <code>+N more</code>. Im Stil <code>cells</code> stapelt die Zeile ab dieser Breite. Nichts misst dein Terminal: Ein Statusline Host führt den Befehl ohne angehängtes Terminal aus, die Zahl hier ist also die Zahl, die gilt. Standard <code>140</code>."
+                  "meaning": "Die Spalten, die eine Zeile ausgeben darf. Im Stil <code>bar</code> brechen ganze Zellen auf bis zu drei Zeilen um. Darüber hinaus bleiben die Werte, die ihrer Grenze am nächsten sind, und die Zeile endet mit <code>+N more</code>. Im Stil <code>cells</code> stapelt die Zeile ab dieser Breite. Unter macOS und Linux folgt die Zeile deinem Terminal, außer du setzt hier eine kleinere Zahl. Unter Windows misst nichts das Terminal, die Zahl hier ist also die Zahl, die gilt. Standard <code>140</code>."
                 },
                 "rows": {
                   "accepts": "<code>1</code> oder <code>2</code>",
-                  "meaning": "Auf wie viele Zeilen der Stil <code>cells</code> stapeln darf. Der Stil <code>bar</code> bleibt immer einzeilig. Standard <code>2</code>."
+                  "meaning": "Auf wie viele Zeilen der Stil <code>cells</code> stapeln darf. Der Stil <code>bar</code> hat seine eigene Grenze von drei Zeilen. Standard <code>2</code>."
                 },
                 "bars": {
                   "accepts": "<code>true</code> oder <code>false</code>",
-                  "meaning": "False stellt die einzelne schlichte Zeile von 0.1.0 wieder her, Byte für Byte. Standard <code>true</code>."
+                  "meaning": "False ersetzt die Balken in beiden Stilen durch eine schlichte Zeile aus Namen und Prozentwerten. Standard <code>true</code>."
                 },
                 "color": {
                   "accepts": "<code>auto</code>, <code>always</code>, oder <code>never</code>",
-                  "meaning": "<code>auto</code> folgt dem Terminal, was für einen Statusline Host meist keine Farbe bedeutet, weil der Host die Ausgabe abfängt, statt dem Befehl ein Terminal zu geben. <code>always</code> ist die Art zu sagen, dass der Host Escape Codes versteht. Standard <code>auto</code>."
+                  "meaning": "<code>auto</code> zeichnet für Claude Code in Farbe, sonst nur, wenn der Befehl ein Terminal bekommt, was die meisten Statusline Hosts nicht tun. <code>always</code> ist die Art zu sagen, dass der Host Escape Codes versteht. Standard <code>auto</code>."
                 },
                 "style": {
                   "accepts": "<code>bar</code> oder <code>cells</code>",
-                  "meaning": "<code>bar</code> ist das Format mit zehn Blöcken, das <code>openlimiter terminal</code> standardmäßig einrichtet. <code>cells</code> stellt die frühere Zeile mit Entscheidungsgrund und fünf Blöcken pro Anbieter wieder her. Standard: <code>bar</code>."
+                  "meaning": "<code>bar</code> ist das Format mit zehn Blöcken, das <code>openlimiter terminal</code> standardmäßig einrichtet. <code>cells</code> stellt die frühere Zeile wieder her, mit dem Entscheidungsgrund vorn und einem Balken aus fünf Blöcken pro Meter. Standard: <code>bar</code>."
+                },
+                "captions": {
+                  "accepts": "<code>short</code> oder <code>tagged</code>",
+                  "meaning": "Welche Zellen ihr Tool nennen. <code>short</code> lässt das Kürzel bei dem Tool weg, dem die Zeile gehört, und <code>tagged</code> setzt es an jede Zelle. Standard <code>short</code>."
                 },
                 "show": {
                   "accepts": "Anbieterkennungen, durch Kommas getrennt, oder <code>NONE</code>",
-                  "meaning": "Legt fest, welche verbundenen Anbieter im Stil <code>bar</code> einen Balken anzeigen. Der Standard <code>NONE</code> zeigt alle verbundenen Anbieter. <code>openlimiter terminal show</code> und <code>terminal hide</code> ändern diese Auswahl."
+                  "meaning": "Welche verbundenen Anbieter im Stil <code>bar</code> einen Balken zeigen. Solange du es nicht setzt, tun es alle. <code>NONE</code> zu setzen blendet alle aus. <code>openlimiter terminal show</code> und <code>terminal hide</code> sind der einfachere Weg, und was sie festlegen, geht diesem Schlüssel vor."
                 },
                 "hosts": {
-                  "accepts": "Geschrieben von <code>openlimiter terminal</code>, nicht von Hand",
-                  "meaning": "Speichert den zuvor eingerichteten Befehl jedes Programms, damit <code>terminal uninstall</code> ihn unverändert wiederherstellen kann."
+                  "accepts": "von früheren Versionen geschrieben, nicht von Hand",
+                  "meaning": "Hier merkten sich frühere Versionen den Befehl, den ein Programm ausführte, bevor OpenLimiter den Platz übernahm. Die Sicherung liegt jetzt neben der Einstellungsdatei des jeweiligen Programms, und <code>terminal uninstall</code> stellt daraus wieder her."
                 }
               }
             },
             "calloutTitle": "NO_COLOR schlägt always",
-            "calloutBody": "Die Umgebungsvariable ist die eine Einstellung, die ein Mensch einmal für jedes Tool auf dem Rechner vornimmt, eine Konfigurationsdatei innerhalb eines Tools hebelt sie also nicht aus. Mit gesetztem <code>NO_COLOR</code> werden die Balken in <code>#</code> und <code>.</code> gezeichnet, und es wird überhaupt kein Escape Code ausgegeben.",
+            "calloutBody": "Die Umgebungsvariable ist die eine Einstellung, die ein Mensch einmal für jedes Tool auf dem Rechner vornimmt, eine Konfigurationsdatei innerhalb eines Tools hebelt sie also nicht aus. Mit gesetztem <code>NO_COLOR</code> wird überhaupt kein Escape Code ausgegeben. Der Stil <code>bar</code> behält seine Blöcke, der Stil <code>cells</code> und die Tabelle von snapshot zeichnen ihre Balken in <code>#</code> und <code>.</code>.",
             "statusline-commands": {
               "title": "Lesen und schreiben",
-              "oneKey": "Ein Schlüssel nach dem anderen, validiert, bevor er geschrieben wird. Ein Wert, den der Schlüssel nicht nutzen kann, beendet sich mit 2 und benennt, was erwartet wurde, und nichts Unvollständiges wird geschrieben, weil das ganze Dokument atomar ersetzt wird. Statusline Schlüssel sind das Einzige, was dieser Befehl verändert: Die Connector Liste gehört <code>openlimiter init</code>, und jeder andere Schlüssel beendet sich mit 2.",
-              "reinit": "<code>openlimiter init</code> erneut auszuführen behält, was hier konfiguriert ist, und erkennt nur die Connectors neu. Ein Statusline Schlüssel, den diese Version nicht lesen kann, fällt auf seinen Standard zurück, statt das Zeichnen zu stoppen, ein handgemachter Tippfehler in einem Feld kostet dich also nie die anderen fünf."
+              "oneKey": "Ein Schlüssel nach dem anderen, validiert, bevor er geschrieben wird. Ein Wert, den der Schlüssel nicht nutzen kann, beendet sich mit 2 und benennt, was erwartet wurde, und nichts Unvollständiges wird geschrieben, weil das ganze Dokument atomar ersetzt wird. Die Statusline Schlüssel und <code>providers.claude.poll</code> sind das Einzige, was dieser Befehl ändert: Die Connector Liste gehört <code>openlimiter init</code>, und jeder andere Schlüssel beendet sich mit 2.",
+              "reinit": "<code>openlimiter init</code> erneut auszuführen behält, was hier konfiguriert ist, und erkennt nur die Connectors neu. Ein Statusline Schlüssel, den diese Version nicht lesen kann, fällt auf seinen Standard zurück, statt das Zeichnen zu stoppen, ein Tippfehler von Hand in einem Feld kostet dich also nie die anderen."
             },
             "statusline-stacking": {
               "title": "Wenn der Zeile der Platz ausgeht",
-              "body": "Im Stil bar bleibt die Zeile einzeilig, mit Balken aus zehn Blöcken. Passen die Werte nicht in die Breite, behält sie die, die ihrer Grenze am nächsten sind, und endet mit +N more. Der Stil cells stapelt, statt zu kappen: Ein Umbruch landet zwischen zwei Zellen und nie innerhalb einer, zwei Zeilen sind die Obergrenze, und danach werden die Anbieter behalten, die ihrer Grenze am nächsten sind, und die letzte Zeile sagt, wie viele sie nicht zeigen konnte."
+              "body": "Im Stil bar brechen Zellen, die nicht passen, in eine zweite und eine dritte Zeile um, mit einer Leerzeile dazwischen. Reichen drei Zeilen nicht, bleiben die Werte, die ihrer Grenze am nächsten sind, und die Zeile endet mit +N more. Der Stil cells stapelt stattdessen: Ein Umbruch landet zwischen zwei Zellen und nie innerhalb einer, zwei Zeilen sind die Obergrenze, und danach werden die Meter behalten, die ihrer Grenze am nächsten sind, und die letzte Zeile sagt, wie viele sie nicht zeigen konnte."
             },
             "statusline-plain": {
-              "title": "Die 0.1.0 Zeile, auf Wunsch",
-              "body": "Das Format vor diesem Layout war eine schlichte Zeile ohne Balken. Hast du ein Skript dagegen geschrieben, gibt dir <code>bars false</code> es exakt zurück, und ein Test pinnt diese exakte Zeichenkette, damit sie nicht driften kann."
+              "title": "Eine schlichte Zeile, auf Wunsch",
+              "body": "Für ein Skript, oder für ein Programm, das keine Balken zeichnen soll, gibt <code>bars false</code> eine Zeile aus Namen und Prozentwerten aus."
             }
           },
           "claude-code": {
@@ -1788,7 +1805,7 @@
             "intro": "Nutz den absoluten Pfad zu deinem Klon. Vorwärtsschrägstriche funktionieren auf jeder Plattform, auch unter Windows.",
             "which-writes": {
               "title": "Welcher der beiden schreibt",
-              "body": "Nur die Statusline. Sie ist der Weg, der die Session Payload empfängt, also der Weg, der den Cache aktualisiert. Der Hook liest und schreibt nie."
+              "body": "Nur die Statusline. Sie ist der Weg, der die Session Payload empfängt, also der Weg, der den Cache aktualisiert. Der Hook liest den Cache und ändert nie einen Messwert."
             }
           },
           "credentials": {
@@ -1806,100 +1823,106 @@
         }
       },
       "cli": {
-        "title": "CLI reference",
-        "metaTitle": "CLI reference: commands, flags and exit codes",
-        "description": "Every command the CLI accepts today, with its flags, its output, and its exit codes.",
-        "lead": "Ten commands, one binary. Agent tools and people get the same interface, and every command reports a genuine failure rather than inventing a number.",
+        "title": "CLI Referenz",
+        "metaTitle": "CLI Referenz: Befehle, Optionen und Exit Codes",
+        "description": "Jeder Befehl, den die CLI heute annimmt, mit seinen Optionen, seiner Ausgabe und seinen Exit Codes.",
+        "lead": "Achtzehn Befehle, ein Programm. Agenten und Menschen bekommen dieselbe Schnittstelle, und jeder Befehl meldet einen echten Fehler, statt eine Zahl zu erfinden.",
         "sections": {
           "overview": {
-            "title": "Overview",
-            "install": "Install the global command with <code>npm install -g openlimiter</code>, or run it once with <code>npx openlimiter@latest</code>."
+            "title": "Überblick",
+            "install": "Installiere den Befehl global mit <code>npm install -g openlimiter</code>, oder führe ihn einmal mit <code>npx openlimiter@latest</code> aus."
           },
           "commands": {
-            "title": "The commands",
-            "capturedFixturesLabel": "captured {date}, synthetic fixtures",
-            "capturedLabel": "captured {date}",
+            "title": "Die Befehle",
+            "capturedFixturesLabel": "aufgenommen {date}, synthetische Fixtures",
+            "capturedLabel": "aufgenommen {date}",
             "claudePoll": "Die direkte Claude Anfrage ist aus, bis du sie einschaltest, und ein Schalter gilt für die Desktopanwendung und dieses Werkzeug. Öffne in der Desktopanwendung Connect Tools, dann das Menü am Ende der Zeile von Claude, und schalte Read my Claude usage from Anthropic ein oder aus. Im Terminal schaltet <code>openlimiter config set providers.claude.poll true</code> sie ein, und <code>openlimiter config set providers.claude.poll false</code> stoppt sie. Eingeschaltet sendet sie deine eigene Claude Code Anmeldung nur an Anthropic, etwa alle fünf Minuten, und jeder Claude Balken kommt aus dieser einen Quelle. Anthropics Richtlinie für solche Werkzeuge ist ungeklärt.",
             "init": {
-              "body": "Writes local configuration to the state directory, recording every connector and whether it was detected. It reports the detected list, or none."
+              "body": "Schreibt die lokale Konfiguration ins Statusverzeichnis und hält jeden Connector fest, und ob er erkannt wurde. Meldet die Liste der erkannten, oder none."
             },
             "snapshot": {
-              "intro": "Prints the cached quota as a table. With <code>--refresh</code> it first asks every connector for meters, folds what survives validation into the cache, and then prints. Exits 3 when no bounded quota data exists.",
-              "columns": "Eight columns, always eight, separated by one space, so a script can split a row without guessing. <code>BAR</code> is a ten block meter, drawn in colour when the terminal supports it and in <code>#</code> and <code>.</code> when it does not or when <code>NO_COLOR</code> is set. <code>AMOUNT</code> carries the money for a plan that is priced rather than rationed. <code>RESET</code> is the instant the window turns over and <code>IN</code> is how long that is from now. A column with nothing to say reads <code>NONE</code> rather than disappearing.",
-              "syntheticLabel": "synthetic values",
-              "failures": "A connector that was handed a payload and could not read it, or a reading the validator threw out, adds one line under the table in red, naming the provider and one fixed sentence. That sentence is always one of ours: no text a provider sent ever reaches your terminal."
+              "intro": "Gibt die gespeicherte Quota als Tabelle aus. Mit <code>--refresh</code> nimmt der Befehl zuerst die Dokumente auf diesem Computer auf, etwa <code>manual.json</code>, und startet im Hintergrund eine Runde <code>refresh</code>, die nächste Tabelle zeigt sie also. Endet mit 3, wenn es keine begrenzten Quotadaten gibt.",
+              "columns": "Neun Spalten, immer neun, aufgefüllt, damit sie untereinander stehen. Der Name eines Meters kann Leerzeichen enthalten, ein Skript sollte also besser <code>openlimiter export</code> lesen. <code>BAR</code> ist ein Balken aus zehn Blöcken, farbig, wenn das Terminal es unterstützt, und in <code>#</code> und <code>.</code>, wenn nicht oder wenn <code>NO_COLOR</code> gesetzt ist. <code>AMOUNT</code> trägt das Geld bei einem Tarif, der nach Preis statt nach Menge zählt. <code>RESET</code> ist der Zeitpunkt, an dem das Fenster neu beginnt, und <code>IN</code>, wie lange das noch dauert. <code>SOURCE</code> sagt, wie der Messwert dieses Gerät erreicht hat. Eine Spalte, die nichts zu sagen hat, zeigt <code>NONE</code>, statt zu verschwinden.",
+              "syntheticLabel": "synthetische Werte",
+              "failures": "Ein Connector, der eine Payload bekam und nicht lesen konnte, oder ein Messwert, den die Prüfung verworfen hat, fügt unter der Tabelle eine rote Zeile hinzu, mit dem Anbieter und einem festen Satz. Dieser Satz ist immer einer von uns: Kein Text, den ein Anbieter gesendet hat, erreicht je dein Terminal."
             },
             "statusline": {
-              "intro": "Renders the status row for a statusline host. It reads standard input first, so a Claude Code session payload is ingested and rendered in the same call, then falls back to the cache. This is the only command that writes as a side effect of being displayed.",
-              "cells": "Das Standardlayout zeichnet für den mit <code>--host</code> genannten Host eine Zeile mit einer Zelle pro Zeitfenster: ein Kürzel mit Leerzeichen wie <code>cx 5h</code>, einen Balken mit zehn Blöcken, den Prozentsatz mit ! ab 80 Prozent und !! ab 90, und die Rücksetzzeit nach einem Pfeil wie <code>↻6d23h</code> oder nach dem Wort resets in einem reinen ASCII Terminal. Ist die Zeile breiter als das Terminal, behält sie die Werte, die ihrem Limit am nächsten sind, und endet mit <code>+N more</code>. Die vollständige Grammatik und die Aktualitätszeichen stehen unter <docs>Agent context</docs>.",
-              "order": "<code>statusline.style cells</code> brings back the previous row instead: the overall reason code and the routing recommendation lead, then one compact cell per provider with a five block bar rather than the ten the new default draws.",
-              "stacking": "Im Stil cells stapelt eine Zeile, die breiter als ihr Budget ist, statt abgeschnitten zu werden. Der Umbruch landet zwischen zwei Zellen und nie innerhalb einer, denn ein halber Balken sieht aus wie ein Wert und ist keiner. Zwei Zeilen sind die Obergrenze. Danach werden die Anbieter behalten, die ihrer Grenze am nächsten sind, und die letzte Zeile sagt, wie viele sie nicht zeigen konnte.",
-              "calloutTitle": "The old line is still one setting away",
-              "calloutBody": "<code>openlimiter config set statusline.bars false</code> returns the single plain line that 0.1.0 printed, byte for byte, for anything already parsing it. A test pins that exact string, so the escape hatch cannot rot quietly."
+              "intro": "Zeichnet die Zeile für einen Statusline Host. Liest zuerst die Standardeingabe, eine Session Payload von Claude Code wird also im selben Aufruf gezeichnet, und greift sonst auf den Cache zurück. Die Zeile wird zuerst gezeichnet und der Messwert danach gespeichert, das Speichern hält also nie auf, was du siehst.",
+              "cells": "Das Standardlayout zeichnet eine Zelle pro Fenster, für den mit <code>--host</code> genannten Host: ein Kürzel mit Leerzeichen wie <code>cx 5h</code>, ein Balken aus zehn Blöcken, der Prozentsatz mit ! ab 80 Prozent und !! ab 90, und die Zeit bis zum Reset nach einem Punkt, etwa <code>· 6d23h</code>, oder nach dem Wort resets in einem Terminal, das nur ASCII kennt. Zellen brechen auf bis zu drei Zeilen um. Darüber hinaus bleiben die Werte, die ihrer Grenze am nächsten sind, und die Zeile endet mit <code>+N more</code>. Das ganze Format und die Aktualitätszeichen beschreibt der <docs>Agentenkontext</docs>.",
+              "order": "<code>statusline.style cells</code> bringt stattdessen die frühere Zeile zurück: Vorn stehen der Grund als Code und die Empfehlung, dann folgt eine kompakte Zelle pro Meter, mit einem Balken aus fünf Blöcken statt der zehn im Standard.",
+              "stacking": "Im Stil cells stapelt eine Zeile, die breiter als ihr Platz ist, statt abzuschneiden. Der Umbruch landet zwischen zwei Zellen und nie innerhalb einer, denn ein halber Balken sieht aus wie ein Messwert und ist keiner. Zwei Zeilen sind die Obergrenze. Danach werden die Meter behalten, die ihrer Grenze am nächsten sind, und die letzte Zeile sagt am Ende, wie viele sie nicht zeigen konnte.",
+              "calloutTitle": "Eine schlichte Zeile ist nur eine Einstellung entfernt",
+              "calloutBody": "<code>openlimiter config set statusline.bars false</code> gibt eine Zeile aus Namen und Prozentwerten ohne Balken aus, für ein Skript oder ein Programm, das keine zeichnen soll."
             },
             "config": {
-              "body": "Reads and changes the statusline layout in the configuration file. Every key is validated before it is written, a rejected value exits 2 and names what it wanted, and nothing outside the statusline section can be changed by this command. See <docs>configuration</docs> for what each key accepts."
+              "body": "Liest und ändert das Layout der Statusline und den Schalter für die direkte Claude Abfrage. Jeder Schlüssel wird geprüft, bevor er geschrieben wird, ein abgelehnter Wert beendet sich mit 2 und nennt, was erwartet wurde, und sonst kann dieser Befehl nichts ändern. Was jeder Schlüssel annimmt, steht unter <docs>Konfiguration</docs>."
             },
             "hook": {
-              "body": "Emits the agent context block from the cache. It performs no network access, writes nothing, and injects nothing when every provider is unknown. See <docs>agent context</docs> for the exact format."
+              "body": "Gibt den agent context block aus dem Cache aus. Greift nicht auf das Netzwerk zu, ändert keinen Messwert und fügt nichts ein, wenn jeder Anbieter unknown ist. Das genaue Format steht unter <docs>Agentenkontext</docs>."
+            },
+            "hooks": {
+              "body": "Installiert, prüft, repariert oder entfernt die Hooks eines Coding Agenten. Welche Agenten den Block erhalten und welche nur ihre Aktivität melden, steht unter <docs>Agentenkontext</docs>."
+            },
+            "status": {
+              "body": "Gibt denselben Block zum Lesen oder Einfügen aus, für einen Agenten, der keinen Hook annimmt."
             },
             "ingest": {
-              "body": "Accepts a quota document from any script or agent, on standard input or inline with <code>--payload</code>. Without <code>--provider</code> the document is a manual document. With it, the document goes to that connector's parser and keeps that connector's labels."
+              "body": "Nimmt ein Quotadokument von jedem Skript oder Agenten an, über die Standardeingabe oder direkt mit <code>--payload</code>. Ohne <code>--provider</code> ist das Dokument ein manuelles Dokument. Mit der Option geht es an den Parser dieses Connectors und behält dessen Labels."
             },
             "doctor": {
-              "body": "Reports connector detection, freshness, drift, and cache health. Drift stays <code>UNVERIFIED</code> until an explicit verifier exists, and the output is redacted by design."
+              "body": "Berichtet über Erkennung der Connectors, Aktualität, Abweichung und den Zustand des Caches. Die Abweichung bleibt <code>UNVERIFIED</code>, bis es eine ausdrückliche Prüfung gibt, und die Ausgabe ist mit Absicht geschwärzt."
             },
             "demo": {
-              "body": "Renders synthetic fixtures so you can see the output shape without any real account. Every value it prints is invented. The block below is the real output of that command, pasted in unedited."
+              "body": "Zeichnet synthetische Testdaten, damit du die Form der Ausgabe ohne echtes Konto siehst. Jeder ausgegebene Wert ist erfunden. Der Block unten ist die echte Ausgabe dieses Befehls, unverändert eingefügt."
             },
             "export": {
-              "body": "Prints the cache as canonical JSON, suitable for a script to parse. Exits 3 when the cache holds no bounded quota data."
+              "body": "Gibt den Cache als kanonisches JSON aus, das ein Skript lesen kann. Endet mit 3, wenn der Cache keine begrenzten Quotadaten enthält."
             },
             "login": {
-              "body": "Meldet dieses Terminal per Gerätecode an: Ein kurzer Code und der Link <code>openlimiter.com/app/cli</code> erscheinen sofort. Der Befehl wartet dort auf deine Zustimmung. <code>--open</code> öffnet den Link zusätzlich im Browser. Das Terminal sieht nie ein Passwort."
+              "body": "Meldet dieses Terminal per Gerätecode an: Ein kurzer Code und der Link <code>openlimiter.com/app/cli</code> erscheinen sofort. Der Befehl wartet dort auf deine Zustimmung. <code>--open</code> öffnet den Link zusätzlich im Browser. Das Terminal sieht nie ein Passwort. Ein Konto fasst bis zu fünf Geräte."
             },
             "logout": {
-              "body": "Vergisst die auf diesem Gerät gespeicherte Sitzung. Die Zentrale wird dabei zu keiner Aktion aufgefordert."
+              "body": "Vergisst die auf diesem Gerät gespeicherte Sitzung und bittet die Zentrale, dieses Terminal zu entfernen. Antwortet die Zentrale nicht, sagt der Befehl das und nennt die Seite, auf der du es selbst entfernst."
             },
             "whoami": {
               "body": "Zeigt das angemeldete Konto und die Gerätekennung an oder sagt ausdrücklich, dass niemand angemeldet ist."
             },
             "sync": {
-              "body": "Lädt die zwischengespeicherten Balken einmal in die Zentrale hoch und erneuert zuvor eine bald ablaufende Sitzung. Nach erfolgreicher Aktualisierung löst <code>refresh</code> dies bei vorhandener Sitzung bereits automatisch aus. Der manuelle Aufruf bestätigt, dass die Übertragung angekommen ist."
+              "body": "Lädt die zwischengespeicherten Balken einmal in die Zentrale hoch und erneuert zuvor eine bald ablaufende Sitzung. Nach erfolgreicher Aktualisierung löst <code>refresh</code> dies bei vorhandener Sitzung bereits automatisch aus. Der manuelle Aufruf bestätigt, dass die Übertragung angekommen ist. <code>openlimiter sync off</code> stoppt jeden Upload von diesem Terminal, und mit <code>openlimiter sync on</code> lädt es wieder hoch. Ein Tool, das du ausgeschaltet hast, wird nie hochgeladen."
             },
             "refresh": {
-              "body": "Liest die von deinen Anbietertools gespeicherten Anmeldungen und fragt jeden Anbieter höchstens alle fünfzehn Minuten nach seiner Nutzung. Gültige Messungen werden im Cache gespeichert. Die direkte Claude Nutzungsabfrage liest, sobald du sie einschaltest, stattdessen etwa alle fünf Minuten. Während die Desktopanwendung läuft, pausiert der Befehl. <code>statusline</code> und <code>snapshot</code> starten ihn automatisch im Hintergrund, sobald der Cache älter als eine Minute ist."
+              "body": "Liest die von deinen Anbietertools gespeicherten Anmeldungen und fragt jeden Anbieter höchstens alle fünfzehn Minuten nach seiner Nutzung. Gültige Messungen werden im Cache gespeichert. Die direkte Claude Nutzungsabfrage liest, sobald du sie einschaltest, stattdessen etwa alle fünf Minuten. Während die Desktopanwendung läuft, überlässt <code>refresh</code> ihr jeden Anbieter außer Claude. <code>statusline</code> startet den Befehl automatisch im Hintergrund, sobald der Cache älter als eine Minute ist."
             },
             "terminal": {
-              "body": "Listet alle unterstützten Terminalprogramme mit ihrem Einrichtungszustand auf und bietet die Einrichtung einzelner oder aller Programme an. <code>terminal install '<host>'</code> und <code>terminal uninstall '<host>'</code> richten ein Programm ein oder stellen es wieder her. <code>terminal status</code> zeigt die Tabelle. <code>terminal show</code> und <code>terminal hide</code> bestimmen die angezeigten Anbieter. Programme und Format erklärt der <docs>Agentenkontext</docs>."
+              "body": "Listet jedes Terminalprogramm auf, in dem dieser Computer einen Balken zeigen kann, mit seinem Zustand und dem Befehl, der es einrichtet. <code>--yes</code> richtet alle ein. <code>terminal install '<host>'</code> und <code>terminal uninstall '<host>'</code> richten ein Programm ein oder stellen es wieder her. <code>terminal status</code> gibt aus, was eingerichtet ist und was gezeigt wird. <code>terminal show</code> und <code>terminal hide</code> bestimmen, welche verbundenen Anbieter und welche Teile der Zeile gezeichnet werden. Programme und Format erklärt der <docs>Agentenkontext</docs>."
             },
             "setup": {
-              "body": "Führt dieselben drei Schritte wie <code>openlimiter</code> ohne Argumente aus: anmelden, verbinden, Anzeigeort wählen. Danach erscheinen die Balken einmal. Übersprungene Schritte bleiben übersprungen. Keiner ist zum Anzeigen eines Balkens erforderlich."
+              "body": "Führt dasselbe aus wie <code>openlimiter</code> ohne Argumente. Es findet deine KI Tools und zeigt ihre Balken, fragt, wo die Balken erscheinen sollen, und bietet zuletzt die Anmeldung bei OpenLimiter an. Übersprungene Schritte bleiben übersprungen; keiner ist nötig, um einen Balken zu sehen. Wo niemand antworten kann, etwa in einem Skript, fragt der Befehl nichts und gibt die Befehle zum Ausführen aus."
             }
           },
           "exit-codes": {
-            "title": "Exit codes",
-            "caption": "Exit codes and what they mean",
+            "title": "Exit Codes",
+            "caption": "Exit Codes und was sie bedeuten",
             "columns": {
-              "code": "code",
-              "meaning": "meaning"
+              "code": "Code",
+              "meaning": "Bedeutung"
             },
             "rows": {
-              "success": "Success.",
-              "failure": "A genuine failure.",
-              "usage": "A usage error, such as an unknown provider id.",
-              "noData": "No bounded quota data is available."
+              "success": "Erfolg.",
+              "failure": "Ein echter Fehler.",
+              "usage": "Ein Bedienfehler, etwa eine unbekannte id eines Anbieters.",
+              "noData": "Es sind keine begrenzten Quotadaten vorhanden."
             },
-            "calloutTitle": "hook and statusline always exit 0",
-            "calloutBody": "Both are invoked by another tool, so they report unknown instead of breaking their host. Every other command surfaces a failure on standard error using a fixed set of strings that never carry provider text, paths taken from a payload, or secrets."
+            "calloutTitle": "hook und statusline enden immer mit 0",
+            "calloutBody": "Beide werden von einem anderen Tool aufgerufen, sie melden also unknown, statt ihren Host zu stören. Jeder andere Befehl zeigt einen Fehler auf der Standardfehlerausgabe, mit festen Sätzen, die nie Text eines Anbieters, Pfade aus einer Payload oder Geheimnisse enthalten."
           },
           "notes": {
-            "title": "Behaviour worth knowing",
+            "title": "Verhalten, das man kennen sollte",
             "bullets": {
-              "stdin": "Standard input is bounded and time limited, so a command never waits on a stream that does not end.",
-              "truncated": "Displayed percentages are truncated rather than rounded, so no surface can report a cap that was not reached.",
-              "flags": "<code>--provider</code> and <code>--payload</code> each need a value. Passing the flag without one is a usage error.",
-              "noNetwork": "Only login, sync and refresh reach the network, and only to the hub or to a provider whose login is already on this machine. Every other command is a parser over something already local."
+              "stdin": "Die Standardeingabe ist in Größe und Zeit begrenzt, ein Befehl wartet also nie auf einen Datenstrom, der nicht endet.",
+              "truncated": "Die Tabelle von snapshot zeigt zwei Nachkommastellen und rundet sie nie auf. Die Statuszeile und der Agentenblock runden auf ganze Prozent.",
+              "flags": "<code>--provider</code> und <code>--payload</code> brauchen jeweils einen Wert. Die Option ohne Wert zu übergeben ist ein Bedienfehler.",
+              "noNetwork": "Nur setup, login, logout, sync und refresh erreichen das Netzwerk, und nur die Zentrale oder einen Anbieter, dessen Anmeldung oder Schlüssel schon auf diesem Computer liegt. Die Statuszeile startet refresh im Hintergrund. Jeder andere Befehl liest nur, was schon lokal vorhanden ist."
             }
           }
         }
@@ -1916,7 +1939,7 @@
               "noServer": "<strong>Der lokale Modus erreicht keinen OpenLimiter Server.</strong> Den Autoren des Projekts wird nichts gesendet, weil es im lokalen Modus keinen Ort dafür gibt. Der gehostete Dienst existiert nur für das kostenlose Konto, für die Synchronisierung und für Pro, und erst nach der Anmeldung.",
               "noTelemetry": "<strong>Es gibt keine Telemetrie.</strong> Kein Befehl sendet Nutzung, Diagnose, Kennungen oder Prompts irgendwohin, in keinem Modus. Quota Zustand verlässt deinen Rechner nur über die Synchronisierung, nur nach der Anmeldung und nur als die begrenzten Werte, die du abschalten kannst.",
               "hookNoNetwork": "<strong>Der Hook stellt keine Netzwerkanfrage.</strong> Er liest den lokalen Cache und sonst nichts.",
-              "noEgress": "<strong>Der lokale Modus sendet nichts an OpenLimiter.</strong> Anbieterverbindungen sprechen über eine feste Erlaubnisliste nur mit dem jeweiligen Anbieter. Optionales Pro sendet nach der Anmeldung ausgewählte begrenzte Quota Aufnahmen an den gehosteten Dienst. Ein ausdrücklich für Cloud Messung aktivierter API Schlüssel wird einmal über HTTPS gesendet und für diese Aufgabe verschlüsselt gespeichert. Ansonsten gehen lokale Anbieter Zugangsdaten nur an ihren eigenen Anbieter.",
+              "noEgress": "<strong>Der lokale Modus sendet nichts an OpenLimiter.</strong> Anbieterverbindungen sprechen über eine feste Erlaubnisliste nur mit dem jeweiligen Anbieter. Sync beginnt, sobald du dich anmeldest, und sendet ausgewählte, begrenzte Quotamesswerte an den gehosteten Dienst. Ein ausdrücklich für Cloud Messung aktivierter API Schlüssel wird einmal über HTTPS gesendet und für diese Aufgabe verschlüsselt gespeichert. Ansonsten gehen lokale Anbieter Zugangsdaten nur an ihren eigenen Anbieter.",
               "unknownNeverZero": "<strong>Unknown wird nie zu null.</strong> Fehlende, abgelaufene, fehlerhafte und nicht erkannte Eingaben lösen sich alle in unknown auf.",
               "readOnlyArtifacts": "<strong>Provider Authentifizierungsartefakte sind nur lesend.</strong> Sie werden nie umgeschrieben, gesichert, repariert oder migriert."
             }
@@ -1926,7 +1949,7 @@
             "intro": "Provider Text ist nicht vertrauenswürdig. Ein Block, der in einen Prompt injiziert wird, ist eine Angriffsfläche für Injection, die Pipeline ist also so gebaut, dass kein vom Provider gelieferter Text sie erreichen kann.",
             "bullets": {
               "parsers": "Connector Parser wählen bekannte numerische Felder und bekannte Zeitstempel aus. Sie verwerfen Labels, Meldungen, Kontotext, Markup, und jedes unbekannte Feld.",
-              "advice": "Die Advice Engine gibt nur Provider Enum Codes, Reason Enum Codes, begrenzte Prozentwerte, Aktualitäts Enum Codes und Zeitstempel aus.",
+              "advice": "Die Advice Engine gibt nur Provider Enum Codes, Meternamen aus einem festen Zeichenvorrat, Reason Enum Codes, begrenzte Prozentwerte, Aktualitäts Enum Codes und Zeitstempel aus.",
               "adapter": "Der Claude Code Adapter validiert all das noch einmal und hüllt es in eine explizite Grenze für nicht vertrauenswürdige Daten, bevor irgendetwas geschrieben wird.",
               "unknown": "Ist jeder Provider unknown, injiziert der Adapter nichts."
             },
@@ -1951,8 +1974,8 @@
             }
           },
           "future-egress": {
-            "title": "Was eine echte Verbindung tun darf",
-            "intro": "Der lokale Modus führt überhaupt keinen Provider Egress aus. Verbindest du einen Provider in der Desktop Anwendung, muss diese Verbindung alles Folgende erfüllen.",
+            "title": "Was eine Verbindung zu einem Provider tun darf",
+            "intro": "Ein Reader fragt einen Provider nur nach deiner eigenen Nutzung, mit einer Anmeldung oder einem Schlüssel, der schon auf diesem Gerät liegt. Jede solche Verbindung muss alles Folgende erfüllen.",
             "bullets": {
               "oneHost": "Einen einzigen exakten Provider Host erklären.",
               "transport": "Sicheren Transport nutzen und jede Umleitung außerhalb dieses Hosts ablehnen.",
@@ -1971,7 +1994,7 @@
       },
       "roadmap": {
         "title": "Roadmap",
-        "description": "Was geplant und noch nicht gebaut ist: native mobile Anwendungen, Codesignierung und ein automatischer Update Kanal.",
+        "description": "Was geplant und noch nicht gebaut ist: native mobile Anwendungen, Codesignierung und Updates innerhalb der App unter macOS.",
         "lead": "OpenLimiter Pro ist verfügbar. Die unten weiterhin als geplant markierten Punkte lassen sich noch nicht herunterladen und haben keine Warteliste. Diese Unterscheidung hält die Seite ehrlich darüber, was jetzt ausgeliefert wird.",
         "sections": {
           "not-available": {
@@ -1989,15 +2012,15 @@
             }
           },
           "mobile": {
-            "title": "Shipped: the phone, planned: a native app",
+            "title": "Fertig: das Telefon, geplant: eine native App",
             "intro": "Das Telefon wird in der Desktop App per QR Code gekoppelt, ohne Eingabe, und von dort zum Startbildschirm hinzugefügt: Android bietet die Installation an, iOS verwendet Teilen und danach Zum Home Bildschirm. Die Kopplung gehört zu Pro. Die Anmeldung auf dem Telefon ist kostenlos.",
             "bullets": {
               "status": "Status: verfügbar. Die Anmeldung auf dem Telefon und die installierbare Web App sind kostenlos. Die Kopplung per Code gehört zu Pro.",
-              "dependsOnSync": "A native application in an app store remains planned and does not exist today. The paired, installable web app is what replaces the need for one."
+              "dependsOnSync": "Eine native Anwendung in einem App Store bleibt geplant und existiert heute nicht. Die gekoppelte, installierbare Web App macht sie überflüssig."
             }
           },
           "sync": {
-            "title": "Available: OpenLimiter Pro",
+            "title": "Verfügbar: OpenLimiter Pro",
             "intro": "OpenLimiter Pro ist für $5 im Monat oder $50 im Jahr verfügbar, die ersten 30 Tage kostenlos und ohne Karte. Unter <pricing>Preise</pricing> steht, was jede Zeile tatsächlich ist.",
             "bullets": {
               "status": "Stand: verfügbar. Die Synchronisierung ist ab deiner Anmeldung aktiv.",
