@@ -125,7 +125,11 @@ fn map_account_failure(error: crate::account::AccountFailure) -> ProFailure {
         | crate::account::AccountFailure::UserBanned
         | crate::account::AccountFailure::SignupDisabled
         | crate::account::AccountFailure::ProviderDisabled
-        | crate::account::AccountFailure::EmailConfirmationRequired => ProFailure::NoSession,
+        | crate::account::AccountFailure::EmailDisabled
+        | crate::account::AccountFailure::EmailNotSent
+        | crate::account::AccountFailure::EmailTooSoon { .. }
+        | crate::account::AccountFailure::CodeRefused
+        | crate::account::AccountFailure::TooManyTries => ProFailure::NoSession,
     }
 }
 

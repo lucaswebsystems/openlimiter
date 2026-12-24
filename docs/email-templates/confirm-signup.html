@@ -1,5 +1,6 @@
 <!DOCTYPE html>
 <!-- Supabase dashboard, Authentication, Emails, Confirm sign up. Subject: Confirm your email for OpenLimiter -->
+<!-- The desktop app asks from the address below. It gets the code alone, because a link cannot sign in a window. -->
 <html lang="en">
 <head>
 <meta charset="utf-8">
@@ -11,10 +12,14 @@
 <h1 style="margin: 0 0 16px; font-size: 20px;">Welcome to OpenLimiter</h1>
 <p style="margin: 0;">Type this code where you asked for it to confirm your email and sign in:</p>
 <p style="margin: 8px 0 24px; font-family: ui-monospace, Consolas, monospace; font-size: 36px; font-weight: 700; letter-spacing: 4px;">{{ .Token }}</p>
+{{ if ne .RedirectTo "https://openlimiter.com/app?from=desktop" }}
 <p style="margin: 0 0 8px;">Or open this link in the browser where you asked for it:</p>
 <p style="margin: 0 0 24px;"><a href="{{ .ConfirmationURL }}" style="display: inline-block; padding: 10px 0;">Confirm your email</a></p>
 <p style="margin: 0 0 16px;">Either one works once, for one hour, and using one ends the other.</p>
+{{ else }}
+<p style="margin: 0 0 16px;">It works once, for one hour.</p>
+{{ end }}
 <p style="margin: 0 0 16px;"><strong>Nobody from OpenLimiter will ever ask you for this code.</strong></p>
-<p style="margin: 0;">You did not ask for this? Ignore this email. Without the code or the link nobody gets in.</p>
+<p style="margin: 0;">You did not ask for this? Ignore this email. Without what is in it nobody gets in.</p>
 </body>
 </html>

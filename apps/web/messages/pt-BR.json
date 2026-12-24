@@ -268,7 +268,7 @@
       "title": "A conta",
       "body": "A conta só é necessária para as partes hospedadas: sincronizar a sua quota entre os seus aparelhos e o Pro. O login roda no Supabase, que hospeda o banco de dados e a autenticação do serviço.",
       "bullets": {
-        "identity": "Você pode entrar com GitHub, com Google, com Microsoft ou com um link mágico enviado para o seu email. A escolha é sua e você pode vincular outro depois.",
+        "identity": "Você pode entrar com GitHub, com Google, com Microsoft ou por email, com um código de seis dígitos ou um link. A escolha é sua e você pode vincular outro depois.",
         "stored": "A conta guarda o seu endereço de email, o identificador que o provedor de login devolve, a hora em que você criou a conta e a hora do seu último acesso.",
         "password": "Não existe senha, então não existe senha para vazar. GitHub e Google também nunca entregam a sua senha, apenas a confirmação de que você é você.",
         "devices": "Cada aparelho em que você entra recebe um rótulo, uma data de criação e uma data de último uso, para que você veja a lista e revogue qualquer um deles. No caso de um terminal, o rótulo é o nome do computador dele, enviado quando você entra por ali."
@@ -358,7 +358,7 @@
         },
         "resend": {
           "who": "Resend",
-          "what": "Entrega dos alertas por email e dos links de login. Vê o seu endereço de email e o texto genérico da mensagem."
+          "what": "Entrega dos alertas por email e dos códigos e links de login. Vê o seu endereço de email e o texto genérico da mensagem."
         },
         "github": {
           "who": "GitHub",

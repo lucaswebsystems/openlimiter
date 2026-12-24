@@ -91,6 +91,7 @@ function installCaptureStub({ providers = 0 } = {}) {
      events a check sends as native code would, and writes it makes fail. */
   window.__order = { mode: "usage", providers: [], revision: 0 };
   window.__calls = [];
+  window.__signIns = [];
   window.__listeners = {};
   window.__emit = (name, payload) => (window.__listeners[name] ?? []).forEach((handler) => handler({ payload }));
   window.__failOrderWrites = 0;
@@ -145,6 +146,11 @@ function installCaptureStub({ providers = 0 } = {}) {
         return JSON.stringify({ version: 2, snapshots: desk.noReadings ? [] : taken, suppressions: [] });
       }
       if (name === "state_directory") return "the demo fixtures";
+      /* A sign in waits for the check to land it, as it would for the service. */
+      if (["account_email_code", "account_email_verify", "account_oauth"].includes(name)) {
+        window.__calls.push([name, args]);
+        return new Promise((resolve, reject) => { window.__signIns.push({ name, resolve, reject }); });
+      }
       if (name === "account_status") return { signedIn: false, syncEnabled: false, backendReachable: false };
       if (name === "notification_settings") return { enabled: false };
       if (name === "terminal_captions") return { captions: "short" };
@@ -359,6 +365,183 @@ async function inspectSheet(page, shots, suffix) {
   await sheet.waitFor({ state: "hidden" });
   if (!await opener.evaluate((node) => document.activeElement === node)) findings.push("focus did not return to the control that opened the sheet");
   return findings;
+}
+
+/* The email way in, on the real window: an address, then six digits. Every
+   control keeps its size, the focus is where the next thing is typed, a
+   provider still works meanwhile, and a sheet put away and opened again, even
+   mid request, is on the step the person left. */
+async function inspectEmailSignIn(browser, origin, { width, height, theme }, shots) {
+  const context = await browser.newContext({ viewport: { width, height }, serviceWorkers: "block", reducedMotion: "reduce" });
+  await context.addInitScript((desk) => { window.__desk = desk; }, { theme });
+  await context.addInitScript(installCaptureStub);
+  const page = await context.newPage();
+  const errors = [];
+  page.on("pageerror", (error) => errors.push(error.message));
+  page.on("console", (message) => { if (message.type() === "error") errors.push(message.text()); });
+  await page.goto(`${origin}/index.html`);
+  await page.waitForLoadState("networkidle");
+  await dismissModal(page);
+  await page.locator("#tab-settings").click();
+
+  const shot = (name) => shots && page.screenshot({ path: path.join(shots, `signin-${theme}-${width}x${height}-${name}.png`) });
+  const land = async (name, answer) => {
+    await page.waitForFunction((wanted) => window.__signIns.some((entry) => entry.name === wanted), name);
+    await page.evaluate(({ name, answer }) => {
+      const at = window.__signIns.findIndex((entry) => entry.name === name);
+      const [entry] = window.__signIns.splice(at, 1);
+      if (answer?.kind) entry.reject(answer); else entry.resolve(answer);
+    }, { name, answer });
+    await page.waitForTimeout(30);
+  };
+  const asked = (name) => page.evaluate((name) => window.__calls.filter(([call]) => call === name).map(([, args]) => args.input), name);
+  const said = (row = "email-") => page.locator(`#sign-in-${row}status-text`).textContent();
+  const focused = () => page.evaluate(() => document.activeElement?.id);
+  const open = async () => { await page.locator("#menu-sign-in").click(); await page.locator("#sign-in").waitFor({ state: "visible" }); };
+  const close = async () => { await page.keyboard.press("Escape"); await page.locator("#sign-in").waitFor({ state: "hidden" }); };
+  /* Every control on screen by its size, and what is cut off or a button on two lines. */
+  const measure = () => page.evaluate(() => {
+    const sizes = {};
+    const cut = [];
+    const panel = document.querySelector(".sign-in-panel").getBoundingClientRect();
+    for (const node of document.querySelectorAll("#sign-in-body button, #sign-in-body input, #sign-in-body p")) {
+      if (!node.checkVisibility() || node.matches(".sign-in-status:not([data-tone])")) continue;
+      const box = node.getBoundingClientRect();
+      if (node.id && node.localName !== "p") sizes[node.id] = [box.width, box.height].map((side) => Math.round(side)).join("x");
+      const words = document.createRange();
+      words.selectNodeContents(node);
+      const wrapped = node.localName === "button" && words.getBoundingClientRect().height > 1.9 * parseFloat(getComputedStyle(node).fontSize);
+      if (wrapped || node.scrollWidth > node.clientWidth + 1 || box.left < panel.left || box.right > panel.right) cut.push(node.id || node.className);
+    }
+    return { sizes, cut };
+  });
+  const inView = async (step, ...ids) => assert.deepEqual(await page.evaluate((ids) => {
+    const panel = document.querySelector(".sign-in-panel").getBoundingClientRect();
+    return ids.filter((id) => {
+      const box = document.getElementById(id).getBoundingClientRect();
+      return box.top < panel.top || box.bottom > panel.bottom;
+    });
+  }, ids), [], `${step}: out of sight`);
+  const same = async (step, rest) => {
+    const now = await measure();
+    assert.deepEqual(now.sizes, rest.sizes, `${step}: a control changed its size`);
+    assert.deepEqual(now.cut, [], `${step}: cut off or wrapped`);
+  };
+
+  await open();
+  assert.equal(await focused(), "account-github");
+  await page.locator("#account-email-toggle").click();
+  assert.equal(await focused(), "account-email");
+  await page.keyboard.type("person@example.com");
+  const address = await measure();
+  assert.deepEqual(address.cut, []);
+  await inView("address", "account-email", "account-email-send");
+  await shot("1-address");
+  await page.keyboard.press("Enter");
+  assert.equal(await said(), "Sending the email.");
+  await same("sending", address);
+  await shot("2-sending");
+  await land("account_email_code", { kind: "email_not_sent" });
+  assert.match(await said(), /GitHub or Google/u);
+  assert.equal(await focused(), "account-email");
+  await same("not sent", address);
+  await inView("not sent", "account-email", "sign-in-email-status");
+  await shot("3-not-sent");
+  await page.keyboard.press("Enter");
+  await land("account_email_code", null);
+  assert.deepEqual(await asked("account_email_code"), Array(2).fill({ email: "person@example.com" }));
+
+  assert.equal(await focused(), "account-code");
+  await inView("code", "account-code", "account-code-submit");
+  const code = await measure();
+  assert.deepEqual(code.cut, []);
+  await shot("4-code");
+  await page.keyboard.type("012 345");
+  assert.deepEqual(await asked("account_email_verify"), [{ email: "person@example.com", code: "012345" }]);
+  assert.equal(await said(), "Checking the code.");
+  assert.equal(await focused(), "account-code", "the field lost the focus while its code is checked");
+  await page.keyboard.press("Enter");
+  await same("checking", code);
+  await shot("5-checking");
+  await land("account_email_verify", { kind: "code_refused" });
+  assert.equal(await page.locator("#account-code").inputValue(), "");
+  assert.equal(await focused(), "account-code");
+  assert.equal((await asked("account_email_verify")).length, 1);
+  await same("wrong code", code);
+  await inView("wrong code", "account-code", "sign-in-email-status");
+  await shot("6-wrong");
+
+  /* A provider button works while the code is waited for, and its refusal leaves the field alone. */
+  await page.locator("#account-github").click();
+  assert.equal(await said(""), "Opening GitHub in your browser.");
+  await land("account_oauth", { kind: "oauth_timeout" });
+  assert.match(await said(""), /did not come back/u);
+  assert.ok(await page.locator("#account-code").isVisible());
+
+  /* Away to the email and back: the same field, the same address, nothing typed. */
+  await page.locator("#account-code").fill("54");
+  await close();
+  await open();
+  assert.equal(await focused(), "account-code");
+  assert.equal(await page.locator("#account-code").inputValue(), "");
+  assert.equal(await page.locator("#account-code-sent").textContent(), "Type the code we sent to person@example.com.");
+
+  /* Put away while a code is checked, then a new one asked for: the late answer ends nothing. */
+  await page.keyboard.type("543210");
+  await close();
+  await open();
+  await page.keyboard.type("543210");
+  assert.equal((await asked("account_email_verify")).length, 2, "a code in flight was sent again");
+  await page.locator("#account-code-again").click();
+  await same("sending a new code", code);
+  await land("account_email_verify", { kind: "code_refused" });
+  assert.equal(await said(), "Sending the email.");
+  assert.ok(await page.locator("#account-code-again").isDisabled(), "a late answer let go of a later request");
+  await land("account_email_code", null);
+  assert.equal(await said(), "A new code is on its way. Only the newest one works.");
+  assert.equal(await focused(), "account-code");
+  await same("a new code", code);
+  await shot("7-new-code");
+  await page.locator("#account-code-again").click();
+  await land("account_email_code", { kind: "email_too_soon", seconds: 42 });
+  assert.equal(await said(), "You can send a new code in 42 seconds.");
+  await inView("too soon", "account-code", "sign-in-email-status");
+  await shot("8-too-soon");
+
+  /* The session lands on a closed sheet all the same, as a provider's does. */
+  await page.keyboard.type("112233");
+  await close();
+  await land("account_email_verify", { signedIn: true, email: "person@example.com", syncEnabled: true, backendReachable: true });
+  assert.equal(await page.locator("#menu-account-email").textContent(), "person@example.com");
+  assert.equal(await page.locator("#menu-sign-in").isVisible(), false);
+  assert.deepEqual(errors, []);
+  await context.close();
+}
+
+/* The arrival, and the wait it ends. */
+async function inspectEmailArrival(browser, origin, shots) {
+  const context = await browser.newContext({ viewport: { width: 520, height: 720 }, serviceWorkers: "block" });
+  await context.addInitScript(installCaptureStub);
+  const page = await context.newPage();
+  await page.goto(`${origin}/index.html`);
+  await page.waitForLoadState("networkidle");
+  await dismissModal(page);
+  await page.locator("#tab-settings").click();
+  await page.locator("#menu-sign-in").click();
+  await page.locator("#account-email-toggle").click();
+  await page.keyboard.type("person@example.com");
+  await page.keyboard.press("Enter");
+  await page.evaluate(() => window.__signIns.shift().resolve(null));
+  await page.locator("#account-code").waitFor({ state: "visible" });
+  await page.keyboard.type("012345");
+  await page.evaluate(() => window.__signIns.shift().resolve({ signedIn: true, email: "person@example.com", syncEnabled: true, backendReachable: true }));
+  await page.locator("#sign-in-success-text", { hasText: "Signed in as person@example.com." }).waitFor();
+  assert.equal(await page.locator("#account-code").isVisible(), false);
+  if (shots) await page.screenshot({ path: path.join(shots, "signin-9-arrival.png") });
+  await page.locator("#sign-in").waitFor({ state: "hidden" });
+  assert.equal(await page.locator("#account-code-form").evaluate((form) => form.hidden), true, "the wait outlived the sign in");
+  assert.equal(await page.evaluate(() => JSON.stringify([{ ...localStorage }, { ...sessionStorage }]).includes("person@example.com")), false);
+  await context.close();
 }
 
 /* The start at sign in switch renders in Settings, reads the OS state, and
@@ -936,6 +1119,14 @@ try {
     assert.deepEqual(errors, [], "edge panel browser errors at 360 by 480");
     await context.close();
   }
+  for (const size of [{ width: 380, height: 480 }, { width: 520, height: 720 }]) {
+    for (const theme of ["dark", "light"]) {
+      await inspectEmailSignIn(browser, origin, { ...size, theme }, shots);
+      process.stdout.write(`PASS email sign in ${size.width}x${size.height} ${theme}\n`);
+    }
+  }
+  await inspectEmailArrival(browser, origin, shots);
+  process.stdout.write("PASS email sign in ends on the arrival and leaves nothing behind\n");
   for (const work of [1080, 768]) {
     for (const providers of [3, 6, 9]) {
       const fit = await inspectPanelFit(browser, origin, providers, work, shots);

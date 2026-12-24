@@ -29,7 +29,7 @@ OpenLimiter is a free, open source meter that shows how much of each AI coding t
 2. Connect your tools. Connect Tools lists the AI coding tools on this computer, and most connect with the login their own tool already stored. OpenLimiter never asks for a vendor password.
 3. Watch the bars in the edge tab, the tray and your terminal status line. Desktop alerts arrive at 60, 80 and 90 percent and when a window resets.
 
-Signing in is optional: in the web app with GitHub, Google, Microsoft or a six digit code sent to your email. A free account syncs the same bars to your browser and phone, and Pro adds history and remote alerts.
+Signing in is optional: in the desktop app or the web app, with GitHub, Google, Microsoft or a six digit code sent to your email. A free account syncs the same bars to your browser and phone, and Pro adds history and remote alerts.
 
 ## What leaves your machine
 

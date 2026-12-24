@@ -305,6 +305,7 @@ const WINDOW_FILES = [
   /* The sign in's own vocabulary: every sentence the sheet and the first run
      card can say, in a module that imports nothing. */
   "sign-in-states.js",
+  "email-code.js",
   "qr.js",
 ];
 

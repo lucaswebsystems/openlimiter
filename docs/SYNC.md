@@ -14,15 +14,17 @@ The Tauri backend exposes the account and sync commands used by the desktop inte
 
 1. `account_status` returns only configuration, sign in, email, sync preference and backend reachability. It never returns tokens.
 
-2. `account_email` creates or signs in with email and password. When email confirmation is required, it returns a closed failure that tells the person to confirm and then sign in.
+2. `account_email_code` asks the service to send an email with a six digit code to one address, which also creates the account of a new address. It returns nothing, or a closed failure. The request names `https://openlimiter.com/app?from=desktop`, and the email templates leave the link out for that address. It also carries a PKCE challenge whose verifier is dropped on the spot, so a link could not carry a session anywhere.
 
-3. `account_oauth` supports Google, GitHub and Microsoft through PKCE and an exact loopback callback.
+3. `account_email_verify` exchanges that address and its code for the session and saves it the way `account_oauth` does.
 
-4. `account_set_sync` changes the clear sync switch. Disabling never changes local data.
+4. `account_oauth` supports Google, GitHub and Microsoft through PKCE and an exact loopback callback.
 
-5. `account_sync_configured_snapshot` uploads only configured providers and only when sync is enabled.
+5. `account_set_sync` changes the clear sync switch. Disabling never changes local data.
 
-6. `account_logout` removes the OpenLimiter account session and preserves local quota data.
+6. `account_sync_configured_snapshot` uploads only configured providers and only when sync is enabled.
+
+7. `account_logout` removes the OpenLimiter account session and preserves local quota data.
 
 ## Web hook for the visual lane
 

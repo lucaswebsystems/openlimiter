@@ -139,7 +139,6 @@ export const FAILURE_SENTENCES = {
   oauth_timeout: "The sign in window timed out.",
   oauth_rejected: "The sign in response could not be verified.",
   provider_disabled: "That sign in provider is not switched on yet.",
-  email_confirmation_required: "Check your email to confirm your account, then sign in.",
   keyring_unavailable: "The operating system keyring is unavailable.",
   rate_limited: "The provider asked OpenLimiter to wait before trying again.",
   provider_unavailable: "The provider management API is temporarily unavailable.",
@@ -196,7 +195,9 @@ function failureOf(command, error) {
       typeof error.error_code === "string" && /^[a-z][a-z0-9_]{0,63}$/u.test(error.error_code)
         ? error.error_code
         : null;
-    return failed(command, kind, sentence + " (" + kind + ")", errorCode);
+    const failure = failed(command, kind, sentence + " (" + kind + ")", errorCode);
+    if (Number.isSafeInteger(error.seconds)) failure.seconds = error.seconds;
+    return failure;
   }
   if (typeof error === "string" && error !== "") {
     return failed(command, null, error);
@@ -589,9 +590,14 @@ export async function accountStatus() {
   return call("account_status");
 }
 
-/** Create or open an email account without retaining either field here. */
-export async function accountEmail({ email, password, create }) {
-  return call("account_email", { input: { email, password, create } });
+/** Ask for the email with the six digit code. Nothing is retained here. */
+export async function accountEmailCode(email) {
+  return call("account_email_code", { input: { email } });
+}
+
+/** Trade the six digits for a session, which the native broker keeps. */
+export async function accountEmailVerify(email, code) {
+  return call("account_email_verify", { input: { email, code } });
 }
 
 /**

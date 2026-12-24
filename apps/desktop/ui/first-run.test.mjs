@@ -663,9 +663,9 @@ test("keeps one sign in form, reachable from the header account menu", () => {
   const html = readFileSync(new URL("./index.html", import.meta.url), "utf8");
   const app = readFileSync(new URL("./app.js", import.meta.url), "utf8");
 
-  /* One password field in the document, not two. A second copy is a second
+  /* One code field in the document, not two. A second copy is a second
      place for a bug to live and the one that stops being fixed. */
-  assert.equal((html.match(/id="account-password"/gu) ?? []).length, 1);
+  assert.equal((html.match(/id="account-code"/gu) ?? []).length, 1);
   assert.equal((html.match(/id="account-email-form"/gu) ?? []).length, 1);
   assert.match(html, /id="menu-sign-in"/u);
   assert.match(app, /elements\.menuSignInButton\?\.addEventListener\("click", openSignIn\)/u);
