@@ -481,3 +481,43 @@ pub fn run() {
 }
 #[cfg(test)]
 mod differential_tests;
+
+/// What a press on a link in the window meets, through the real permission
+/// files. An address outside the list is used, so no browser ever opens.
+#[cfg(test)]
+mod link_tests {
+    use tauri::{
+        ipc::{CallbackFn, InvokeBody},
+        test::{get_ipc_response, mock_builder, INVOKE_KEY},
+        webview::InvokeRequest,
+        WebviewWindowBuilder,
+    };
+
+    #[test]
+    fn the_main_window_reaches_the_opener_and_its_list_of_addresses() {
+        let app = mock_builder()
+            .plugin(tauri_plugin_opener::init())
+            .build(tauri::generate_context!(test = true))
+            .unwrap();
+        let press = |label: &str| {
+            let window = WebviewWindowBuilder::new(&app, label, Default::default()).build().unwrap();
+            get_ipc_response(
+                &window,
+                InvokeRequest {
+                    cmd: "plugin:opener|open_url".into(),
+                    callback: CallbackFn(0),
+                    error: CallbackFn(1),
+                    url: if cfg!(windows) { "http://tauri.localhost" } else { "tauri://localhost" }.parse().unwrap(),
+                    body: InvokeBody::Json(serde_json::json!({ "url": "https://example.com/" })),
+                    headers: Default::default(),
+                    invoke_key: INVOKE_KEY.into(),
+                },
+            )
+            .unwrap_err()
+            .to_string()
+        };
+        let (main, panel) = (press("main"), press("rail-card"));
+        assert!(main.contains("Not allowed to open url https://example.com/"), "{main}");
+        assert!(!panel.contains("Not allowed to open url"), "{panel}");
+    }
+}

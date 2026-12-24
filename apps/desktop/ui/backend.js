@@ -772,6 +772,12 @@ export async function installUpdate() {
   return call("install_update");
 }
 
+/** Open a page in the person's browser. src-tauri/capabilities/links.json lists
+    the addresses the window may open; every other one is refused. */
+export async function openLink(url) {
+  return call("plugin:opener|open_url", { url });
+}
+
 /** Open https://openlimiter.com/download natively: the one address this action has. */
 export async function openDownloadPage() {
   return call("open_download_page");
