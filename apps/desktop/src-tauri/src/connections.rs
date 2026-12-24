@@ -622,6 +622,10 @@ pub(crate) struct LockedConnectionTransaction<'a> {
 }
 
 impl LockedConnectionTransaction<'_> {
+    pub(crate) fn records(&self) -> &[ConnectionRecord] {
+        &self.document.connections
+    }
+
     pub(crate) fn current(&self) -> &ConnectionRecord {
         &self.document.connections[self.index]
     }

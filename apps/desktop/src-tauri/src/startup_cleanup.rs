@@ -224,6 +224,9 @@ pub fn run(app: &tauri::AppHandle) {
     let Ok(connections) = app.state::<crate::connections::ConnectionsStore>().list() else {
         return;
     };
+    let aliases = crate::data_rules::saved_policy(
+        &connections, app.state::<crate::credentials::KeyringStore>().inner(), &mut Default::default(),
+    );
     for connection in connections {
         for id in [
             Some(connection.id),
@@ -240,7 +243,7 @@ pub fn run(app: &tauri::AppHandle) {
     }
     let counts = cleanup(&root, &references, SystemTime::now());
     let writer = app.state::<std::sync::Arc<crate::cache_write::CacheWriter>>();
-    let pruned = crate::native_snapshot::prune_cache(&writer, crate::connections::now_epoch_ms())
+    let pruned = crate::native_snapshot::prune_cache(&writer, crate::connections::now_epoch_ms(), &aliases)
         .unwrap_or(0);
     eprintln!(
         "OpenLimiter startup cleanup: folders={}, temporary_files={}, cache_rows={}",

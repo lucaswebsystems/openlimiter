@@ -54,6 +54,9 @@ function readFlags(value) {
 export function projectReadings(cacheText, manualText, now) {
   const failures = [];
   const cached = parseJson(cacheText);
+  const cacheError = cached?.cacheError === "cache_unreadable" ? "cache_unreadable"
+    : cached?.cacheError === "cache_invalid" || (cacheText != null && !Array.isArray(cached?.snapshots))
+      ? "cache_invalid" : null;
   let rows = [];
   let flags = [];
   if (cached !== null && Array.isArray(cached.snapshots)) {
@@ -78,7 +81,7 @@ export function projectReadings(cacheText, manualText, now) {
     failures.push({ provider: "MANUAL", category: "PAYLOAD_UNREADABLE" });
   }
   const projected = projectSnapshots(rows, now);
-  return { snapshots: projected.snapshots, flags: [...flags, ...readFlags(projected.flags)], failures: dedupeFailures(failures) };
+  return { snapshots: projected.snapshots, flags: [...flags, ...readFlags(projected.flags)], failures: dedupeFailures(failures), cacheError };
 }
 
 /**

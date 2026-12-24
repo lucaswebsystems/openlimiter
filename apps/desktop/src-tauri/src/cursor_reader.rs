@@ -88,6 +88,10 @@ pub fn parse(body: &str, now_ms: u64, account_id: &str) -> Option<Vec<Snapshot>>
         return None;
     }
     let mut rows = Vec::new();
+    let expires = |meter: &str| {
+        let ttl = crate::reader_registry::freshness_seconds("CURSOR", meter, "desktop", "internal_payload");
+        iso_from_epoch_ms(now_ms.saturating_add(ttl * 1_000))
+    };
     let mut add = |meter: &str, percent: f64| -> Option<()> {
         let mut labels = super::labels("official-local-tool", "internal-endpoint", "high");
         labels.verification = "VERIFIED_FIXTURES".to_string();
@@ -107,7 +111,7 @@ pub fn parse(body: &str, now_ms: u64, account_id: &str) -> Option<Vec<Snapshot>>
                 "exact"
             },
             &iso_from_epoch_ms(now_ms)?,
-            &iso_from_epoch_ms(now_ms + 600_000)?,
+            &expires(meter)?,
             labels,
             account_id,
         );
@@ -158,7 +162,7 @@ pub fn parse(body: &str, now_ms: u64, account_id: &str) -> Option<Vec<Snapshot>>
             "internal_payload",
             "exact",
             &iso_from_epoch_ms(now_ms)?,
-            &iso_from_epoch_ms(now_ms + 600_000)?,
+            &expires("AUTO")?,
             labels,
             account_id,
         );
@@ -274,7 +278,7 @@ pub(crate) async fn collect_account<T: crate::net::Transport>(
     .await
     .is_ok_and(|result| result.is_ok());
     if committed {
-        policy.complete_after(provider, account_id, now_ms, 300);
+        policy.complete_after(provider, account_id, now_ms, crate::reader_registry::ReaderId::CursorUsage.base_seconds());
         detection.mark_ready(provider, account_id);
     } else {
         policy.retry_account(provider, account_id, now_ms, None, false);

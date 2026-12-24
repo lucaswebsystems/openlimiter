@@ -19,6 +19,7 @@ use crate::credentials::{
 };
 use crate::native_readers::parse_body;
 use crate::net::{fetch_endpoint, NetError, ReqwestTransport, Transport};
+use crate::poll_identity::{resolve_connection, resolve_with_secret, PollIdentity};
 use crate::provider_detection::{DetectionReport, DetectionStore};
 use crate::reader_registry::{reader_route, CredentialKind, ProviderId, ReaderId, RouteError};
 
@@ -413,6 +414,8 @@ pub enum ProbeFailure {
 pub enum ProbeOutcome {
     Response {
         connection_id: String,
+        #[serde(skip)]
+        account_id: String,
         reader_id: ReaderId,
         attempt_generation: u64,
         status: u16,
@@ -431,10 +434,9 @@ pub enum ProbeOutcome {
 
 /// How an attempt ended, in the TypeScript side's own terms.
 ///
-/// A `2xx` is not a success. These four are the only ways an attempt may be
+/// A `2xx` is not a success. These three are the only ways an attempt may be
 /// closed, and each one has exactly one consequence for the record:
 ///
-///   `parsed_test`     a connector understood the body. The credential works.
 ///   `cache_committed` the parsed rows reached the cache under the lock.
 ///   `drift`           the body was well formed and no longer means what it
 ///                     meant. The provider changed; nothing is believed.
@@ -443,7 +445,6 @@ pub enum ProbeOutcome {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum AttemptDisposition {
-    ParsedTest,
     CacheCommitted,
     Drift,
     CacheFailure,
@@ -631,9 +632,10 @@ pub(crate) async fn replace_connection_secret_core<T: Transport>(
         .body
         .filter(|body| !body.is_empty())
         .ok_or(CommandFailure::Protocol)?;
-    if parse_body(route.reader_id, &body, now_epoch_ms(), &before.id).is_none() {
-        return Err(CommandFailure::Protocol);
-    }
+    let now = now_epoch_ms();
+    let identity = resolve_with_secret(&before, Some(candidate));
+    let rows = parse_body(route.reader_id, &body, now, identity.account_id())
+        .ok_or(CommandFailure::Protocol)?;
 
     let mut after = before.clone();
     after.masked_label = if after.credential_kind == CredentialKind::CodexSession {
@@ -641,15 +643,18 @@ pub(crate) async fn replace_connection_secret_core<T: Transport>(
     } else {
         mask_label(candidate)
     };
-    after.next_refresh_at = None;
+    after.next_refresh_at = Some(now + after.reader_id.base_seconds() * 1_000);
     after.attempt_generation = after
         .attempt_generation
         .saturating_add(1)
         .min(MAX_ATTEMPT_GENERATION);
     after.body_delivered_generation = None;
-    after.last_completion_at = None;
+    after.last_attempt_at = Some(now);
+    after.last_completion_at = Some(now);
+    after.last_success_at = Some(now);
+    after.ever_connected = true;
     after.consecutive_failures = 0;
-    after.status = STATUS_AFTER_CREDENTIAL_STORED.to_string();
+    after.status = STATUS_COMPLETED.to_string();
     validate_record(&after)?;
 
     connections.with_locked_connection(&before.id, |transaction| {
@@ -657,6 +662,8 @@ pub(crate) async fn replace_connection_secret_core<T: Transport>(
             return Err(CommandFailure::StaleGeneration);
         }
         let old_secret = secrets.read_secret(&before.id)?;
+        let old = resolve_with_secret(&before, Some(&old_secret));
+        let retire = old != identity && !active_sibling(transaction.records(), secrets, &before, &old);
         let mut attention = before.clone();
         attention.status = STATUS_ERROR.to_string();
         attention.next_refresh_at = None;
@@ -675,25 +682,29 @@ pub(crate) async fn replace_connection_secret_core<T: Transport>(
             return Err(error.into());
         }
 
-        let mut pending = after.clone();
+        let mut pending = before.clone();
+        pending.masked_label = after.masked_label.clone();
+        pending.attempt_generation = after.attempt_generation;
+        pending.body_delivered_generation = None;
+        pending.next_refresh_at = None;
         pending.status = STATUS_ERROR.to_string();
-        let pending = match transaction.save(pending) {
-            Ok(pending) => pending,
-            Err(error) => {
-                if secrets.store_secret(&before.id, &old_secret).is_err() {
-                    return Err(CommandFailure::CompensationFailed);
-                }
-                if transaction.save(before.clone()).is_err() {
-                    return Err(CommandFailure::CompensationFailed);
-                }
-                return Err(error.into());
+        if let Err(error) = transaction.save(pending) {
+            if secrets.store_secret(&before.id, &old_secret).is_err() {
+                return Err(CommandFailure::CompensationFailed);
             }
-        };
+            if transaction.save(before.clone()).is_err() {
+                return Err(CommandFailure::CompensationFailed);
+            }
+            return Err(error.into());
+        }
 
-        if let Err(error) = crate::native_snapshot::purge_connection_rows(
+        if let Err(error) = crate::native_snapshot::write_saved_report(
             writer,
-            pending.provider_id.code(),
-            &pending.id,
+            transaction,
+            secrets,
+            identity.account_id(),
+            crate::native_snapshot::CacheReport::Success(rows),
+            retire.then_some(old.account_id()),
         ) {
             /* The pending record is already a visible recovery marker. If
             either external or record restoration fails, it stays visible and
@@ -884,7 +895,7 @@ async fn verify_staged_codex_login(
         ReaderId::CodexUsage,
         &payload.body,
         now_epoch_ms(),
-        &staged.before.id,
+        &codex_account(&staged.login.account_id),
     )
     .ok_or(CommandFailure::Protocol)
 }
@@ -916,17 +927,19 @@ fn commit_codex_repair(
     after.last_success_at = Some(now);
     after.ever_connected = true;
     after.consecutive_failures = 0;
-    after.next_refresh_at = None;
+    after.next_refresh_at = Some(now + after.reader_id.base_seconds() * 1_000);
     after.status = STATUS_COMPLETED.to_string();
     let outcome = connections.with_locked_connection(&id, |transaction| {
         if transaction.current() != &before {
             return Err(CommandFailure::StaleGeneration);
         }
-        if crate::native_snapshot::write_report(
+        if crate::native_snapshot::write_saved_report(
             writer,
-            before.provider_id.code(),
-            Some(&id),
+            transaction,
+            secrets,
+            &codex_account(&login.account_id),
             crate::native_snapshot::CacheReport::Success(snapshots),
+            None,
         )
         .is_err()
         {
@@ -963,9 +976,6 @@ fn commit_codex_repair(
             connection_id: id.clone(),
         })
     })?;
-    if outcome.failure().is_none() {
-        crate::collector_schedule::schedule_after(connections, &id, true, false, None)?;
-    }
     Ok(outcome)
 }
 
@@ -1227,6 +1237,8 @@ pub(crate) async fn probe_core<T: Transport>(
     let secret = secrets.read_secret(&record.id)?;
     let migrated = migrate_codex_credential_if_needed(connections, secrets, &mut record, &secret)?;
     let request_secret = migrated.as_deref().unwrap_or(&secret);
+    // Bind the reading to the login actually sent, even if the credential changes in flight.
+    let account_id = resolve_with_secret(&record, Some(request_secret)).account_id().to_owned();
     let opened = open_attempt(connections, &record.id)?;
     let attempt_generation = opened.attempt_generation;
     if record.provider_id == ProviderId::Codex {
@@ -1257,6 +1269,7 @@ pub(crate) async fn probe_core<T: Transport>(
                     attempt_generation,
                 )?;
                 Ok(ProbeOutcome::Response {
+                    account_id,
                     connection_id: record.id,
                     reader_id: route.reader_id,
                     attempt_generation,
@@ -1274,6 +1287,7 @@ pub(crate) async fn probe_core<T: Transport>(
                     attempt_generation,
                 )?;
                 Ok(ProbeOutcome::Response {
+                    account_id,
                     connection_id: record.id,
                     reader_id: route.reader_id,
                     attempt_generation,
@@ -1291,6 +1305,7 @@ pub(crate) async fn probe_core<T: Transport>(
                     attempt_generation,
                 )?;
                 Ok(ProbeOutcome::Response {
+                    account_id,
                     connection_id: record.id,
                     reader_id: route.reader_id,
                     attempt_generation,
@@ -1312,6 +1327,7 @@ pub(crate) async fn probe_core<T: Transport>(
                     attempt_generation,
                 )?;
                 Ok(ProbeOutcome::Response {
+                    account_id,
                     connection_id: record.id,
                     reader_id: route.reader_id,
                     attempt_generation,
@@ -1365,6 +1381,7 @@ pub(crate) async fn probe_core<T: Transport>(
                 attempt_generation,
             )?;
             Ok(ProbeOutcome::Response {
+                account_id,
                 connection_id: record.id,
                 reader_id: route.reader_id,
                 attempt_generation,
@@ -1481,10 +1498,8 @@ pub(crate) fn complete_attempt_core(
         earlier to read it in. */
         record.body_delivered_generation = None;
         match input.disposition {
-            /* Both of these are completions: a connector understood the body,
-            and for a refresh the rows also reached the cache. Only here does
-            last_success_at move. */
-            AttemptDisposition::ParsedTest | AttemptDisposition::CacheCommitted => {
+            // Tests and refreshes only succeed once their rows reach the cache.
+            AttemptDisposition::CacheCommitted => {
                 record.last_success_at = Some(at);
                 record.ever_connected = true;
                 record.consecutive_failures = 0;
@@ -1501,6 +1516,33 @@ pub(crate) fn complete_attempt_core(
     })
 }
 
+fn active_sibling(
+    records: &[ConnectionRecord],
+    secrets: &impl SecretStore,
+    record: &ConnectionRecord,
+    identity: &PollIdentity,
+) -> bool {
+    records.iter().any(|other| other.id != record.id && other.is_active()
+        && other.provider_id == record.provider_id && resolve_connection(other, secrets) == *identity)
+}
+
+fn purge_inactive(
+    records: &[ConnectionRecord],
+    secrets: &impl SecretStore,
+    writer: &CacheWriter,
+    record: &ConnectionRecord,
+    identity: &PollIdentity,
+) -> Result<(), CommandFailure> {
+    let provider = record.provider_id.code();
+    if identity.account_id() != record.id {
+        crate::native_snapshot::purge_connection_rows(writer, provider, &record.id)?;
+    }
+    if !active_sibling(records, secrets, record, identity) {
+        crate::native_snapshot::purge_connection_rows(writer, provider, identity.account_id())?;
+    }
+    Ok(())
+}
+
 pub(crate) fn disconnect_core(
     connections: &ConnectionsStore,
     secrets: &impl SecretStore,
@@ -1509,6 +1551,7 @@ pub(crate) fn disconnect_core(
 ) -> Result<(), CommandFailure> {
     capped_connection_id(&input.connection_id)?;
     let record = connections.get(&input.connection_id)?;
+    let identity = resolve_connection(&record, secrets);
     /* The secret goes first: a record without a secret is a reconnect away
     from working, a secret without a record is unreachable forever. A secret
     already gone is fine; anything else stops before the record is touched. */
@@ -1516,30 +1559,28 @@ pub(crate) fn disconnect_core(
         Ok(()) | Err(CredentialError::NotFound) => {}
         Err(error) => return Err(error.into()),
     }
-    crate::native_snapshot::purge_connection_rows(writer, record.provider_id.code(), &record.id)?;
+    purge_inactive(&connections.list()?, secrets, writer, &record, &identity)?;
     connections.remove(&input.connection_id)?;
     Ok(())
 }
 
 pub(crate) fn reconcile_plan_core(
     connections: &ConnectionsStore,
+    secrets: &impl SecretStore,
     writer: &CacheWriter,
     multi_account: bool,
     keeper_ids: &[String],
 ) -> Result<Vec<ConnectionRecord>, CommandFailure> {
     let records = connections.apply_plan(multi_account, keeper_ids)?;
     for record in records.iter().filter(|record| !record.is_active()) {
-        crate::native_snapshot::purge_connection_rows(
-            writer,
-            record.provider_id.code(),
-            &record.id,
-        )?;
+        purge_inactive(&records, secrets, writer, record, &resolve_connection(record, secrets))?;
     }
     Ok(records)
 }
 
 pub(crate) fn set_connection_paused_core(
     connections: &ConnectionsStore,
+    secrets: &impl SecretStore,
     writer: &CacheWriter,
     input: PauseConnectionInput,
     multi_account: bool,
@@ -1547,11 +1588,7 @@ pub(crate) fn set_connection_paused_core(
     capped_connection_id(&input.connection_id)?;
     let record = connections.set_user_paused(&input.connection_id, input.paused, multi_account)?;
     if !record.is_active() {
-        crate::native_snapshot::purge_connection_rows(
-            writer,
-            record.provider_id.code(),
-            &record.id,
-        )?;
+        purge_inactive(&connections.list()?, secrets, writer, &record, &resolve_connection(&record, secrets))?;
     }
     Ok(record)
 }
@@ -1617,8 +1654,6 @@ pub async fn replace_connection_secret(
     transport: State<'_, ReqwestTransport>,
     writer: State<'_, Arc<CacheWriter>>,
     runtime: State<'_, crate::collector_runtime::CollectorRuntime>,
-    policy: State<'_, crate::request_policy::RequestPolicy>,
-    detection: State<'_, DetectionStore>,
     input: ReplaceConnectionSecretInput,
 ) -> Result<ConnectionRecord, CommandFailure> {
     let replaced = replace_connection_secret_core(
@@ -1629,28 +1664,7 @@ pub async fn replace_connection_secret(
         input,
     )
     .await?;
-    /* Validation has already committed the replacement. This read is a fresh
-    cache fill, not part of that transaction, so a transient second response
-    cannot turn a proven key into a failed replacement. */
-    let outcome = crate::collector_runtime::run_guarded(
-        &runtime,
-        &detection.switches,
-        &policy,
-        &connections,
-        &*secrets,
-        &*transport,
-        Arc::clone(&writer),
-        replaced.id.clone(),
-        crate::collector::CollectionMode::Refresh,
-    )
-    .await;
-    runtime.record_pass(
-        outcome
-            .as_ref()
-            .ok()
-            .and_then(crate::collector::CollectionOutcome::failure),
-        true,
-    );
+    runtime.record_pass(None, true);
     Ok(replaced)
 }
 
@@ -1790,6 +1804,7 @@ pub fn reconcile_connection_plan(
 ) -> Result<Vec<ConnectionRecord>, CommandFailure> {
     reconcile_plan_core(
         &connections,
+        &*secrets,
         writer.inner().as_ref(),
         crate::pro::multi_account_enabled(&*secrets),
         &input.keeper_ids,
@@ -1805,6 +1820,7 @@ pub fn set_connection_paused(
 ) -> Result<ConnectionRecord, CommandFailure> {
     set_connection_paused_core(
         &connections,
+        &*secrets,
         writer.inner().as_ref(),
         input,
         crate::pro::multi_account_enabled(&*secrets),
@@ -2469,6 +2485,195 @@ mod tests {
         .to_string()
     }
 
+    #[tokio::test]
+    async fn every_saved_reader_reaches_the_window_before_the_first_pass() {
+        use crate::collector::{CollectionMode, CollectionOutcome};
+        use crate::collector_runtime::{run_guarded, CollectorRuntime};
+        use crate::request_policy::RequestPolicy;
+        use serde_json::json;
+        use tauri::Manager;
+
+        let app = tauri::test::mock_builder()
+            .manage(ConnectionsStore::at_state_directory())
+            .manage(InMemorySecrets::new())
+            .manage(DetectionStore::scan())
+            .build(tauri::generate_context!(test = true))
+            .unwrap();
+        let connections = app.state::<ConnectionsStore>();
+        let secrets = app.state::<InMemorySecrets>();
+        let detection = app.state::<DetectionStore>();
+        let writer = Arc::new(CacheWriter::at_state_directory());
+        let now = now_epoch_ms();
+        let login = TempDir::new();
+        codex_login(login.path(), TOKEN_AFTER_REPAIR, REPAIR_ACCOUNT);
+        let reset = crate::native_snapshot::iso_from_epoch_ms(now + 3_600_000).unwrap();
+        let window = json!({"status":"ok", "percent":25});
+        let mut tested = Vec::new();
+        for provider in ProviderId::ALL {
+            for credential in CredentialKind::ALL {
+                let Ok(route) = reader_route(provider, credential) else { continue };
+                let body = match route.reader_id {
+                    ReaderId::OpenrouterKey => json!({"data":{"limit":20,"limit_remaining":15,"usage":5}}),
+                    ReaderId::OpenrouterCredits => json!({"data":{"total_credits":20,"total_usage":5}}),
+                    ReaderId::CodexUsage => serde_json::from_str(&codex_reading()).unwrap(),
+                    ReaderId::OpencodeUsage => json!({"usage":{"rolling":window,"weekly":window}}),
+                    ReaderId::KimiUsage => json!({"usage":{"used":5,"limit":20,"resetTime":reset}}),
+                    // These two require a second credential from local detection.
+                    ReaderId::GrokUsage | ReaderId::CursorUsage => continue,
+                    ReaderId::AntigravityQuota => unreachable!("status line only"),
+                }.to_string();
+                let record = connect_from_home_core(&connections, &*secrets, ConnectProviderInput {
+                    provider_id: provider,
+                    credential_kind: credential,
+                    account_alias: "fixture".into(),
+                    secret: "header.eyJzdWIiOiJhY2NvdW50In0.signature".into(),
+                }, Some(login.path())).unwrap();
+                if provider == ProviderId::Codex {
+                    codex_app_server_reply(&record.id, Ok(&body));
+                }
+                let transport = RecordingTransport::replying(200, body.into_bytes(), None);
+                let gate = TempDir::new();
+                let outcome = run_guarded(
+                    &CollectorRuntime::default(), &detection.switches, &RequestPolicy::at(Some(gate.path().into())),
+                    &connections, &*secrets, &transport, writer.clone(), record.id.clone(), CollectionMode::Test,
+                ).await.unwrap();
+                assert!(matches!(outcome, CollectionOutcome::Tested { .. }), "{provider:?}: {outcome:?}");
+                let payload: serde_json::Value = serde_json::from_str(&crate::window_cache(app.handle()).unwrap()).unwrap();
+                let identity = crate::poll_identity::resolve_connection(&record, &*secrets);
+                assert!(payload["snapshots"].as_array().unwrap().iter().any(|row|
+                    row["provider"] == provider.code() && row["accountId"] == identity.account_id()
+                        && row["value"].as_f64().is_some_and(|value| value > 0.0)
+                ), "{:?} missing from window: {payload}", route.reader_id);
+                assert!(payload["flags"].as_array().unwrap().is_empty(), "{payload}");
+                assert_eq!(transport.recorded_urls().len(), usize::from(provider != ProviderId::Codex));
+                tested.push(route.reader_id);
+            }
+        }
+        assert_eq!(tested, [ReaderId::OpenrouterKey, ReaderId::OpenrouterCredits, ReaderId::CodexUsage,
+            ReaderId::OpencodeUsage, ReaderId::KimiUsage]);
+    }
+
+    #[tokio::test]
+    async fn detected_logins_reach_the_window_without_a_pass() {
+        use crate::provider_detection::DetectedProviderId;
+        use tauri::Manager;
+        let write = |path: &std::path::Path, text: &str| {
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, text).unwrap();
+        };
+        let home = TempDir::new();
+        let now = crate::connections::now_epoch_ms();
+        let _db = crate::provider_detection::tests::cursor_home(home.path(), now);
+        write(&home.path().join(".grok/auth.json"),
+            r#"{"access_token":"synthetic-test-token","account_id":"synthetic-account"}"#);
+        write(&home.path().join(".claude/.credentials.json"),
+            r#"{"claudeAiOauth":{"accessToken":"fixture-token","expiresAt":1900000000000}}"#);
+        write(&crate::state::state_directory().unwrap().join(crate::state::CLAUDE_POLL_FILE_NAME),
+            r#"{"version":1,"enabled":true}"#);
+        write(&home.path().join(".gemini/oauth_creds.json"),
+            r#"{"access_token":"fixture-token","id_token":"header.eyJzdWIiOiJhY2NvdW50In0.signature","expiry_date":1900000000000}"#);
+        let app = tauri::test::mock_builder()
+            .manage(DetectionStore::for_test_home(home.path(), now))
+            .build(tauri::generate_context!(test = true)).unwrap();
+        let detection = app.state::<DetectionStore>();
+        let writer = Arc::new(crate::cache_write::CacheWriter::at_state_directory());
+        let grok = detection.account_ids(DetectedProviderId::Grok).pop().unwrap();
+        let cursor = detection.account_ids(DetectedProviderId::Cursor).pop().unwrap();
+        let claude = detection.account_ids(DetectedProviderId::Claude).pop().unwrap();
+        let gemini = detection.account_ids(DetectedProviderId::GeminiCli).pop().unwrap();
+        let reset = crate::cache_write::policy_iso(now + 3_600_000);
+        let body = serde_json::json!({"five_hour":{"utilization":25,"resets_at":reset}});
+        let result = crate::claude_oauth::collect_account(
+            &detection, &crate::claude_oauth::ClaudeOauthRuntime::default(),
+            &crate::request_policy::RequestPolicy::at_state_directory(),
+            &RecordingTransport::replying(200, body.to_string().into_bytes(), None),
+            writer.clone(), claude.clone(), now,
+        ).await;
+        assert!(matches!(result, crate::claude_oauth::ClaudeOauthOutcome::CacheCommitted { .. }));
+        let project = serde_json::json!({"cloudaicompanionProject":"fixture-project","currentTier":{"id":"standard-tier"}});
+        let quota = serde_json::json!({"buckets":[{"remainingFraction":0.75,"resetTime":reset,
+            "tokenType":"REQUESTS","modelId":"gemini-3.1-pro-preview"}]});
+        let result = crate::gemini_cli_oauth::collect_account(
+            &detection, &crate::gemini_cli_oauth::GeminiCliOauthRuntime::default(),
+            &RecordingTransport::scripted(vec![
+                (200, project.to_string().into_bytes(), None),
+                (200, quota.to_string().into_bytes(), None),
+            ]), writer.clone(), gemini.clone(), now,
+        ).await;
+        assert!(matches!(result, crate::gemini_cli_oauth::GeminiCliOutcome::CacheCommitted { .. }));
+        let body = br#"{"config":{"monthlyLimit":{"val":20},"used":{"val":5}}}"#;
+        let result = crate::grok_oauth::collect_account(
+            &detection, &crate::grok_oauth::GrokOauthRuntime::default(),
+            &RecordingTransport::replying(200, body.to_vec(), None), writer.clone(), grok.clone(), now
+        ).await;
+        assert!(matches!(result, crate::grok_oauth::GrokOutcome::CacheCommitted { .. }));
+        let body = serde_json::json!({
+            "billingCycleStart": crate::cache_write::policy_iso(now - 3_600_000),
+            "billingCycleEnd": crate::cache_write::policy_iso(now + 3_600_000),
+            "individualUsage":{"plan":{"autoPercentUsed":25}}
+        });
+        assert!(crate::native_readers::cursor::collect_account(
+            &detection, &crate::request_policy::RequestPolicy::at_state_directory(),
+            &RecordingTransport::replying(200, body.to_string().into_bytes(), None),
+            writer, &cursor, now,
+        ).await.0);
+        let payload: serde_json::Value = serde_json::from_str(&crate::window_cache(app.handle()).unwrap()).unwrap();
+        for account in [cursor, grok, claude, gemini] {
+            assert!(payload["snapshots"].as_array().unwrap().iter().any(|row|
+                row["accountId"] == account && row["value"] == 25.0
+            ), "{payload}");
+        }
+    }
+
+    #[test]
+    fn the_window_tells_no_cache_from_a_broken_one() {
+        let app = tauri::test::mock_builder().build(tauri::generate_context!(test = true)).unwrap();
+        let empty: serde_json::Value = serde_json::from_str(&crate::window_cache(app.handle()).unwrap()).unwrap();
+        assert_eq!(empty["snapshots"], serde_json::json!([]));
+        assert!(empty["cacheError"].is_null());
+        let cache = crate::state::state_directory().unwrap().join(crate::cache_write::CACHE_FILE_NAME);
+        std::fs::write(&cache, "{").unwrap();
+        assert_eq!(crate::window_cache(app.handle()).unwrap_err(), "cache_invalid");
+        std::fs::remove_file(&cache).unwrap();
+        std::fs::create_dir(&cache).unwrap();
+        assert_eq!(crate::window_cache(app.handle()).unwrap_err(), "cache_unreadable");
+    }
+
+    #[tokio::test]
+    async fn saved_refresh_replaces_legacy_rows_and_preserves_an_active_sibling() {
+        use crate::collector::{collect_core, CollectionMode};
+        let dir = TempDir::new();
+        let (connections, secrets) = stores(&dir);
+        let writer = Arc::new(CacheWriter::at(Some(dir.path().to_path_buf())));
+        let connect = || connect_core_for_plan(&connections, &secrets, ConnectProviderInput {
+            provider_id: ProviderId::Opencode, credential_kind: CredentialKind::OpencodeApiKey,
+            account_alias: "fixture".into(), secret: "fixture".into(),
+        }, true).unwrap();
+        let first = connect();
+        let second = connect();
+        let identity = crate::poll_identity::resolve_connection(&first, &secrets);
+        let body = r#"{"usage":{"rolling":{"status":"ok","percent":25},"weekly":{"status":"ok","percent":11}}}"#;
+        for record in [&first, &second] {
+            let old = parse_body(record.reader_id, body, now_epoch_ms(), &record.id).unwrap();
+            crate::native_snapshot::write_report(&writer, "OPENCODE", Some(&record.id),
+                crate::native_snapshot::CacheReport::Success(old)).unwrap();
+        }
+        let result = collect_core(&connections, &secrets, &RecordingTransport::replying(200, body.into(), None),
+            writer.clone(), first.id.clone(), CollectionMode::Refresh).await.unwrap();
+        assert_eq!(result.failure(), None);
+        let rows = || cached_document(&dir)["snapshots"].as_array().unwrap().clone();
+        assert_eq!(rows().len(), 2);
+        assert!(rows().iter().all(|row| row["accountId"] == identity.account_id()), "a connection id survived");
+        set_connection_paused_core(&connections, &secrets, &writer, PauseConnectionInput {
+            connection_id: first.id.clone(), paused: true,
+        }, true).unwrap();
+        assert_eq!(rows().len(), 2, "still connected through the second record");
+        disconnect_core(&connections, &secrets, &writer, DisconnectInput { connection_id: first.id }).unwrap();
+        assert_eq!(rows().len(), 2);
+        disconnect_core(&connections, &secrets, &writer, DisconnectInput { connection_id: second.id }).unwrap();
+        assert!(rows().is_empty());
+    }
+
     /// An app holding the stores a repair reaches for, `secrets` standing in
     /// for the system credential store, with the repair command registered.
     fn repair_app<S: SecretStore + 'static>(
@@ -2578,7 +2783,8 @@ mod tests {
             )
         );
         let cache = cached_document(&dir).to_string();
-        assert!(cache.contains(&refused.id), "the proven reading filled the cache");
+        assert!(cache.contains(&codex_account(REPAIR_ACCOUNT)), "repair must use the login identity");
+        assert!(!cache.contains(&refused.id));
         assert!(!cache.contains("codex-token"), "no token reaches the cache");
     }
 
@@ -3287,7 +3493,7 @@ mod tests {
     /* ------------------------------------------------------- completion */
 
     #[tokio::test]
-    async fn a_parsed_test_completes_the_attempt_and_stamps_success() {
+    async fn a_committed_read_completes_the_attempt_and_stamps_success() {
         let dir = TempDir::new();
         let (connections, secrets) = stores(&dir);
         let record = connect_core(&connections, &secrets, connect_input()).expect("connect");
@@ -3300,7 +3506,7 @@ mod tests {
             CompleteAttemptInput {
                 connection_id: record.id.clone(),
                 attempt_generation: generation_of(&outcome),
-                disposition: AttemptDisposition::ParsedTest,
+                disposition: AttemptDisposition::CacheCommitted,
             },
         )
         .expect("complete");
@@ -3425,7 +3631,7 @@ mod tests {
         claim about a network read that never happened. */
         for status in [401u16, 403, 429, 500, 503] {
             let (outcome, after) =
-                complete_after(status, b"denied".to_vec(), AttemptDisposition::ParsedTest).await;
+                complete_after(status, b"denied".to_vec(), AttemptDisposition::CacheCommitted).await;
             assert_eq!(
                 outcome.map(|_| ()),
                 Err(CommandFailure::NoDeliveredBody),
@@ -3443,7 +3649,6 @@ mod tests {
         drift claims a body failed to parse and cache_failure claims one parsed,
         and neither is possible without a body. */
         for disposition in [
-            AttemptDisposition::ParsedTest,
             AttemptDisposition::CacheCommitted,
             AttemptDisposition::Drift,
             AttemptDisposition::CacheFailure,
@@ -3482,7 +3687,7 @@ mod tests {
         /* No parser in the product reads a meter out of zero bytes, so allowing
         this would leave a forgery surface and buy nothing. */
         let (outcome, after) =
-            complete_after(200, Vec::new(), AttemptDisposition::ParsedTest).await;
+            complete_after(200, Vec::new(), AttemptDisposition::CacheCommitted).await;
         assert_eq!(outcome.map(|_| ()), Err(CommandFailure::NoDeliveredBody));
         assert_eq!(after.last_success_at, None);
     }
@@ -3502,7 +3707,7 @@ mod tests {
         let input = || CompleteAttemptInput {
             connection_id: record.id.clone(),
             attempt_generation: generation_of(&outcome),
-            disposition: AttemptDisposition::ParsedTest,
+            disposition: AttemptDisposition::CacheCommitted,
         };
         complete_attempt_core(&connections, input()).expect("the first completion stands");
         assert_eq!(
@@ -3874,6 +4079,7 @@ mod tests {
 
         let records = reconcile_plan_core(
             &connections,
+            &secrets,
             &writer,
             false,
             std::slice::from_ref(&first.id),
@@ -3998,9 +4204,9 @@ mod tests {
         assert_eq!(replaced.id, before.id);
         assert_eq!(replaced.account_alias, before.account_alias);
         assert_eq!(replaced.created_at, before.created_at);
-        assert_eq!(replaced.last_success_at, before.last_success_at);
+        assert!(replaced.last_success_at > before.last_success_at);
         assert!(replaced.ever_connected);
-        assert_eq!(replaced.status, STATUS_AFTER_CREDENTIAL_STORED);
+        assert_eq!(replaced.status, STATUS_COMPLETED);
         assert_eq!(replaced.consecutive_failures, 0);
         assert_eq!(
             &*secrets.read_secret(&record.id).expect("new secret"),
@@ -4010,7 +4216,8 @@ mod tests {
             .as_array()
             .expect("rows")
             .iter()
-            .all(|row| row["accountId"] != record.id));
+            .any(|row| row["accountId"] == record.id && row["meter"] == "KEY_LIMIT"
+                && row["usedAmount"] == 12.47));
         assert_eq!(
             connect_core(&connections, &secrets, connect_input()).map(|_| ()),
             Err(CommandFailure::PlanCap),

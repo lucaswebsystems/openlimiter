@@ -7,7 +7,8 @@ import { opaqueAccountId, credentialIdentityMaterial, acquisitionAccountId } fro
 import { readCredentialDocument, type AcquisitionProvider } from "../src/acquire/credentials.js";
 import { applyCollectionReport } from "../src/collection.js";
 import { CLAUDE_FRESHNESS_SECONDS, freshnessPolicy, projectSnapshots, resetPassed, retainSnapshots, RETENTION_MILLISECONDS } from "../src/data-rules.js";
-import { CLAUDE_ACQUISITION_INTERVAL_SECONDS } from "../src/acquire/cadence.js";
+import schedules from "../src/contracts/meter-schedules.json" with { type: "json" };
+import { CLAUDE_ACQUISITION_INTERVAL_SECONDS, nextSuccessInstant } from "../src/acquire/cadence.js";
 import { ACQUISITION_TIMEOUT_MILLISECONDS } from "../src/acquire/transport.js";
 import { mergeAuthoritativeSnapshotCache, mergeSnapshotCache, mergeAcquiredSnapshots, readSnapshotCache } from "../src/cache.js";
 import { buildAdvice } from "../src/policy.js";
@@ -35,12 +36,49 @@ it("hides the unverified legacy Cursor bars from every projected surface", () =>
   expect(projectSnapshots(rows, now)).toEqual({ snapshots: [], flags: [] });
 });
 
-it("desktop freshness mirrors every provider cadence and CLI keeps its longer cadence", () => {
-  for (const provider of ["CLAUDE", "CODEX", "GEMINI_CLI", "ANTIGRAVITY", "GROK", "KIMI", "CURSOR", "OPENROUTER", "OPENCODE"]) {
-    /* Claude, from either writer, follows its own five minute cadence (fix 2). */
-    const ttlSeconds = provider === "CLAUDE" ? 465 : provider === "GEMINI_CLI" ? 1140 : provider === "ANTIGRAVITY" ? 780 : 420;
-    expect(freshnessPolicy({ provider, writer: "desktop", sourceClass: "internal_payload", observedAt: now, now }).ttlSeconds).toBe(ttlSeconds);
-    expect(freshnessPolicy({ provider, writer: "cli", sourceClass: "internal_payload", observedAt: now, now }).ttlSeconds).toBe(provider === "CLAUDE" ? 465 : 1140);
+it("shows the fixture verified Cursor reading from the current reader", () => {
+  const row = measured("cursor-account");
+  const cursor: Snapshot = { ...row, provider: "CURSOR", meter: "AUTO", source: "internal_payload",
+    labels: { credentialOrigin: "official-local-tool", dataInterfaceStatus: "internal-endpoint",
+      automationRisk: "high", verification: "VERIFIED_FIXTURES" } };
+  expect(projectSnapshots([cursor], now).snapshots).toHaveLength(1);
+});
+
+it("keeps an OpenRouter balance fresh until the next credits request can finish", () => {
+  const input = { provider: "OPENROUTER", meter: "ACCOUNT_BALANCE", writer: "desktop", sourceClass: "documented_api", observedAt: now };
+  const elapsed = (900 + 900 / 5 + 60) * 1000 + 2 * ACQUISITION_TIMEOUT_MILLISECONDS;
+  expect(freshnessPolicy({ ...input, now: new Date(at + elapsed).toISOString() }).availability).toBe("fresh");
+});
+
+it("covers a jittered poll, a late tick and both requests for every meter and writer", () => {
+  const registry = JSON.parse(readFileSync("provider_specs/provider-specs.json", "utf8")) as {
+    providers: { honesty: { connectorId: string } | null; meters: { meterCode: string | null }[] }[];
+  };
+  for (const entry of registry.providers) {
+    const code = entry.honesty?.connectorId.toUpperCase();
+    if (!code || code === "MANUAL") continue;
+    const schedule = Object.entries(schedules.providers).find(([provider]) => provider === code)?.[1];
+    expect(schedule, code).toBeDefined();
+    for (const { meterCode } of entry.meters) {
+      if (meterCode) expect(schedule?.meters, code).toHaveProperty(meterCode);
+    }
+  }
+  for (const [provider, schedule] of Object.entries(schedules.providers)) {
+    expect(schedule.cli).toBe(provider === "CLAUDE" ? 300 : 900);
+    expect(nextSuccessInstant(provider as ProviderCode, now, [])).toBe(new Date(at + schedule.cli * 1000).toISOString());
+    for (const [meter, desktop] of Object.entries(schedule.meters)) {
+      for (const [writer, seconds] of [["desktop", desktop], ["cli", schedule.cli]] as const) {
+        const written = (seconds + Math.floor(seconds / 5) + 60) * 1000 + 2 * ACQUISITION_TIMEOUT_MILLISECONDS;
+        const policy = (ms: number) => freshnessPolicy({ provider, meter, writer, sourceClass: "internal_payload",
+          observedAt: now, now: new Date(at + ms).toISOString() });
+        expect(policy(written).availability).toBe("fresh");
+        expect(policy(written).ttlSeconds).toBe(written / 1000 + 15);
+        expect(policy(written + 14999).availability).toBe("fresh");
+        expect(policy(written + 15000).availability).toBe("stale");
+        const expiry = policy(written).expiresAt;
+        expect(freshness(now, expiry, expiry)).toBe("stale");
+      }
+    }
   }
 });
 

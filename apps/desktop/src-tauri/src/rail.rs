@@ -54,18 +54,18 @@ impl Inner {
 
 struct RailMenu<R: Runtime>(Mutex<Option<tauri::menu::MenuItem<R>>>);
 
-fn read_snapshot_cache(state: &RailState) -> Option<String> {
-    let root = state.snapshot_state_root.lock().ok()?.clone();
+fn read_snapshot_cache(state: &RailState) -> Result<Option<String>, String> {
+    let root = state.snapshot_state_root.lock().map_err(|_| "cache_unreadable")?.clone();
     match root {
         Some(path) => crate::state::read_cache_at(&path),
         None => {
             #[cfg(test)]
             {
-                None
+                Ok(None)
             }
             #[cfg(not(test))]
             {
-                crate::state::read_cache()
+                crate::state::read_cache_document()
             }
         }
     }
@@ -151,9 +151,9 @@ async fn rail_snapshot<R: Runtime>(
             crate::activity::display_sessions(&app).map(|records| snapshot::sessions(records, now));
         let projection = crate::data_rules::for_app(
             &app,
-            crate::native_snapshot::display_snapshots(read_snapshot_cache(&state).as_deref()),
+            read_snapshot_cache(&state)?.as_deref(),
             now,
-        );
+        )?;
         let accounts = snapshot::accounts(projection.snapshots, now);
         let inner = state.inner.lock().map_err(|_| "Rail state unavailable")?;
         let p = &inner.preferences;

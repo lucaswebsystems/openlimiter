@@ -15,7 +15,7 @@ use crate::net::{ReqwestTransport, Transport};
 use crate::poll_identity::detected_provider;
 use crate::poll_identity::{resolve_connection, PollIdentity};
 use crate::provider_detection::DetectedProviderId;
-use crate::request_policy::{provider_interval_seconds, RequestPolicy, BLOCKED_PROVIDER_SECONDS};
+use crate::request_policy::{RequestPolicy, BLOCKED_PROVIDER_SECONDS};
 
 pub const COLLECTOR_UPDATED_EVENT: &str = "collector-updated";
 pub(crate) const COLLECTOR_INTERVAL_SECONDS: u64 = 60;
@@ -40,18 +40,23 @@ pub struct CollectorRuntime {
     inner: Mutex<RuntimeInner>,
 }
 
-impl CollectorRuntime {
-    fn begin(&self, identity: &PollIdentity) -> bool {
-        self.inner
-            .lock()
-            .map(|mut inner| inner.active.insert(identity.clone()))
-            .unwrap_or(false)
-    }
+struct ActiveCollection<'a> {
+    runtime: &'a CollectorRuntime,
+    identity: &'a PollIdentity,
+}
 
-    fn finish(&self, identity: &PollIdentity) {
-        if let Ok(mut inner) = self.inner.lock() {
-            inner.active.remove(identity);
+impl Drop for ActiveCollection<'_> {
+    fn drop(&mut self) {
+        if let Ok(mut inner) = self.runtime.inner.lock() {
+            inner.active.remove(self.identity);
         }
+    }
+}
+
+impl CollectorRuntime {
+    fn begin<'a>(&'a self, identity: &'a PollIdentity) -> Option<ActiveCollection<'a>> {
+        self.inner.lock().ok()?.active.insert(identity.clone())
+            .then(|| ActiveCollection { runtime: self, identity })
     }
 
     pub fn record_pass(&self, failure: Option<CollectorFailure>, attempted: bool) {
@@ -93,6 +98,7 @@ pub async fn run_guarded<T: Transport>(
 ) -> Result<CollectionOutcome, CommandFailure> {
     crate::commands::reconcile_plan_core(
         connections,
+        secrets,
         writer.as_ref(),
         crate::pro::multi_account_enabled(secrets),
         &[],
@@ -101,10 +107,10 @@ pub async fn run_guarded<T: Transport>(
     if !record.is_active() || !switches.enabled(detected_provider(record.provider_id)) {
         return Err(CommandFailure::Paused);
     }
-    let identity = resolve_connection(&record, secrets);
     let provider = detected_provider(record.provider_id);
     let now_ms = now_epoch_ms();
     let credential = secrets.read_secret(&record.id).ok();
+    let identity = crate::poll_identity::resolve_with_secret(&record, credential.as_ref().map(|value| value.as_str()));
     let revision = credential
         .as_ref()
         .map(|secret| crate::poll_identity::credential_revision(secret))
@@ -145,14 +151,14 @@ pub async fn run_guarded<T: Transport>(
             })
         }
     };
-    if !runtime.begin(&identity) {
+    let Some(_active) = runtime.begin(&identity) else {
         return Ok(CollectionOutcome::Failed {
             connection_id,
             reason: CollectorFailure::Busy,
             status: None,
             retry_after_seconds: None,
         });
-    }
+    };
     let outcome = collect_core(
         connections,
         secrets,
@@ -219,15 +225,10 @@ pub async fn run_guarded<T: Transport>(
             provider,
             identity.account_id(),
             completed_at,
-            if record.reader_id == crate::reader_registry::ReaderId::OpenrouterCredits {
-                900
-            } else {
-                provider_interval_seconds(provider)
-            },
+            record.reader_id.base_seconds(),
         ),
     }
     synchronize_schedule(connections, secrets, &identity, &connection_id);
-    runtime.finish(&identity);
     outcome
 }
 
@@ -395,33 +396,12 @@ pub async fn run_pass(
     let multi_account = crate::pro::multi_account_enabled(&*secrets);
     let _ = crate::commands::reconcile_plan_core(
         &connections,
+        &*secrets,
         writer.inner().as_ref(),
         multi_account,
         &[],
     );
     let records = connections.list().map(|mut records| {
-        let identities = records
-            .iter()
-            .filter(|record| record.is_active())
-            .map(|record| {
-                let identity = resolve_connection(record, &*secrets);
-                (
-                    record.id.clone(),
-                    (
-                        detected_provider(record.provider_id)
-                            .slug()
-                            .to_uppercase()
-                            .replace('-', "_"),
-                        identity.account_id().to_string(),
-                    ),
-                )
-            })
-            .collect();
-        if let Some(state) = app.try_state::<crate::data_rules::ConnectionIdentities>() {
-            if let Ok(mut held) = state.0.lock() {
-                *held = identities;
-            }
-        }
         records.retain(|record| allowed(detected_provider(record.provider_id)));
         if selected.is_some() {
             for record in &mut records {
@@ -752,6 +732,43 @@ mod tests {
         assert_eq!(plan.records.len(), 1);
         assert_eq!(plan.records[0].id, "first-path");
         assert_eq!(plan.covered.len(), 1);
+    }
+
+    #[tokio::test]
+    async fn cancelled_collection_releases_the_account_gate() {
+        use crate::net::{EndpointRequest, TransportFailure, TransportReply};
+        use crate::test_support::{RecordingTransport, TempDir};
+        struct Pending;
+        impl Transport for Pending {
+            async fn send(&self, _: &EndpointRequest<'_>, _: &str) -> Result<TransportReply, TransportFailure> {
+                std::future::pending().await
+            }
+        }
+        let dir = TempDir::new();
+        let root = Some(dir.path().to_path_buf());
+        let switches = crate::provider_switches::ProviderSwitches::at(root.clone());
+        let connections = ConnectionsStore::at(root.clone());
+        let runtime = CollectorRuntime::default();
+        let writer = Arc::new(CacheWriter::at(root.clone()));
+        let secrets = InMemorySecrets::new();
+        let saved = crate::commands::connect_core(&connections, &secrets, crate::commands::ConnectProviderInput {
+            provider_id: ProviderId::Openrouter, credential_kind: CredentialKind::OpenrouterManagementKey,
+            account_alias: "fixture".into(), secret: "fixture".into(),
+        }).unwrap();
+        let gate = RequestPolicy::at(root);
+        tokio::select! {
+            biased;
+            result = run_guarded(&runtime, &switches, &gate, &connections, &secrets, &Pending,
+                writer.clone(), saved.id.clone(), CollectionMode::Refresh) => panic!("expected pending: {result:?}"),
+            _ = std::future::ready(()) => {}
+        }
+        // A new durable gate stands in for the elapsed crash reservation.
+        let later = TempDir::new();
+        let outcome = run_guarded(&runtime, &switches, &RequestPolicy::at(Some(later.path().into())),
+            &connections, &secrets, &RecordingTransport::replying(200,
+                br#"{"data":{"total_credits":20,"total_usage":5}}"#.to_vec(), None),
+            writer, saved.id, CollectionMode::Refresh).await.unwrap();
+        assert_eq!(outcome.failure(), None);
     }
 
     #[tokio::test]

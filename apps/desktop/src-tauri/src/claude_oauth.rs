@@ -19,7 +19,9 @@ use crate::request_policy::{GateRejection, RequestPolicy};
 
 /// How often Claude is read after a success: five minutes, Claude only.
 /// TypeScript twin: `CLAUDE_ACQUISITION_INTERVAL_SECONDS` in cadence.ts.
-pub const REFRESH_SECONDS: u64 = 300;
+fn refresh_seconds() -> u64 {
+    crate::reader_registry::desktop_seconds("CLAUDE", "")
+}
 /// A shape this build does not read waits the ordinary fifteen minutes, the
 /// failure backoff it always had. TypeScript twin: `backoffSecondsFor("drift")`.
 const DRIFT_BACKOFF_SECONDS: u64 = 900;
@@ -36,7 +38,7 @@ pub(crate) fn success_deadline_ms(now_ms: u64, resets: impl IntoIterator<Item = 
     resets
         .into_iter()
         .filter(|reset| *reset > now_ms)
-        .fold(now_ms.saturating_add(REFRESH_SECONDS.saturating_mul(1_000)), u64::min)
+        .fold(now_ms.saturating_add(refresh_seconds().saturating_mul(1_000)), u64::min)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
@@ -208,7 +210,7 @@ impl ClaudeOauthRuntime {
         }
         entries.insert(
             account_id.to_string(),
-            now_ms.saturating_add(REFRESH_SECONDS.saturating_mul(1_000)),
+            now_ms.saturating_add(refresh_seconds().saturating_mul(1_000)),
         );
         Ok(())
     }
@@ -429,6 +431,7 @@ fn snapshot(
     now_ms: u64,
     account_id: &str,
 ) -> Option<Snapshot> {
+    let ttl = crate::reader_registry::freshness_seconds("CLAUDE", meter, "desktop", "internal_payload");
     Some(Snapshot {
         provider: "CLAUDE".to_string(),
         meter: meter.to_string(),
@@ -444,9 +447,7 @@ fn snapshot(
         observed_at: iso_from_epoch_ms(now_ms)?,
         /* The status line reads this stored expiry as is, so it carries the
         Claude horizon the shared data rules apply everywhere else. */
-        expires_at: iso_from_epoch_ms(
-            now_ms.saturating_add(crate::data_rules::CLAUDE_FRESHNESS_SECONDS.saturating_mul(1_000)),
-        )?,
+        expires_at: iso_from_epoch_ms(now_ms.saturating_add(ttl * 1_000))?,
         labels: labels(),
         used_amount: None,
         limit_amount: None,
@@ -1555,7 +1556,7 @@ mod tests {
         .await;
         assert!(matches!(seeded, ClaudeOauthOutcome::CacheCommitted { .. }));
         let transport = RecordingTransport::replying(401, Vec::new(), Some(999999));
-        let refused_at = NOW + REFRESH_SECONDS * 1000;
+        let refused_at = NOW + refresh_seconds() * 1000;
         for elapsed in [0, 86_399_999, 86_400_000] {
             let outcome = collect_with_secret(
                 &runtime,
@@ -1607,7 +1608,7 @@ mod tests {
 
         let transport = RecordingTransport::replying(403, Vec::new(), None);
         let credential = secret("provider-blocked");
-        let blocked_at = NOW + REFRESH_SECONDS * 1_000;
+        let blocked_at = NOW + refresh_seconds() * 1_000;
         let first = collect_with_secret(
             &runtime,
             &transport,
@@ -1721,7 +1722,7 @@ mod tests {
                 writer(&dir),
                 ACCOUNT,
                 &secret("seed"),
-                NOW + REFRESH_SECONDS * 1_000,
+                NOW + refresh_seconds() * 1_000,
             )
             .await;
             let read = |name: &str| -> Value {
@@ -2326,7 +2327,7 @@ mod tests {
                 vector["id"]
             );
         }
-        assert_eq!(REFRESH_SECONDS, 300);
+        assert_eq!(refresh_seconds(), 300);
     }
 
     /// A read two minutes before the session window resets is next due at the
@@ -2494,7 +2495,7 @@ mod tests {
     #[test]
     fn a_healthy_reading_is_still_fresh_when_the_next_one_is_written() {
         let jitter = |account: &String| {
-            crate::request_policy::jittered_account_delay(DetectedProviderId::Claude, account, REFRESH_SECONDS)
+            crate::request_policy::jittered_account_delay(DetectedProviderId::Claude, account, refresh_seconds())
         };
         let account = (0..2_000).map(|index| format!("claude-jitter-{index}")).max_by_key(jitter).unwrap();
         let timeout = crate::net::NETWORK_TIMEOUT_SECONDS * 1_000;
@@ -2508,7 +2509,7 @@ mod tests {
             .begin_with_revision(DetectedProviderId::Claude, &account, observed, Some("revision"))
             .expect("lease");
         // Production reads completion from its clock; here it is the argument.
-        policy.complete_after(DetectedProviderId::Claude, &account, completed, REFRESH_SECONDS);
+        policy.complete_after(DetectedProviderId::Claude, &account, completed, refresh_seconds());
         drop(lease);
         let shared: Value =
             serde_json::from_str(&fs::read_to_string(dir.path().join("acquisition-claude.json")).unwrap()).unwrap();
@@ -2521,7 +2522,7 @@ mod tests {
             assert!(expires >= written + 15_000, "{} expires at {expires}, written at {written}", row.meter);
         }
         let (_, _, availability) =
-            crate::data_rules::freshness_for("CLAUDE", "desktop", "internal_payload", observed as i64, written as i64);
+            crate::data_rules::freshness_for("CLAUDE", "", "desktop", "internal_payload", observed as i64, written as i64);
         assert_eq!(availability, "fresh");
     }
 
@@ -2531,9 +2532,9 @@ mod tests {
     #[tokio::test]
     async fn a_stored_claude_reading_expires_on_the_claude_horizon() {
         assert_eq!(
-            crate::data_rules::CLAUDE_FRESHNESS_SECONDS,
-            REFRESH_SECONDS
-                + REFRESH_SECONDS / 5
+            crate::reader_registry::freshness_seconds("CLAUDE", "", "desktop", "internal_payload"),
+            refresh_seconds()
+                + refresh_seconds() / 5
                 + crate::collector_runtime::COLLECTOR_INTERVAL_SECONDS
                 + 2 * crate::net::NETWORK_TIMEOUT_SECONDS
                 + 15
@@ -2561,7 +2562,7 @@ mod tests {
             .expect("the weekly");
         assert_eq!(
             weekly["expiresAt"].as_str(),
-            iso_from_epoch_ms(NOW + crate::data_rules::CLAUDE_FRESHNESS_SECONDS * 1_000).as_deref()
+            iso_from_epoch_ms(NOW + crate::reader_registry::freshness_seconds("CLAUDE", "", "desktop", "internal_payload") * 1_000).as_deref()
         );
     }
 

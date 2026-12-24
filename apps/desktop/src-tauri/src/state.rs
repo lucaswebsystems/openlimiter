@@ -7,7 +7,9 @@ use std::path::PathBuf;
 ///
 /// The path convention below mirrors `resolveStateDirectory` in
 /// `packages/core/src/cache.ts`. If that ever changes, this changes with it.
-pub(crate) use crate::cache_write::{AUTHORITATIVE_CACHE_FILE_NAME, CACHE_FILE_NAME, PROVIDER_CACHE_FILE_NAME};
+pub(crate) use crate::cache_write::AUTHORITATIVE_CACHE_FILE_NAME;
+#[cfg(test)]
+use crate::cache_write::{CACHE_FILE_NAME, PROVIDER_CACHE_FILE_NAME};
 
 /// The manual quota document, from `packages/connectors/src/manual.ts`.
 const MANUAL_FILE_NAME: &str = "manual.json";
@@ -112,46 +114,37 @@ pub(crate) fn claude_row_counts(row: &crate::native_snapshot::Snapshot, poll_on:
     }
 }
 
-/// Read the snapshot cache as text, or nothing at all.
-///
-/// A missing file, an unreadable file, an oversized file, and a path that is
-/// not a regular file all come back the same way: no cache. Nothing is
-/// repaired here and nothing is invented, because a reading that cannot be
-/// trusted has to reach the engine as an absence, never as a zero.
-///
-/// Every surface reads through here, so this is where the Claude switch,
-/// read at every call, chooses each Claude row's source (`claude_row_counts`):
-/// the newest observation of an identity wins across the two files, and a
-/// Claude drift suppression is dropped, because a failed Claude read is a flag
-/// on its ACQUISITION row and never a withdrawal.
-pub fn read_cache() -> Option<String> {
-    read_cache_at(&state_directory()?)
+/// Absence is ordinary. A failed part stays visible as a warning if another
+/// part still has readings, and rejects the read if there is nothing to show.
+pub fn read_cache_document() -> Result<Option<String>, String> {
+    read_cache_at(&state_directory().ok_or("cache_unreadable")?)
 }
 
-pub(crate) fn read_cache_at(directory: &std::path::Path) -> Option<String> {
+pub(crate) fn read_cache_at(directory: &std::path::Path) -> Result<Option<String>, String> {
     use serde_json::Value;
-    let main = crate::cache_write::read_shared_cache(directory);
-    let authoritative = crate::fsx::bounded_read(&directory.join(AUTHORITATIVE_CACHE_FILE_NAME));
+    let crate::cache_write::SharedCache { main, authoritative, failure } =
+        crate::cache_write::read_shared_cache(directory);
     if main.is_none() && authoritative.is_none() {
-        return None;
+        return failure.map_or(Ok(None), |reason| Err(reason.into()));
     }
     let poll_on = read_claude_poll(Some(directory)) == Ok(Some(true));
-    let mut document = main.as_deref().and_then(|text| serde_json::from_str::<Value>(text).ok())
-        .unwrap_or_else(|| serde_json::json!({"version": 3, "snapshots": []}));
+    let mut document = match &main {
+        Some(text) => serde_json::from_str::<Value>(text).map_err(|_| "cache_invalid")?,
+        None => serde_json::json!({"version": 3, "snapshots": []}),
+    };
     let original = document.clone();
+    document.as_object_mut().ok_or("cache_invalid")?.remove("cacheError");
     let normalized = |value: &Value| {
         serde_json::from_value::<crate::native_snapshot::Snapshot>(value.clone())
             .ok()
             .and_then(crate::native_snapshot::normalize_snapshot)
     };
     let Some(target) = document.get_mut("snapshots").and_then(Value::as_array_mut) else {
-        return main;
+        return Err("cache_invalid".into());
     };
     // A row that fails validation is left for the surface reader to drop.
     target.retain(|value| normalized(value).is_none_or(|row| claude_row_counts(&row, poll_on)));
     let source = authoritative
-        .as_deref()
-        .and_then(|text| serde_json::from_str::<Value>(text).ok())
         .and_then(|value| value.get("snapshots").and_then(Value::as_array).cloned())
         .unwrap_or_default();
     let identity = |value: &Value| {
@@ -178,40 +171,16 @@ pub(crate) fn read_cache_at(directory: &std::path::Path) -> Option<String> {
     if let Some(entries) = document.get_mut("suppressions").and_then(Value::as_array_mut) {
         entries.retain(|entry| entry.get("provider").and_then(Value::as_str) != Some("CLAUDE"));
     }
-    if main.is_some() && document == original {
-        return main;
+    if let Some(reason) = failure {
+        if document["snapshots"].as_array().is_none_or(Vec::is_empty) {
+            return Err(reason.into());
+        }
+        document["cacheError"] = Value::from(reason);
     }
-    serde_json::to_string(&document).ok()
-}
-
-/// Read the snapshot cache for the window, telling a cache that is not there
-/// from one that is there but cannot be used right now.
-///
-/// `Ok(None)` is a cache that does not exist yet, which is ordinary: the window
-/// is often opened before anything has written one. A cache that exists but
-/// cannot be read or parsed is an error. On Windows that happens whenever the
-/// collector or the terminal status line replaces the file during a read (a
-/// sharing violation), and the window must then keep the readings it holds
-/// rather than draw an empty cache.
-pub fn read_cache_document() -> Result<Option<String>, String> {
-    const UNREADABLE: &str = "The saved readings could not be read.";
-    let Some(directory) = state_directory() else {
-        return Ok(None);
-    };
-    let Some(text) = read_cache_at(&directory) else {
-        // Absent only when the path names nothing at all: a link, a folder, a
-        // file too large and a file another process holds all exist.
-        return if [CACHE_FILE_NAME, PROVIDER_CACHE_FILE_NAME, AUTHORITATIVE_CACHE_FILE_NAME]
-            .iter().all(|name| std::fs::symlink_metadata(directory.join(name))
-                .is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound)) {
-            Ok(None)
-        } else {
-            Err(UNREADABLE.into())
-        };
-    };
-    // A torn or foreign document is a failed read, never an empty cache.
-    serde_json::from_str::<serde_json::Value>(&text).map_err(|_| UNREADABLE.to_string())?;
-    Ok(Some(text))
+    if main.is_some() && document == original {
+        return Ok(main);
+    }
+    serde_json::to_string(&document).map(Some).map_err(|_| "cache_invalid".into())
 }
 
 /// Read the manual quota document as text, or nothing at all.
@@ -270,7 +239,7 @@ mod tests {
         writer.commit(&retry.text.unwrap(), retry.generation).unwrap();
         assert_eq!(read(&extra)["suppressions"], json!([hidden]));
         assert_eq!(read(&extra)["snapshots"].as_array().unwrap().len(), 2);
-        let text = super::read_cache().unwrap();
+        let text = super::read_cache_document().unwrap().unwrap();
         assert!(!text.contains("FUTURE_CLI"));
         assert!(display_snapshots(Some(&text)).iter().any(|s| s.provider == "CODEX"));
         assert_eq!(purge_connection_rows(&writer, "HERMES", "a").unwrap(), 1);
@@ -279,8 +248,8 @@ mod tests {
         writer.record_availability("CODEX", Some("a"), "access_denied", None, at).unwrap();
         assert_eq!(read(&extra)["snapshots"], json!([opaque]));
         std::fs::write(&main, "{").unwrap();
-        assert!(super::read_cache_document().is_ok());
-        assert_eq!(prune_cache(&writer, at + 8 * 86400000).unwrap(), 1);
+        assert_eq!(super::read_cache_document().unwrap_err(), "cache_invalid");
+        assert_eq!(prune_cache(&writer, at + 8 * 86400000, &Default::default()).unwrap(), 1);
         assert_eq!(read(&extra)["snapshots"], json!([]));
         assert_eq!(read(&extra)["suppressions"], json!([hidden]));
         assert_eq!(std::fs::read_to_string(main).unwrap(), "{");
@@ -307,7 +276,7 @@ mod tests {
         let now = 1_767_225_600_000;
         std::fs::write(&extra, "{").unwrap();
         writer.record_availability("CODEX", None, "access_denied", None, now).unwrap();
-        assert_eq!(display_snapshots(super::read_cache().as_deref()).len(), 1);
+        assert_eq!(display_snapshots(super::read_cache_document().unwrap().as_deref()).len(), 1);
         assert_eq!(std::fs::read_to_string(&extra).unwrap(), "{");
         std::fs::remove_file(&extra).unwrap();
         std::fs::create_dir(&extra).unwrap();
@@ -319,7 +288,27 @@ mod tests {
         let document = serde_json::json!({"version": 3, "snapshots": [fixture["row"]]});
         assert!(writer.commit(&document.to_string(), session.generation).is_err());
         assert_eq!(std::fs::read(&main).unwrap(), unchanged);
-        assert_eq!(display_snapshots(super::read_cache().as_deref()).len(), 1);
+        assert_eq!(display_snapshots(super::read_cache_document().unwrap().as_deref()).len(), 1);
+    }
+
+    #[test]
+    fn one_good_file_cannot_mask_an_invalid_or_unreadable_cache_part() {
+        let dir = super::state_directory().unwrap();
+        for file in [super::PROVIDER_CACHE_FILE_NAME, super::AUTHORITATIVE_CACHE_FILE_NAME, super::CACHE_FILE_NAME] {
+            let other = if file == super::CACHE_FILE_NAME { super::PROVIDER_CACHE_FILE_NAME } else { super::CACHE_FILE_NAME };
+            std::fs::write(dir.join(other), DOCUMENT).unwrap();
+            let path = dir.join(file);
+            for broken in ["{", "{}", r#"{"version":99,"snapshots":[]}"#] {
+                std::fs::write(&path, broken).unwrap();
+                assert_eq!(super::read_cache_document().unwrap_err(), "cache_invalid", "{file}");
+            }
+            std::fs::remove_file(&path).unwrap();
+            std::fs::create_dir(&path).unwrap();
+            assert_eq!(super::read_cache_document().unwrap_err(), "cache_unreadable", "{file}");
+            std::fs::remove_dir(&path).unwrap();
+            std::fs::remove_file(dir.join(other)).unwrap();
+            assert_eq!(super::read_cache_document(), Ok(None));
+        }
     }
 
     #[test]
@@ -455,7 +444,7 @@ mod tests {
             if let Some(text) = switch {
                 std::fs::write(directory.join("claude-poll.json"), text).unwrap();
             }
-            let shown = crate::native_snapshot::display_snapshots(super::read_cache().as_deref());
+            let shown = crate::native_snapshot::display_snapshots(super::read_cache_document().unwrap().as_deref());
             let mut shown = shown
                 .iter()
                 .map(|row| serde_json::to_value(row).expect("row"))

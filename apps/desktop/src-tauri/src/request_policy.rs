@@ -60,7 +60,7 @@ struct PolicyInner {
     credential_revision: Option<String>,
     active_shared: Option<MachineLease>,
     document: RequestPolicyDocument,
-    healthy: bool,
+    unrecorded_until: BTreeMap<DetectedProviderId, u64>,
     active_provider: Option<DetectedProviderId>,
     active_lock: Option<File>,
 }
@@ -97,14 +97,13 @@ impl RequestPolicy {
     }
 
     pub fn at(directory: Option<PathBuf>) -> Self {
-        let healthy = directory.is_some();
         Self {
             directory,
             clock: None,
             inner: Mutex::new(PolicyInner {
                 credential_revision: None,
                 document: RequestPolicyDocument::default(),
-                healthy,
+                unrecorded_until: BTreeMap::new(),
                 active_provider: None,
                 active_lock: None,
                 active_shared: None,
@@ -133,11 +132,17 @@ impl RequestPolicy {
         }
         {
             let mut inner = self.inner.lock().map_err(|_| GateRejection::Unavailable)?;
-            if !inner.healthy {
+            if self.directory.is_none() {
                 return Err(GateRejection::Unavailable);
             }
             if inner.active_provider.is_some() {
                 return Err(GateRejection::Busy);
+            }
+            if let Some(&retry_at) = inner.unrecorded_until.get(&provider) {
+                if now_ms < retry_at {
+                    return Err(GateRejection::Deferred { retry_at });
+                }
+                inner.unrecorded_until.remove(&provider);
             }
             /* Reserve this authority before waiting for the OS lock so two
             threads in one process cannot race two file handles. */
@@ -147,7 +152,7 @@ impl RequestPolicy {
         let lock_file = match acquire_document_lock(self.directory.as_ref()) {
             Ok(file) => file,
             Err(rejection) => {
-                self.cancel_begin(provider, matches!(rejection, GateRejection::Unavailable));
+                self.cancel_begin(provider);
                 return Err(rejection);
             }
         };
@@ -155,7 +160,7 @@ impl RequestPolicy {
             Ok(document) => document,
             Err(()) => {
                 let _ = FileExt::unlock(&lock_file);
-                self.cancel_begin(provider, true);
+                self.cancel_begin(provider);
                 return Err(GateRejection::Unavailable);
             }
         };
@@ -177,12 +182,12 @@ impl RequestPolicy {
         if let Some(state) = document.providers.get(&provider) {
             if let Some(retry_at) = state.blocked_until.filter(|until| now_ms < *until) {
                 let _ = FileExt::unlock(&lock_file);
-                self.cancel_begin(provider, false);
+                self.cancel_begin(provider);
                 return Err(GateRejection::Deferred { retry_at });
             }
             if let Some(retry_at) = state.next_request_at.filter(|until| now_ms < *until) {
                 let _ = FileExt::unlock(&lock_file);
-                self.cancel_begin(provider, false);
+                self.cancel_begin(provider);
                 return Err(GateRejection::Deferred { retry_at });
             }
             if let Some(retry_at) = state
@@ -192,14 +197,14 @@ impl RequestPolicy {
                 .filter(|until| now_ms < *until)
             {
                 let _ = FileExt::unlock(&lock_file);
-                self.cancel_begin(provider, false);
+                self.cancel_begin(provider);
                 return Err(GateRejection::Deferred { retry_at });
             }
             if !state.accounts.contains_key(account_id)
                 && state.accounts.len() >= MAX_ACCOUNTS_PER_PROVIDER
             {
                 let _ = FileExt::unlock(&lock_file);
-                self.cancel_begin(provider, false);
+                self.cancel_begin(provider);
                 return Err(GateRejection::Unavailable);
             }
         }
@@ -223,7 +228,7 @@ impl RequestPolicy {
             Ok(lease) => lease,
             Err(rejection) => {
                 let _ = FileExt::unlock(&lock_file);
-                self.cancel_begin(provider, false);
+                self.cancel_begin(provider);
                 return Err(rejection);
             }
         };
@@ -241,7 +246,7 @@ impl RequestPolicy {
         );
         if persist_document(self.directory.as_ref(), &document).is_err() {
             let _ = FileExt::unlock(&lock_file);
-            self.cancel_begin(provider, true);
+            self.cancel_begin(provider);
             return Err(GateRejection::Unavailable);
         }
         let mut inner = match self.inner.lock() {
@@ -251,7 +256,7 @@ impl RequestPolicy {
                 return Err(GateRejection::Unavailable);
             }
         };
-        if !inner.healthy || inner.active_provider != Some(provider) {
+        if inner.active_provider != Some(provider) {
             let _ = FileExt::unlock(&lock_file);
             inner.active_provider = None;
             return Err(GateRejection::Unavailable);
@@ -479,8 +484,7 @@ impl RequestPolicy {
     /// Completes the shared lease. False when another process took it over:
     /// losing ownership is a cancellation, never a backoff, so the caller
     /// records no local deadline, this process's gate stays open and the
-    /// successor's deadline stands (hotfix 2.1.5 round 2 fix 2). A lease still
-    /// ours that cannot be written closes the gate, as before. TypeScript twin:
+    /// successor's deadline stands (hotfix 2.1.5 round 2 fix 2). TypeScript twin:
     /// runner.ts, the lease loop.
     fn complete_shared(&self, next: u64, attempts: u32, refusal: Option<&str>) -> bool {
         let Ok(mut inner) = self.inner.lock() else {
@@ -489,37 +493,36 @@ impl RequestPolicy {
         let Some(lease) = inner.active_shared.as_ref() else {
             return true;
         };
-        if lease.complete(next, attempts, refusal).is_ok() {
-            return true;
-        }
-        if lease.lost() {
+        let written = lease.complete(next, attempts, refusal).is_ok();
+        if !written && lease.lost() {
             return false;
         }
-        inner.healthy = false;
-        true
+        // Keep the deadline even if either write fails. Only this provider
+        // waits, and a transient storage failure cannot close it forever.
+        if let Some(provider) = inner.active_provider {
+            inner.unrecorded_until.insert(provider, next);
+        }
+        written
     }
 
     fn mutate_durable(&self, mutate: impl FnOnce(&mut RequestPolicyDocument)) {
         let Ok(mut inner) = self.inner.lock() else {
             return;
         };
-        if !inner.healthy || inner.active_lock.is_none() {
+        if inner.active_lock.is_none() {
             return;
         }
         /* The OS lock stored in active_lock remains held while this fresh read,
         mutation, and atomic replace run. Never mutate a constructor snapshot:
         another process may have committed a provider row since then. */
         let Ok(mut document) = load_document(self.directory.as_ref()) else {
-            inner.healthy = false;
             return;
         };
         mutate(&mut document);
-        if persist_document(self.directory.as_ref(), &document).is_err() {
-            /* The file still holds the conservative reservation written by
-            begin. Keep this process closed too instead of silently falling
-            back to an in memory cadence. */
-            inner.healthy = false;
-        } else {
+        if persist_document(self.directory.as_ref(), &document).is_ok() {
+            if let Some(provider) = inner.active_provider {
+                inner.unrecorded_until.remove(&provider);
+            }
             inner.document = document;
         }
     }
@@ -538,13 +541,10 @@ impl RequestPolicy {
         }
     }
 
-    fn cancel_begin(&self, provider: DetectedProviderId, unhealthy: bool) {
+    fn cancel_begin(&self, provider: DetectedProviderId) {
         if let Ok(mut inner) = self.inner.lock() {
             if inner.active_provider == Some(provider) {
                 inner.active_provider = None;
-            }
-            if unhealthy {
-                inner.healthy = false;
             }
         }
     }
@@ -853,19 +853,6 @@ impl Drop for MachineLease {
             state.owner = None;
             state.expires_at = 0;
         });
-    }
-}
-
-pub const fn provider_interval_seconds(provider: DetectedProviderId) -> u64 {
-    match provider {
-        DetectedProviderId::Claude | DetectedProviderId::GeminiCli => 900,
-        DetectedProviderId::Antigravity => 600,
-        DetectedProviderId::Codex
-        | DetectedProviderId::Opencode
-        | DetectedProviderId::Openrouter
-        | DetectedProviderId::Grok
-        | DetectedProviderId::Kimi
-        | DetectedProviderId::Cursor => 300,
     }
 }
 
@@ -1487,7 +1474,7 @@ mod tests {
                 DetectedProviderId::Codex,
                 "codex-account-one",
                 NOW,
-                provider_interval_seconds(DetectedProviderId::Codex),
+                crate::reader_registry::ReaderId::CodexUsage.base_seconds(),
             );
             drop(lease);
         }
@@ -1622,6 +1609,58 @@ mod tests {
     }
 
     #[test]
+    fn the_gate_rechecks_storage_after_a_transient_failure_without_losing_backoff() {
+        let dir = TempDir::new();
+        let gate = policy(&dir);
+        let provider = DetectedProviderId::Grok;
+        let lease = gate.begin(provider, "account", NOW).unwrap();
+        gate.block_provider(provider, NOW, BLOCKED_PROVIDER_SECONDS);
+        drop(lease);
+        let file = dir.path().join(REQUEST_POLICY_FILE_NAME);
+        let original = std::fs::read(&file).unwrap();
+        std::fs::write(&file, "{").unwrap();
+        assert!(matches!(gate.begin(provider, "account", NOW + 60_000), Err(GateRejection::Unavailable)));
+        std::fs::write(&file, original).unwrap();
+        assert!(matches!(gate.begin(provider, "account", NOW + 60_000), Err(GateRejection::Deferred { .. })));
+        assert!(gate.begin(provider, "account", NOW + BLOCKED_PROVIDER_SECONDS * 1000).is_ok());
+    }
+
+    #[test]
+    fn a_failed_policy_write_keeps_the_refusal_until_its_deadline() {
+        let dir = TempDir::new();
+        let gate = policy(&dir);
+        let provider = DetectedProviderId::Codex;
+        let file = dir.path().join(REQUEST_POLICY_FILE_NAME);
+        let lease = gate.begin(provider, "first", NOW).unwrap();
+        let reservation = std::fs::read(&file).unwrap();
+        std::fs::write(&file, "{").unwrap();
+        gate.block_provider(provider, NOW, BLOCKED_PROVIDER_SECONDS);
+        drop(lease);
+        std::fs::write(&file, reservation).unwrap();
+        let deadline = NOW + BLOCKED_PROVIDER_SECONDS * 1000;
+        assert!(matches!(gate.begin(provider, "second", deadline - 1),
+            Err(GateRejection::Deferred { retry_at }) if retry_at == deadline));
+        assert!(gate.begin(provider, "second", deadline).is_ok());
+    }
+
+    #[test]
+    fn a_crashed_owner_expires_without_discarding_the_reservation() {
+        let dir = TempDir::new();
+        let provider = DetectedProviderId::Codex;
+        let file = dir.path().join("acquisition-codex.json");
+        let gate = policy(&dir);
+        let lease = gate.begin(provider, "first", NOW).unwrap();
+        let abandoned = std::fs::read(&file).unwrap();
+        drop(lease);
+        std::fs::write(file, abandoned).unwrap();
+        let restarted = policy(&dir);
+        let expiry = NOW + PROVISIONAL_REQUEST_SECONDS * 1000;
+        assert!(matches!(restarted.begin(provider, "first", expiry - 1),
+            Err(GateRejection::Deferred { .. } | GateRejection::Busy)));
+        assert!(restarted.begin(provider, "first", expiry).is_ok());
+    }
+
+    #[test]
     fn every_provider_uses_the_same_durable_account_gate() {
         for provider in DetectedProviderId::ALL {
             let dir = TempDir::new();
@@ -1634,7 +1673,7 @@ mod tests {
                     provider,
                     "stable-account",
                     NOW,
-                    provider_interval_seconds(provider),
+                    crate::reader_registry::desktop_seconds(&provider.slug().to_uppercase().replace('-', "_"), ""),
                 );
                 drop(lease);
             }

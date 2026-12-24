@@ -46,6 +46,7 @@ test("Home keeps no second freshness policy and draws only through the shared pr
   const switchRead = app.indexOf("await claudePollEnabled()");
   assert.ok(switchRead !== -1 && switchRead < app.indexOf("collect(now), listDetectedProviders()"), "the switch is read first");
   assert.match(app, /elements\.refreshStatus\.textContent = say\("cacheUnreadable"\)/u);
+  assert.match(app, /elements\.usageEmpty\.hidden = cacheError !== null \|\| usage\.length !== 0/u);
   assert.doesNotMatch(app, /paintFailures\(\[\{ provider: "MANUAL"/u);
   assert.doesNotMatch(app, /createProviderRowElement|homeCard|homeSnapshots|stale-strip|staleStrip/u);
   // The panel reads the same projection, the same model and the same drawing.
