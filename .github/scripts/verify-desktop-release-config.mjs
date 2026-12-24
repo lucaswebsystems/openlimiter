@@ -4,7 +4,7 @@ import { basename, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 
 const root = resolve(import.meta.dirname, "../..");
-const config = JSON.parse(
+export const config = JSON.parse(
   readFileSync(resolve(root, "apps/desktop/src-tauri/tauri.conf.json"), "utf8"),
 );
 const macConfig = JSON.parse(
@@ -33,7 +33,7 @@ requireCondition(
 );
 requireCondition(
   config.bundle?.createUpdaterArtifacts === true,
-  "Windows and Linux updater artifact generation must remain enabled",
+  "The base configuration must retain updater artifact generation",
 );
 for (const target of ["app", "dmg"]) {
   requireCondition(
