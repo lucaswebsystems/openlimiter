@@ -504,7 +504,8 @@
   border-radius: var(--ol-radius-sm);
   background-color: var(--ol-surface);
   box-shadow: var(--ol-elev-2);
-  max-height: calc(100svh - 5rem);
+  /* What the header, its gap and the edges of an iPhone leave. */
+  max-height: calc(100svh - 5rem - max(var(--ol-space-6), env(safe-area-inset-top)) - env(safe-area-inset-bottom));
   overflow-y: auto;
   /* The toolbar never wraps; its menu must, or a long note widens every button. */
   overflow-x: hidden;
@@ -534,7 +535,7 @@
     position: fixed;
     left: 1rem;
     right: 1rem;
-    top: 4.5rem;
+    top: auto;
     width: auto;
     margin-top: var(--ol-space-2);
   }
@@ -1492,7 +1493,6 @@ body:has(.ol-product-shell) {
 
 .ol-notification-popover {
   display: grid;
-  max-height: calc(100svh - 6rem);
   max-width: calc(100vw - 2rem);
   overflow-y: auto;
   overflow-x: hidden;
