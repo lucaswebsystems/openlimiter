@@ -146,14 +146,6 @@ it.each([
     await flush();
     expect(requests[0].path).toMatch(/^\/auth\/v1\/otp\?/u);
     expect(requests[0].body).toMatchObject({ email: messages.signIn.emailPlaceholder, code_challenge_method: "s256" });
-    if (!keep) expect(mounted.container.textContent).toContain("paste the link into this tab");
-    mounted.unmount();
-    mounted = undefined;
-    if (keep) sessionStorage.clear();
-    const callback = new URL(new URL(requests[0].path, window.location.origin).searchParams.get("redirect_to")!);
-    callback.searchParams.append("code", "email-return");
-    visit(callback.href);
-    expect((await discover()).session?.user.id).toBe("current");
-    expect((keep ? localStorage : sessionStorage).getItem(authStorageKey()!)).not.toBeNull();
+    expect(mounted.container.querySelector('input[autocomplete="one-time-code"]')).not.toBeNull();
   },
 );

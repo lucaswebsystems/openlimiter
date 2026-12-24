@@ -1,4 +1,5 @@
 import { webcrypto } from "node:crypto";
+import { readFileSync } from "node:fs";
 import { createElement, type ReactElement } from "react";
 import { NextIntlClientProvider } from "next-intl";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -8,13 +9,14 @@ import { ProPortal } from "@/components/pro-portal";
 import { authStorageKey, createAccountClient, writeKeepSignedIn } from "@/lib/account-client";
 import { ONBOARDED_METADATA_KEY } from "@/lib/onboarding";
 import { INTENT_TTL_MS, pendingIntent, rememberIntent } from "@/lib/pending-intent";
+import { CODE_EMAIL } from "@/lib/sign-in";
 import { all, byText, flush, messages, render, type Mounted } from "./render";
 
 /**
  * Signing in with the code from the email, through the installed Supabase
- * client and a stubbed network. The code has to work where the link cannot:
- * in an installed app, which shares no storage with the browser that opens
- * the link. And whoever does leave the page to sign in comes back to it.
+ * client and a stubbed network. The code has to work where a link cannot: in
+ * an installed app, which shares no storage with the browser that opens the
+ * mail. And whoever does leave the page to sign in comes back to it.
  */
 
 vi.mock("@/i18n/navigation", () => ({ Link: "a" }));
@@ -144,11 +146,16 @@ async function askForCode(path?: string) {
 const stored = () => JSON.stringify([{ ...sessionStorage }, { ...localStorage }]);
 
 describe("the code from the email", () => {
-  it("signs in where the person is, once, without the verifier the link needs", async () => {
+  it("signs in where the person is, once, without a verifier", async () => {
     await askForCode();
     expect(to("otp")).toHaveLength(1);
     expect(text()).toContain(EMAIL);
-    expect(text()).toContain("open the link from that email in this browser");
+    /* Asked for this way the email carries no link, so the card names none either. */
+    expect(text()).not.toMatch(/\blink\b/iu);
+    expect(new URL(to("otp")[0].path, window.location.origin).searchParams.get("redirect_to")).toBe(CODE_EMAIL);
+    for (const name of ["magic-link", "confirm-signup"]) {
+      expect(readFileSync(`../../docs/email-templates/${name}.html`, "utf8")).toContain(`{{ if ne .RedirectTo "${CODE_EMAIL}" }}`);
+    }
     expect(codeField().type).toBe("text");
     expect(codeField().inputMode).toBe("numeric");
     expect(codeField().labels?.[0]?.textContent).toBe(copy.codeLabel);
@@ -183,10 +190,9 @@ describe("the code from the email", () => {
     expect(to("verify").map(({ body }) => body.token)).toEqual([CODE, "555666"]);
   });
 
-  it("puts the session where the switch said, and asks for the link in this tab only then", async () => {
+  it("puts the session where the switch said", async () => {
     writeKeepSignedIn(false);
     await askForCode();
-    expect(text()).toContain("paste the link into this tab");
     expect(mounted!.container.querySelector('[role="switch"]')).toBeNull();
     await type(codeField(), CODE);
     expect(sessionStorage.getItem(authStorageKey()!)).toContain("person-access");
@@ -220,13 +226,10 @@ describe("the code from the email", () => {
 
   it("sends a new code, and says how long to wait when the service says so", async () => {
     await askForCode();
-    const verifier = localStorage.getItem(verifierKey);
     sendAnswer = TOO_SOON;
     await press(copy.sendAgain);
     expect(text()).toContain("47 seconds");
     expect(codeField()).not.toBeNull();
-    /* The email that did arrive still opens: the refused one took nothing with it. */
-    expect(localStorage.getItem(verifierKey)).toBe(verifier);
 
     sendAnswer = TOO_MANY;
     await press(copy.sendAgain);
@@ -298,15 +301,6 @@ describe("the code from the email", () => {
     expect(stored()).not.toContain(EMAIL);
   });
 
-  it("never names the link in the installed app", async () => {
-    vi.mocked(window.matchMedia).mockImplementation(query => ({
-      matches: query === "(display-mode: standalone)", addEventListener: vi.fn(), removeEventListener: vi.fn(),
-    }) as unknown as MediaQueryList);
-    await askForCode();
-    expect(text()).toContain(EMAIL);
-    expect(text()).not.toMatch(/\blink\b/iu);
-  });
-
   it("keeps the code and the address out of every address and every log", async () => {
     codeAnswer = WRONG;
     await askForCode("/pro");
@@ -323,23 +317,19 @@ describe("the code from the email", () => {
 });
 
 describe("coming back to the page a sign in began on", () => {
-  const started = (path: string) => new URL(to(path)[0].path, window.location.origin).searchParams.get("redirect_to")!;
+  const started = () => new URL(to("authorize")[0].path, window.location.origin).searchParams.get("redirect_to")!;
   const pages = ["/pro", "/pro?plan=year", "/pt-BR/pro", "/pt-BR/pro?plan=month"];
 
-  it.each(pages.flatMap(page => ["otp", "authorize"].map(way => ({ page, way }))))(
-    "returns to $page after the $way round trip", async ({ page, way }) => {
-      if (way === "otp") await askForCode(page);
-      else {
-        await open(page);
-        await press(copy.github);
-      }
-      /* Supabase only ever hears about the addresses its dashboard already lists. */
-      expect(started(way)).toBe(window.location.origin + "/app");
-      await open("/app?code=provider-return");
-      expect(leave).toHaveBeenLastCalledWith(page);
-      expect(localStorage.getItem(authStorageKey()!)).toContain("person-access");
-      expect(pendingIntent()).toBeNull();
-    });
+  it.each(pages)("returns to %s from a provider", async (page) => {
+    await open(page);
+    await press(copy.github);
+    /* Supabase only ever hears about the addresses its dashboard already lists. */
+    expect(started()).toBe(window.location.origin + "/app");
+    await open("/app?code=provider-return");
+    expect(leave).toHaveBeenLastCalledWith(page);
+    expect(localStorage.getItem(authStorageKey()!)).toContain("person-access");
+    expect(pendingIntent()).toBeNull();
+  });
 
   it.each(pages)("stays on %s with the code, the plan still chosen", async (page) => {
     await askForCode(page);
@@ -353,18 +343,18 @@ describe("coming back to the page a sign in began on", () => {
     expect(pendingIntent()).toBeNull();
   });
 
-  it.each(["code", "otp", "authorize"])("ends on the hub it began on, and on its trial, with %s", async (way) => {
+  it.each(["a code", "a provider"])("ends on the hub it began on, and on its trial, with %s", async (way) => {
     for (const page of ["/app", "/app?trial=1"]) {
       localStorage.clear();
       requests = [];
-      if (way === "authorize") {
+      if (way === "a code") {
+        await askForCode(page);
+        await type(codeField(), CODE);
+      } else {
         await open(page);
         await press(copy.google);
-      } else await askForCode(page);
-      if (way === "code") await type(codeField(), CODE);
-      else {
         leave.mockClear();
-        expect(started(way)).toBe(window.location.origin + "/app");
+        expect(started()).toBe(window.location.origin + "/app");
         await open("/app?code=provider-return");
       }
       expect(leave).not.toHaveBeenCalled();

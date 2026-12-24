@@ -268,7 +268,7 @@
       "title": "Das Konto",
       "body": "Ein Konto wird nur für die gehosteten Teile gebraucht: die Synchronisierung deiner Quota zwischen deinen Geräten und Pro. Die Anmeldung läuft über Supabase, das die Datenbank und die Authentifizierung des Dienstes hostet.",
       "bullets": {
-        "identity": "Du kannst dich mit GitHub, mit Google, mit Microsoft oder mit einem sechsstelligen Code oder einem Link an deine E Mail Adresse anmelden. Die Wahl liegt bei dir, und du kannst später eine weitere verknüpfen.",
+        "identity": "Du kannst dich mit GitHub, mit Google, mit Microsoft oder mit einem sechsstelligen Code an deine E Mail Adresse anmelden. Die Wahl liegt bei dir, und du kannst später eine weitere verknüpfen.",
         "stored": "Das Konto hält deine E Mail Adresse, die Kennung, die der Anmeldeanbieter zurückgibt, den Zeitpunkt der Kontoerstellung und den Zeitpunkt deiner letzten Anmeldung.",
         "password": "Es gibt kein Passwort, also gibt es auch keines, das auslaufen könnte. GitHub und Google geben dein Passwort ebenfalls nie weiter, nur die Bestätigung, dass du es bist.",
         "devices": "Jedes Gerät, auf dem du dich anmeldest, bekommt eine Bezeichnung, einen Erstellungszeitpunkt und einen Zeitpunkt der letzten Nutzung, damit du die Liste siehst und jedes davon widerrufen kannst. Bei einem Terminal ist die Bezeichnung der Name des Computers. Er wird gesendet, wenn du dich dort anmeldest."
@@ -2048,9 +2048,7 @@
     "send": "Anmelde E Mail schicken",
     "opening": "{provider} wird geöffnet.",
     "sending": "Die E Mail wird gesendet.",
-    "sent": "Gib den Code ein, den wir an {email} geschickt haben, oder öffne den Link aus der E Mail in diesem Browser.",
-    "sentTab": "Gib den Code ein, den wir an {email} geschickt haben, oder füge den Link in diesem Tab ein.",
-    "sentCode": "Gib den Code ein, den wir an {email} geschickt haben.",
+    "sent": "Gib den Code ein, den wir an {email} geschickt haben.",
     "codeLabel": "Sechsstelliger Code",
     "codeSubmit": "Anmelden",
     "checking": "Der Code wird geprüft.",

@@ -268,7 +268,7 @@
       "title": "The account",
       "body": "An account is only needed for the hosted parts: syncing your quota between your devices, and Pro. Sign in runs on Supabase, which hosts the database and the authentication for the hosted service.",
       "bullets": {
-        "identity": "You can sign in with GitHub, with Google, with Microsoft, or with a six digit code or a link sent to your email address. Which one you pick is your choice and you can link another later.",
+        "identity": "You can sign in with GitHub, with Google, with Microsoft, or with a six digit code sent to your email address. Which one you pick is your choice and you can link another later.",
         "stored": "The account holds your email address, the identifier the sign in provider returns, the time you created the account and the time you last signed in.",
         "password": "There is no password, so there is no password to leak. GitHub and Google never hand over your password either, only a confirmation that you are you.",
         "devices": "Each device you sign in on gets a label, a creation time and a last seen time, so you can see the list and revoke any device from it. For a terminal, the label is the name of its computer, which is sent when you sign in there."
@@ -2048,9 +2048,7 @@
     "send": "Send me a sign in email",
     "opening": "Opening {provider}.",
     "sending": "Sending the email.",
-    "sent": "Type the code we sent to {email}, or open the link from that email in this browser.",
-    "sentTab": "Type the code we sent to {email}, or paste the link into this tab.",
-    "sentCode": "Type the code we sent to {email}.",
+    "sent": "Type the code we sent to {email}.",
     "codeLabel": "6 digit code",
     "codeSubmit": "Sign in",
     "checking": "Checking the code.",

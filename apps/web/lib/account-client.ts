@@ -4,6 +4,7 @@ import { releasePhonePush } from "./pro-notifications";
 import { endPhoneSession } from "./phone-marker";
 import { accountCallback, authStorageKey, KEEP_SIGNED_IN_KEY, localStore, rejectedSignInLinks, rememberSentAddress, sessionStore, type SessionStore } from "./account-storage";
 import { cliReturnPath } from "./cli-login";
+import { CODE_EMAIL } from "./sign-in";
 import { THEME_STORAGE_KEY } from "./theme";
 
 export {
@@ -271,7 +272,7 @@ export function clearPrivateSessionState(next: Session | null = null): void {
 }
 
 /**
- * The one rule for where a link or a provider comes back to. Only the paths the auth
+ * The one rule for where a provider comes back to. Only the paths the auth
  * service already allows; any other page is remembered as an intent (lib/pending-intent.ts).
  * Pairing fragments never travel to an auth server.
  */
@@ -332,15 +333,8 @@ export function createAccountClient(keep: boolean): SupabaseClient | null {
     return oauth({ ...credentials, options: { ...credentials.options, redirectTo: accountRedirect() } });
   };
   const otp = client.auth.signInWithOtp.bind(client.auth);
-  client.auth.signInWithOtp = async (credentials) => {
-    if (!("email" in credentials)) return otp(credentials);
-    const key = storageKey + "-code-verifier";
-    const verifier = storage.getItem(key);
-    const answer = await otp({ ...credentials, options: { ...credentials.options, emailRedirectTo: accountRedirect() } });
-    // A refused email takes the only verifier with it. The email sent before still needs its own.
-    if (answer.error && verifier !== null) storage.setItem(key, verifier);
-    return answer;
-  };
+  client.auth.signInWithOtp = (credentials) => "email" in credentials
+    ? otp({ ...credentials, options: { ...credentials.options, emailRedirectTo: CODE_EMAIL } }) : otp(credentials);
   let current: Session | null = null;
   const signOut = client.auth.signOut.bind(client.auth);
   client.auth.signOut = (options) => {

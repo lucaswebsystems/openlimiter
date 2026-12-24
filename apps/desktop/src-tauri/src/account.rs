@@ -1879,8 +1879,9 @@ fn pkce_pair() -> (String, String) {
     (verifier, challenge)
 }
 
-/// Where a request for a code says it comes from. Both email templates know it.
-const CODE_ASKED_FROM: &str = "https://openlimiter.com/app?from=desktop";
+/// What a request for a code names as its way back, as the site does
+/// (`CODE_EMAIL` in apps/web/lib/sign-in.ts). Both email templates know it.
+const CODE_EMAIL: &str = "https://openlimiter.com/app?email=code";
 
 /// Send the email that carries the code. The first one makes the account, as
 /// it does on the site.
@@ -1902,11 +1903,11 @@ async fn request_email_code(base: &str, email: &str) -> Result<(), AccountFailur
     a link ever be sent, it leaves a code that nobody can exchange instead of a
     session in a browser's address bar, and the six digits work as ever. */
     let (_, challenge) = pkce_pair();
-    let asked_from = url::form_urlencoded::byte_serialize(CODE_ASKED_FROM.as_bytes())
+    let way_back = url::form_urlencoded::byte_serialize(CODE_EMAIL.as_bytes())
         .collect::<String>();
     auth_post_to(
         base,
-        &format!("/auth/v1/otp?redirect_to={asked_from}"),
+        &format!("/auth/v1/otp?redirect_to={way_back}"),
         serde_json::json!({
             "email": email,
             "create_user": true,
@@ -2804,16 +2805,16 @@ mod tests {
     }
 
     #[test]
-    fn both_emails_leave_the_link_out_for_the_desktop() {
+    fn both_emails_leave_the_link_out_when_a_code_is_asked_for() {
         for template in [
             include_str!("../../../../docs/email-templates/magic-link.html"),
             include_str!("../../../../docs/email-templates/confirm-signup.html"),
         ] {
             let (before, rest) = template
-                .split_once(&format!("{{{{ if ne .RedirectTo \"{CODE_ASKED_FROM}\" }}}}"))
+                .split_once(&format!("{{{{ if ne .RedirectTo \"{CODE_EMAIL}\" }}}}"))
                 .expect("the condition names this address");
-            let (browser, rest) = rest.split_once("{{ else }}").expect("the desktop's own words");
-            assert!(before.contains("{{ .Token }}") && browser.contains("{{ .ConfirmationURL }}"));
+            let (older, rest) = rest.split_once("{{ else }}").expect("the words without a link");
+            assert!(before.contains("{{ .Token }}") && older.contains("{{ .ConfirmationURL }}"));
             assert!(!before.contains("ConfirmationURL") && !rest.contains("ConfirmationURL"));
         }
     }
@@ -2926,7 +2927,7 @@ mod tests {
         let requests = served.join().expect("requests");
         for (head, body) in &requests {
             assert!(
-                head.starts_with("POST /auth/v1/otp?redirect_to=https%3A%2F%2Fopenlimiter.com%2Fapp%3Ffrom%3Ddesktop HTTP/1.1\r\n"),
+                head.starts_with("POST /auth/v1/otp?redirect_to=https%3A%2F%2Fopenlimiter.com%2Fapp%3Femail%3Dcode HTTP/1.1\r\n"),
                 "{head}"
             );
             assert!(head.to_ascii_lowercase().contains("\r\napikey:"));

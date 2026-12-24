@@ -3,7 +3,7 @@
  *
  * Two surfaces draw the sign in, the dashboard gate at /app and the Pro
  * portal, and both take the same four ways in: GitHub, Google, Microsoft, or
- * an email with a single use code and link. What this module owns is everything
+ * an email with a single use code. What this module owns is everything
  * about those three that can be decided from a status and a body rather than
  * from a live request, so it can be tested without a server and the card
  * itself stays a drawing.
@@ -23,6 +23,16 @@
  * is sent on as before, so a network hiccup here can only ever fall back to
  * the old behaviour, never invent a refusal.
  */
+
+import { SITE_URL } from "./site";
+
+/**
+ * What an email request names as its way back. Both email templates
+ * (docs/email-templates) leave the link out for exactly this address: a link
+ * signs in only the browser that asked for it, and a mail scanner that opens it
+ * uses the code up. The desktop names the same one (`CODE_EMAIL` in account.rs).
+ */
+export const CODE_EMAIL = `${SITE_URL}/app?email=code`;
 
 export type OAuthProvider = "github" | "google" | "azure";
 
@@ -91,7 +101,7 @@ export function providerSwitchedOff(answer: ProbeAnswer | null): boolean {
 }
 
 /**
- * Whether a refused link request means email sign in itself is switched off,
+ * Whether a refused email request means email sign in itself is switched off,
  * as opposed to a bad address or a rate limit. The service says so in words
  * rather than a code, so the words are what is read.
  */

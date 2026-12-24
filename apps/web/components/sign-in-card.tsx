@@ -4,7 +4,6 @@ import type { SupabaseClient } from "@/lib/account-sdk";
 import { useTranslations } from "next-intl";
 import { useEffect, useId, useRef, useState, type FormEvent, type ReactNode } from "react";
 import { rejectedSignInLinks, rememberSentAddress, sentAddress } from "@/lib/account-storage";
-import { runningInstalled } from "@/lib/installed";
 import { clearIntent, rememberIntent, type ReturnIntent } from "@/lib/pending-intent";
 import {
   CODE_LENGTH,
@@ -60,13 +59,12 @@ const PROVIDER_LABEL_KEYS: Record<OAuthProvider, string> = {
  * email on its way, the code from that email, a provider the service has
  * switched off, and a plain failure.
  *
- * THE CODE COMES FIRST
- * --------------------
+ * A CODE AND NO LINK
+ * ------------------
  * A link signs in only the browser that asked for it, and an installed app on
- * an iPhone shares nothing with the browser its mail opens. The code from the
- * same email works wherever it is typed, so once the email is out the card
- * holds nothing but its field. The two are one secret to the service: using
- * either ends both.
+ * an iPhone shares nothing with the browser its mail opens. A code works
+ * wherever it is typed, so the email carries nothing else (`CODE_EMAIL` in
+ * lib/sign-in.ts) and once it is out the card holds nothing but its field.
  *
  * THE SWITCH IS NOT THE CARD'S TO KEEP
  * ------------------------------------
@@ -91,7 +89,7 @@ const PROVIDER_LABEL_KEYS: Record<OAuthProvider, string> = {
  * lands in that same store, so the answer has to be final by then too.
  *
  * The card never asks for a password. The web signs in with a provider or
- * with a single use code or link, and the privacy page says so.
+ * with a single use code, and the privacy page says so.
  *
  * WHAT IT DOES NOT DO
  * -------------------
@@ -120,7 +118,7 @@ export function SignInCard({
   keepSignedIn: boolean;
   /** Answers whether the move happened. A false leaves the switch where it was. */
   onKeepSignedInChange: (next: boolean) => Promise<boolean>;
-  /** Where a link or a provider brings the person back to, for a page that is not a callback address. */
+  /** Where a provider brings the person back to, for a page that is not a callback address. */
   returnTo?: ReturnIntent;
   /** Who has to come back, when only the same person may carry on there. */
   account?: { id: string; email?: string };
@@ -326,7 +324,7 @@ export function SignInCard({
           data-ol-defer-reload={code ? "" : undefined}
         >
           <p id={`${formId}-sent`} className="mb-2 text-sm leading-relaxed text-body [overflow-wrap:anywhere]">
-            {t(runningInstalled() ? "sentCode" : keepSignedIn ? "sent" : "sentTab", { email: sentTo })}
+            {t("sent", { email: sentTo })}
           </p>
           <label htmlFor={`${formId}-code`} className="text-sm font-medium text-heading">
             {t("codeLabel")}

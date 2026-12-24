@@ -275,7 +275,7 @@ test("the email form waits behind a link and opens from that link alone", () => 
   assert.match(body, /id="account-email-send"[^>]*>Email me a code</u);
   assert.match(body, /<form id="account-code-form"[^>]*hidden/u);
   /* The desktop has no way to receive a browser link, so it does not offer one,
-     and its email carries none (account.rs, CODE_ASKED_FROM). */
+     and its email carries none (account.rs, CODE_EMAIL). */
   assert.equal(body.includes("Email me a link"), false);
   assert.match(body, /id="account-code"[^>]*aria-describedby="account-code-sent"/u);
   /* The link is underlined on the strong hairline. */

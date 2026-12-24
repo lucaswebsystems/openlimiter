@@ -14,7 +14,7 @@ The Tauri backend exposes the account and sync commands used by the desktop inte
 
 1. `account_status` returns only configuration, sign in, email, sync preference and backend reachability. It never returns tokens.
 
-2. `account_email_code` asks the service to send an email with a six digit code to one address, which also creates the account of a new address. It returns nothing, or a closed failure. The request names `https://openlimiter.com/app?from=desktop`, and the email templates leave the link out for that address. It also carries a PKCE challenge whose verifier is dropped on the spot, so a link could not carry a session anywhere.
+2. `account_email_code` asks the service to send an email with a six digit code to one address, which also creates the account of a new address. It returns nothing, or a closed failure. The request names `https://openlimiter.com/app?email=code`, and the email templates leave the link out for that address. It also carries a PKCE challenge whose verifier is dropped on the spot, so a link could not carry a session anywhere.
 
 3. `account_email_verify` exchanges that address and its code for the session and saves it the way `account_oauth` does.
 
