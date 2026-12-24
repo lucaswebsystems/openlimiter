@@ -171,6 +171,13 @@ self.addEventListener("fetch", (event) => {
   );
 });
 
+// Only the signed in app can file a replacement. Closed apps compare on their next open.
+self.addEventListener("pushsubscriptionchange", (event) => {
+  event.waitUntil(self.clients.matchAll({ type: "window" }).then((clients) => {
+    for (const client of clients) client.postMessage({ type: "pushsubscriptionchange" });
+  }));
+});
+
 self.addEventListener("push", (event) => {
   let payload = {};
   try {
@@ -178,37 +185,30 @@ self.addEventListener("push", (event) => {
   } catch {
     payload = {};
   }
-  const title = typeof payload.title === "string" ? payload.title : "OpenLimiter";
-  const body = typeof payload.body === "string" ? payload.body : "Usage notification";
-  const tag = typeof payload.tag === "string" ? payload.tag : "openlimiter";
-  const url = typeof payload.url === "string" && payload.url.startsWith("/app")
-    ? payload.url
-    : "/app";
+  const title = typeof payload?.title === "string" ? payload.title : "OpenLimiter";
+  const body = typeof payload?.body === "string" ? payload.body : "Usage notification";
+  const tag = typeof payload?.tag === "string" ? payload.tag : "openlimiter";
   event.waitUntil(
     self.registration.showNotification(title, {
       body,
       tag,
       icon: "/icons/openlimiter-192.png",
       badge: "/icons/openlimiter-192.png",
-      data: { url },
     }),
   );
 });
 
 self.addEventListener("notificationclick", (event) => {
   event.notification.close();
-  const path = typeof event.notification.data?.url === "string"
-    ? event.notification.data.url
-    : "/app";
   event.waitUntil(
     self.clients.matchAll({ type: "window", includeUncontrolled: true }).then(async (clients) => {
       for (const client of clients) {
-        if (new URL(client.url).pathname.startsWith("/app")) {
+        if (client.url === new URL(HUB_SHELL, self.location.href).href) {
           await client.focus();
           return;
         }
       }
-      await self.clients.openWindow(path);
+      await self.clients.openWindow(HUB_SHELL);
     }),
   );
 });

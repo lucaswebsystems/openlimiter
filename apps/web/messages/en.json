@@ -2162,6 +2162,31 @@
       "line": "The last read of your bars failed. OpenLimiter tries again every minute.",
       "retry": "Try again"
     },
+    "alerts": {
+      "open": "Open alerts",
+      "title": "Alerts",
+      "phone": "Alerts on this phone",
+      "email": "Email alerts",
+      "digest": "Daily digest",
+      "from": "Quiet from",
+      "until": "Until",
+      "thresholds": "Get alerts at {levels} and when a limit resets.",
+      "watched": "{count, plural, one {# limit on screen} other {# limits on screen}}",
+      "private": "Your lock screen names the tool and the level, never the exact number.",
+      "deviceLimit": "This account already has five devices. Remove one first.",
+      "install": "On iPhone, open the app from your Home Screen for alerts.",
+      "denied": "Allow notifications in your browser or phone settings.",
+      "unsupported": "This browser cannot receive alerts right now.",
+      "pro": "See Pro",
+      "signIn": "Sign in again to manage alerts.",
+      "loading": "Loading alerts…",
+      "unavailable": "Alerts are unavailable right now.",
+      "saving": "Saving…",
+      "saved": "Saved.",
+      "saveFailed": "Could not save. Try again.",
+      "pushFailed": "Phone alerts are off. Try the bell again later.",
+      "done": "Done"
+    },
     "alertsGate": {
       "pro": "Phone push and email alerts are part of Pro. Desktop alerts are free."
     },

@@ -1,5 +1,6 @@
 import { createClient, type Session, type SupabaseClient } from "@supabase/supabase-js";
 import { SUPABASE_ANON_KEY, SUPABASE_URL } from "@/lib/pro";
+import { releasePhonePush } from "./pro-notifications";
 import { endPhoneSession } from "./phone-session";
 import { authStorageKey, KEEP_SIGNED_IN_KEY, localStore, type SessionStore } from "./account-storage";
 
@@ -344,9 +345,18 @@ export function createAccountClient(keep: boolean): SupabaseClient | null {
     } });
   };
   let current: Session | null = null;
+  const signOut = client.auth.signOut.bind(client.auth);
+  client.auth.signOut = (options) => {
+    if (current && options?.scope !== "others") {
+      releasePhonePush(current);
+      current = null;
+    }
+    return signOut(options);
+  };
   client.auth.onAuthStateChange((event, session) => {
     const departing = current;
     current = session;
+    if (departing?.user.id !== session?.user.id) releasePhonePush(departing, session);
     if (event === "SIGNED_OUT") clearPrivateSessionState();
     else if (departing && departing.user.id !== session?.user.id) {
       void endPhoneSession();

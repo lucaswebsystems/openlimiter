@@ -1,6 +1,6 @@
 "use client";
 
-import type { SupabaseClient } from "@supabase/supabase-js";
+import type { Session, SupabaseClient } from "@supabase/supabase-js";
 import { useLocale, useTranslations } from "next-intl";
 import { useCallback, useEffect, useId, useRef, useState } from "react";
 import Link from "next/link";
@@ -8,7 +8,7 @@ import { localePath } from "@/i18n/routing";
 import { isLocale } from "@/i18n/locales";
 import { BandHorizon } from "./horizon";
 import { Button } from "./pieces";
-import { subscribeBrowserPush, type PushOutcome } from "@/lib/pro-notifications";
+import { registerProPush, subscribeBrowserPush, type PushOutcome } from "@/lib/pro-notifications";
 import {
   proAccessState,
   proTrialDaysLeft,
@@ -180,10 +180,12 @@ export function HeaderTrial({ client, entitlement, onStarted }: {
 /* --------------------------------------------------------------- the wizard */
 
 export function TrialWizard({
+  session,
   client,
   onStarted,
   onClose,
 }: {
+  session: Session;
   client: SupabaseClient;
   /** The refreshed entitlement, so the hub redraws without a reload. */
   onStarted: (entitlement: ProEntitlement | null) => void;
@@ -191,6 +193,8 @@ export function TrialWizard({
 }) {
   const t = useTranslations("hub.trial");
   const [complete, setComplete] = useState(false);
+  const [pushIssue, setPushIssue] = useState<"denied" | "pushFailed" | null>(null);
+  const alerts = useTranslations("hub.alerts");
   const [push, setPush] = useState<PushOutcome | null>(null);
   const [starting, setStarting] = useState(false);
   const [failure, setFailure] = useState<TrialFailure | null>(null);
@@ -204,38 +208,39 @@ export function TrialWizard({
    */
   const inFlight = useRef(false);
 
-  const finish = useCallback(() => {
+  // The account can change while the system permission prompt is open.
+  useEffect(() => () => { inFlight.current = false; }, []);
+
+  const finish = useCallback(async () => {
     if (inFlight.current) return;
     inFlight.current = true;
     setStarting(true);
     setFailure(null);
-    const pushResult = push === null
-      ? subscribeBrowserPush()
-      : Promise.resolve(push);
-    void pushResult.then(
-      (outcome) => {
-        setPush(outcome);
-        return startProTrial(client, outcome.state === "granted" ? { push: outcome.subscription } : {});
-      },
-    ).then(
-      (result) => {
-        inFlight.current = false;
-        setStarting(false);
-        if (!result.ok) {
-          setFailure(result.reason);
-          return;
-        }
-        onStarted(result.value);
-        setComplete(true);
-        onClose();
-      },
-      () => {
-        inFlight.current = false;
-        setStarting(false);
-        setFailure("unavailable");
-      },
-    );
-  }, [client, onClose, onStarted, push]);
+    try {
+      const outcome = push ?? await subscribeBrowserPush();
+      if (!inFlight.current) return;
+      setPush(outcome);
+      const result = await startProTrial(client);
+      if (!inFlight.current) return;
+      if (!result.ok) {
+        setFailure(result.reason);
+        return;
+      }
+      const failed = outcome.state === "granted" &&
+        !(await registerProPush(client, outcome.subscription, session, outcome.created)).ok;
+      if (!inFlight.current) return;
+      onStarted(result.value);
+      setComplete(true);
+      if (failed) setPushIssue("pushFailed");
+      else if (outcome.state === "denied") setPushIssue("denied");
+      else onClose();
+    } catch {
+      setFailure("unavailable");
+    } finally {
+      inFlight.current = false;
+      setStarting(false);
+    }
+  }, [client, onClose, onStarted, push, session]);
 
   return (
     <section className="ol-onboarding" aria-label={t("label")}>
@@ -272,6 +277,12 @@ export function TrialWizard({
             <p className="ol-trial-note" data-state="done">
               {t("done.lead")}
             </p>
+            {pushIssue && (
+              <>
+                <p role="status">{alerts(pushIssue)}</p>
+                <Button tone="primary" onClick={onClose}>{alerts("done")}</Button>
+              </>
+            )}
           </>
         )}
       </div>

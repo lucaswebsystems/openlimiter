@@ -2162,6 +2162,31 @@
       "line": "Das letzte Abrufen deiner Balken ist fehlgeschlagen. OpenLimiter versucht es jede Minute erneut.",
       "retry": "Erneut versuchen"
     },
+    "alerts": {
+      "open": "Benachrichtigungen öffnen",
+      "title": "Benachrichtigungen",
+      "phone": "Hinweise auf diesem Handy",
+      "email": "Hinweise per Mail",
+      "digest": "Tägliche Übersicht",
+      "from": "Ruhezeit ab",
+      "until": "Bis",
+      "thresholds": "Du erhältst Hinweise bei {levels} und wenn ein Limit zurückgesetzt wird.",
+      "watched": "{count, plural, one {# sichtbares Limit} other {# sichtbare Limits}}",
+      "private": "Der Sperrbildschirm nennt das Tool und die Stufe, nie den genauen Wert.",
+      "deviceLimit": "Dieses Konto hat schon fünf Geräte. Entferne zuerst eines.",
+      "install": "Öffne die App auf dem iPhone vom Homebildschirm aus, um Hinweise zu erhalten.",
+      "denied": "Erlaube Mitteilungen in den Einstellungen deines Browsers oder Handys.",
+      "unsupported": "Dieser Browser kann gerade keine Hinweise empfangen.",
+      "pro": "Pro ansehen",
+      "signIn": "Melde dich erneut an, um Hinweise zu verwalten.",
+      "loading": "Hinweise werden geladen…",
+      "unavailable": "Hinweise sind gerade nicht verfügbar.",
+      "saving": "Wird gespeichert…",
+      "saved": "Gespeichert.",
+      "saveFailed": "Speichern fehlgeschlagen. Versuche es erneut.",
+      "pushFailed": "Hinweise auf dem Handy sind aus. Versuche es später über die Glocke.",
+      "done": "Fertig"
+    },
     "alertsGate": {
       "pro": "Push Benachrichtigungen auf dem Telefon und E Mail Benachrichtigungen gehören zu Pro. Desktop Benachrichtigungen sind kostenlos."
     },

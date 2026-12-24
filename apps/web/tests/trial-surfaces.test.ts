@@ -1,4 +1,4 @@
-import type { SupabaseClient } from "@supabase/supabase-js";
+import type { Session, SupabaseClient } from "@supabase/supabase-js";
 import { createElement } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ProLockCard, StartTrialButton, TrialWizard } from "@/app/app/trial";
@@ -128,7 +128,7 @@ function openWizard(): Mounted {
   const started = vi.fn();
   const closed = vi.fn();
   const view = render(
-    createElement(TrialWizard, { client: client(), onStarted: started, onClose: closed }),
+    createElement(TrialWizard, { client: client(), session: { user: { id: "first" } } as Session, onStarted: started, onClose: closed }),
   );
   mounted = view;
   return view;
@@ -177,24 +177,44 @@ describe("the one button wizard", () => {
     expect(invoke.mock.calls[0]?.[1]).toEqual({ body: { action: "start_trial" } });
   });
 
-  it("sends the granted push subscription without threshold choices", async () => {
-    pushAnswer = { state: "granted", subscription: { endpoint: "https://push.example/1" } };
-    answers = [
-      {
-        data: { entitlement: null },
-        error: null,
-      },
-    ];
+  it("registers push only after the trial starts through the same phone action", async () => {
+    const endpoint = "https://web.push.apple.com/test";
+    const keys = { p256dh: "a".repeat(32), auth: "b".repeat(16) };
+    pushAnswer = { state: "granted", subscription: { endpoint, keys } };
+    answers = [{ data: { entitlement: null }, error: null }, { data: { registered: true }, error: null }];
     const view = openWizard();
     press(byText(view.container, "button", trial.start));
     await flush(3);
-    expect(invoke.mock.calls[0]?.[1]).toMatchObject({
-      body: {
-        action: "start_trial",
-        preferences: { push: { endpoint: "https://push.example/1" } },
-      },
-    });
-    expect(invoke.mock.calls[0]?.[1]).not.toHaveProperty("body.preferences.alerts");
+    expect(invoke.mock.calls.map(([, options]) => options.body)).toEqual([
+      { action: "start_trial" }, { action: "register_push", endpoint, ...keys },
+    ]);
+    expect(view.container.textContent).toContain(trial.done.title);
+  });
+
+  it("does not start a trial in the next account after a delayed prompt", async () => {
+    const prompt = Promise.withResolvers<unknown>();
+    pushAnswer = prompt.promise;
+    const view = openWizard();
+    press(byText(view.container, "button", trial.start));
+    view.unmount();
+    mounted = null;
+    prompt.resolve({ state: "denied" });
+    await flush();
+    expect(invoke).not.toHaveBeenCalled();
+  });
+
+  it("keeps a successful trial if the older server refuses registration", async () => {
+    pushAnswer = { state: "granted", subscription: {
+      endpoint: "https://web.push.apple.com/test", keys: { p256dh: "a".repeat(32), auth: "b".repeat(16) },
+    } };
+    answers = [{ data: { entitlement: null }, error: null },
+      { data: null, error: { context: Response.json({ error: "hosted authorization required" }, { status: 403 }) } }];
+    const view = openWizard();
+    press(byText(view.container, "button", trial.start));
+    await flush(3);
+    expect(view.container.textContent).toContain(trial.done.title);
+    expect(view.container.textContent).toContain(messages.hub.alerts.pushFailed);
+    expect(view.container.textContent).not.toContain(messages.hub.alertsGate.pro);
   });
 
   it("says the account has had its trial when the server refuses it", async () => {

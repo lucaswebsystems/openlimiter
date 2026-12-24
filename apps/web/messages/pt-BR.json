@@ -2162,6 +2162,31 @@
       "line": "A última leitura das suas barras falhou. O OpenLimiter tenta de novo a cada minuto.",
       "retry": "Tentar de novo"
     },
+    "alerts": {
+      "open": "Abrir alertas",
+      "title": "Alertas",
+      "phone": "Alertas neste celular",
+      "email": "Alertas por email",
+      "digest": "Resumo diário",
+      "from": "Silenciar das",
+      "until": "Até",
+      "thresholds": "Receba alertas em {levels} e quando um limite reiniciar.",
+      "watched": "{count, plural, one {# limite na tela} other {# limites na tela}}",
+      "private": "A tela bloqueada mostra a ferramenta e o nível, nunca o número exato.",
+      "deviceLimit": "Esta conta já tem cinco dispositivos. Remova um primeiro.",
+      "install": "No iPhone, abra o app pela Tela de Início para receber alertas.",
+      "denied": "Permita notificações nos ajustes do navegador ou do celular.",
+      "unsupported": "Este navegador não pode receber alertas agora.",
+      "pro": "Ver Pro",
+      "signIn": "Entre de novo para gerenciar os alertas.",
+      "loading": "Carregando alertas…",
+      "unavailable": "Os alertas estão indisponíveis agora.",
+      "saving": "Salvando…",
+      "saved": "Salvo.",
+      "saveFailed": "Não foi possível salvar. Tente de novo.",
+      "pushFailed": "Os alertas estão desligados. Tente pelo sino mais tarde.",
+      "done": "Concluir"
+    },
     "alertsGate": {
       "pro": "Alertas por push no celular e por email fazem parte do Pro. Os alertas do desktop são gratuitos."
     },
