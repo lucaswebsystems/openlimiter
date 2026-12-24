@@ -68,6 +68,17 @@ pub struct Counts {
     pub temporary_files: usize,
 }
 
+/// The name every atomic write here and in the terminal gives its temporary
+/// file: `<target>.json.<process>.<fresh id>.tmp`. A writer that was stopped
+/// halfway leaves one behind, whatever its target was.
+fn is_temporary_name(name: &str) -> bool {
+    let mut parts = name.rsplitn(4, '.');
+    parts.next() == Some("tmp")
+        && parts.next().is_some_and(|id| uuid::Uuid::try_parse(id).is_ok())
+        && parts.next().is_some_and(|process| process.parse::<u32>().is_ok())
+        && parts.next().is_some_and(|target| target.ends_with(".json"))
+}
+
 pub fn cleanup(root: &Path, references: &[PathBuf], now: SystemTime) -> Counts {
     let mut counts = Counts::default();
     if root
@@ -152,14 +163,7 @@ pub fn cleanup(root: &Path, references: &[PathBuf], now: SystemTime) -> Counts {
         for entry in entries.take(MAX_ENTRIES).flatten() {
             let name = entry.file_name();
             let name = name.to_string_lossy();
-            if !["openlimiter-cache.json.", "openlimiter-providers.json.", "openlimiter-agent-context.json."]
-                .iter()
-                .any(|prefix| {
-                    name.starts_with(prefix)
-                        && name.len() > prefix.len() + 4
-                        && name.ends_with(".tmp")
-                })
-            {
+            if !is_temporary_name(&name) {
                 continue;
             }
             let path = entry.path();
@@ -341,12 +345,15 @@ mod tests {
         let root = crate::test_support::TempDir::new();
         let now = SystemTime::now();
         let cases = [
-            ("openlimiter-cache.json.old.tmp", 3601, true),
-            ("openlimiter-providers.json.old.tmp", 3601, true),
-            ("openlimiter-agent-context.json.old.tmp", 3601, true),
-            ("openlimiter-cache.json.equal.tmp", 3600, false),
-            ("openlimiter-cache.json.new.tmp", 59, false),
-            ("other.json.old.tmp", 7200, false),
+            ("openlimiter-agent-context.json.11540.0b0e6a6e-4a54-4c0e-9d0f-2f6f3a1f7c01.tmp", 3601, true),
+            ("openlimiter-statusline-failure.json.28.0b0e6a6e-4a54-4c0e-9d0f-2f6f3a1f7c02.tmp", 3601, true),
+            ("request-policy.json.9.0b0e6a6e-4a54-4c0e-9d0f-2f6f3a1f7c03.tmp", 3601, true),
+            ("openlimiter-cache.json.9.0b0e6a6e-4a54-4c0e-9d0f-2f6f3a1f7c04.tmp", 3600, false),
+            ("openlimiter-cache.json.9.0b0e6a6e-4a54-4c0e-9d0f-2f6f3a1f7c05.tmp", 59, false),
+            ("openlimiter-cache.json", 7200, false),
+            ("notes.tmp", 7200, false),
+            ("notes.json.old.tmp", 7200, false),
+            ("notes.0b0e6a6e-4a54-4c0e-9d0f-2f6f3a1f7c06.tmp", 7200, false),
         ];
         for (name, age, _) in cases {
             let file = fs::File::create(root.path().join(name)).unwrap();
