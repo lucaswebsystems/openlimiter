@@ -322,7 +322,7 @@ export function DownloadChoice({
           <picture>
             <source
               type="image/webp"
-              srcSet="/screenshots/desktop-app@1x.webp 1x, /screenshots/desktop-app@2x.webp 2x"
+              srcSet="/screenshots/desktop-app@1x.webp 1280w, /screenshots/desktop-app@2x.webp 2560w"
               sizes="(min-width: 1024px) 900px, calc(100vw - 2rem)"
             />
             <img
@@ -331,7 +331,6 @@ export function DownloadChoice({
               width={2560}
               height={1600}
               loading="lazy"
-              sizes="(min-width: 1024px) 900px, calc(100vw - 2rem)"
               className="h-auto w-full"
             />
           </picture>

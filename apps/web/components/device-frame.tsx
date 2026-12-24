@@ -36,17 +36,17 @@ export function ProductShot({ name, alt }: { name: ProductShotName; alt: string 
   const theme = useSyncExternalStore(subscribeTheme, readTheme, () => null);
   const shot = PRODUCT_SHOTS[name];
   const phone = name.startsWith("phone-");
-  const srcSet = (light: boolean) => {
-    const path = `/screenshots/${name}${light ? "-light" : ""}`;
-    return `${path}@1x.webp 1x, ${path}@2x.webp 2x${phone ? `, ${path}@3x.webp 3x` : ""}`;
-  };
+  // By width, not density: a phone draws a desktop capture far narrower than its cap.
+  const srcSet = (light: boolean) =>
+    (phone ? [1, 2, 3] : [1, 2]).map((n) => `/screenshots/${name}${light ? "-light" : ""}@${n}x.webp ${shot.maxWidth * n}w`).join(", ");
+  const sizes = `min(${shot.maxWidth}px, calc(100vw - ${phone ? 7 : 4}rem))`;
   return (
     <div className="elev-1 mx-auto w-full overflow-hidden rounded-xl border border-hairline bg-frame p-[var(--ol-space-2)]" style={{ maxWidth: shot.maxWidth }}>
       <picture>
         {/* The site is dark until the reader picks light (globals.css consults
             only the attribute), so no attribute means the dark pictures too. */}
-        <source type="image/webp" media={theme === "light" ? "all" : "not all"} srcSet={srcSet(true)} />
-        <source type="image/webp" srcSet={srcSet(false)} />
+        <source type="image/webp" media={theme === "light" ? "all" : "not all"} srcSet={srcSet(true)} sizes={sizes} />
+        <source type="image/webp" srcSet={srcSet(false)} sizes={sizes} />
         {/* One image per capture: hidden theme images cannot compete for priority. */}
         <img className="h-auto w-full rounded-lg" src={`/screenshots/${name}${theme === "light" ? "-light" : ""}.png`} alt={alt} width={shot.width} height={shot.height} loading="lazy" decoding="async" />
       </picture>
