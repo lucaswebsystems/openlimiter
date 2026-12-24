@@ -31,6 +31,7 @@ mod tests;
 struct ActivityState {
     sessions: Mutex<Vec<ActivityDisplayRecord>>,
     targets: Mutex<std::collections::BTreeMap<String, contract::Process>>,
+    refused: crate::notice::Refused<engine::NotificationSubmission>,
     running: AtomicBool,
     skipped_files: AtomicUsize,
     inspected_entries: AtomicUsize,

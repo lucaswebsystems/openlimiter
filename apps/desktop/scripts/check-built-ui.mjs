@@ -791,14 +791,17 @@ async function inspectPanelRefresh(browser, origin, shots) {
   await main.locator("#home-refresh").click();
   await main.waitForFunction(() => window.__calls.some(([name]) => name === "refresh_home"));
   const windowAsked = await main.evaluate(() => window.__calls.find(([name]) => name === "refresh_home")[1]);
-  // The native offer can be retried after a failed install without a second check.
+  // A failed install stays on screen with Retry, without a second check.
   await main.evaluate(() => window.__emit("update-available", { version: "2.1.15", manual: false }));
   const offer = main.locator("#update-banner");
   await offer.click();
   await main.waitForFunction(() => {
     const button = document.getElementById("update-banner");
-    return !button.hidden && !button.disabled && button.textContent === "Update to 2.1.15";
+    return !button.hidden && !button.disabled && button.textContent === "Update failed. Retry";
   });
+  await main.evaluate(() => window.__emit("update-available", { version: "2.1.15", manual: false, failed: true }));
+  await main.waitForTimeout(150);
+  if (await offer.textContent() !== "Update failed. Retry") findings.push("the old offer was painted over a failed install");
   const updates = await main.evaluate(() => window.__calls.map(([name]) => name)
     .filter(name => name === "check_for_update" || name === "install_update"));
   if (updates.join() !== "check_for_update,install_update") findings.push("the window repeated an update check or lost the install");

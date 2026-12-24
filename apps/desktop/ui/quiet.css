@@ -1296,6 +1296,12 @@ a.q-klink:focus-visible {
   font-size: var(--ol-text-caption);
 }
 
+/* Whether a removed spending key's saved readings stay. */
+.q-kask {
+  grid-column: 2 / -1;
+}
+
+.q-kask:empty,
 .q-kerror:empty {
   display: none;
 }

@@ -594,19 +594,20 @@ pub fn reopen_shows(has_visible_windows: bool) -> bool {
     !has_visible_windows
 }
 
-/// Mark an update the window is about to install.
-pub fn mark_update(directory: Option<&Path>) -> bool {
+/// Mark an update about to be installed, by its version.
+pub fn mark_update(directory: Option<&Path>, version: &str) -> bool {
     directory.is_some_and(|directory| {
         crate::fsx::ensure_private_dir(directory).is_ok()
-            && crate::fsx::atomic_write(&directory.join(UPDATE_MARK_FILE_NAME), "{}").is_ok()
+            && crate::fsx::atomic_write(&directory.join(UPDATE_MARK_FILE_NAME), version).is_ok()
     })
 }
 
-/// Forget an update mark, saying whether there was one.
-pub fn take_update_mark(directory: Option<&Path>) -> bool {
-    directory.is_some_and(|directory| {
-        std::fs::remove_file(directory.join(UPDATE_MARK_FILE_NAME)).is_ok()
-    })
+/// Forget an update mark, saying which version it named. Copies before 3.0
+/// wrote `{}`, which names no version and still brings the window back.
+pub fn take_update_mark(directory: Option<&Path>) -> Option<String> {
+    let mark = directory?.join(UPDATE_MARK_FILE_NAME);
+    let version = crate::fsx::bounded_read(&mark).unwrap_or_default();
+    std::fs::remove_file(mark).ok().map(|()| version)
 }
 
 #[cfg(test)]
@@ -1153,11 +1154,11 @@ mod tests {
     #[test]
     fn an_update_mark_is_taken_once() {
         let dir = TempDir::new();
-        assert!(!take_update_mark(Some(dir.path())));
-        assert!(mark_update(Some(dir.path())));
-        assert!(take_update_mark(Some(dir.path())));
-        assert!(!take_update_mark(Some(dir.path())));
-        assert!(!mark_update(None));
-        assert!(!take_update_mark(None));
+        assert_eq!(take_update_mark(Some(dir.path())), None);
+        assert!(mark_update(Some(dir.path()), "2.1.15"));
+        assert_eq!(take_update_mark(Some(dir.path())).as_deref(), Some("2.1.15"));
+        assert_eq!(take_update_mark(Some(dir.path())), None);
+        assert!(!mark_update(None, "2.1.15"));
+        assert_eq!(take_update_mark(None), None);
     }
 }

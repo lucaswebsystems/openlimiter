@@ -296,15 +296,20 @@ export async function runCodexSignIn(deps) {
   }
 }
 
-function completeFirstRun(screen, options) {
+export const AUTOSTART_FAILED = "OpenLimiter could not be set to start when you sign in. Turn it on in Settings.";
+
+function completeFirstRun(screen, options, finishing = false) {
   try {
     window.localStorage.setItem(FIRST_RUN_STORAGE_KEY, "complete");
   } catch {
     /* The current session can still continue when storage is unavailable. */
   }
   /* Rust starts the app at sign in once a first run is complete, so it
-     hears about it here: at the end of one, and on every launch after. */
-  void Promise.resolve().then(() => options.autostartFirstRun?.()).catch(() => {});
+     hears about it here: at the end of one, and on every launch after. Only
+     the end of one says a refusal: a later launch asks again by itself. */
+  void Promise.resolve().then(() => options.autostartFirstRun?.()).catch(() => ({ ok: false })).then((result) => {
+    if (finishing && result?.ok === false) options.onAutostartFailed?.(AUTOSTART_FAILED);
+  });
   /* Bars is not a screen. It is the window a person lands in, already
      reading, which is why the last step is marked and then immediately gone
      rather than dwelt on with a congratulation nobody needs. */
@@ -372,7 +377,7 @@ export function initFirstRun(input = {}) {
     if (finished) return;
     finished = true;
     if (!finishedBefore) markAccountOffer();
-    completeFirstRun(screen, options);
+    completeFirstRun(screen, options, true);
     options.onContinue();
   }
   document.documentElement.dataset.firstRun = "pending";

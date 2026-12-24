@@ -173,6 +173,15 @@ test("Open app brings the main window forward and closes the panel; Escape close
   assert.equal(calls.filter(([command]) => command === "plugin:rail|rail_card_close").length, 2);
   assert.equal(await openMainWindow({}), false);
   stop();
+  // A window that did not open leaves the panel up, with the reason in it.
+  for (const getByLabel of [async () => null, async () => { throw new Error("refused"); }]) {
+    const refused = panel({ windows: { Window: { getByLabel } } });
+    await flush();
+    await refused.view("panel-open").fire("click");
+    assert.ok(!refused.calls.some(([command]) => command === "plugin:rail|rail_card_close"));
+    assert.equal(refused.view("panel-note").textContent, "OpenLimiter did not open. Use its tray icon.");
+    refused.stop();
+  }
 });
 
 test("visual ticks keep their rows and rewrite only the countdowns in place", async () => {

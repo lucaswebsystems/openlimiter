@@ -12,7 +12,6 @@ use std::{
     time::{Duration, SystemTime},
 };
 use tauri::{AppHandle, Emitter, Listener, Manager, Runtime};
-use tauri_plugin_notification::NotificationExt;
 
 const CHANGED: &str = "desktop-view-changed";
 const TICK_MS: u64 = 1_000;
@@ -297,24 +296,30 @@ fn publish<R: Runtime>(
         writer.due = writer.due.min(now + 5_000);
     }
     let samples = notifications::alert_samples(&projection.snapshots, now);
-    if samples != writer.samples {
-        let mut incoming = samples.clone();
+    let alerts = app.try_state::<notifications::NotificationState>();
+    let waiting = || alerts.as_ref().is_some_and(|state| state.waiting());
+    if samples != writer.samples || waiting() {
+        let mut incoming = if samples == writer.samples { Vec::new() } else { samples.clone() };
         if let (Some(_), Some(previous)) = (&error, &last) {
             // Only the rows carried over from a failed part are silent.
             // A healthy part may have a new crossing in the same read.
             let held = notifications::alert_samples(&previous.projection.snapshots, now);
             incoming.retain(|sample| !held.contains(sample));
         }
-        if incoming.is_empty() {
+        if incoming.is_empty() && !waiting() {
             writer.samples = samples;
-        } else if let Some(state) = app.try_state::<notifications::NotificationState>() {
-            match notifications::evaluate(&state, incoming, (now / 1000) as i64, show) {
+        } else if let Some(state) = &alerts {
+            match notifications::evaluate(state, incoming, (now / 1000) as i64, show) {
                 Ok(()) => writer.samples = samples,
                 Err(reason) => {
                     eprintln!("Alerts could not be evaluated ({reason})");
                     writer.due = writer.due.min(now + 5_000);
                 }
             }
+        }
+        if waiting() {
+            // Nothing else may change for hours, so the next try is set here.
+            writer.due = writer.due.min(now + 60_000);
         }
     }
     let order = app
@@ -417,14 +422,7 @@ pub(crate) fn start(app: AppHandle) {
             connections::now_epoch_ms(),
             wake,
             || tauri::async_runtime::block_on(pro::pro_status(app.clone())).ok(),
-            |title, body| {
-                app.notification()
-                    .builder()
-                    .title(title)
-                    .body(body)
-                    .show()
-                    .is_ok()
-            },
+            |title, body| crate::notice::show(&app, &title, &body, false),
         )
     };
     std::thread::spawn(move || {
@@ -540,6 +538,34 @@ mod tests {
         assert!(!asked.is_finished());
         tick(&desktop, now);
         assert!(asked.join().unwrap().contains("ANTIGRAVITY"));
+    }
+
+    #[test]
+    fn a_refused_notice_is_offered_again_and_only_a_shown_one_is_complete() {
+        let desktop = app();
+        let now = connections::now_epoch_ms();
+        write(now - 5_000, 76);
+        tick(&desktop, now);
+        let asked = AtomicUsize::new(0);
+        let pass = |at: u64, answer: bool| {
+            let wait = publish(desktop.handle(), at, true, || None, |_, _| {
+                asked.fetch_add(1, Ordering::Relaxed);
+                answer
+            });
+            (asked.load(Ordering::Relaxed), events(&desktop)[0]["status"].clone(), wait)
+        };
+        write(now, 82);
+        assert_eq!(pass(now, false).1, "queued", "nothing was shown, so nothing is complete");
+        assert_eq!(pass(now + 1, false).0, 2, "the next pass offers it again");
+        assert_eq!(pass(now + 2, true).1, "complete");
+        assert_eq!(pass(now + 3, true).0, 3, "a shown one is never offered again");
+        write(now + 5_000, 91);
+        for step in 0..20 {
+            pass(now + 5_000 + step, false);
+        }
+        let (count, status, _) = pass(now + 5_100, false);
+        assert_eq!(count, 3 + usize::from(crate::notice::TRIES));
+        assert_eq!(status, "suppressed");
     }
 
     #[test]

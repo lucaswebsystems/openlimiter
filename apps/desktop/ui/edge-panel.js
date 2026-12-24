@@ -220,8 +220,9 @@ export function startPanel(doc, tauri, { schedule = globalThis.setTimeout, cance
 
   const close = () => void invoke("plugin:rail|rail_card_close", {}).catch(() => {});
   const openApp = async () => {
-    try { await openMainWindow(tauri); } catch { /* The tray still opens the window. */ }
-    close();
+    const opened = await openMainWindow(tauri).catch(() => false);
+    view.note.textContent = opened ? "" : "OpenLimiter did not open. Use its tray icon.";
+    if (opened) close();
   };
   // A drag or the reorder menu takes Escape first; only then is it the panel's.
   const escape = (event) => { if (event.key === "Escape" && !list.escape()) close(); };

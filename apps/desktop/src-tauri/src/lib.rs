@@ -33,6 +33,7 @@ mod native_readers;
 mod native_snapshot;
 mod native_time;
 mod net;
+mod notice;
 mod notifications;
 mod pairing;
 mod poll_identity;
@@ -77,7 +78,7 @@ mod windows_system_tool_tests {
 }
 
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
-use tauri::{AppHandle, Manager, WindowEvent};
+use tauri::{AppHandle, Emitter, Manager, Runtime, WindowEvent};
 
 /// Every window reads the same revision, including while a writer is busy.
 #[tauri::command(async)]
@@ -98,16 +99,24 @@ fn state_directory() -> Option<String> {
     state::state_directory().map(|path| path.to_string_lossy().into_owned())
 }
 
-/// Open one of the two hub destinations the tray menu names.
-///
-/// The addresses are constants in `tray.rs`, so a menu click can never carry
-/// one in from anywhere else.
-fn open_hub(app: &AppHandle, url: &str) {
-    use tauri_plugin_opener::OpenerExt as _;
-    let _ = app.opener().open_url(url, None::<&str>);
+/// Open the trial page, or say in the window that no browser took it. The
+/// address is a constant in `tray.rs`, so a menu click can never carry one in
+/// from anywhere else.
+fn open_trial<R: Runtime, E>(app: &AppHandle<R>, open: impl FnOnce(&str) -> Result<(), E>) {
+    if open(tray::TRIAL_URL).is_err() {
+        show_window(app);
+        let _ = app.emit("trial-page-refused", ());
+    }
 }
 
-fn show_window(app: &AppHandle) {
+/// The code a phone scans is drawn in the window. The pairing page is for the
+/// phone's own browser, so opening it on this computer pairs nothing.
+fn open_phone_panel<R: Runtime>(app: &AppHandle<R>) {
+    show_window(app);
+    let _ = app.emit("open-phone-panel", ());
+}
+
+fn show_window<R: Runtime>(app: &AppHandle<R>) {
     if let Some(window) = app.get_webview_window("main") {
         let _ = window.show();
         let _ = window.unminimize();
@@ -165,7 +174,6 @@ pub fn run() {
         .manage(notifications::NotificationState::default())
         .manage(pairing::PairingRuntime::default())
         .plugin(tauri_plugin_updater::Builder::new().build())
-        .plugin(tauri_plugin_notification::init())
         .plugin(tauri_plugin_opener::init())
         .plugin(activity::init())
         .plugin(rail::init())
@@ -234,7 +242,6 @@ pub fn run() {
             pairing::pairing_cancel,
             pairing::devices_list,
             pairing::device_revoke,
-            notifications::notification_gate,
             notifications::notification_events,
             notifications::notification_settings,
             notifications::set_notification_settings,
@@ -249,6 +256,8 @@ pub fn run() {
             that brings the window back. */
             let directory = state::state_directory();
             let after_update = autostart::take_update_mark(directory.as_deref());
+            let updated = after_update.is_some();
+            app.state::<updates::PendingUpdate>().set_failed(after_update);
             /* Start at sign in (2.1.6): the OS entry starts the tray only. */
             let start = autostart::Autostart::new(directory, autostart::os_login_item());
             let _ = start.at_launch();
@@ -273,14 +282,20 @@ pub fn run() {
                     "install-update" => {
                         let app = app.clone();
                         tauri::async_runtime::spawn(async move {
-                            let _ = updates::install_pending(&app).await;
+                            // The failure is on the Update button in the window.
+                            if updates::install_pending(&app).await.is_err() {
+                                show_window(&app);
+                            }
                         });
                     }
                     "refresh" => {
                         collector_runtime::refresh_all(app.clone());
                     }
-                    "trial" => open_hub(app, tray::TRIAL_URL),
-                    "phone" => open_hub(app, tray::PAIR_URL),
+                    "trial" => open_trial(app, |url| {
+                        use tauri_plugin_opener::OpenerExt as _;
+                        app.opener().open_url(url, None::<&str>)
+                    }),
+                    "phone" => open_phone_panel(app),
                     "quit" => app.exit(0),
                     _ => {}
                 })
@@ -297,7 +312,7 @@ pub fn run() {
                 .build(app)?;
             desktop_view::start(app.handle().clone());
             let kept = app.state::<autostart::SecondLaunch>().open();
-            if kept || autostart::starts_visible(&args, after_update) {
+            if kept || autostart::starts_visible(&args, updated) {
                 show_window(app.handle());
             }
             /* The full collector outlives every window. Its schedule, reads,
@@ -317,7 +332,6 @@ pub fn run() {
                         .state::<provider_detection::DetectionStore>()
                         .rescan_due(false, std::time::Duration::ZERO);
                     // The fresh scan applies the moment it lands, hidden panel included.
-                    use tauri::Emitter;
                     let _ = worker.emit(collector_runtime::COLLECTOR_UPDATED_EVENT, ());
                     startup_cleanup::run(&worker);
                 })
@@ -390,6 +404,33 @@ pub fn run() {
 }
 #[cfg(test)]
 mod differential_tests;
+
+/// What a press in the tray menu leaves for the window.
+#[cfg(test)]
+mod tray_item_tests {
+    use super::*;
+    use std::sync::{Arc, Mutex};
+
+    #[test]
+    fn the_phone_item_opens_the_panel_here_and_a_refused_browser_is_said() {
+        let app = tauri::test::mock_builder()
+            .build(tauri::generate_context!(test = true))
+            .unwrap();
+        let heard = Arc::new(Mutex::new(Vec::new()));
+        for name in ["open-phone-panel", "trial-page-refused"] {
+            let heard = heard.clone();
+            tauri::Listener::listen_any(&app, name, move |_| heard.lock().unwrap().push(name));
+        }
+        open_phone_panel(app.handle());
+        assert_eq!(*heard.lock().unwrap(), ["open-phone-panel"]);
+        let mut opened = Vec::new();
+        open_trial(app.handle(), |url| { opened.push(url.to_string()); Ok::<(), ()>(()) });
+        assert_eq!(heard.lock().unwrap().len(), 1, "an open that worked says nothing");
+        open_trial(app.handle(), |url| { opened.push(url.to_string()); Err(()) });
+        assert_eq!(*heard.lock().unwrap(), ["open-phone-panel", "trial-page-refused"]);
+        assert_eq!(opened, [tray::TRIAL_URL, tray::TRIAL_URL]);
+    }
+}
 
 /// What a press on a link in the window meets, through the real permission
 /// files. An address outside the list is used, so no browser ever opens.

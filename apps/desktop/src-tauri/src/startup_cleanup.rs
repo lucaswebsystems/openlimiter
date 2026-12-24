@@ -1,4 +1,5 @@
 //! Delete only bounded, proven artifacts in the app's own canonical state root.
+use crate::fsx::MAX_ENTRIES;
 use std::{
     collections::BTreeSet,
     fs,
@@ -8,7 +9,6 @@ use std::{
 use tauri::Manager;
 
 pub(crate) const LOGIN_MARKER: &str = ".openlimiter-login";
-pub(crate) const MAX_ENTRIES: usize = 4096;
 const STUB: &[u8] = b"{\"stub\":true}";
 
 fn real(root: &Path, path: &Path) -> bool {

@@ -8,7 +8,7 @@
  * person presses rather than something that happens because a code was
  * scanned.
  *
- * Every state has a drawn shape. Signed out, idle, waiting, claimed, paired,
+ * Every state has a drawn shape. Signed out, idle, waiting, claimed, approved, paired,
  * denied, run out, and the two failures. A bare sentence where a state should
  * be is how a person ends up staring at a panel wondering whether it is
  * working, which on a screen with a countdown is the worst possible doubt.
@@ -29,6 +29,7 @@ import {
 import {
   PHONE_ACCESS,
   SETTLED_COPY,
+  WAITING_COPY,
   claimHeadline,
   countdownText,
   decidingHeadline,
@@ -140,7 +141,7 @@ function pendingState(panel, session) {
   );
   const actions = element("div", "button-row");
   const cancel = button("phone-cancel", "Cancel", null);
-  cancel.addEventListener("click", () => void end());
+  cancel.addEventListener("click", end);
   actions.append(cancel);
   panel.append(actions);
 }
@@ -183,6 +184,15 @@ function decidingState(panel, session) {
     ),
   );
   return panel;
+}
+
+/* Approved here, and the phone has not picked up its access yet. */
+function approvedState(panel, session) {
+  panel.append(element("strong", null, WAITING_COPY.title));
+  panel.append(element("p", "note tight", WAITING_COPY.sentence));
+  const countdown = element("p", "pair-countdown", countdownText(session.secondsRemaining));
+  countdown.setAttribute("role", "timer");
+  panel.append(countdown);
 }
 
 function settledState(panel, session) {
@@ -240,6 +250,10 @@ export function renderPairing() {
     decidingState(panel, session);
     return;
   }
+  if (session.phase === "approved") {
+    approvedState(panel, session);
+    return;
+  }
   if (isSettled(session.phase)) {
     settledState(panel, session);
     return;
@@ -257,7 +271,9 @@ function adopt(session) {
 
 async function poll() {
   const session = state.session;
-  if (Date.now() >= state.expiresAt) {
+  /* An approved phone may have picked up its access behind a closed panel, so
+     only the service can say how that one ended. */
+  if (session.phase !== "approved" && Date.now() >= state.expiresAt) {
     adopt({ ...session, phase: "expired", secondsRemaining: 0 });
     return;
   }
@@ -299,9 +315,10 @@ async function begin() {
   }
 }
 
-async function end() {
+function end() {
   stopPolling();
-  await pairingCancel();
+  // Gone from here now, however long the service takes to hear it.
+  void pairingCancel();
   state.session = null;
   state.message = null;
   renderPairing();
@@ -321,34 +338,40 @@ async function decide(action) {
 /* ----------------------------------------------------------------- devices */
 
 let devicesMount = null;
+/* The last list the service gave this account, or null before the first. */
+let devices = null;
 
 /**
  * Every device on the account, with the one you are standing at marked.
  *
  * Revoking is the whole undo for a pairing, so it lives beside it rather than
- * three screens away in a settings panel nobody opens twice.
+ * three screens away in a settings panel nobody opens twice. `failure` is why
+ * the press that asked for this redraw did not work.
  */
-export async function renderDevices() {
+export async function renderDevices(failure = null) {
   const mount = devicesMount;
   if (mount === null) return;
-  mount.textContent = "";
   if (!state.signedIn) {
-    mount.append(
+    devices = null;
+    mount.replaceChildren(
       element("p", "note tight", "Sign in to see the devices on your account."),
     );
     return;
   }
   const result = await devicesList();
-  if (!result.ok) {
-    mount.append(element("p", "note tight", pairingFailureSentence(result)));
-    return;
+  if (!state.signedIn) return;
+  if (result.ok) devices = Array.isArray(result.value?.devices) ? result.value.devices : [];
+  const sentence = failure ?? (result.ok ? null : pairingFailureSentence(result));
+  mount.replaceChildren();
+  if (sentence !== null) {
+    const note = element("p", "note tight", sentence);
+    note.setAttribute("role", "status");
+    mount.append(note);
   }
-  const devices = Array.isArray(result.value?.devices) ? result.value.devices : [];
-  if (devices.length === 0) {
+  if (devices?.length === 0) {
     mount.append(element("p", "note tight", "No device is registered yet."));
-    return;
   }
-  for (const device of devices) {
+  for (const device of devices ?? []) {
     const row = element("div", "device-row");
     const body = element("span", "device-body");
     body.append(element("strong", null, String(device.name ?? device.id ?? "device")));
@@ -365,8 +388,8 @@ export async function renderDevices() {
       revoke.addEventListener("click", () => {
         void (async () => {
           revoke.disabled = true;
-          await deviceRevoke(String(device.id ?? ""));
-          await renderDevices();
+          const result = await deviceRevoke(String(device.id ?? ""));
+          await renderDevices(result.ok ? null : "That device was not revoked. Try again.");
         })();
       });
       row.append(revoke);

@@ -14,6 +14,8 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 /// Largest file any of this will read or write, mirroring
 /// `MAX_JSON_FILE_BYTES` in `packages/core/src/cache.ts:23`.
 pub const MAX_STATE_FILE_BYTES: u64 = 1_048_576;
+/// The most entries one walk over a state folder looks at.
+pub(crate) const MAX_ENTRIES: usize = 4096;
 
 /// A failure with everything identifying removed.
 ///

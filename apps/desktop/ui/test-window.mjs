@@ -49,11 +49,13 @@ export function desktop() {
       set(value) {
         html = value;
         root.replaceChildren();
-        for (const [, tag, attributes, text] of html.matchAll(/<(button|p|a)\b([^>]*)>([^<]*)/gu)) {
+        for (const [, tag, attributes, text] of html.matchAll(/<(button|p|a|input|select)\b([^>]*)>([^<]*)/gu)) {
           const control = doc.createElement(tag);
           for (const [, name, value] of attributes.matchAll(/ ([\w-]+)(?:="([^"]*)")?/gu)) control.setAttribute(name, value ?? "");
           control.id = control.getAttribute("id");
           control.disabled = control.getAttribute("disabled") !== null;
+          control.checked = control.getAttribute("checked") !== null;
+          control.value = control.getAttribute("value") ?? "";
           control.textContent = text;
           root.append(control);
         }

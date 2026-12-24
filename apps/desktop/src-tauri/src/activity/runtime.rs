@@ -176,8 +176,11 @@ pub(super) fn publish<R: Runtime>(app: &AppHandle<R>, tick: Tick) {
             let _ = app.emit_to("rail-card", "activity-changed", ());
         }
     }
+    state.refused.pass(
+        tick.transitions.iter().map(|transition| transition.notification.clone()),
+        |notice, _| super::notify::submit(app, notice),
+    );
     for transition in tick.transitions {
-        super::notify::submit(app, &transition.notification);
         // App is the Rust listener target. No raw local metadata is broadcast
         // to webviews lacking the activity capability.
         let _ = app.emit_to(tauri::EventTarget::App, "activity-transition", transition);

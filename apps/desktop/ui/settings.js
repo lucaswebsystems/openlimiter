@@ -51,6 +51,7 @@ export const ALERTS_EN = Object.freeze({
   snoozeOff: "Off",
   snoozeUntil: "Until {time}",
   unavailable: "Alerts unavailable in this build",
+  saveFailed: "Could not save. Try again.",
 });
 
 export const MENU_EN = Object.freeze({ tools: "Tools", preset: "Theme preset", agentAlerts: "Agent alerts" });
@@ -70,6 +71,7 @@ export const CAPTIONS_EN = Object.freeze({
   short: say("terminalCaptionsShort"),
   tagged: say("terminalCaptionsTagged"),
   note: say("terminalCaptionsNote"),
+  saveFailed: "Could not save the caption setting. Try again.",
 });
 
 // English catalog for the trial control. L7 owns translations.
@@ -89,6 +91,8 @@ export const TRIAL_URL = "https://openlimiter.com/app?trial=1";
 /** Where a platform with no installer in the release manifest gets the release. */
 export const DOWNLOAD_URL = "https://openlimiter.com/download";
 
+const UPDATE_FAILED = "Update failed. Retry";
+
 /**
  * What the window says after an update check that answered: nothing new, a
  * newer version this app installs itself, or a newer version the release
@@ -104,7 +108,7 @@ export function updateView(update) {
   }
   return {
     menu: "Install OpenLimiter " + version,
-    banner: "Update to " + version,
+    banner: update.failed === true ? UPDATE_FAILED : "Update to " + version,
     title: "OpenLimiter " + version + " is ready. Click to install; OpenLimiter restarts by itself.",
     href: null,
   };
@@ -119,7 +123,11 @@ export function updateView(update) {
  * window also runs once, silently, at start.
  */
 export function wireUpdates({ menu, banner }, api = { checkForUpdate, installUpdate, openDownloadPage }) {
-  let href = null;
+  let view = null;
+  const paintBanner = () => {
+    banner.textContent = view.banner;
+    banner.title = view.title;
+  };
   const run = async (silent) => {
     if (!silent) menu.textContent = "Checking for updates";
     const result = await api.checkForUpdate();
@@ -127,33 +135,39 @@ export function wireUpdates({ menu, banner }, api = { checkForUpdate, installUpd
       if (!silent) menu.textContent = "Update check unavailable";
       return;
     }
-    const view = updateView(result.value);
-    if (view.banner === null) {
-      if (!silent) menu.textContent = view.menu;
+    const next = updateView(result.value);
+    if (next.banner === null) {
+      if (!silent) menu.textContent = next.menu;
       return;
     }
-    href = view.href;
-    banner.textContent = view.banner;
-    banner.title = view.title;
+    view = next;
+    if (!banner.disabled) paintBanner();
     banner.hidden = false;
     menu.textContent = view.menu;
   };
+  const openPage = async () => {
+    const opened = (await api.openDownloadPage()).ok;
+    paintBanner();
+    menu.textContent = opened ? view.menu : "The page did not open. Visit " + DOWNLOAD_URL.replace("https://", "") + ".";
+    if (!opened) banner.textContent = "Did not open. Retry";
+  };
   menu.addEventListener("click", () => {
-    if (href !== null) void api.openDownloadPage();
+    if (view?.href) void openPage();
     else void run(false);
   });
   banner.addEventListener("click", () => {
-    if (href !== null) {
-      void api.openDownloadPage();
+    if (view.href) {
+      void openPage();
       return;
     }
+    const installing = view.title;
     banner.disabled = true;
     banner.textContent = "Installing";
     void api.installUpdate().then((result) => {
-      if (!result.ok) {
-        banner.disabled = false;
-        banner.textContent = "Update install unavailable";
-      }
+      if (result.ok) return;
+      banner.disabled = false;
+      paintBanner();
+      if (view.title === installing) banner.textContent = UPDATE_FAILED;
     });
   });
   return run;
@@ -520,7 +534,8 @@ function alertsMarkup(settings) {
         ZONES.map((zone) => '<option value="' + escapeText(zone) + '"' + (!follow && zone === settings.timeZone ? " selected" : "") + ">" + escapeText(zone) + "</option>").join("") +
         "</select></div>"
       : "") +
-    '<div class="menu-line"><label for="snooze">' + ALERTS_EN.snooze + "</label>" + snoozeMarkup(settings) + "</div>"
+    '<div class="menu-line"><label for="snooze">' + ALERTS_EN.snooze + "</label>" + snoozeMarkup(settings) + "</div>" +
+    '<p id="alerts-status" class="menu-note" role="status"></p>'
   );
 }
 
@@ -539,7 +554,8 @@ export function captionsMarkup(captions) {
   return '<div class="menu-presets terminal-captions"><span>' + CAPTIONS_EN.title + '</span><span class="preset-grid">' +
     '<button type="button" class="preset" data-caption="short" aria-pressed="' + String(captions === "short") + '">' + CAPTIONS_EN.short + '</button>' +
     '<button type="button" class="preset" data-caption="tagged" aria-pressed="' + String(captions === "tagged") + '">' + CAPTIONS_EN.tagged + '</button></span></div>' +
-    '<p class="menu-note">' + CAPTIONS_EN.note + '</p>';
+    '<p class="menu-note">' + CAPTIONS_EN.note + '</p>' +
+    '<p id="captions-status" class="menu-note" role="status"></p>';
 }
 
 function appearanceMarkup(chosen, entitled, captions) {
@@ -577,7 +593,7 @@ export async function renderSettings(mount) {
     return;
   }
 
-  const settings = settingsResult.ok ? settingsResult.value : {};
+  const settings = settingsResult.ok ? settingsResult.value : state.settings ?? {};
   state.settings = settings;
   const pro = proResult.ok ? proResult.value : null;
   const entitled = pro?.theme_preset === true;
@@ -605,13 +621,23 @@ export async function renderSettings(mount) {
   await wireAutostart(target.appearance.querySelector("#autostart"));
 }
 
-async function save(patch) {
-  const next = { ...state.settings, ...patch };
-  state.settings = next;
-  const result = await setNotificationSettings(next);
-  if (result.ok && result.value !== null && typeof result.value === "object") {
-    state.settings = { ...next, ...result.value };
-  }
+/* One save at a time, each from what the one before it left saved, so two
+   quick changes both land and a refused one is not carried into the next. */
+let saving = Promise.resolve();
+let refused = false;
+
+function save(patch, redraw = false) {
+  saving = saving.then(async () => {
+    const next = { ...state.settings, ...patch };
+    const result = await setNotificationSettings(next);
+    if (result.ok) state.settings = { ...next, ...result.value };
+    /* A refusal puts every control back to what is saved. A change waiting
+       behind it was put back too, so the save after a refusal redraws. */
+    const behind = refused;
+    refused = !result.ok;
+    if (redraw || behind || refused) await renderSettings(state.mount);
+    if (refused) document.getElementById("alerts-status").textContent = ALERTS_EN.saveFailed;
+  }).catch(() => {});
 }
 
 function wire(agents) {
@@ -628,18 +654,13 @@ function wire(agents) {
       event.target.checked = !event.target.checked;
     }
   });
-  byId("alerts-enabled")?.addEventListener("change", async (event) => {
-    await save({ enabled: event.target.checked });
-    await renderSettings(state.mount);
-  });
+  byId("alerts-enabled")?.addEventListener("change", (event) => void save({ enabled: event.target.checked }, true));
   for (const key of [...THRESHOLDS.map((threshold) => threshold.key), "reset"]) {
     const node = byId("alerts-" + key);
     node?.addEventListener("change", () => void save({ [key]: node.checked }));
   }
-  byId("quiet-on")?.addEventListener("change", async (event) => {
-    await save(event.target.checked ? QUIET_DEFAULT : { quietStart: "00:00", quietEnd: "00:00" });
-    await renderSettings(state.mount);
-  });
+  byId("quiet-on")?.addEventListener("change", (event) =>
+    void save(event.target.checked ? QUIET_DEFAULT : { quietStart: "00:00", quietEnd: "00:00" }, true));
   for (const id of ["quiet-start", "quiet-end"]) {
     byId(id)?.addEventListener("change", () => void save({
       quietStart: byId("quiet-start")?.value ?? "",
@@ -677,6 +698,7 @@ function wire(agents) {
     control.addEventListener("click", async () => {
       const result = await setTerminalCaptions(control.getAttribute("data-caption"));
       if (result.ok) await renderSettings(state.mount);
+      else document.getElementById("captions-status").textContent = CAPTIONS_EN.saveFailed;
     });
   }
 }

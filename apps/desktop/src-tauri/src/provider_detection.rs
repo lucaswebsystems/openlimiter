@@ -931,7 +931,7 @@ fn managed_codex_candidates(root: Option<&Path>, completed: Option<&Path>) -> Ve
     // Empty attempts cost no account places. Bound the directory walk as at
     // startup and keep the existing cap on paths resolved for registration.
     let mut remaining = MAX_MANAGED_CODEX_ACCOUNTS * 2;
-    for entry in entries.take(crate::startup_cleanup::MAX_ENTRIES).flatten() {
+    for entry in entries.take(crate::fsx::MAX_ENTRIES).flatten() {
         if found.len() >= limit || remaining == 0 {
             break;
         }

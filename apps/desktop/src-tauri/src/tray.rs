@@ -23,13 +23,9 @@ pub struct ProviderStatus {
     pub usage_percent: Option<f64>,
 }
 
-/// Where the trial entry sends somebody, and where the phone entry does.
-///
-/// Both open the hub in the browser rather than a window here, because both
-/// end in a place only the hub can be: a trial is granted by the service, and
-/// a phone is paired by a page the phone itself can open.
+/// Where the trial entry sends somebody: the browser rather than a window
+/// here, because a trial is granted by the service.
 pub const TRIAL_URL: &str = "https://openlimiter.com/app?trial=1";
-pub const PAIR_URL: &str = "https://openlimiter.com/app/pair";
 
 /// The trial entry, offered only while no entitlement is active.
 ///
@@ -401,15 +397,14 @@ mod tests {
         assert_eq!(PHONE_LABEL, "Open on your phone");
     }
 
-    /// Both entries lead to the hub, and both addresses are constants here.
+    /// The trial entry leads to the hub, and its address is a constant here.
     #[test]
-    fn the_menu_destinations_are_the_hub_and_carry_no_dashes_in_their_labels() {
+    fn the_trial_destination_is_the_hub_and_the_labels_carry_no_dashes() {
         assert_eq!(
             TRIAL_LABEL,
             "Start Pro free for 30 days (No credit card needed)"
         );
         assert_eq!(TRIAL_URL, "https://openlimiter.com/app?trial=1");
-        assert_eq!(PAIR_URL, "https://openlimiter.com/app/pair");
         for label in [TRIAL_LABEL, PHONE_LABEL] {
             assert!(!label.contains('-'), "{label} carries a dash");
             assert!(!label.contains('\u{2013}'));
