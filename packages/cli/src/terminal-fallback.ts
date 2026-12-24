@@ -4,6 +4,7 @@ import { lstat, mkdir, readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { promisify } from "node:util";
 import { windowsPathTool, windowsSystemTool } from "@openlimiter/core";
+import { STDIN_BYTE_LIMIT, STDIN_TIMEOUT_MILLISECONDS } from "./ingest.js";
 import { type Launcher } from "./terminal-launcher.js";
 
 export const LAUNCHER_TIMEOUT_MILLISECONDS = 5_000;
@@ -40,13 +41,27 @@ async function detectPosixTimeout(): Promise<string | null> {
  * Buffer stdout until success so a failing renderer cannot leak partial bars.
  */
 function posixScript(runtime: Launcher, original: string | null, timeout: number, timeoutCommand: string | null): string {
+  const readSeconds = STDIN_TIMEOUT_MILLISECONDS / 1000;
+  // cat writes as it reads, so what arrived before either limit is already in the file.
+  const capped = `trap '' XFSZ; ulimit -f ${STDIN_BYTE_LIMIT / 512}; exec`;
   return `#!/bin/sh
 exec 2>/dev/null
 umask 077
 work=$(/usr/bin/mktemp -d "\${TMPDIR:-/tmp}/openlimiter.XXXXXXXX") || exit 0
 trap '/bin/rm -rf "$work"' EXIT
 trap 'exit 0' HUP INT TERM
-if [ -t 0 ]; then : > "$work/input"; else /bin/cat > "$work/input"; fi
+: > "$work/input"
+# A host may keep its input open: read for a bounded time and size, then go on.
+if [ ! -t 0 ]; then
+${timeoutCommand === null ? `  exec 3<&0
+  (${capped} /bin/cat) <&3 > "$work/input" &
+  reader=$!
+  (/bin/sleep ${readSeconds}; kill -9 "$reader") </dev/null >/dev/null 2>&1 &
+  timer=$!
+  wait "$reader"
+  kill "$timer" 2>/dev/null
+  exec 3<&-` : `  (${capped} ${posixQuote(timeoutCommand)} ${readSeconds} /bin/cat) > "$work/input"`}
+fi
 emit() {
   prefix=$(LC_ALL=C /bin/dd if="$1" bs=1 count=3 2>/dev/null)
   if [ "$prefix" = "$(printf '\\357\\273\\277')" ]; then
@@ -100,7 +115,19 @@ function powershellScript(runtime: Launcher, original: string | null, timeout: n
 $ProgressPreference = 'SilentlyContinue'
 try {
   $inputBytes = New-Object IO.MemoryStream
-  if ([Console]::IsInputRedirected) { [Console]::OpenStandardInput().CopyTo($inputBytes) }
+  if ([Console]::IsInputRedirected) {
+    # A host may keep its input open: read for a bounded time and size, then use what came.
+    try {
+      $stdin = [Console]::OpenStandardInput()
+      $buffer = New-Object byte[] 65536
+      $reading = [Diagnostics.Stopwatch]::StartNew()
+      while ($inputBytes.Length -lt ${STDIN_BYTE_LIMIT}) {
+        $read = $stdin.ReadAsync($buffer, 0, $buffer.Length)
+        if (!$read.Wait([int][Math]::Max(0, ${STDIN_TIMEOUT_MILLISECONDS} - $reading.ElapsedMilliseconds)) -or $read.Result -eq 0) { break }
+        $inputBytes.Write($buffer, 0, $read.Result)
+      }
+    } catch { }
+  }
   function Invoke-Bar([string]$executable, [string]$arguments) {
     $p = New-Object Diagnostics.Process
     $p.StartInfo.FileName = $executable

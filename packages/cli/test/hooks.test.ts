@@ -155,6 +155,36 @@ describe("hook CLI", () => {
     expect((await runCli(["doctor"], options)).stdout).toContain(diagnostic);
   });
 
+  it("reads, checks, repairs and removes hooks in the profile the environment names", async () => {
+    const homeDirectory = await temporaryDirectory("openlimiter-hooks-");
+    const stateDirectory = await temporaryDirectory("openlimiter-state-");
+    const executable = path.join(homeDirectory, "agent");
+    await writeFile(executable, "fixture");
+    const info = await stat(executable);
+    const profile = path.join(homeDirectory, "work profile");
+    const file = path.join(profile, "hooks.json");
+    const earlier = path.join(homeDirectory, ".codex", "hooks.json");
+    const base = {
+      homeDirectory, stateDirectory, environment: {}, now: () => FIXTURE_NOW,
+      detectedAgentInstallations: { codex: { executable, version: "0.152.0", fileSize: info.size, mtimeMilliseconds: info.mtimeMs } }
+    };
+    const options = { ...base, environment: { CODEX_HOME: profile } };
+    expect((await runCli(["hooks", "install", "codex"], base)).exitCode).toBe(0);
+    expect((await runCli(["hooks", "status", "codex"], options)).stdout).toBe([
+      "agent=codex", "installed=no", "config=" + file,
+      "warning=an earlier install is still in " + earlier + ", openlimiter hooks uninstall codex removes it"
+    ].join("\n"));
+    expect((await runCli(["hooks", "install", "codex"], options)).stdout).toContain("config=" + file);
+    const installed = await readFile(file, "utf8");
+    await writeFile(file, installed.replaceAll("openlimiter.cjs", "gone.cjs"));
+    expect((await runCli(["doctor"], options)).stdout).toContain("openlimiter hooks repair codex");
+    expect((await runCli(["hooks", "repair", "codex"], options)).stdout).toContain("changed=yes");
+    expect(await readFile(file, "utf8")).toBe(installed);
+    expect((await runCli(["doctor"], options)).stdout).not.toContain("openlimiter hooks repair codex");
+    expect((await runCli(["hooks", "uninstall", "codex"], options)).stdout).toContain("earlier=" + earlier);
+    for (const cleaned of [file, earlier]) expect(await readFile(cleaned, "utf8")).not.toContain("openlimiter-v1");
+  });
+
   it("installs and uninstalls a tested Codex hook without replacing existing hooks", async () => {
     const homeDirectory = await temporaryDirectory("openlimiter-cli-hooks-home-");
     const runtime = path.join(homeDirectory, "runtime with spaces");

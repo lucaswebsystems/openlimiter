@@ -411,6 +411,8 @@ export async function apiSpendSamplesFromSnapshots(
            reading, with period_complete false to mean since first reading. */
         continue;
       }
+      // The reading the baseline came from is still in the cache: it has no period to report yet.
+      if (Date.parse(snapshot.observedAt) <= Date.parse(previous.observedAt)) continue;
       rows.push({
         source_id: stableSourceId(snapshot.provider + ":" + accountId),
         account_id: accountId,
@@ -624,6 +626,20 @@ type SyncReplyOutcome =
   | { readonly kind: "rejected" }
   | { readonly kind: "unavailable" };
 
+/** What the server says it kept. An older one counts nothing: then every row sent is taken as kept. */
+function storedRows(body: Record<string, unknown>, sent: number): Pick<SyncAccepted, "rows" | "skipped"> {
+  const skipped: Record<string, number> = {};
+  for (const [reason, count] of Object.entries(isRecord(body["skipped"]) ? body["skipped"] : {})) {
+    // These names are printed in a terminal, so only plain ones pass.
+    if (/^[a-z_]{1,40}$/u.test(reason) && isSafeSequence(count) && count > 0) skipped[reason] = count;
+  }
+  const usage = body["usage_rows"];
+  const spend = body["api_spend_rows"];
+  const left = Object.values(skipped).reduce((sum, count) => sum + count, 0);
+  const rows = isSafeSequence(usage) && isSafeSequence(spend) ? usage + spend : Math.max(0, sent - left);
+  return left === 0 ? { rows } : { rows, skipped };
+}
+
 function classifySyncReply(
   status: number,
   body: Record<string, unknown>,
@@ -660,10 +676,19 @@ export interface RunSyncOptions {
   readonly sessionOwned?: () => Promise<boolean>;
 }
 
+interface SyncAccepted {
+  readonly kind: "accepted";
+  readonly sent: number;
+  /** Rows the server kept, and why it left the others out. */
+  readonly rows: number;
+  readonly skipped?: Readonly<Record<string, number>>;
+  readonly tier: string | null;
+}
+
 export type SyncResult =
   | { readonly kind: "off" | "unreadable" | "providers_unreadable" }
   | { readonly kind: "nothing_to_sync" }
-  | { readonly kind: "accepted"; readonly rows: number; readonly tier: string | null }
+  | SyncAccepted
   | { readonly kind: "revoked" }
   | { readonly kind: "rejected" }
   | { readonly kind: "sequence_mismatch" }
@@ -812,9 +837,10 @@ async function runSyncLocked(options: RunSyncOptions, sessionOwned: () => Promis
     resumed = null;
     if (reply.status === 401) return { kind: "revoked" };
     if (!await sessionOwned()) return { kind: "unavailable" };
+    const body = parseHubJson(reply.body) ?? {};
     const outcome = classifySyncReply(
       reply.status,
-      parseHubJson(reply.body) ?? {},
+      body,
       envelope.sequence,
       cursor.sequence
     );
@@ -825,7 +851,8 @@ async function runSyncLocked(options: RunSyncOptions, sessionOwned: () => Promis
     if (outcome.kind === "accepted") {
       cursor = cursorSettled(cursor, outcome.sequence);
       await saveCursor(options.directory, cursor, sessionOwned);
-      return { kind: "accepted", rows: usageSamples.length + apiSpendSamples.length, tier: outcome.tier };
+      const sent = usageSamples.length + apiSpendSamples.length;
+      return { kind: "accepted", sent, ...storedRows(body, sent), tier: outcome.tier };
     }
     if (outcome.kind === "reconcile") {
       cursor = cursorSettled(cursor, outcome.sequence);

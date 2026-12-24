@@ -1,7 +1,8 @@
 import { execFile, type ExecFileOptionsWithBufferEncoding } from "node:child_process";
-import { lstat, readFile, mkdir, realpath } from "node:fs/promises";
+import { readFile, mkdir, realpath } from "node:fs/promises";
 import path from "node:path";
 import { promisify } from "node:util";
+import { agentProfileRoot } from "@openlimiter/adapters";
 import { connectors } from "@openlimiter/connectors";
 import {
   type CredentialCommandRunner,
@@ -50,6 +51,8 @@ export const STATUS_WIRED = "Wired";
  */
 export const STATUS_OWN_LINE_FOUND = "Your own status line found, install saves it";
 export const STATUS_NOT_WIRED = "Not wired";
+export const ANTIGRAVITY_CANNOT_RUN =
+  "Antigravity cannot run a status line from a path with spaces on this volume, so its settings were not changed.";
 export const CONNECT_FIRST_SENTENCE = "Connect it first";
 
 export interface TerminalHostContext {
@@ -72,32 +75,6 @@ export interface TerminalOperationResult {
   message: string;
 }
 
-async function canonicalOverrideRoot(
-  value: string | undefined,
-  fallback: string,
-  variable: string
-): Promise<string> {
-  const root = value === undefined || value === "" ? fallback : value;
-  if (!path.isAbsolute(root)) throw new Error(`${variable} must be an absolute path.`);
-  let existing: Awaited<ReturnType<typeof lstat>> | null = null;
-  try {
-    existing = await lstat(root);
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
-  }
-  if (existing?.isSymbolicLink()) return await realpath(root);
-  try { return await realpath(root); }
-  catch (error) {
-    if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
-    // Default roots need the same canonical identity as overrides. Resolve the
-    // nearest existing ancestor when a first install has not created them yet.
-    const parentPath = path.dirname(root);
-    if (parentPath === root) throw error;
-    const parent = await canonicalOverrideRoot(parentPath, parentPath, variable);
-    return path.join(parent, path.basename(root));
-  }
-}
-
 function isWithinDirectory(root: string, target: string): boolean {
   const relative = path.relative(path.resolve(root), path.resolve(target));
   return relative === "" || (relative !== ".." && !relative.startsWith(`..${path.sep}`) && !path.isAbsolute(relative));
@@ -116,11 +93,7 @@ async function canonicalConfigFile(root: string, name: string, variable: string)
 }
 
 async function claudeSettingsPath(context: TerminalHostContext): Promise<string> {
-  const root = await canonicalOverrideRoot(
-    context.environment?.["CLAUDE_CONFIG_DIR"],
-    path.join(context.homeDirectory, ".claude"),
-    "CLAUDE_CONFIG_DIR"
-  );
+  const root = await agentProfileRoot("claude", context.homeDirectory, context.environment);
   return await canonicalConfigFile(root, "settings.json", "CLAUDE_CONFIG_DIR");
 }
 function antigravitySettingsPath(context: TerminalHostContext): string {
@@ -130,11 +103,7 @@ function grokConfigPath(context: TerminalHostContext): string {
   return path.join(context.homeDirectory, ".grok", "config.toml");
 }
 async function codexConfigPath(context: TerminalHostContext): Promise<string> {
-  const root = await canonicalOverrideRoot(
-    context.environment?.["CODEX_HOME"],
-    path.join(context.homeDirectory, ".codex"),
-    "CODEX_HOME"
-  );
+  const root = await agentProfileRoot("codex", context.homeDirectory, context.environment);
   return await canonicalConfigFile(root, "config.toml", "CODEX_HOME");
 }
 
@@ -424,14 +393,13 @@ async function changeConfigHost(host: ConfigHost, context: TerminalHostContext, 
 
     // Build updated content from current text so the host's edits are preserved.
     let updated: string;
-    let warning = "";
     if (spec.json) {
       const data = JSON.parse(text) as Record<string, unknown>;
       let base = await durableCommand(context, context.platform === "win32" ? "cmd" : "posix", userCommand);
       if (host === "antigravity" && context.platform === "win32") {
         const bare = await quoteFreeCommand(base, context.windowsShortPath ?? windowsShortPath);
-        if (bare === null) warning = "\nAntigravity cannot run a status line from a path with spaces on this volume.";
-        else base = bare;
+        if (bare === null) return { ok: false, message: ANTIGRAVITY_CANNOT_RUN };
+        base = bare;
       }
       const command = `${base} statusline --host ${host}` +
         (!context.wrap || userCommand === null ? "" : ` --wrap ${encodeWrappedStatuslineCommand(userCommand)}`);
@@ -464,7 +432,7 @@ async function changeConfigHost(host: ConfigHost, context: TerminalHostContext, 
       // guard so a concurrent change is detected and refused.
       await writeOwned(file, original, updated);
     }
-    return { ok: true, message: message + warning };
+    return { ok: true, message };
   } catch (error) {
     const msg = error instanceof Error ? error.message : String(error);
     return { ok: false, message: `Could not ${install ? "write" : "update"} ${file}: ${msg}` };
@@ -637,13 +605,17 @@ function shellSnippet(kind: ShellKind, command: string, source = ""): string {
   ].join("\n");
 }
 
-async function manualShellSnippetPath(context: TerminalHostContext): Promise<string> {
+async function manualShellSnippet(context: TerminalHostContext): Promise<string> {
+  const snippet = "openlimiter statusline --host shell";
   const directory = context.stateDirectory ?? path.join(context.homeDirectory, ".openlimiter");
   const file = path.join(directory, "shell-snippet.txt");
-  await mkdir(directory, { recursive: true }).then(
-    () => writeFileAtomically(file, "openlimiter statusline --host shell\n")
-  ).catch(() => undefined);
-  return file;
+  try {
+    await mkdir(directory, { recursive: true });
+    await writeFileAtomically(file, snippet + "\n");
+    return `See ${file} for the manual snippet.`;
+  } catch {
+    return `The manual snippet could not be saved, so here it is:\n${snippet}`;
+  }
 }
 
 export async function installShell(context: TerminalHostContext): Promise<TerminalOperationResult> {
@@ -681,8 +653,7 @@ export async function installShell(context: TerminalHostContext): Promise<Termin
     return { ok: true, message };
   } catch (error) {
     if (error instanceof UnsupportedShellError) {
-      const file = await manualShellSnippetPath(context);
-      return { ok: true, message: `Skipped ${error.shell} shell. See ${file} for the manual snippet.` };
+      return { ok: true, message: `Skipped ${error.shell} shell. ${await manualShellSnippet(context)}` };
     }
     return { ok: false, message: "Could not write configuration." };
   }

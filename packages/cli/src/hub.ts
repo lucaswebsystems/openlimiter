@@ -15,6 +15,7 @@
  * configured answers every hub command with "not configured" rather than
  * sending a request with an empty credential.
  */
+import { hostname } from "node:os";
 import { OPENLIMITER_USER_AGENT, readBoundedResponse } from "@openlimiter/core";
 
 /** The project this build talks to, absent a build time override. */
@@ -129,19 +130,24 @@ function buildRequest(
   };
 }
 
+/** This computer's name, short and plain enough to print on the approval page. */
+export function terminalLabel(name = hostname()): string {
+  const clean = name.split(".")[0]!.normalize("NFC").replace(/[^\p{L}\p{N} _-]/gu, "").trim();
+  return [...clean].slice(0, 40).join("").trimEnd();
+}
+
 /** The device flow's first call: mint a user code and a device code. */
 export function cliLoginStartRequest(
   environment: Readonly<Record<string, string | undefined>>,
-  clientProofHash?: string
+  clientProofHash?: string,
+  label?: string
 ): HubRequest | null {
   if (clientProofHash !== undefined && !CLIENT_PROOF_PATTERN.test(clientProofHash)) return null;
-  return buildRequest(
-    environment,
-    "cli_login",
-    clientProofHash === undefined
-      ? { action: "start" }
-      : { action: "start", client_proof_hash: clientProofHash }
-  );
+  return buildRequest(environment, "cli_login", {
+    action: "start",
+    ...(clientProofHash === undefined ? {} : { client_proof_hash: clientProofHash }),
+    ...(label ? { device_label: label } : {})
+  });
 }
 
 /** Shape of a device code this build will still poll with. */

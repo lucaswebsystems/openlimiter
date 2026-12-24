@@ -5,6 +5,7 @@ import {
   cliLoginAckRequest,
   cliLoginPollRequest,
   cliLoginStartRequest,
+  terminalLabel,
   grantRenewRequest,
   hubAnonKey,
   hubBaseUrl,
@@ -71,6 +72,19 @@ describe("hub request builders", () => {
     expect(JSON.parse(request?.body ?? "{}")).toEqual({ action: "start" });
   });
 
+  it.each([
+    ["DESKTOP-4F2K", "DESKTOP-4F2K"],
+    ["Anas-MacBook-Pro.local", "Anas-MacBook-Pro"],
+    ["host.corp.example.com", "host"],
+    ["Escritório de José_2", "Escritório de José_2"],
+    ["日本 PC", "日本 PC"],
+    ["<b>\u202Eevil\u0000\n\"'&;$(x)", "bevilx"],
+    ["a".repeat(39) + " bc", "a".repeat(39)],
+    ["...", ""]
+  ])("names a terminal %j safely", (name, label) => {
+    expect(terminalLabel(name)).toBe(label);
+  });
+
   it("builds the poll request carrying the device code, and refuses a malformed one", () => {
     const request = cliLoginPollRequest(CONFIGURED, "abc123device");
     expect(JSON.parse(request?.body ?? "{}")).toEqual({
@@ -98,6 +112,11 @@ describe("hub request builders", () => {
       device_code: "abc123device",
       token: "t".repeat(32),
       client_proof: proof
+    });
+    expect(JSON.parse(cliLoginStartRequest(CONFIGURED, hash, "Studio")?.body ?? "{}")).toEqual({
+      action: "start",
+      client_proof_hash: hash,
+      device_label: "Studio"
     });
     expect(cliLoginStartRequest(CONFIGURED, "short")).toBeNull();
     expect(cliLoginPollRequest(CONFIGURED, "abc123device", "short")).toBeNull();

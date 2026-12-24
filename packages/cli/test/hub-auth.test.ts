@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { hostname } from "node:os";
 import { describe, expect, it, vi } from "vitest";
 import {
   CODE_CONSUMED_SENTENCE,
@@ -8,7 +9,7 @@ import {
   parseLoginStart,
   runDeviceLogin
 } from "../src/hub-auth.js";
-import type { HubReply, HubRequest, HubTransport } from "../src/hub.js";
+import { terminalLabel, type HubReply, type HubRequest, type HubTransport } from "../src/hub.js";
 import { RENEWAL_WINDOW_MILLISECONDS, type HubSession } from "../src/session.js";
 
 const CONFIGURED = { OPENLIMITER_SUPABASE_ANON_KEY: "sb_publishable_test_key" };
@@ -150,7 +151,9 @@ describe("runDeviceLogin", () => {
     });
     expect(outcome.kind).toBe("signed_in");
     expect(acknowledgements).toBe(1);
-    const start = JSON.parse(sent[0]?.body ?? "{}") as { client_proof_hash?: string };
+    const start = JSON.parse(sent[0]?.body ?? "{}") as { client_proof_hash?: string; device_label?: string };
+    // The approval page shows this, so two waiting terminals can be told apart.
+    expect(start.device_label).toBe(terminalLabel(hostname()));
     const poll = JSON.parse(sent[1]?.body ?? "{}") as { client_proof?: string };
     const ack = JSON.parse(sent[2]?.body ?? "{}") as Record<string, string>;
     expect(start.client_proof_hash).toMatch(/^[A-Za-z0-9_-]{43}$/u);

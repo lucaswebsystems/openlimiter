@@ -89,6 +89,22 @@ describe("statusline command reference layout", () => {
     expect(await readdir(stateDirectory)).toContain(AGENT_CONTEXT_FILE_NAME);
   });
 
+  it("answers a probe and does nothing else: no input read, no file, no refresh", async () => {
+    const stateDirectory = await mkdtemp(path.join(await realpath(tmpdir()), "openlimiter-probe-"));
+    roots.push(stateDirectory);
+    const touched = vi.fn();
+    const result = await runCli(["statusline", "--probe"], {
+      stateDirectory, homeDirectory: stateDirectory, environment: {}, now: () => NOW,
+      readStandardInput: async () => { touched("input"); return JSON.stringify(payload()); },
+      emit: (line) => { touched(line); },
+      spawnDetached: () => { touched("refresh"); return undefined; }
+    });
+    expect(result.exitCode).toBe(0);
+    expect(result.stdout).toMatch(/^\d+\.\d+\.\d+/u);
+    expect(touched.mock.calls).toEqual([]);
+    expect(await readdir(stateDirectory)).toEqual([]);
+  });
+
   it.each([false, true])("keeps a suppressed host reading out even with a blocked write (%s)", async (blocked) => {
     const stateDirectory = await seeded();
     const file = path.join(stateDirectory, CACHE_FILE_NAME);

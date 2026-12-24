@@ -84,4 +84,23 @@ describe("built statusline entry on a fresh install", () => {
       paint("[██░░░░░░░░]", 32) + " " + paint("27%", 32) + " · 4d2h\n"
     ).replace(/ \| 7d [^\n]+/u, ""));
   });
+
+  it("answers a probe without leaving anything in the profile", () => {
+    const root = mkdtempSync(path.join(realpathSync(tmpdir()), "openlimiter-statusline-probe-"));
+    roots.push(root);
+    const profile = path.join(root, "profile");
+    mkdirSync(profile);
+    const output = path.join(root, "stdout.txt");
+    const fds: number[] = [openSync(output, "w")];
+    try {
+      const result = spawnSync(process.execPath, ["packages/cli/dist/bin.js", "statusline", "--probe"], {
+        cwd: process.cwd(), env: freshEnvironment(profile), stdio: ["ignore", fds[0]!, fds[0]!], windowsHide: true, timeout: 10_000
+      });
+      expect(result.status).toBe(0);
+    } finally {
+      for (const fd of fds) closeSync(fd);
+    }
+    expect(readFileSync(output, "utf8")).toMatch(/^\d+\.\d+\.\d+\S*\n$/u);
+    expect(readdirSync(profile)).toEqual([]);
+  });
 });

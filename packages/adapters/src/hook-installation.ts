@@ -50,46 +50,111 @@ export interface HookMutationResult {
   supported: boolean;
   configPath: string | null;
   backupPath: string | null;
+  /** The default folder's file, when an uninstall also removed an earlier install there. */
+  earlierPath?: string;
   version: string | null;
   message: string;
+}
+
+const PROFILES = {
+  claude: { variable: "CLAUDE_CONFIG_DIR", folder: ".claude" },
+  codex: { variable: "CODEX_HOME", folder: ".codex" }
+} as const;
+
+async function canonicalOverrideRoot(
+  value: string | undefined,
+  fallback: string,
+  variable: string
+): Promise<string> {
+  const root = value === undefined || value === "" ? fallback : value;
+  if (!path.isAbsolute(root)) throw new Error(`${variable} must be an absolute path.`);
+  let existing: Awaited<ReturnType<typeof lstat>> | null = null;
+  try {
+    existing = await lstat(root);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+  }
+  if (existing?.isSymbolicLink()) return await realpath(root);
+  try { return await realpath(root); }
+  catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+    // Default roots need the same canonical identity as overrides. Resolve the
+    // nearest existing ancestor when a first install has not created them yet.
+    const parentPath = path.dirname(root);
+    if (parentPath === root) throw error;
+    const parent = await canonicalOverrideRoot(parentPath, parentPath, variable);
+    return path.join(parent, path.basename(root));
+  }
+}
+
+/** The folder an agent keeps its settings in: the one its own variable names, else the default. */
+export async function agentProfileRoot(
+  agent: keyof typeof PROFILES, home: string, environment: HookInstallOptions["environment"]
+): Promise<string> {
+  const { variable, folder } = PROFILES[agent];
+  return await canonicalOverrideRoot(environment?.[variable], path.join(home, folder), variable);
 }
 
 interface AgentTarget {
   format: "antigravity" | "json" | "kimi" | "opencode";
   path: string;
+  /** No link is followed between this trusted folder and the file. */
+  scope: string;
   event?: string;
   timeout?: number;
 }
 
+type TargetOptions = Pick<HookInstallOptions, "homeDirectory" | "projectDirectory" | "environment">;
+
 function targetFor(agent: AgentId, home: string, project?: string): AgentTarget | null {
+  const scope = agent === "muse" ? project ?? home : home;
   if (agent === "muse") {
-    return { format: "json", path: project === undefined ? path.join(home, ".config", "muse", "settings.json") : path.join(project, ".muse", "hooks.json"), event: "SessionStart", timeout: 1 };
+    return { format: "json", scope, path: project === undefined ? path.join(home, ".config", "muse", "settings.json") : path.join(project, ".muse", "hooks.json"), event: "SessionStart", timeout: 1 };
   }
   if (agent === "cursor") {
-    return { format: "json", path: path.join(home, ".cursor", "hooks.json"), event: "sessionStart", timeout: 1 };
+    return { format: "json", scope, path: path.join(home, ".cursor", "hooks.json"), event: "sessionStart", timeout: 1 };
   }
   if (agent === "claude") {
-    return { format: "json", path: path.join(home, ".claude", "settings.json"), event: "UserPromptSubmit", timeout: 1 };
+    return { format: "json", scope, path: path.join(home, ".claude", "settings.json"), event: "UserPromptSubmit", timeout: 1 };
   }
   if (agent === "codex") {
-    return { format: "json", path: path.join(home, ".codex", "hooks.json"), event: "UserPromptSubmit", timeout: 1 };
+    return { format: "json", scope, path: path.join(home, ".codex", "hooks.json"), event: "UserPromptSubmit", timeout: 1 };
   }
   if (agent === "gemini") {
-    return { format: "json", path: path.join(home, ".gemini", "settings.json"), event: "BeforeAgent", timeout: 500 };
+    return { format: "json", scope, path: path.join(home, ".gemini", "settings.json"), event: "BeforeAgent", timeout: 500 };
   }
   if (agent === "antigravity") {
-    return { format: "antigravity", path: path.join(home, ".gemini", "config", "hooks.json"), timeout: 1 };
+    return { format: "antigravity", scope, path: path.join(home, ".gemini", "config", "hooks.json"), timeout: 1 };
   }
   if (agent === "kimi") {
-    return { format: "kimi", path: path.join(home, ".kimi", "config.toml"), timeout: 1 };
+    return { format: "kimi", scope, path: path.join(home, ".kimi", "config.toml"), timeout: 1 };
   }
   if (agent === "opencode") {
     return {
       format: "opencode",
+      scope,
       path: path.join(home, ".config", "opencode", "plugins", "openlimiter.js")
     };
   }
   return null;
+}
+
+/** The file of the profile in use, for install, repair, check and uninstall alike. */
+async function activeTarget(agent: AgentId, options: TargetOptions): Promise<AgentTarget | null> {
+  const target = targetFor(agent, options.homeDirectory, options.projectDirectory);
+  if (target === null || (agent !== "claude" && agent !== "codex") ||
+      !options.environment?.[PROFILES[agent].variable]) return target;
+  const root = await agentProfileRoot(agent, options.homeDirectory, options.environment);
+  // The person named this folder, so its links are resolved once. None may appear after that.
+  return { ...target, path: path.join(root, path.basename(target.path)), scope: path.parse(root).root };
+}
+
+/** Where a release that ignored the profile left its hooks, if they are still there. */
+async function earlierTarget(agent: AgentId, options: TargetOptions, active: AgentTarget): Promise<AgentTarget | null> {
+  const target = targetFor(agent, options.homeDirectory, options.projectDirectory);
+  if (target === null || target.path === active.path ||
+      await sameDirectory(path.dirname(target.path), path.dirname(active.path))) return null;
+  return (await hookStatusAt(agent, target, options.homeDirectory)).installed ? target : null;
 }
 
 function errorCode(error: unknown): string | undefined {
@@ -711,7 +776,7 @@ async function mutate(
   target: AgentTarget,
   attempt = 0
 ): Promise<{ changed: boolean; backupPath: string | null }> {
-  const scope = agent === "muse" ? options.projectDirectory ?? options.homeDirectory : options.homeDirectory;
+  const { scope } = target;
   await rejectReparsePath(target.path, scope);
   if (action === "install") {
     const roots = [options.homeDirectory, scope];
@@ -778,6 +843,17 @@ async function mutate(
   }
   if (next !== null) await writeFileAtomically(target.path, next);
   return { changed: true, backupPath };
+}
+
+/** Change the profile in use. Removing also clears what an earlier release left in the default folder. */
+async function mutateProfile(
+  agent: AgentId, action: "install" | "uninstall", version: string, options: HookInstallOptions, target: AgentTarget
+): Promise<{ changed: boolean; backupPath: string | null; earlierPath?: string }> {
+  const result = await mutate(agent, action, version, options, target);
+  const earlier = action === "uninstall" ? await earlierTarget(agent, options, target) : null;
+  if (earlier === null) return result;
+  const removed = await mutate(agent, action, version, options, earlier);
+  return { changed: true, backupPath: result.backupPath ?? removed.backupPath, earlierPath: earlier.path };
 }
 
 const executableNames: Readonly<Partial<Record<AgentId, string>>> = {
@@ -1140,7 +1216,12 @@ export async function changeAgentHook(
   action: "install" | "uninstall",
   options: HookInstallOptions
 ): Promise<HookMutationResult> {
-  const target = targetFor(agent, options.homeDirectory, options.projectDirectory);
+  let target: AgentTarget | null;
+  try {
+    target = await activeTarget(agent, options);
+  } catch (error) {
+    return unsupported(agent, action, null, null, (error as Error).message);
+  }
   if (target === null) {
     return unsupported(agent, action, null, null, "Grok Build discards hook stdout; use openlimiter status --agent-context.");
   }
@@ -1198,7 +1279,7 @@ export async function changeAgentHook(
           agentFileSize: detected.fileSize,
           agentMtimeMilliseconds: detected.mtimeMilliseconds
         };
-    const changed = await mutate(
+    const changed = await mutateProfile(
       agent,
       action,
       version ?? "unknown",
@@ -1212,6 +1293,7 @@ export async function changeAgentHook(
       supported: true,
       configPath: target.path,
       backupPath: changed.backupPath,
+      ...(changed.earlierPath === undefined ? {} : { earlierPath: changed.earlierPath }),
       version,
       message: changed.changed ? "Configuration changed atomically." : "Configuration already matched the requested state."
     };
@@ -1250,14 +1332,21 @@ export async function changeAgentHookFixture(
 
 export async function readAgentHookStatus(
   agent: AgentId,
-  options: Pick<HookInstallOptions, "homeDirectory" | "projectDirectory"> & {
-    launcher?: { node: string; entry: string };
-  }
-): Promise<{ configPath: string | null; installed: boolean; needsRepair?: boolean }> {
-  const target = targetFor(agent, options.homeDirectory, options.projectDirectory);
+  options: TargetOptions & { launcher?: { node: string; entry: string } }
+): Promise<{ configPath: string | null; installed: boolean; needsRepair?: boolean; earlierPath?: string }> {
+  // A folder that cannot be used holds no hooks; an install says why.
+  const target = await activeTarget(agent, options).catch(() => null);
   if (target === null) return { configPath: null, installed: false };
+  const status = await hookStatusAt(agent, target, options.homeDirectory, options.launcher);
+  const earlier = await earlierTarget(agent, options, target);
+  return earlier === null ? status : { ...status, earlierPath: earlier.path };
+}
+
+async function hookStatusAt(
+  agent: AgentId, target: AgentTarget, homeDirectory: string, launcher?: { node: string; entry: string }
+): Promise<{ configPath: string; installed: boolean; needsRepair?: boolean }> {
   try {
-    await rejectReparsePath(target.path, agent === "muse" ? options.projectDirectory ?? options.homeDirectory : options.homeDirectory);
+    await rejectReparsePath(target.path, target.scope);
     const text = await readBounded(target.path);
     if (text === null) return { configPath: target.path, installed: false };
     const commands: string[][] = [];
@@ -1291,14 +1380,13 @@ export async function readAgentHookStatus(
         }
       }
     }
-    const launcher = options.launcher;
     if (commands.length && launcher) {
       // Compare untrusted settings as data. Only inspect our own expected files.
       let needsRepair = commands.some(argv => argv[0] !== launcher.node || argv[1] !== launcher.entry);
       if (!needsRepair) {
         try {
-          await rejectExecutable(launcher.node, [options.homeDirectory]);
-          await rejectExecutable(launcher.entry, [options.homeDirectory]);
+          await rejectExecutable(launcher.node, [homeDirectory]);
+          await rejectExecutable(launcher.entry, [homeDirectory]);
         } catch {
           needsRepair = true;
         }

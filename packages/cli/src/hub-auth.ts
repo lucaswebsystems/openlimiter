@@ -21,6 +21,7 @@ import {
   grantRenewRequest,
   hubConfigured,
   parseHubJson,
+  terminalLabel,
   type HubTransport
 } from "./hub.js";
 import {
@@ -387,7 +388,7 @@ export async function runDeviceLogin(options: DeviceLoginOptions): Promise<Devic
   if (!hubConfigured(options.environment)) return { kind: "not_configured" };
   const clientProof = randomBytes(32).toString("base64url");
   const clientProofHash = createHash("sha256").update(clientProof, "utf8").digest("base64url");
-  const startRequest = cliLoginStartRequest(options.environment, clientProofHash);
+  const startRequest = cliLoginStartRequest(options.environment, clientProofHash, terminalLabel());
   if (startRequest === null) return { kind: "not_configured" };
   const loginController = new AbortController();
   const signal = loginController.signal;

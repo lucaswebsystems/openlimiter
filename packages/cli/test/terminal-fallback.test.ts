@@ -3,6 +3,7 @@ import { cp, mkdir, mkdtemp, open, readFile, rm, writeFile } from "node:fs/promi
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
+import { STDIN_BYTE_LIMIT } from "../src/ingest.js";
 import { fallbackLauncherCommand, LAUNCHER_TIMEOUT_MILLISECONDS } from "../src/terminal-fallback.js";
 
 const roots: string[] = [];
@@ -237,6 +238,38 @@ describe("D18 native launcher fallback", () => {
     // This case starts many processes across six failures and two silent paths.
     // Its runner budget is separate from the supervisor deadline above.
     }, 120_000);
+  }
+  for (const { shell, supervisor } of cases) {
+    const label = supervisor ? `${shell} ${supervisor}` : shell;
+    const skipped = shell === "posix" && (!posixAvailable || supervisor === "timeout" && !timeoutAvailable);
+    it.skipIf(skipped)(`${label} never waits for a host that keeps its input open, and uses what it sent`, async () => {
+      const { runtime } = await fixture();
+      runtime.node = process.execPath;
+      await writeFile(runtime.entry, 'process.stdin.pipe(process.stdout);');
+      const command = await fallbackLauncherCommand(runtime, shell, null, supervisor === "polling" ? { posixTimeoutCommand: null } : {});
+      const [executable, args] = shell === "posix" ? ["/bin/sh", ["-c", command]] as const
+        : shell === "cmd" ? ["cmd.exe", ["/d", "/s", "/c", `"${command}"`]] as const
+        : ["powershell.exe", ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", command.match(/-File '(.*)'$/)![1]!.replaceAll("''", "'")]] as const;
+      const held = async (payload: Buffer): Promise<Buffer> => {
+        const child = spawn(executable, [...args], { windowsHide: true, stdio: ["pipe", "pipe", "ignore"], windowsVerbatimArguments: shell === "cmd" });
+        const output: Buffer[] = [];
+        child.stdout.on("data", (chunk: Buffer) => output.push(chunk));
+        // Refusing the rest of an oversized message is the point, not a failure.
+        child.stdin.on("error", () => undefined);
+        child.stdin.write(payload);
+        const watchdog = setTimeout(() => { child.stdin.destroy(); child.kill("SIGKILL"); output.push(Buffer.from("HUNG")); }, 20_000);
+        try {
+          expect(await new Promise((resolve) => child.once("close", resolve))).toBe(0);
+        } finally { clearTimeout(watchdog); child.stdin.destroy(); }
+        return Buffer.concat(output);
+      };
+      const message = Buffer.from('{"model":"é 日本"}\n');
+      expect((await held(message)).toString("utf8")).toBe(message.toString("utf8"));
+      expect(await held(Buffer.alloc(0))).toEqual(Buffer.alloc(0));
+      const oversized = (await held(Buffer.alloc(3 * STDIN_BYTE_LIMIT, "x"))).length;
+      expect(oversized).toBeGreaterThan(0);
+      expect(oversized).toBeLessThanOrEqual(2 * STDIN_BYTE_LIMIT);
+    }, 90_000);
   }
   it("refuses a changed existing supervisor without replacing it", async () => {
     const { root, runtime, original } = await fixture();
