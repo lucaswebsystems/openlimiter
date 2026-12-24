@@ -1477,8 +1477,60 @@ impl<'de> Deserialize<'de> for StrictValue {
     }
 }
 
+/// Only a 401 rules out a committed action. Sync can instead accept the
+/// upload at the current tier and ask for a new token for the next one.
+pub(crate) async fn with_device_renewal<E, S, R>(
+    device_token: &mut Option<String>,
+    mut send: impl FnMut(Option<String>) -> S,
+    renew: impl FnOnce() -> R,
+) -> Result<(u16, Value), E>
+where
+    S: std::future::Future<Output = Result<(u16, Value), E>>,
+    R: std::future::Future<Output = Result<String, E>>,
+{
+    let (status, body) = send(device_token.clone()).await?;
+    if let Some(old) = device_token {
+        if status == 401 {
+            let fresh = renew().await?;
+            if fresh != *old {
+                *old = fresh;
+                return send(Some(old.clone())).await;
+            }
+        } else if status == 200 && body["accepted"] == true && body["entitlement"] == "expired" {
+            let _ = renew().await;
+        }
+    }
+    Ok((status, body))
+}
+
 async fn post_json(path: &str, access_token: &str, payload: &Value) -> Result<Value, ProFailure> {
-    post_signed_json(path, access_token, None, payload).await
+    hosted_body(post_signed_json(path, access_token, None, payload).await?)
+}
+
+async fn post_device_json(
+    store: &dyn SecretStore,
+    path: &str,
+    access_token: &str,
+    mut device_token: Option<String>,
+    feature: Option<EntitlementFeature>,
+    payload: &Value,
+) -> Result<Value, ProFailure> {
+    let response = with_device_renewal(
+        &mut device_token,
+        |token| async move { post_signed_json(path, access_token, token.as_deref(), payload).await },
+        || renew_device_token(store, feature),
+    )
+    .await?;
+    hosted_body(response)
+}
+
+fn hosted_body((status, body): (u16, Value)) -> Result<Value, ProFailure> {
+    match status {
+        200..=299 => Ok(body),
+        401 => Err(ProFailure::NoSession),
+        403 => Err(ProFailure::EntitlementRequired),
+        _ => Err(ProFailure::Service),
+    }
 }
 
 /// The one request shape, with the device token attached when the endpoint
@@ -1493,7 +1545,7 @@ async fn post_signed_json(
     access_token: &str,
     entitlement: Option<&str>,
     payload: &Value,
-) -> Result<Value, ProFailure> {
+) -> Result<(u16, Value), ProFailure> {
     let body = serde_json::to_vec(payload).map_err(|_| ProFailure::InvalidInput)?;
     if body.len() > MAX_REQUEST_BYTES {
         return Err(ProFailure::InvalidInput);
@@ -1515,15 +1567,9 @@ async fn post_signed_json(
         .await
         .map_err(|_| ProFailure::Network)?;
     let status = response.status();
-    if status == reqwest::StatusCode::UNAUTHORIZED {
-        return Err(ProFailure::NoSession);
-    }
-    if status == reqwest::StatusCode::FORBIDDEN {
-        return Err(ProFailure::EntitlementRequired);
-    }
     let conflict = status == reqwest::StatusCode::CONFLICT && path == "/entitlement";
     if !status.is_success() && !conflict {
-        return Err(ProFailure::Service);
+        return Ok((status.as_u16(), Value::Null));
     }
     if response
         .content_length()
@@ -1545,7 +1591,7 @@ async fn post_signed_json(
     if conflict {
         return Err(entitlement_conflict(&parsed.unwrap_or(Value::Null)));
     }
-    parsed
+    parsed.map(|body| (status.as_u16(), body))
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -2132,23 +2178,7 @@ async fn service_call(
     let mut device_token = None;
     if action.needs_entitlement() {
         let status = refresh_if_due(store).await?;
-        if !matches!(
-            status.state,
-            ProEntitlementState::Active | ProEntitlementState::RefreshDue
-        ) {
-            let _ = remove_state_file(AGENT_CONTEXT_FILE_NAME);
-            let _ = remove_hosted_trust();
-            return Err(ProFailure::EntitlementRequired);
-        }
-        if action
-            .required_feature()
-            .is_some_and(|feature| !status.features.contains(&feature))
-        {
-            let _ = remove_state_file(AGENT_CONTEXT_FILE_NAME);
-            let _ = remove_hosted_trust();
-            return Err(ProFailure::EntitlementRequired);
-        }
-        device_token = Some(read_cache()?.ok_or(ProFailure::EntitlementRequired)?.token);
+        device_token = Some(checked_device_token(status, action.required_feature())?);
     }
     let account_id = crate::account::active_account_id(store).map_err(|_| ProFailure::NoSession)?;
     let device_id = load_trust(store, &account_id)?.device_id;
@@ -2158,7 +2188,15 @@ async fn service_call(
         .await
         .map_err(map_account_failure)?;
     let (path, body) = service_request(action, payload, &device_id);
-    let result = post_signed_json(path, &access_token, device_token.as_deref(), &body).await;
+    let result = post_device_json(
+        store,
+        path,
+        &access_token,
+        device_token,
+        action.required_feature(),
+        &body,
+    )
+    .await;
     if clears_local_token(action, revokes_current_device, &result) {
         clear_local_authorization(store)?;
     }
@@ -2297,23 +2335,40 @@ pub(crate) async fn access_token(
         .map_err(map_account_failure)
 }
 
-/// The device token this machine currently holds, refreshing it when it is due.
-///
-/// `pair-device` verifies the token against the live grant, so a token inside
-/// its refresh window would be rejected by the server rather than accepted on
-/// the honour system the way a local feature is. Refreshing first turns that
-/// into an ordinary success instead of an unexplained 401.
-pub(crate) async fn current_device_token(store: &dyn SecretStore) -> Result<String, ProFailure> {
-    let status = refresh_if_due(store).await?;
+/// A renewal may have lost the feature the first token authorized.
+fn checked_device_token(
+    status: ProStatus,
+    feature: Option<EntitlementFeature>,
+) -> Result<String, ProFailure> {
     if !matches!(
         status.state,
         ProEntitlementState::Active | ProEntitlementState::RefreshDue
-    ) {
+    ) || feature.is_some_and(|required| !status.features.contains(&required))
+    {
+        if feature.is_some() {
+            let _ = remove_state_file(AGENT_CONTEXT_FILE_NAME);
+            let _ = remove_hosted_trust();
+        }
         return Err(ProFailure::EntitlementRequired);
     }
     read_cache()?
         .map(|cache| cache.token)
-        .ok_or(ProFailure::NoSession)
+        .ok_or(if feature.is_some() {
+            ProFailure::EntitlementRequired
+        } else {
+            ProFailure::NoSession
+        })
+}
+
+pub(crate) async fn current_device_token(store: &dyn SecretStore) -> Result<String, ProFailure> {
+    checked_device_token(refresh_if_due(store).await?, None)
+}
+
+pub(crate) async fn renew_device_token(
+    store: &dyn SecretStore,
+    feature: Option<EntitlementFeature>,
+) -> Result<String, ProFailure> {
+    checked_device_token(refresh_with_failure_tracking(store).await?, feature)
 }
 
 /// The identifier this machine is known by inside the account.
@@ -2329,7 +2384,15 @@ pub(crate) async fn post_pairing(
 ) -> Result<Value, ProFailure> {
     let access = access_token(store).await?;
     let device_token = current_device_token(store).await?;
-    post_signed_json("/pair-device", &access, Some(&device_token), &payload).await
+    post_device_json(
+        store,
+        "/pair-device",
+        &access,
+        Some(device_token),
+        None,
+        &payload,
+    )
+    .await
 }
 
 /// One hosted service action, for callers outside this module.
@@ -3936,6 +3999,83 @@ mod tests {
         }
     }
 
+    #[tokio::test]
+    async fn device_renewal_retries_only_a_refused_request_and_only_once() {
+        use ProFailure::{EntitlementRequired, Network, NoSession};
+        for (first, second, renewed, expected, sends, renewals) in [
+            (Ok(401), 200, Ok("fresh"), Ok(200), 2, 1),
+            (Ok(401), 401, Ok("fresh"), Ok(401), 2, 1),
+            (Ok(401), 403, Ok("fresh"), Ok(403), 2, 1),
+            (
+                Ok(401),
+                200,
+                Err(EntitlementRequired),
+                Err(EntitlementRequired),
+                1,
+                1,
+            ),
+            (Ok(401), 200, Err(NoSession), Err(NoSession), 1, 1),
+            (Ok(401), 200, Ok("old"), Ok(401), 1, 1),
+            (Ok(200), 200, Ok("fresh"), Ok(200), 1, 0),
+            (Ok(403), 200, Ok("fresh"), Ok(403), 1, 0),
+            (Ok(409), 200, Ok("fresh"), Ok(409), 1, 0),
+            (Ok(429), 200, Ok("fresh"), Ok(429), 1, 0),
+            (Ok(503), 200, Ok("fresh"), Ok(503), 1, 0),
+            (Err(Network), 200, Ok("fresh"), Err(Network), 1, 0),
+        ] {
+            let mut token = Some(String::from("old"));
+            let mut sent = Vec::new();
+            let mut refreshed = 0;
+            let answer = with_device_renewal(
+                &mut token,
+                |header| {
+                    sent.push(header.unwrap());
+                    let status = if sent.len() == 1 { first } else { Ok(second) };
+                    std::future::ready(status.map(|value| (value, Value::Null)))
+                },
+                || {
+                    refreshed += 1;
+                    std::future::ready(renewed.map(String::from))
+                },
+            )
+            .await;
+            assert_eq!(answer.map(|(status, _)| status), expected);
+            assert_eq!(sent, ["old", "fresh"][..sends]);
+            assert_eq!(refreshed, renewals);
+        }
+    }
+
+    #[tokio::test]
+    async fn device_renewal_preserves_an_accepted_sync_even_when_the_issuer_refuses() {
+        for (status, entitled, hint, renewals) in [
+            (200, true, "expired", 1),
+            (200, true, "active", 0),
+            (200, false, "expired", 0),
+            (401, false, "expired", 0),
+            (503, true, "expired", 0),
+        ] {
+            let mut token = entitled.then(|| "old".to_string());
+            let body = json!({"accepted": true, "sequence": 42, "entitlement": hint});
+            let mut sent = 0;
+            let mut refreshed = 0;
+            let answer = with_device_renewal(
+                &mut token,
+                |_| {
+                    sent += 1;
+                    std::future::ready(Ok((status, body.clone())))
+                },
+                || {
+                    refreshed += 1;
+                    std::future::ready(Err(ProFailure::EntitlementRequired))
+                },
+            )
+            .await;
+            assert_eq!(answer, Ok((status, body)));
+            assert_eq!(sent, 1);
+            assert_eq!(refreshed, renewals);
+        }
+    }
+
     #[test]
     fn feature_actions_carry_the_device_token_and_device_management_needs_no_pro() {
         for action in [
@@ -3959,12 +4099,12 @@ mod tests {
             .expect("end of service_call")];
         let gate = call.find("if action.needs_entitlement()").expect("gate");
         let token = call
-            .find("device_token = Some(read_cache()?")
+            .find("device_token = Some(checked_device_token(status, action.required_feature())?")
             .expect("token read");
-        let post = call
-            .find("post_signed_json(path, &access_token, device_token.as_deref(), &body)")
-            .expect("signed post");
+        let post = call.find("post_device_json(").expect("signed post");
         assert!(gate < token && token < post);
+        assert!(call[post..].contains("device_token,"));
+        assert!(call[post..].contains("action.required_feature()"));
         for action in [
             ProAction::AccountStatus,
             ProAction::DeviceStatus,
@@ -4644,6 +4784,38 @@ mod tests {
         /* The expired request got its one fresh retry, then stopped. */
         assert_eq!(model.borrow().actions.len() - sent, 2);
         assert!(read_cache().expect("cache").is_some(), "the entitlement stays");
+    }
+
+    #[tokio::test]
+    async fn device_renewal_after_an_epoch_change_approves_once_with_the_new_issue() {
+        let now = now_seconds().unwrap();
+        let store = session_store(now);
+        let model = std::cell::RefCell::new(ModelIssuer::new(now));
+        let active = refresh_against(&store, &model).await.unwrap();
+        assert_eq!(active.state, ProEntitlementState::Active);
+        let mut token = Some(checked_device_token(active, None).unwrap());
+        let before = model.borrow().actions.len();
+        model.borrow_mut().epoch += 1;
+        let mut approvals = 0;
+        let result = with_device_renewal(
+            &mut token,
+            |header| {
+                let signed = verify_token_with_keys(&header.unwrap(), &test_keys()).unwrap();
+                let status = if signed.claims.revocation_epoch == model.borrow().epoch {
+                    approvals += 1;
+                    200
+                } else {
+                    401
+                };
+                std::future::ready(Ok((status, Value::Null)))
+            },
+            || async { checked_device_token(refresh_against(&store, &model).await?, None) },
+        )
+        .await;
+        assert_eq!(result.and_then(hosted_body), Ok(Value::Null));
+        assert_eq!(approvals, 1);
+        assert_eq!(model.borrow().actions.len(), before + 1);
+        assert_no_rotation(&model.borrow(), before);
     }
 
     #[tokio::test]

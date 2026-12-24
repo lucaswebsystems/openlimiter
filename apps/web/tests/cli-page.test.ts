@@ -282,6 +282,12 @@ describe("pure cli code helpers", () => {
 });
 
 describe("/app/cli approve page", () => {
+  it("explains uploads and how to stop them before approval", async () => {
+    mounted = render(createElement(CliPage, { client: null, session: fakeSession(), initialCode: "ABCD2345" }));
+    await flush();
+    expect(mounted.container.textContent).toMatch(/usage readings.*API spending.*openlimiter logout/u);
+  });
+
   it("prefills code from the query string and strips spaces and hyphens", async () => {
     window.history.replaceState(null, "", "/app/cli?code=abcd-2345");
     currentSession = fakeSession();

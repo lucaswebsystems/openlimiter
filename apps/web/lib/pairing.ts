@@ -14,8 +14,8 @@ import { phonePairOf } from "./phone-session";
  * ----------------------------------
  * `https://openlimiter.com/app/pair#code=XXXXXXXX` never sends the part after
  * the hash to a server, so the code cannot appear in an access log, a referrer
- * or a proxy trace on its way here. It is read in the browser, sent once in a
- * request body, and burned by the server on first use.
+ * or a proxy trace on its way here. It travels in the claim body, and only
+ * the same proof can recover a lost claim answer.
  */
 
 /** The unambiguous alphabet the server mints codes from. No 0, O, 1 or I. */
@@ -59,7 +59,7 @@ export interface PairState {
   claimId: string | null;
   /** Unix seconds. When the claim stops being pollable. */
   expiresAt: number | null;
-  /** How long to wait before the next poll. Doubles on every refusal. */
+  /** How long to wait before asking again, for a claim or a poll. */
   pollInterval: number;
   /** Present only once the desktop approved and the delivery arrived. */
   session: DeviceSession | null;
@@ -114,27 +114,37 @@ function seconds(value: unknown): number | null {
   return null;
 }
 
-/**
- * What a claim response means.
- *
- * A claim either produces a claim identifier to poll, or it does not, and the
- * only two failures worth telling apart are a code that is spent or stale,
- * which the reader fixes by scanning again, and everything else.
- */
+function retryable(status: number): boolean {
+  return status === 0 || status === 429 || (status >= 500 && status < 600);
+}
+
+/** Until the claim identifier arrives, waiting retries the claim itself. */
 export function pairStateAfterClaim(
   previous: PairState,
   response: unknown,
   status: number,
 ): PairState {
+  if (retryable(status)) {
+    // Gaps of 4, 8, 16 and then 32 seconds keep claims within five per minute.
+    return state(
+      { phase: "waiting", pollInterval: Math.min(previous.pollInterval * 2, 32_000) },
+      previous,
+    );
+  }
   const row = payload(response);
   const claimId = typeof row?.claim_id === "string" ? row.claim_id : "";
   if (status === 200 && UUID_PATTERN.test(claimId)) {
     return state(
-      { phase: "waiting", claimId, expiresAt: seconds(row?.expires_at) },
+      {
+        phase: "waiting",
+        claimId,
+        expiresAt: seconds(row?.expires_at),
+        pollInterval: PAIRING_POLL_MILLISECONDS,
+      },
       previous,
     );
   }
-  if (status === 409 || status === 410 || status === 404) {
+  if (status === 409 || status === 410 || status === 404 || (status === 200 && row?.status === "expired")) {
     return state({ phase: "expired" }, previous);
   }
   return state({ phase: "error" }, previous);
@@ -143,17 +153,17 @@ export function pairStateAfterClaim(
 /**
  * What a poll response means.
  *
- * `pending` and `claimed` both mean keep waiting: the desktop has the prompt on
- * screen and nobody has pressed anything. `delivered` means this claim already
- * handed its token to someone, which for a reader who lost the response is the
- * same instruction as an expired code: pair again.
+ * Only the phone confirming its own saved pair can use a delivered status.
+ * On an ordinary poll it means the claim is spent.
  */
 export function pairStateAfterPoll(
   previous: PairState,
   response: unknown,
   status: number,
 ): PairState {
-  if (status === 429) return pairStateAfterRefusal(previous);
+  if (retryable(status)) {
+    return pairStateAfterRefusal(previous);
+  }
   if (status !== 200) {
     return state({ phase: status === 409 || status === 404 ? "expired" : "error" }, previous);
   }
@@ -176,15 +186,7 @@ export function pairStateAfterPoll(
   return state({ phase: "error" }, previous);
 }
 
-/**
- * A refused poll, as a slower one.
- *
- * It returns a NEW state on purpose. Returning the previous object was correct
- * about the phase and wrong about everything else: nothing re-rendered, so the
- * timer that was refused kept its old interval and kept asking at exactly the
- * rate the server had just declined. The deadline is untouched, because being
- * rate limited does not buy a claim more time.
- */
+/** A refusal changes the interval while keeping the original deadline. */
 export function pairStateAfterRefusal(previous: PairState): PairState {
   return state(
     {
@@ -202,7 +204,9 @@ export function pairShouldPoll(current: PairState, now: number = Date.now()): bo
 
 /** The state a claim that ran out of time lands in. */
 export function pairStateAfterTimeout(previous: PairState): PairState {
-  return previous.phase === "waiting" ? state({ phase: "expired" }, previous) : previous;
+  return previous.phase === "waiting" || previous.phase === "claiming"
+    ? state({ phase: "expired" }, previous)
+    : previous;
 }
 
 /* --------------------------------------------------------------- device meta */
@@ -250,8 +254,15 @@ export function pairDeviceMeta(input: {
   return { name: name === "" ? "Paired browser" : name, platform };
 }
 
-/** The user agent, as the lowercase hex sha256 digest the server requires. */
-export async function pairUserAgentHash(userAgent: string): Promise<string> {
-  const bytes = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(userAgent));
-  return [...new Uint8Array(bytes)].map((byte) => byte.toString(16).padStart(2, "0")).join("");
+function hex(bytes: Uint8Array): string {
+  return [...bytes].map((byte) => byte.toString(16).padStart(2, "0")).join("");
+}
+
+export function newPairProof(): string {
+  return hex(crypto.getRandomValues(new Uint8Array(32)));
+}
+
+/** Both the user agent and the delivery receipt use a lowercase SHA256 digest. */
+export async function pairHash(value: string): Promise<string> {
+  return hex(new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(value))));
 }

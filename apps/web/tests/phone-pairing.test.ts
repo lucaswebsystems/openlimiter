@@ -1229,14 +1229,16 @@ describe("the pair page", () => {
     stubMatchMedia(true);
     vi.spyOn(Date, "now").mockReturnValue(NOW);
     const claims: string[] = [];
+    const proofs: string[] = [];
     vi.stubGlobal(
       "fetch",
       fetchRoutedTo({
         "/app/pair/api/read": () => new Response(JSON.stringify({ error: "no_pair" }), { status: 401 }),
         "/functions/v1/pair-device": (init) => {
-          const body = JSON.parse(String(init.body)) as { action: string; code?: string };
+          const body = JSON.parse(String(init.body)) as { action: string; code?: string; claim_proof: string };
           if (body.action !== "claim") return new Response(JSON.stringify({ status: "pending" }), { status: 200 });
           claims.push(String(body.code));
+          proofs.push(body.claim_proof);
           /* The first code is mistyped and spent; the second one is good. */
           return claims.length === 1
             ? new Response(JSON.stringify({ error: "not_found" }), { status: 404 })
@@ -1270,6 +1272,8 @@ describe("the pair page", () => {
       expect(mounted?.container.textContent).toContain(hub.pairPage.setup.waiting.title);
     });
     expect(claims).toEqual(["ABCD2345", "WXYZ6789"]);
+    expect(proofs[1]).toMatch(/^[a-f0-9]{64}$/u);
+    expect(proofs[1]).not.toBe(proofs[0]);
     /* The code went out in a request body and never into the address. */
     expect(window.location.href).not.toMatch(/ABCD2345|WXYZ6789/u);
   });
@@ -1356,6 +1360,156 @@ describe("the pair page", () => {
     expect(usagePanel.hidden).toBe(true);
     expect(proPanel.hidden).toBe(false);
     expect(usagePanel.isConnected).toBe(true);
+  });
+
+  it.each([5, undefined])("stops polling on expiry even during a refusal with %s seconds left", async (seconds) => {
+    vi.useFakeTimers({ now: NOW });
+    window.history.replaceState(null, "", "/app/pair#code=ABCD2345");
+    let polls = 0;
+    vi.stubGlobal("fetch", fetchRoutedTo({
+      "/functions/v1/pair-device": (init) => {
+        if (JSON.parse(String(init.body)).action === "claim") {
+          return Response.json({
+            claim_id: "8f1c2d3e-4a5b-4c6d-8e9f-0a1b2c3d4e5f",
+            expires_at: seconds && NOW / 1000 + seconds,
+          });
+        }
+        polls++;
+        return new Response("", { status: 503 });
+      },
+    }));
+    mounted = render(createElement(PairFlow));
+    await vi.waitFor(async () => { await flush(); expect(polls).toBe(1); });
+    await mounted.run(async () => { await vi.advanceTimersByTimeAsync((seconds ?? 120) * 1000); });
+    expect(mounted.container.textContent).toContain(hub.pairPage.setup.expired.title);
+    const count = polls;
+    await mounted.run(async () => { await vi.advanceTimersByTimeAsync(20_000); });
+    expect(polls).toBe(count);
+    expect(readPhonePairMeta()).toBeNull();
+  });
+
+  it("recovers a lost claim with one proof and resumes normal polling", async () => {
+    vi.useFakeTimers({ now: NOW });
+    window.history.replaceState(null, "", "/app/pair#code=ABCD2345");
+    const calls: Record<string, string>[] = [];
+    const claimId = "8f1c2d3e-4a5b-4c6d-8e9f-0a1b2c3d4e5f";
+    vi.stubGlobal("fetch", fetchRoutedTo({
+      "/functions/v1/pair-device": (init) => {
+        const body = JSON.parse(String(init.body));
+        calls.push(body);
+        if (body.action === "poll") return Response.json({ status: "claimed" });
+        if (calls.length === 1) throw new TypeError("lost reply");
+        if (calls.length === 2) return new Response("", { status: 503 });
+        if (calls.length === 3) return new Response("", { status: 429 });
+        return Response.json({ claim_id: claimId, expires_at: NOW / 1_000 + 32 });
+      },
+    }));
+    mounted = render(createElement(PairFlow));
+    await vi.waitFor(async () => { await flush(); expect(calls.length).toBe(1); });
+    for (const gap of [4_000, 8_000, 16_000]) {
+      expect(mounted.container.textContent).toContain(hub.pairPage.setup.waiting.title);
+      const before = calls.length;
+      await mounted.run(async () => { await vi.advanceTimersByTimeAsync(gap - 100); });
+      expect(calls).toHaveLength(before);
+      await mounted.run(async () => { await vi.advanceTimersByTimeAsync(100); });
+      await flush();
+    }
+    expect(calls[0].claim_proof).toMatch(/^[a-f0-9]{64}$/u);
+    expect(calls.slice(1, 4)).toEqual([calls[0], calls[0], calls[0]]);
+    expect(calls[4]).toEqual({ action: "poll", claim_id: claimId, claim_proof: calls[0].claim_proof });
+    await mounted.run(async () => { await vi.advanceTimersByTimeAsync(2_000); });
+    expect(calls[5]).toEqual(calls[4]);
+    await mounted.run(async () => { await vi.advanceTimersByTimeAsync(2_000); });
+    expect(mounted.container.textContent).toContain(hub.pairPage.setup.expired.title);
+  });
+
+  it("bounds claim requests by the network budget and the original deadline", async () => {
+    vi.useFakeTimers({ now: NOW });
+    window.history.replaceState(null, "", "/app/pair#code=ABCD2345");
+    const times: number[] = [];
+    const signals: (AbortSignal | null | undefined)[] = [];
+    vi.stubGlobal("fetch", fetchRoutedTo({
+      "/functions/v1/pair-device": (init) => {
+        times.push(Date.now());
+        signals.push(init.signal);
+        return new Response("", { status: 429 });
+      },
+    }));
+    mounted = render(createElement(PairFlow));
+    await vi.waitFor(async () => { await flush(); expect(times.length).toBe(1); });
+    for (const gap of [4, 8, 16, 32, 32, 28]) {
+      await mounted.run(async () => { await vi.advanceTimersByTimeAsync(gap * 1_000); });
+      await flush();
+    }
+    expect(mounted.container.textContent).toContain(hub.pairPage.setup.expired.title);
+    expect(times.length).toBeGreaterThan(5);
+    expect(signals.every(Boolean)).toBe(true);
+    for (const time of times) {
+      expect(times.filter((t) => t >= time && t < time + 60_000).length).toBeLessThanOrEqual(5);
+      expect(time).toBeLessThan(NOW + 120_000);
+    }
+    const count = times.length;
+    await mounted.run(async () => { await vi.advanceTimersByTimeAsync(60_000); });
+    expect(times).toHaveLength(count);
+  });
+
+  it("retries a lost poll and confirmation with the same proof and stores the pair once", async () => {
+    vi.useFakeTimers({ now: NOW });
+    window.history.replaceState(null, "", "/app/pair#code=ABCD2345");
+    const calls: Record<string, string>[] = [];
+    let saved = 0;
+    vi.stubGlobal("fetch", fetchRoutedTo({
+      "/functions/v1/pair-device": (init) => {
+        const body = JSON.parse(String(init.body));
+        calls.push(body);
+        if (body.action === "claim") {
+          return Response.json({ claim_id: "8f1c2d3e-4a5b-4c6d-8e9f-0a1b2c3d4e5f", expires_at: NOW / 1000 + 120 });
+        }
+        if (calls.length === 2) throw new TypeError("connection lost");
+        if (calls.length === 3 || calls.length === 6) return new Response("", { status: 503 });
+        if (calls.length === 4) return Response.json({ status: "claimed" });
+        if (body.delivery_receipt) return Response.json({ status: "delivered" });
+        return Response.json({
+          status: "approved", confirmation_required: true, token: "read.token",
+          expires_at: NOW / 1000 + 86400, refresh_credential: "credential.one",
+          refresh_expires_at: NOW / 1000 + 2592000,
+        });
+      },
+      "/app/pair/api/session": () => { saved++; return Response.json({ ok: true }); },
+      "/app/pair/api/read": () => new Response("{}", { status: 401 }),
+    }));
+    mounted = render(createElement(PairFlow));
+    await vi.waitFor(async () => { await flush(); expect(calls.length).toBe(2); });
+    expect(mounted.container.textContent).toContain(hub.pairPage.setup.waiting.title);
+    const advance = async (ms: number) => {
+      await mounted!.run(async () => { await vi.advanceTimersByTimeAsync(ms); });
+      await flush();
+    };
+    await advance(3_000);
+    expect(calls).toHaveLength(2);
+    await advance(1_000);
+    expect(calls).toHaveLength(3);
+    await advance(8_000);
+    await advance(7_000);
+    expect(calls).toHaveLength(4);
+    await advance(1_000);
+    await vi.waitFor(async () => { await flush(); expect(calls.length).toBe(6); });
+    expect(saved).toBe(1);
+    expect(readPhonePairMeta()).toBeNull();
+    const lease = JSON.parse(localStorage.getItem("openlimiter-phone-pairing-pending") ?? "null");
+    expect(lease.expiresAt).toBe(NOW + 120_000);
+    await advance(15_000);
+    expect(calls).toHaveLength(7);
+    expect(saved).toBe(1);
+    expect(readPhonePairMeta()).not.toBeNull();
+    expect(localStorage.getItem("openlimiter-phone-pairing-pending")).toBeNull();
+    expect(calls[0].claim_proof).toMatch(/^[a-f0-9]{64}$/u);
+    expect(calls.slice(1).every((call) => call.claim_proof === calls[0].claim_proof &&
+      call.claim_id === calls[1].claim_id)).toBe(true);
+    expect(calls[5].delivery_receipt).toBe("d960df675b0b63cec0a2fd254fb096396f6b7b024500886e4ea708ded9ac387c");
+    expect(calls[6]).toEqual(calls[5]);
+    expect(JSON.stringify(window.localStorage)).not.toContain(calls[0].claim_proof);
+    expect(mounted.container.textContent).toContain(hub.phoneTabs.usage);
   });
 
   it("claims, receives approval, and establishes cookies without retaining credentials", async () => {

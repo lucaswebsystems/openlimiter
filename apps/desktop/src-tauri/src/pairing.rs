@@ -225,6 +225,20 @@ fn valid_expiry(expires_at: i64, now: i64) -> bool {
     expires_at > now && expires_at - now <= PAIRING_TTL_SECONDS + EXPIRY_TOLERANCE_SECONDS
 }
 
+// Older servers pass the database timestamp through unchanged.
+fn pairing_expiry(value: &Value) -> Result<i64, ProFailure> {
+    if let Some(seconds) = value.as_i64() {
+        return Ok(seconds);
+    }
+    let text = value
+        .as_str()
+        .filter(|s| s.len() <= 64)
+        .ok_or(ProFailure::Service)?;
+    time::OffsetDateTime::parse(text, &time::format_description::well_known::Rfc3339)
+        .map(|instant| instant.unix_timestamp())
+        .map_err(|_| ProFailure::Service)
+}
+
 /// Read the `create` answer into a pending session.
 pub(crate) fn parse_create(response: &Value, now: i64) -> Result<PairingSession, ProFailure> {
     let code = response
@@ -232,11 +246,10 @@ pub(crate) fn parse_create(response: &Value, now: i64) -> Result<PairingSession,
         .and_then(Value::as_str)
         .filter(|value| valid_code(value))
         .ok_or(ProFailure::Service)?;
-    let expires_at = response
-        .get("expires_at")
-        .and_then(Value::as_i64)
-        .filter(|value| valid_expiry(*value, now))
-        .ok_or(ProFailure::Service)?;
+    let expires_at = pairing_expiry(&response["expires_at"])?;
+    if !valid_expiry(expires_at, now) {
+        return Err(ProFailure::Service);
+    }
     let url = response
         .get("url")
         .and_then(Value::as_str)
@@ -276,8 +289,10 @@ pub(crate) fn parse_status(
         .ok_or(ProFailure::Service)?;
     let expires_at = response
         .get("expires_at")
-        .and_then(Value::as_i64)
-        .unwrap_or(session.expires_at);
+        .map(pairing_expiry)
+        .transpose()?
+        .unwrap_or(session.expires_at)
+        .min(session.expires_at);
     let device = response.get("device");
     let device_name = bounded_text(
         device.and_then(|value| value.get("name")),
@@ -511,15 +526,61 @@ mod tests {
     const CODE: &str = "AB23CDEF";
 
     fn created() -> Value {
-        json!({
-            "code": CODE,
-            "expires_at": NOW + PAIRING_TTL_SECONDS,
-            "url": format!("{PAIRING_URL_PREFIX}{CODE}"),
-        })
+        let wire: Value = serde_json::from_str(include_str!("../fixtures/pairing.json")).unwrap();
+        wire["create"].clone()
     }
 
     fn pending() -> PairingSession {
         parse_create(&created(), NOW).expect("a well formed create answer")
+    }
+
+    #[test]
+    fn edge_pairing_responses_use_whole_seconds() {
+        let wire: Value = serde_json::from_str(include_str!("../fixtures/pairing.json")).unwrap();
+        let session = parse_create(&wire["create"], NOW).unwrap();
+        let status = parse_status(&wire["status"], &session, NOW + 5).unwrap();
+        assert_eq!(
+            wire["create"]["expires_at"].as_i64(),
+            Some(session.expires_at)
+        );
+        assert_eq!(
+            wire["status"]["expires_at"].as_i64(),
+            Some(status.expires_at)
+        );
+        assert_eq!(status.seconds_remaining, 115);
+        assert_eq!(status.phase, PairingPhase::Claimed);
+        assert_eq!(status.device_name.as_deref(), Some("Phone"));
+    }
+
+    #[test]
+    fn accepts_rfc3339_create_and_status_without_extending_the_code() {
+        let mut response = created();
+        response["expires_at"] = json!("2027-01-15T09:02:00.999999+01:00");
+        let session = parse_create(&response, NOW).unwrap();
+        assert_eq!(session.expires_at, NOW + 120);
+        for later in [json!(NOW + 600), json!("2027-01-15T08:10:00Z")] {
+            let status = json!({"status": "claimed", "expires_at": later});
+            assert_eq!(
+                parse_status(&status, &session, NOW + 5).unwrap().expires_at,
+                session.expires_at
+            );
+        }
+        let status = json!({"status": "pending", "expires_at": "2027-01-15T08:01:00Z"});
+        assert_eq!(
+            parse_status(&status, &session, NOW + 5)
+                .unwrap()
+                .seconds_remaining,
+            55
+        );
+        for invalid in [
+            json!("1800000120"),
+            json!("2027-01-15T08:02:00"),
+            json!(1.5),
+            json!("2027-01-16T08:02:00Z"),
+        ] {
+            response["expires_at"] = invalid;
+            assert_eq!(parse_create(&response, NOW), Err(ProFailure::Service));
+        }
     }
 
     #[test]
@@ -530,6 +591,22 @@ mod tests {
         assert_eq!(session.seconds_remaining, PAIRING_TTL_SECONDS);
         assert_eq!(session.url, format!("{PAIRING_URL_PREFIX}{CODE}"));
         assert_eq!(session.device_name, None);
+    }
+
+    #[test]
+    fn status_distinguishes_malformed_expiry_from_an_omitted_one() {
+        let session = pending();
+        for invalid in [
+            json!(1.5),
+            json!("1800000120"),
+            json!("2027-01-15T08:02:00"),
+        ] {
+            let status = json!({"status":"claimed","expires_at":invalid});
+            assert_eq!(
+                parse_status(&status, &session, NOW),
+                Err(ProFailure::Service)
+            );
+        }
     }
 
     #[test]

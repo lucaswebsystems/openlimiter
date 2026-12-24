@@ -377,6 +377,7 @@ export function CliPageView({
       </div>
       <Card title={t("cliPage.title")}>
         <p>{t("cliPage.lead")}</p>
+        <p>{t("cliPage.access")}</p>
         {deviceLabel && (
           <p className="rounded-xl border border-hairline bg-raised px-4 py-2 text-center text-sm font-medium text-heading">
             {t("cliPage.deviceLabel", { label: deviceLabel })}

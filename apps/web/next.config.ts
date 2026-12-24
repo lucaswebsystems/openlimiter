@@ -110,6 +110,8 @@ const nextConfig: NextConfig = {
    */
   async redirects() {
     return [
+      { source: "/device", destination: "/app/cli", permanent: false },
+      { source: "/:locale(en|pt-BR|es|de|ja)/device", destination: "/app/cli", permanent: false },
       /* Stripe returns a finished checkout to /app/billing, which is the
          address the hosted functions were built with and is not a page here.
          The portal is where every billing state is drawn, so the return lands

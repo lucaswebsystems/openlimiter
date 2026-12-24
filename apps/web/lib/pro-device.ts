@@ -39,6 +39,7 @@ async function post(
       headers,
       body: JSON.stringify(body),
       cache: "no-store",
+      ...(body.action === "claim" || body.action === "poll" ? { signal: AbortSignal.timeout(10_000) } : {}),
     });
     const text = await response.text();
     let parsed: unknown = null;
@@ -60,13 +61,15 @@ export interface ClaimDevice {
 }
 
 /** Claim a pairing code. The code travels in the body and nowhere else. */
-export function claimPairingCode(code: string, device: ClaimDevice): Promise<HostedResponse> {
-  return post("pair-device", { action: "claim", code, device });
+export function claimPairingCode(code: string, device: ClaimDevice, proof?: string): Promise<HostedResponse> {
+  return post("pair-device", { action: "claim", code, device, claim_proof: proof });
 }
 
-/** Ask whether the desktop has answered yet. */
-export function pollPairingClaim(claimId: string): Promise<HostedResponse> {
-  return post("pair-device", { action: "poll", claim_id: claimId });
+/** A receipt confirms the saved answer without sending either credential back. */
+export function pollPairingClaim(claimId: string, proof?: string, receipt?: string): Promise<HostedResponse> {
+  return post("pair-device", {
+    action: "poll", claim_id: claimId, claim_proof: proof, delivery_receipt: receipt,
+  });
 }
 
 /** Read the account's current meters with a read scoped device token. */
