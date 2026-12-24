@@ -1,4 +1,4 @@
-import type { Session, SupabaseClient } from "@supabase/supabase-js";
+import type { Session, SupabaseClient } from "@/lib/account-sdk";
 import { localStore } from "./account-storage";
 import { failureForStatus, SUPABASE_ANON_KEY, SUPABASE_URL, type ProFailure } from "./pro";
 

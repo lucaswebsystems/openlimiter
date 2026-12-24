@@ -3,7 +3,7 @@ import { runInNewContext } from "node:vm";
 import { LOCALES } from "@/i18n/locales";
 import { rememberLocale } from "@/lib/locale-choice";
 import { NextRequest } from "next/server";
-import type { Session, SupabaseClient } from "@supabase/supabase-js";
+import type { Session, SupabaseClient } from "@/lib/account-sdk";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createPhoneSessionRuntime, createSessionRuntime, observeAccountSession } from "@/lib/session-runtime";
 import { accountReturnDestination, authStorageKey, clearPrivateSessionState, createAccountClient } from "@/lib/account-client";

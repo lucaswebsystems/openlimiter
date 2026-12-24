@@ -1,4 +1,4 @@
-import type { Session, SupabaseClient } from "@supabase/supabase-js";
+import type { Session, SupabaseClient } from "@/lib/account-sdk";
 import { createElement } from "react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { NotificationBell } from "@/app/app/notification-bell";
@@ -17,7 +17,7 @@ vi.mock("@/lib/pro", async (original) => ({
   ...await original<typeof import("@/lib/pro")>(),
   SUPABASE_URL: "https://service.test", SUPABASE_ANON_KEY: "test",
 }));
-vi.mock("@supabase/supabase-js", () => ({ createClient: () => client }));
+vi.mock("@/lib/account-sdk", () => ({ createClient: () => client }));
 
 const session = { user: { id: "first" }, access_token: "first" } as Session;
 const { endpoint, p256dh, auth } = wire.register.body;

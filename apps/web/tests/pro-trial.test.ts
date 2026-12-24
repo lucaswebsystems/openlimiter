@@ -1,4 +1,4 @@
-import type { SupabaseClient } from "@supabase/supabase-js";
+import type { SupabaseClient } from "@/lib/account-sdk";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { entitlementOf } from "@/lib/pro";
 import {

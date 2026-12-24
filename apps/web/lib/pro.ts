@@ -1,4 +1,4 @@
-import type { SupabaseClient } from "@supabase/supabase-js";
+import type { SupabaseClient } from "@/lib/account-sdk";
 
 /**
  * The Pro account layer, as the website talks to it.

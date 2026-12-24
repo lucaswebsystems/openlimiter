@@ -1,5 +1,5 @@
 import { LOGIN_TOOL_NAMES, isLoginMoneyBalance, loginMeterUnit } from "@/app/app/engine/generated/core";
-import type { SupabaseClient } from "@supabase/supabase-js";
+import type { SupabaseClient } from "@/lib/account-sdk";
 import { callProFunction } from "@/lib/pro";
 
 const PROVIDER_PATTERN = /^[A-Z0-9_]{2,32}$/u;

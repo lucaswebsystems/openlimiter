@@ -1,4 +1,4 @@
-import type { Session, SupabaseClient } from "@supabase/supabase-js";
+import type { Session, SupabaseClient } from "@/lib/account-sdk";
 import { createElement } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { CliPageView as CliPage } from "@/app/app/cli/cli-page-view";

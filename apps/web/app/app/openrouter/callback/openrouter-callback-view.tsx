@@ -3,7 +3,7 @@
 import Link from "next/link";
 import { useTranslations } from "next-intl";
 import { type ReactNode, useEffect, useMemo, useRef, useState } from "react";
-import type { Session, SupabaseClient } from "@supabase/supabase-js";
+import type { Session, SupabaseClient } from "@/lib/account-sdk";
 import { BrandLockup } from "@/components/brand";
 import { createAccountClient, readKeepSignedIn, resumeAccountClient, stopAccountClient } from "@/lib/account-client";
 import { stripQueryParams } from "@/lib/browser-history";

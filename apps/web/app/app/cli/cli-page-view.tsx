@@ -12,7 +12,7 @@ import {
   useRef,
   useState,
 } from "react";
-import type { Session, SupabaseClient } from "@supabase/supabase-js";
+import type { Session, SupabaseClient } from "@/lib/account-sdk";
 import { BrandLockup } from "@/components/brand";
 import { SignInCard } from "@/components/sign-in-card";
 import { readKeepSignedIn, writeKeepSignedIn } from "@/lib/account-storage";

@@ -1,4 +1,4 @@
-import type { SupabaseClient } from "@supabase/supabase-js";
+import type { SupabaseClient } from "@/lib/account-sdk";
 
 /**
  * The unambiguous Base32 alphabet the CLI mints login codes from.

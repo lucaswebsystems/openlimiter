@@ -1,4 +1,4 @@
-import type { SupabaseClient } from "@supabase/supabase-js";
+import type { SupabaseClient } from "@/lib/account-sdk";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { authStorageKey, KEEP_SIGNED_IN_KEY } from "@/lib/account-client";
 import { createAccountSessionRuntime, type AccountSessionRuntime } from "@/lib/session-runtime";

@@ -1,4 +1,4 @@
-import type { AuthChangeEvent, Session, SupabaseClient } from "@supabase/supabase-js";
+import type { AuthChangeEvent, Session, SupabaseClient } from "@/lib/account-sdk";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { createAccountSessionRuntime, type AccountSessionRuntime } from "@/lib/session-runtime";
 
@@ -102,6 +102,16 @@ it.each([{ ok: true, providers: [] }, { ok: false, reason: "signed_out" }])(
     expect(localStorage.getItem("openlimiter-app-live")).toBeNull();
   },
 );
+
+it("asks for no cloud meters before somebody is signed in", async () => {
+  initial = null;
+  runtime.start();
+  await drain();
+  expect(fixture.cloud).not.toHaveBeenCalled();
+  auth("SIGNED_IN", account("first"));
+  await drain();
+  expect(fixture.cloud).toHaveBeenCalledTimes(1);
+});
 
 it("coalesces account reads and rejects every old result synchronously on account switch", async () => {
   let finish!: (result: unknown) => void;

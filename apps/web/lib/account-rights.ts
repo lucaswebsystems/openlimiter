@@ -1,4 +1,4 @@
-import type { SupabaseClient } from "@supabase/supabase-js";
+import type { SupabaseClient } from "@/lib/account-sdk";
 import { clearPrivateSessionState } from "./account-client";
 import { callProFunction } from "./pro";
 import { forgetPhonePush } from "./pro-notifications";

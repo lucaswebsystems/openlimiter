@@ -1,4 +1,4 @@
-import { createClient, type Session, type SupabaseClient } from "@supabase/supabase-js";
+import { createClient, type Session, type SupabaseClient } from "@/lib/account-sdk";
 import { SUPABASE_ANON_KEY, SUPABASE_URL } from "@/lib/pro";
 import { releasePhonePush } from "./pro-notifications";
 import { endPhoneSession } from "./phone-marker";
@@ -303,16 +303,14 @@ export function createAccountClient(keep: boolean): SupabaseClient | null {
   const callback = accountCallback();
   const storage = sessionStorageAdapter(keep);
   const client = createClient(SUPABASE_URL, SUPABASE_ANON_KEY, {
-    global: { fetch: (input, init) => fetch(input, { ...init, cache: "no-store" }) },
-    auth: {
-      persistSession: true,
-      autoRefreshToken: true,
-      flowType: "pkce",
-      // A function here only gates implicit callbacks. The SDK checks PKCE separately.
-      detectSessionInUrl: callback === "pkce",
-      storage,
-      ...(storageKey === null ? {} : { storageKey }),
-    },
+    fetch: (input, init) => fetch(input, { ...init, cache: "no-store" }),
+    persistSession: true,
+    autoRefreshToken: true,
+    flowType: "pkce",
+    // A function here only gates implicit callbacks. The SDK checks PKCE separately.
+    detectSessionInUrl: callback === "pkce",
+    storage,
+    ...(storageKey === null ? {} : { storageKey }),
   });
   if (callback) {
     // A missing verifier is silently skipped. Only a successful exchange removes the code.

@@ -1,4 +1,4 @@
-import type { SupabaseClient } from "@supabase/supabase-js";
+import type { SupabaseClient } from "@/lib/account-sdk";
 import { callProFunction, entitlementOf, proAccessState, readProAccount, type ProEntitlement } from "./pro";
 
 /**

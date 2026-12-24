@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import type { Session, SupabaseClient } from "@supabase/supabase-js";
+import type { Session, SupabaseClient } from "@/lib/account-sdk";
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { useProviderRows } from "./use-provider-rows";
 import type { ProviderDirectoryRow } from "./engine/generated/ui/provider-connect";

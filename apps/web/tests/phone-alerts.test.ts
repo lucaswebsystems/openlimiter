@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 import { runInNewContext } from "node:vm";
-import type { Session, SupabaseClient } from "@supabase/supabase-js";
+import type { Session, SupabaseClient } from "@/lib/account-sdk";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import {
   preferenceOf, readProAlertHistory, readProAlertPreferences, registerProPush,

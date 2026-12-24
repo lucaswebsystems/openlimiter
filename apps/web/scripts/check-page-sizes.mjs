@@ -13,7 +13,7 @@ const budgets = {
   "/[locale]/changelog": [320000, 455000],
   "/[locale]/privacy": [180000, 455000],
   "/[locale]/terms": [112000, 455000],
-  "/[locale]/pro": [93000, 750000],
+  "/[locale]/pro": [93000, 620000],
   "/[locale]/docs": [190000, 465000],
   "/blog": [78000, 455000],
   "/blog/[slug]": [100000, 455000],
@@ -21,7 +21,7 @@ const budgets = {
   "/app/pair": [44500, 578000],
   "/app/desktop": [48000, 415000],
   "/app/cli": [42000, 455000],
-  "/app/openrouter/callback": [48000, 710000],
+  "/app/openrouter/callback": [48000, 565000],
 };
 
 const dist = process.env.OL_DIST_DIR ?? ".next";
@@ -79,8 +79,8 @@ for (const page of pages.sort()) {
           const account = appFiles(loadable, "dashboard", "@/lib/session-runtime").filter(file => file.endsWith(".js"));
           const signedIn = scriptBytes(new Set([...ready, ...account]));
           console.log(path, view, signedIn, "JS including account refresh");
-          if (signedIn > 875000) {
-            console.error(view, "must fit 875000 JS bytes including account refresh");
+          if (signedIn > 740000) {
+            console.error(view, "must fit 740000 JS bytes including account refresh");
             process.exitCode = 1;
           }
         }

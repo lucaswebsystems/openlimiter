@@ -1,4 +1,4 @@
-import type { AuthChangeEvent, Session, SupabaseClient } from "@supabase/supabase-js";
+import type { AuthChangeEvent, Session, SupabaseClient } from "@/lib/account-sdk";
 import { applyKeepSignedIn, clearPrivateSessionState, createAccountClient, pendingAccountCleanup, resumeAccountClient, stopAccountClient, writeKeepSignedIn } from "./account-client";
 import { endPhoneSession } from "./phone-marker";
 import { createSessionRuntime, type SessionRuntime } from "./session-poll";
@@ -124,7 +124,7 @@ export function createAccountSessionRuntime(): AccountSessionRuntime {
     });
     const request = Promise.allSettled([
       quota, readSyncedApiSpend(client),
-      client === null ? Promise.resolve(null) : listCloudKeys(client),
+      client === null || !state.session ? Promise.resolve(null) : listCloudKeys(client),
     ]).then(([, spend, cloud]) => {
       if (!active || turn !== generation) return;
       publish({

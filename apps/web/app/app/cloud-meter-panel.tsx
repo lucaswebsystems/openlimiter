@@ -1,7 +1,7 @@
 "use client";
 
 import { formatAmount } from "@/lib/device-snapshots";
-import type { SupabaseClient } from "@supabase/supabase-js";
+import type { SupabaseClient } from "@/lib/account-sdk";
 import { useLocale, useTranslations } from "next-intl";
 import { useCallback, useEffect, useState } from "react";
 import {

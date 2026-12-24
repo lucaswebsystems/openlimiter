@@ -1,5 +1,5 @@
 import { createElement } from "react";
-import type { Session, SupabaseClient } from "@supabase/supabase-js";
+import type { Session, SupabaseClient } from "@/lib/account-sdk";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { CloudMeterPanel, CloudSpendRows } from "@/app/app/cloud-meter-panel";
 import { OpenRouterCallbackView as OpenRouterCallbackPage } from "@/app/app/openrouter/callback/openrouter-callback-view";
@@ -90,7 +90,7 @@ function typeInto(input: Element | null, value: string): void {
   });
 }
 
-/** A refusal as supabase-js hands it over: the response, its body still unread. */
+/** A refusal as the functions client hands it over: the response, its body still unread. */
 function refusal(status: number, error?: string) {
   return { data: null, error: { context: error === undefined ? { status } : Response.json({ error }, { status }) } };
 }

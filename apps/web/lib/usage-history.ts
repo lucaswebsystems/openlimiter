@@ -1,4 +1,4 @@
-import type { SupabaseClient } from "@supabase/supabase-js";
+import type { SupabaseClient } from "@/lib/account-sdk";
 import { forecast, freshnessPolicy, type Snapshot } from "@/app/app/engine/generated/core";
 import { callProFunction } from "./pro";
 import { browserTimeZone } from "./pro-notifications";

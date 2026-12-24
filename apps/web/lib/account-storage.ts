@@ -1,4 +1,4 @@
-import type { SupabaseClient } from "@supabase/supabase-js";
+import type { SupabaseClient } from "@/lib/account-sdk";
 import { terminalCode } from "./cli-login";
 import { SUPABASE_URL } from "./pro";
 
