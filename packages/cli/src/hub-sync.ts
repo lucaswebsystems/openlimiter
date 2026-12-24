@@ -683,17 +683,17 @@ async function syncSnapshots({ directory, snapshots, now }: RunSyncOptions): Pro
           (record["codex_account_id"] != null && typeof record["codex_account_id"] !== "string")) return null;
       const code = record["provider_id"].toUpperCase();
       if (!allowed.has(code)) continue;
-      const id = code === "OPENROUTER" ? record["id"] : code === "CODEX" && typeof record["codex_account_id"] === "string"
+      // A reading carries the record's own id or the id of the login behind it.
+      const login = code === "CODEX" && typeof record["codex_account_id"] === "string"
         ? opaqueAccountId("CODEX", record["codex_account_id"]) : null;
-      if (record["pause_reason"] == null) {
-        // Other readings are named after a login only the desktop can open, so
-        // the scan alone cannot tell which of them this connection vouches for.
-        if (id === null) active.delete(code);
-        else active.get(code)?.add(id);
-      } else if (id !== null && (record["pause_reason"] === "paused_by_user" || !active.get(code)?.has(id))) {
+      for (const id of login === null ? [record["id"]] : [record["id"], login]) {
+        if (record["pause_reason"] == null) active.get(code)?.add(id);
         // Only a person's own pause outranks a login found on this computer.
-        paused.add(code + ":" + id);
+        else if (record["pause_reason"] === "paused_by_user" || !active.get(code)?.has(id)) paused.add(code + ":" + id);
       }
+      // Only the desktop can open the other logins to learn their id, so the
+      // scan alone cannot tell which readings this connection vouches for.
+      if (record["pause_reason"] == null && login === null && code !== "OPENROUTER") active.delete(code);
     }
   }
   for (const row of snapshots) {

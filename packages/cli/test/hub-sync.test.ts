@@ -2,7 +2,7 @@ import { mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import { PROVIDER_CODES, writeSnapshotCache, type Snapshot } from "@openlimiter/core";
+import { PROVIDER_CODES, opaqueAccountId, writeSnapshotCache, type Snapshot } from "@openlimiter/core";
 import { runCli } from "../src/cli.js";
 import { writeSession } from "../src/session.js";
 import type { HubReply, HubRequest, HubTransport } from "../src/hub.js";
@@ -560,6 +560,25 @@ describe("sync consent", () => {
     ] }));
     expect((await runSync({ ...options, snapshots: [row], transport })).kind).toBe("accepted");
     expect(JSON.parse(sent[0]!.body).usage_samples).toEqual([expect.objectContaining({ account_id: "grok-opaque" })]);
+  });
+
+  it("matches a Codex connection by its own id and by its login", async () => {
+    const { options, directory } = await signedIn();
+    await writeFile(path.join(directory, "detection-policy.json"), JSON.stringify({
+      scanned_at: Date.parse(NOW), accounts: { ...detected, CODEX: [] }
+    }));
+    const login = opaqueAccountId("CODEX", "workspace-1");
+    const snapshots = ["codex-connection", login, "former"].map((accountId) => usageSnapshot({ provider: "CODEX", accountId }));
+    const connect = (pause_reason: string | null) => writeFile(path.join(directory, "connections.json"), JSON.stringify({
+      version: 4, connections: [{ id: "codex-connection", provider_id: "codex", codex_account_id: "workspace-1", pause_reason }]
+    }));
+    const { transport, sent } = recordingTransport(() => accepted(1));
+    await connect(null);
+    await runSync({ ...options, snapshots, transport });
+    expect(JSON.parse(sent[0]!.body).usage_samples.map((row: { account_id: string }) => row.account_id).sort())
+      .toEqual(["codex-connection", login].sort());
+    await connect("paused_by_user");
+    expect((await runSync({ ...options, snapshots, transport })).kind).toBe("nothing_to_sync");
   });
 
   it("never treats a broken provider list as unrestricted", async () => {
