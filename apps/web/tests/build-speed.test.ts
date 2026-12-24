@@ -34,6 +34,20 @@ it("renders device readings without the pasted document parsers", () => {
   }
 });
 
+it("keeps the full engine and account SDK off the first bar path", () => {
+  const dashboard = readFileSync("app/app/dashboard.tsx", "utf8");
+  expect(dashboard.replace(/^import type .*$/gmu, "")).not.toMatch(/from "(?:\.\/engine|@\/lib\/session-runtime)"/u);
+  const cli = readFileSync("app/app/cli/cli-page-view.tsx", "utf8");
+  expect(cli.replace(/^import type .*$/gmu, "")).not.toContain('from "@/lib/account-client"');
+});
+
+it("preloads a chosen view from HTML and budgets each view in addition to the shell", () => {
+  expect(readFileSync("app/app/page.tsx", "utf8")).toContain("preload");
+  const sizes = readFileSync("scripts/check-page-sizes.mjs", "utf8");
+  expect(sizes).toContain("react-loadable-manifest");
+  for (const view of ["dashboard", "device-view"]) expect(sizes).toContain(view);
+});
+
 it("uses one copy of the engine registry for the app and phone", () => {
   for (const file of ["pieces.tsx", "connect.tsx"]) {
     const source = readFileSync("app/app/" + file, "utf8");

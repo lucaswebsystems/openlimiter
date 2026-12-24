@@ -2,7 +2,8 @@ import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { createElement } from "react";
 import { NextIntlClientProvider, useTranslations } from "next-intl";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { pickClientMessages } from "@/components/site-document";
 import { useClaudeMeterCopy } from "@/app/app/use-claude-meter-copy";
 import catalog from "../messages/en.json";
 import de from "../messages/de.json";
@@ -12,13 +13,13 @@ import ptBr from "../messages/pt-BR.json";
 import proFeatures from "@/lib/pro-features.json";
 import { render, type Mounted } from "./render";
 
+vi.mock("next/font/google", () => ({ Inter: () => ({ variable: "" }) }));
+
 /* Read from the layout itself, so this test cannot drift from what ships. */
 const APP_NAMESPACES = JSON.parse(
-  /namespaces=\{(\[[^\]]*\])\}/u.exec(readFileSync(resolve(process.cwd(), "app/app/layout.tsx"), "utf8"))?.[1] ?? "[]",
-) as (keyof typeof catalog)[];
-const appMessages = Object.fromEntries(
-  APP_NAMESPACES.map((namespace) => [namespace, catalog[namespace]]),
-);
+  /namespaces=\{(\[.*\])\}/u.exec(readFileSync(resolve(process.cwd(), "app/app/layout.tsx"), "utf8"))?.[1] ?? "[]",
+) as Parameters<typeof pickClientMessages>[1];
+const appMessages = pickClientMessages(catalog, APP_NAMESPACES);
 
 function MessageProbe() {
   const t = useTranslations("hub");
@@ -62,6 +63,10 @@ afterEach(() => {
 });
 
 describe("app message loading", () => {
+  it("leaves portal billing and device management out of product HTML", () => {
+    expect(Object.keys(appMessages.proPortal).sort()).toEqual(["plan", "upgrade"]);
+  });
+
   /* 2.1.7, plan item 8: the direct Claude request is opt in, and every page
      that mentions it says so: off until you turn it on, what it sends, to
      whom, how often, and that it becomes the source of every Claude bar. The

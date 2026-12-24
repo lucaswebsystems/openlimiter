@@ -1,5 +1,5 @@
 import type { AuthChangeEvent, Session, SupabaseClient } from "@supabase/supabase-js";
-import { applyKeepSignedIn, clearPrivateSessionState, createAccountClient, pendingAccountCleanup, readKeepSignedIn, resumeAccountClient, stopAccountClient, writeKeepSignedIn } from "./account-client";
+import { applyKeepSignedIn, clearPrivateSessionState, createAccountClient, pendingAccountCleanup, resumeAccountClient, stopAccountClient, writeKeepSignedIn } from "./account-client";
 import { endPhoneSession } from "./phone-session";
 import { createSessionRuntime, type SessionRuntime } from "./session-poll";
 import { listCloudKeys, type CloudMeterKey } from "./cloud-meter";
@@ -7,7 +7,8 @@ import { clearIntent, pendingIntent } from "./pending-intent";
 import { readProAccount, type ProEntitlement } from "./pro";
 import { readSyncedApiSpend, readSyncedUsage, type SyncedApiSpend, type SyncedUsageResult } from "./synced-usage";
 import type { Snapshot } from "../app/app/engine";
-import { normalizeReadings } from "../app/app/engine/readings";
+import { clearAccountBars, openingAccountState, readLiveSnapshots, saveAccountBars, WEB_SYNC_KEY } from "./account-bars";
+import { storedAccountId } from "./account-storage";
 
 export { createPhoneSessionRuntime, createSessionRuntime, SESSION_POLL_MS, type SessionRuntime } from "./session-poll";
 
@@ -44,6 +45,7 @@ export interface AccountSessionState {
   keepSignedIn: boolean;
   syncEnabled: boolean;
   live: readonly Snapshot[];
+  liveOwner: string | null;
   syncedUsage: SyncedUsageResult | null;
   /** The newest usage read failed. `syncedUsage` still holds the last good rows, if any. */
   usageFailed: boolean;
@@ -63,23 +65,9 @@ export interface AccountSessionRuntime extends SessionRuntime<AccountSessionStat
   logout(): Promise<void>;
 }
 
-const LIVE_KEY = "openlimiter-app-live";
-const WEB_SYNC_KEY = "openlimiter-web-sync-enabled";
-function readLiveSnapshots(): Snapshot[] {
-  try {
-    const raw = window.localStorage.getItem(LIVE_KEY);
-    const rows: unknown = raw ? JSON.parse(raw) : null;
-    return Array.isArray(rows) ? normalizeReadings(rows).snapshots : [];
-  } catch { return []; }
-}
-
 /** The freeze boundary: identity, clients, private results and storage move together. */
 export function createAccountSessionRuntime(): AccountSessionRuntime {
-  let state: AccountSessionState = {
-    client: null, session: undefined, keepSignedIn: readKeepSignedIn(), syncEnabled: true,
-    live: [], syncedUsage: null, usageFailed: false, syncedSpend: [], cloudRows: [],
-    spendFailed: false, cloudFailed: false, entitlement: undefined,
-  };
+  let state = openingAccountState();
   let active = false;
   let generation = 0;
   let authRevision = 0;
@@ -114,20 +102,31 @@ export function createAccountSessionRuntime(): AccountSessionRuntime {
     if (flight) return flight;
     const turn = generation;
     const client = state.client;
-    const request = Promise.allSettled([
-      readSyncedUsage(client), readSyncedApiSpend(client),
-      client === null ? Promise.resolve(null) : listCloudKeys(client),
-    ]).then(([usage, spend, cloud]) => {
+    // Slow spend sources must never delay fresh bars or a session refusal.
+    const quota = readSyncedUsage(client).catch((): SyncedUsageResult => ({
+      ok: false, reason: "unavailable",
+    })).then(answer => {
       if (!active || turn !== generation) return;
       /* A failed read is not an empty account. The last rows that arrived stay,
          aging under their own freshness rules, the failure is flagged for the
          hub to say, and the poll asks again. Only a definite answer replaces
          them. */
-      const answer: SyncedUsageResult = usage.status === "fulfilled" ? usage.value : { ok: false, reason: "unavailable" };
       const failed = !answer.ok && answer.reason === "unavailable";
+      const refused = !answer.ok && answer.reason === "signed_out";
+      if (state.session && answer.ok) saveAccountBars(state.session.user.id, answer.providers);
+      if (refused) clearAccountBars();
       publish({
+        ...((answer.ok || refused) && { live: [] }),
         syncedUsage: failed && state.syncedUsage?.ok === true ? state.syncedUsage : answer,
         usageFailed: failed,
+      });
+    });
+    const request = Promise.allSettled([
+      quota, readSyncedApiSpend(client),
+      client === null ? Promise.resolve(null) : listCloudKeys(client),
+    ]).then(([, spend, cloud]) => {
+      if (!active || turn !== generation) return;
+      publish({
         ...(spend.status === "fulfilled" && spend.value.ok
           ? { syncedSpend: spend.value.sources, spendFailed: false } : { spendFailed: true }),
         ...(cloud.status === "fulfilled" && cloud.value?.ok
@@ -167,13 +166,20 @@ export function createAccountSessionRuntime(): AccountSessionRuntime {
       if (event === "SIGNED_IN") locallySignedOut = false;
       const previous = state.session?.user.id ?? null;
       const identity = next?.user.id ?? null;
+      const liveOwner = storedAccountId() === identity ? identity : null;
+      const changed = (previous ?? state.liveOwner) !== null && (previous ?? state.liveOwner) !== identity;
+      if (changed || event === "SIGNED_OUT" || !next) {
+        clearAccountBars();
+        publish({ live: [], liveOwner });
+      } else if (state.session === undefined && !pendingAccountCleanup(client)) {
+        publish({ liveOwner, live: readLiveSnapshots(liveOwner, true) });
+      }
       if (previous !== identity || event === "SIGNED_OUT") {
         invalidate();
         clearResults();
       }
       if (event === "SIGNED_OUT" || (previous !== null && previous !== identity)) {
         clearIntent();
-        publish({ live: [] });
       } else if (next) pendingIntent(next.user.id);
       publish({ session: next });
       const cleanup = pendingAccountCleanup(client);
@@ -232,17 +238,13 @@ export function createAccountSessionRuntime(): AccountSessionRuntime {
       active = true;
       try {
         const store = window.localStorage;
-        const legacy = store.getItem("openlimiter-app-snapshots");
-        if (legacy !== null && store.getItem("openlimiter-app-sample") !== "1" && store.getItem(LIVE_KEY) === null) {
-          store.setItem(LIVE_KEY, legacy);
-        }
+        // These older snapshots had no account identity.
         store.removeItem("openlimiter-app-snapshots");
         store.removeItem("openlimiter-app-sample");
         state = { ...state, syncEnabled: store.getItem(WEB_SYNC_KEY) !== "false" };
       } catch { /* Storage is optional. */ }
       if (state.client) void resumeAccountClient(state.client);
-      publish({ client: state.client ?? createAccountClient(state.keepSignedIn),
-        live: locallySignedOut || pendingAccountCleanup(state.client) ? [] : readLiveSnapshots() });
+      publish({ client: state.client ?? createAccountClient(state.keepSignedIn) });
       if (document.visibilityState !== "hidden") void read();
       attach();
     },
@@ -257,7 +259,9 @@ export function createAccountSessionRuntime(): AccountSessionRuntime {
     current: () => state,
     subscribe(listener) { listeners.add(listener); return () => { listeners.delete(listener); }; },
     refresh() {
-      if (!locallySignedOut && !pendingAccountCleanup(state.client)) publish({ live: readLiveSnapshots() });
+      if (!locallySignedOut && state.session && !pendingAccountCleanup(state.client)) {
+        publish({ live: readLiveSnapshots(state.session.user.id, true) });
+      }
       return read();
     },
     refreshEntitlement,
@@ -268,6 +272,7 @@ export function createAccountSessionRuntime(): AccountSessionRuntime {
     setSyncEnabled(next) {
       invalidate();
       clearResults();
+      if (!next) { clearAccountBars(); publish({ live: [] }); }
       try { window.localStorage.setItem(WEB_SYNC_KEY, String(next)); } catch { /* Keep the choice in memory. */ }
       publish({ syncEnabled: next });
       startPoll();
@@ -279,7 +284,8 @@ export function createAccountSessionRuntime(): AccountSessionRuntime {
       invalidate();
       clearIntent();
       clearResults();
-      publish({ session: null, live: [] });
+      clearAccountBars();
+      publish({ session: null, live: [], liveOwner: null });
       // Invalidate phone reads now, but leave the account token for Supabase's revocation.
       void endPhoneSession();
       try {

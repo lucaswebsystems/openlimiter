@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { useTranslations } from "next-intl";
-import { type ReactNode, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { lazy, Suspense, type ReactNode, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import {
   amountRows,
   DEVICE_FRESH_MILLISECONDS,
@@ -22,6 +22,7 @@ import {
   pairShouldPoll,
   pairStateAfterClaim,
   pairStateAfterPoll,
+  pairStateAfterRefusal,
   pairStateAfterTimeout,
   type PairState,
 } from "@/lib/pairing";
@@ -29,6 +30,7 @@ import {
   establishPhoneSession,
   PHONE_READ_STARTED,
   phoneDisplayGeneration,
+  phoneRequestGuard,
   readPhoneLastBars,
   readPhonePairMeta,
   phoneEntitlementOf,
@@ -49,8 +51,7 @@ import { useClaudeMeterCopy } from "../use-claude-meter-copy";
 import { InstallControl, runningInstalled } from "../install";
 import { PhoneSettings } from "./phone-settings";
 import { PhoneTabs, type PhoneTab } from "./phone-tabs";
-import { ProTab } from "./pro-tab";
-import { authStorageKey, readKeepSignedIn } from "@/lib/account-storage";
+import { storedAccountId } from "@/lib/account-storage";
 
 /**
  * The pairing flow, at 375 wide first, and the phone's own dashboard after.
@@ -70,6 +71,8 @@ import { authStorageKey, readKeepSignedIn } from "@/lib/account-storage";
  * the one answer that ends the pairing; every other failure keeps the last
  * good bars on screen with the stale mark.
  */
+
+const ProTab = lazy(() => import("./pro-tab").then(m => ({ default: m.ProTab })));
 
 interface BrowserMeta {
   platform: string;
@@ -103,19 +106,19 @@ const BUTTON_SOLID = `${BUTTON} border-transparent bg-primary text-on-primary ho
 
 function Card({
   title,
-  tone = "neutral",
+  pairing = false,
   children,
 }: {
   title: string;
-  tone?: "neutral" | "accent";
+  pairing?: boolean;
   children: ReactNode;
 }) {
   return (
-    <section className={CARD} aria-live="polite">
+    <section className={CARD} aria-live="polite" data-ol-defer-reload={pairing ? "" : undefined}>
       <h1 className="flex items-center justify-center gap-2 text-lg font-medium text-heading">
         <span
           aria-hidden="true"
-          className={`h-2 w-2 flex-none rounded-full ${tone === "accent" ? "bg-accent-solid" : "bg-muted"}`}
+          className={`h-2 w-2 flex-none rounded-full ${pairing ? "bg-accent-solid" : "bg-muted"}`}
         />
         {title}
       </h1>
@@ -154,6 +157,7 @@ function CodeEntry({
   const code = pairCodeFromFragment(`code=${value}`);
   return (
     <form
+      data-ol-defer-reload={value ? "" : undefined}
       className={`${CARD} space-y-3 text-center`}
       onSubmit={(event) => {
         event.preventDefault();
@@ -477,7 +481,11 @@ function PairedPhone({
           tabIndex={0}
           hidden={tab !== "pro"}
         >
-          <ProTab entitlement={entitlement} reading={!answered} />
+          {tab === "pro" && (
+            <Suspense fallback={<SkeletonRows />}>
+              <ProTab entitlement={entitlement} reading={!answered} />
+            </Suspense>
+          )}
         </section>
       </main>
       <PhoneTabs active={tab} onSelect={setTab} />
@@ -515,15 +523,6 @@ function initialFragmentState(): PairState {
   return next;
 }
 
-function hasHubSession(): boolean {
-  const key = authStorageKey();
-  if (key === null) return false;
-  try {
-    const storage = readKeepSignedIn() ? window.localStorage : window.sessionStorage;
-    return storage.getItem(key) !== null;
-  } catch { return false; }
-}
-
 export function PairFlow({ lockup = null }: { lockup?: ReactNode }) {
   const t = useTranslations("hub");
   const defaultLabel = t("pairPage.defaultLabel");
@@ -536,7 +535,7 @@ export function PairFlow({ lockup = null }: { lockup?: ReactNode }) {
   const [pairedLabel, setPairedLabel] = useState<string | null>(null);
   const displayGeneration = useSyncExternalStore(subscribePhonePairing, phoneDisplayGeneration, () => null);
   const [checkingExisting, setCheckingExisting] = useState(() => state.phase !== "claiming");
-  const attempt = useRef<{ proof: string; device: ClaimDevice } | null>(null);
+  const attempt = useRef<{ proof: string; device: ClaimDevice; current: () => boolean } | null>(null);
 
   /* A retry waits on the same proof and deadline. Only a new scan or typed
      code enters claiming again. */
@@ -549,14 +548,16 @@ export function PairFlow({ lockup = null }: { lockup?: ReactNode }) {
     let live = true;
     const claim = async () => {
       if (!attempt.current) {
+        const current = phoneRequestGuard();
         const hash = await pairHash(navigator.userAgent);
         if (!live) return;
         attempt.current = {
+          current,
           proof: newPairProof(),
           device: { ...pairDeviceMeta(browserMeta()), user_agent_hash: hash },
         };
       }
-      if (Date.now() >= deadline * 1_000) {
+      if (!attempt.current.current() || Date.now() >= deadline * 1_000) {
         setState(pairStateAfterTimeout);
         return;
       }
@@ -594,7 +595,7 @@ export function PairFlow({ lockup = null }: { lockup?: ReactNode }) {
   useEffect(() => {
     if (!checkingExisting || state.phase !== "noCode") return;
     const meta = readPhonePairMeta();
-    if (!meta && runningInstalled() && hasHubSession()) {
+    if (!meta && runningInstalled() && storedAccountId()) {
       window.location.replace("/app");
       return;
     }
@@ -610,22 +611,37 @@ export function PairFlow({ lockup = null }: { lockup?: ReactNode }) {
     const deadline = state.expiresAt * 1_000;
     let waiting = state;
     let live = true;
-    let resume: (() => void) | undefined;
-    let timer: number | undefined;
+    const controller = new AbortController();
+    const expire = window.setTimeout(() => {
+      controller.abort();
+      setState(pairStateAfterTimeout);
+    }, Math.max(0, deadline - Date.now()));
+    const wait = (signal: AbortSignal, delay: number) => new Promise<void>((resolve) => {
+      const resume = () => {
+        window.clearTimeout(timer);
+        window.removeEventListener("online", resume);
+        signal.removeEventListener("abort", resume);
+        resolve();
+      };
+      const timer = window.setTimeout(resume, Math.min(delay, deadline - Date.now()));
+      window.addEventListener("online", resume);
+      signal.addEventListener("abort", resume);
+    });
     // Keep refusals in the same serial request. Restarting serialPoll would poll immediately.
-    const ask = async (receipt?: string, current?: () => boolean) => {
+    const ask = async (receipt?: string, current = attempt.current?.current) => {
       while (live && pairShouldPoll(waiting) && (!current || current())) {
+        if (!navigator.onLine) {
+          await wait(controller.signal, deadline - Date.now());
+          continue;
+        }
         const { body, status } = await pollPairingClaim(claimId, attempt.current?.proof, receipt);
-        if (!live) return null;
+        if (!live || !pairShouldPoll(waiting) || (current && !current())) return null;
         const next = pairStateAfterPoll(waiting, body, status);
         if (next.phase !== "waiting" || next.pollInterval === PAIRING_POLL_MILLISECONDS) {
           return { next, body, status };
         }
         waiting = next;
-        await new Promise<void>((resolve) => {
-          resume = resolve;
-          timer = window.setTimeout(resolve, next.pollInterval);
-        });
+        await wait(controller.signal, next.pollInterval);
       }
       return null;
     };
@@ -647,34 +663,44 @@ export function PairFlow({ lockup = null }: { lockup?: ReactNode }) {
         if (!pair) throw new Error("Invalid delivery");
         const confirm = body && typeof body === "object" &&
           "confirmation_required" in body && body.confirmation_required === true;
-        const saved = await establishPhoneSession(pair, label, confirm ? {
+        // Keep only the copy owned by the session handoff.
+        if (body && typeof body === "object") {
+          if ("token" in body) body.token = "";
+          if ("refresh_credential" in body) body.refresh_credential = "";
+        }
+        const saved = await establishPhoneSession(pair, label, {
           deadline,
-          async confirm(current) {
+          signal: controller.signal,
+          wait(signal, offline) {
+            if (offline) return wait(signal, deadline - Date.now());
+            waiting = pairStateAfterRefusal(waiting);
+            return wait(signal, waiting.pollInterval);
+          },
+          confirm: confirm ? async (current) => {
             const receipt = await pairHash(pair.token);
             pair.token = "";
             pair.refreshCredential = "";
             const result = await ask(receipt, current);
             return result?.status === 200 && result.body !== null && typeof result.body === "object" &&
               "status" in result.body && result.body.status === "delivered";
-          },
-        } : undefined);
+          } : undefined,
+        });
         if (!live) return;
+        if (Date.now() >= deadline) {
+          setState(pairStateAfterTimeout);
+          return;
+        }
         if (!saved) throw new Error("Session unavailable");
         setState(next);
         setPairedLabel(label);
       } catch {
         if (live) setState((current) => ({ ...current, phase: "error" }));
-      } finally {
-        if (pair) {
-          pair.token = "";
-          pair.refreshCredential = "";
-        }
       }
     }, PAIRING_POLL_MILLISECONDS);
     return () => {
       live = false;
-      window.clearTimeout(timer);
-      resume?.();
+      window.clearTimeout(expire);
+      controller.abort();
       poll.stop();
     };
   }, [state]);
@@ -696,11 +722,13 @@ export function PairFlow({ lockup = null }: { lockup?: ReactNode }) {
     return () => window.clearInterval(timer);
   }, [state.phase, state.expiresAt]);
 
-  if (pairedLabel !== null) {
+  const storedLabel = state.phase === "noCode" && checkingExisting && displayGeneration != null
+    ? readPhonePairMeta()?.label : undefined;
+  if (pairedLabel !== null || storedLabel !== undefined) {
     return (
       <PairedPhone
         key={displayGeneration === null ? "replacing" : displayGeneration}
-        label={readPhonePairMeta()?.label ?? pairedLabel}
+        label={readPhonePairMeta()?.label ?? pairedLabel ?? defaultLabel}
         t={t}
         lockup={lockup}
         onUnpaired={() => {
@@ -717,7 +745,7 @@ export function PairFlow({ lockup = null }: { lockup?: ReactNode }) {
      reading card up rather than falling through to the error card. */
   if (checkingExisting || state.phase === "reading" || state.phase === "claiming" || state.phase === "approved") {
     return (
-      <Card title={t("pairPage.setup.reading.title")} tone="accent">
+      <Card title={t("pairPage.setup.reading.title")} pairing>
         <p>{t("pairPage.setup.reading.body")}</p>
       </Card>
     );
@@ -734,7 +762,7 @@ export function PairFlow({ lockup = null }: { lockup?: ReactNode }) {
 
   return (
     <div className="space-y-4">
-      <Card title={t("pairPage.setup.waiting.title")} tone="accent">
+      <Card title={t("pairPage.setup.waiting.title")} pairing>
         <p>{t("pairPage.setup.waiting.computer")}</p>
         {state.code !== null && <CodeReadout code={state.code} />}
         <p>

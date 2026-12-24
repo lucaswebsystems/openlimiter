@@ -1,4 +1,4 @@
-import { NextIntlClientProvider } from "next-intl";
+import { NextIntlClientProvider, type AbstractIntlMessages } from "next-intl";
 import { getMessages, getTranslations } from "next-intl/server";
 import { Inter } from "next/font/google";
 import type { ReactNode } from "react";
@@ -14,6 +14,18 @@ const inter = Inter({
   preload: true,
 });
 
+type Namespace = string | readonly [string, ...string[]];
+
+export function pickClientMessages(messages: AbstractIntlMessages, namespaces: readonly Namespace[]) {
+  return Object.fromEntries(namespaces.map(entry => {
+    if (typeof entry === "string") return [entry, messages[entry]];
+    const [name, ...keys] = entry;
+    const group = messages[name];
+    if (!group || typeof group === "string") throw new Error("Missing namespace " + name);
+    return [name, Object.fromEntries(keys.map(key => [key, group[key]]))];
+  }));
+}
+
 /* Shared paint, language and keyboard controls. Only the site supplies marketing content. */
 export async function SiteDocument({
   locale,
@@ -23,15 +35,13 @@ export async function SiteDocument({
 }: Readonly<{
   locale: Locale;
   children: ReactNode;
-  namespaces: readonly string[];
+  namespaces: readonly Namespace[];
   beforePaint?: ReactNode;
 }>) {
   const messages = await getMessages({ locale });
   const t = await getTranslations({ locale, namespace: "common" });
 
-  const clientMessages = Object.fromEntries(
-    namespaces.map((namespace) => [namespace, messages[namespace]])
-  );
+  const clientMessages = pickClientMessages(messages, namespaces);
 
   return (
     <html lang={locale} className={inter.variable} suppressHydrationWarning>

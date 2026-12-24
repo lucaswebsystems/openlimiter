@@ -182,6 +182,20 @@ describe("rearrangeable provider grid", () => {
     expect(style).toMatch(/\.window-line\s*\{[^}]*grid-template-columns:\s*var\(--row-columns\)/u);
   });
 
+  it("gives a phone every name in full and leaves wider screens alone", async () => {
+    const layout = () => mounted?.container.querySelector("openlimiter-provider-row")?.getAttribute("data-layout");
+    mounted = render(createElement(ProviderRows, { rows: [row("CLAUDE", "Claude")] }));
+    await flush();
+    expect(layout()).toBeNull();
+    mounted.unmount();
+
+    const wide = window.matchMedia;
+    window.matchMedia = (query) => ({ ...wide(query), matches: query === "(max-width: 30rem)" });
+    mounted = render(createElement(ProviderRows, { rows: [row("CLAUDE", "Claude")] }));
+    await flush();
+    expect(layout()).toBe("stacked");
+  });
+
   /* 2.1.7, plan item 7: nothing on the hub or the phone pushes toward the
      direct Claude request, so a Claude card without model windows says
      nothing about turning it on. */

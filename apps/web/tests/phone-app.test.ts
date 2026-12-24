@@ -137,6 +137,27 @@ describe("the paired phone display cache", () => {
     expect(readPhoneLastBars()).toBeNull();
   });
 
+  it("clears the pair even if taking the replacement lease throws", async () => {
+    const pair = { token: "delivered", expiresAt: Date.now() / 1000 + 60,
+      refreshCredential: "refresh", refreshExpiresAt: Date.now() / 1000 + 3600 };
+    const id = vi.spyOn(crypto, "randomUUID").mockImplementation(() => { throw new Error("offline"); });
+    try {
+      await expect(establishPhoneSession(pair, "Phone")).rejects.toThrow("offline");
+      expect(pair).toMatchObject({ token: "", refreshCredential: "" });
+    } finally { id.mockRestore(); }
+  });
+
+  it.each(["lost", "refused", "accepted"])("clears both credentials when a handoff is %s", async result => {
+    const pair = { token: "delivered", expiresAt: Date.now() / 1000 + 60,
+      refreshCredential: "refresh", refreshExpiresAt: Date.now() / 1000 + 3600 };
+    vi.stubGlobal("fetch", vi.fn(async () => {
+      if (result === "lost") throw new Error("offline");
+      return Response.json({ ok: result === "accepted" }, { status: result === "refused" ? 403 : 200 });
+    }));
+    expect(await establishPhoneSession(pair, "Phone")).toBe(result === "accepted");
+    expect(pair).toMatchObject({ token: "", refreshCredential: "" });
+  });
+
   it("reads normally after a reload abandoned a replacement in this tab", async () => {
     vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => String(input).endsWith("session")
       ? new Promise<Response>(() => undefined) : new Response(JSON.stringify({ body }), { status: 200 })));

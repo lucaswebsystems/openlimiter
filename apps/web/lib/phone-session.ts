@@ -16,16 +16,15 @@
  * THE TWO HALVES OF THIS MODULE
  * ------------------------------
  * The wire parsing and the pure renew/read decisions (`phonePairOf`,
- * `renewPhonePair`, `readPhoneBars`, `isRevokedEpochResponse`) run on the
- * SERVER, inside the three route handlers, which are the only code that ever
- * holds the actual secrets. The browser facing helpers at the bottom
- * (`establishPhoneSession`, `requestPhoneRenewal`, `requestPhoneRead`,
- * `endPhoneSession`) run in the tab and talk to those routes over fetch,
- * carrying nothing but the local marker.
+ * `renewPhonePair`, `readPhoneBars`, `isRevokedEpochResponse`) run inside the
+ * three route handlers. Only the first handoff carries credentials in the
+ * browser. Later calls to those routes rely on the cookies.
  */
 
-import { readDeviceSnapshots, renewPhoneCredential, type HostedResponse } from "./pro-device";
-import { meterRowsOf } from "./device-snapshots";
+import { readDeviceSnapshots, renewPhoneCredential, retryablePairingResponse, type HostedResponse } from "./pro-device";
+import { readStoredBars, writeStoredBars } from "./phone-bars";
+import { instantSeconds, PHONE_LAST_BARS_KEY, PHONE_PAIR_META_KEY, readPhonePairMeta, type PhonePairMeta } from "./phone-marker";
+export { PHONE_LAST_BARS_KEY, PHONE_PAIR_META_KEY, readPhonePairMeta, type PhonePairMeta } from "./phone-marker";
 import { PRO_PLAN_STATES, entitlementOf, type ProEntitlement } from "./pro";
 
 /** Renew once the token is this close to its end, rather than at it. */
@@ -51,12 +50,8 @@ export const PHONE_TOKEN_COOKIE = "ol-phone-token";
 /** The single use refresh credential, under the same protections. */
 export const PHONE_REFRESH_COOKIE = "ol-phone-refresh";
 
-/** The one local storage key for the non-secret pairing marker. */
-export const PHONE_PAIR_META_KEY = "openlimiter-phone-pair-meta";
-export const PHONE_LAST_BARS_KEY = "openlimiter-phone-last-bars";
+export { PHONE_LAST_BARS_VERSION } from "./phone-bars";
 export const PHONE_PAIRING_GENERATION_KEY = "openlimiter-phone-pairing-generation";
-export const PHONE_LAST_BARS_VERSION = 1;
-const PHONE_LAST_BARS_LIMIT = 128;
 const PHONE_DISABLED_KEY = "openlimiter-phone-disabled";
 const PHONE_PAIRING_PENDING_KEY = "openlimiter-phone-pairing-pending";
 const PHONE_PAIRING_OWNER_KEY = "openlimiter-phone-pairing-owner";
@@ -80,34 +75,12 @@ export interface PhonePair {
   refreshExpiresAt: number;
 }
 
-/**
- * The non-secret marker this browser is allowed to keep: a label, and when
- * the current read token expires. Neither reads a meter or proves anything to
- * the server; both exist purely so this tab (and its siblings) know when to
- * ask for a renewal without a round trip on every render.
- */
-export interface PhonePairMeta {
-  label: string;
-  expiresAt: number;
-}
-
 /* ------------------------------------------------------------ wire shape */
 
 function record(value: unknown): Record<string, unknown> | null {
   return value !== null && typeof value === "object" && !Array.isArray(value)
     ? (value as Record<string, unknown>)
     : null;
-}
-
-function instantSeconds(value: unknown): number | null {
-  if (typeof value === "number" && Number.isFinite(value)) {
-    return Math.floor(value);
-  }
-  if (typeof value === "string") {
-    const parsed = Date.parse(value);
-    if (Number.isFinite(parsed)) return Math.floor(parsed / 1_000);
-  }
-  return null;
 }
 
 /**
@@ -132,26 +105,6 @@ export function phonePairOf(value: unknown): PhonePair | null {
 }
 
 /* ---------------------------------------------------- the non-secret marker */
-
-function metaRecord(value: unknown): PhonePairMeta | null {
-  const row = record(value);
-  if (row === null) return null;
-  const label = typeof row.label === "string" ? row.label : "";
-  const expiresAt = instantSeconds(row.expiresAt);
-  if (label === "" || expiresAt === null) return null;
-  return { label, expiresAt };
-}
-
-/** The stored marker, or null when there is none or it cannot be trusted. */
-export function readPhonePairMeta(): PhonePairMeta | null {
-  if (typeof window === "undefined") return null;
-  try {
-    const raw = window.localStorage.getItem(PHONE_PAIR_META_KEY);
-    return raw === null ? null : metaRecord(JSON.parse(raw));
-  } catch {
-    return null;
-  }
-}
 
 export function writePhonePairMeta(meta: PhonePairMeta): void {
   if (typeof window === "undefined") return;
@@ -383,11 +336,14 @@ export async function readPhoneBars(
 }
 
 /* ======================================================================= */
-/* Browser facing helpers. Everything below runs in the tab and never holds
-   a secret; it only calls the same-origin routes that do.                  */
+/* Browser helpers. Only the initial handoff carries credentials. */
 /* ======================================================================= */
 
-async function postJson(path: string, body?: unknown): Promise<{ status: number; body: unknown }> {
+async function postJson(path: string, body?: unknown, signal?: AbortSignal): Promise<HostedResponse> {
+  const request = new AbortController();
+  const abort = () => request.abort();
+  const timer = window.setTimeout(abort, 10_000);
+  signal?.addEventListener("abort", abort);
   try {
     const response = await fetch(path, {
       method: "POST",
@@ -395,7 +351,7 @@ async function postJson(path: string, body?: unknown): Promise<{ status: number;
       body: body === undefined ? undefined : JSON.stringify(body),
       credentials: "same-origin",
       cache: "no-store",
-      signal: AbortSignal.timeout(10_000),
+      signal: request.signal,
     });
     const text = await response.text();
     let parsed: unknown = null;
@@ -407,11 +363,14 @@ async function postJson(path: string, body?: unknown): Promise<{ status: number;
     return { status: response.status, body: parsed };
   } catch {
     return { status: 0, body: null };
+  } finally {
+    window.clearTimeout(timer);
+    signal?.removeEventListener("abort", abort);
   }
 }
 
 /**
- * Hand a freshly delivered pair to the session route, once.
+ * Keep the same replacement lease through retries and the receipt.
  *
  * This is the only place a token or a refresh credential this browser ever
  * received leaves memory for storage of any kind, and it goes straight to a
@@ -422,34 +381,69 @@ async function postJson(path: string, body?: unknown): Promise<{ status: number;
 export async function establishPhoneSession(
   pair: PhonePair,
   label: string,
-  receipt?: { deadline: number; confirm(current: () => boolean): Promise<boolean> },
+  attempt?: {
+    deadline: number;
+    signal: AbortSignal;
+    wait(signal: AbortSignal, offline: boolean): Promise<void>;
+    confirm?(current: () => boolean): Promise<boolean>;
+  },
 ): Promise<boolean> {
-  invalidatePhoneRequests();
-  const replacement = crypto.randomUUID();
-  pendingReplacement = replacement;
-  writePairingReplacementLease(replacement, receipt?.deadline);
-  window.dispatchEvent(new Event(PAIRING_CHANGED));
-  const current = phoneRequestGuard();
-  const answer = await postJson("/app/pair/api/session", {
-    token: pair.token,
-    expires_at: pair.expiresAt,
-    refresh_credential: pair.refreshCredential,
-    refresh_expires_at: pair.refreshExpiresAt,
-  });
-  const saved = current() && answer.status === 200;
-  const confirmed = saved && (!receipt || await receipt.confirm(current).catch(() => false));
-  const accepted = confirmed && current();
-  if (accepted) {
+  let replacement: string | undefined;
+  let unsubscribe: (() => void) | undefined;
+  const controller = new AbortController();
+  const signal = controller.signal;
+  const cancel = () => {
+    pair.token = "";
+    pair.refreshCredential = "";
+    controller.abort();
+  };
+  try {
+    if (attempt && (attempt.signal.aborted || Date.now() >= attempt.deadline)) return false;
+    invalidatePhoneRequests();
+    replacement = crypto.randomUUID();
+    pendingReplacement = replacement;
+    writePairingReplacementLease(replacement, attempt?.deadline);
+    window.dispatchEvent(new Event(PAIRING_CHANGED));
+    const sameRevision = phoneRequestGuard();
+    const current = () => !signal.aborted && sameRevision() && pendingReplacement === replacement &&
+      (!attempt || (!attempt.signal.aborted && Date.now() < attempt.deadline));
+    unsubscribe = subscribePhonePairing(() => { if (!current()) cancel(); });
+    attempt?.signal.addEventListener("abort", cancel);
+    while (current()) {
+      if (attempt && !navigator.onLine) {
+        await attempt.wait(signal, true);
+        continue;
+      }
+      const answer = await postJson("/app/pair/api/session", {
+        token: pair.token,
+        expires_at: pair.expiresAt,
+        refresh_credential: pair.refreshCredential,
+        refresh_expires_at: pair.refreshExpiresAt,
+      }, signal);
+      if (!current()) return false;
+      if (answer.status === 200 && record(answer.body)?.ok === true) break;
+      if (!attempt || !(retryablePairingResponse(answer.status) || answer.status === 200)) return false;
+      await attempt.wait(signal, !navigator.onLine);
+    }
+    if (!current()) return false;
+    if (attempt?.confirm && !await attempt.confirm(current).catch(() => false)) return false;
+    if (!current()) return false;
     try { window.localStorage.removeItem(PHONE_DISABLED_KEY); } catch { /* Storage refused. */ }
     writePhonePairMeta({ label, expiresAt: pair.expiresAt });
     try {
       window.localStorage.setItem(PHONE_PAIRING_GENERATION_KEY, crypto.randomUUID());
     } catch { /* The in-tab request revision still fences this replacement. */ }
+    return true;
+  } finally {
+    cancel();
+    unsubscribe?.();
+    attempt?.signal.removeEventListener("abort", cancel);
+    if (replacement !== undefined) {
+      clearPairingReplacementLease(replacement);
+      if (pendingReplacement === replacement) pendingReplacement = null;
+      window.dispatchEvent(new Event(PAIRING_CHANGED));
+    }
   }
-  clearPairingReplacementLease(replacement);
-  if (pendingReplacement === replacement) pendingReplacement = null;
-  window.dispatchEvent(new Event(PAIRING_CHANGED));
-  return accepted;
 }
 
 /** End the pairing: clear both cookies server side, then the local marker. */
@@ -618,7 +612,7 @@ function pairingReplacementPending(): boolean {
   discardUncertainPairingState();
   return false;
 }
-function phoneRequestGuard(): () => boolean {
+export function phoneRequestGuard(): () => boolean {
   const generation = phoneGeneration;
   const revision = storedRevision();
   return () => generation === phoneGeneration && revision === storedRevision();
@@ -716,61 +710,14 @@ export type PhoneReadOutcome =
   | { kind: "superseded" }
   | { kind: "empty" };
 
-interface PhoneLastBarsRecord {
-  version: 1;
-  pairingGeneration: string;
-  rows: Array<{
-    account_id: string;
-    provider: string;
-    code: string;
-    percent: number;
-    resets_at: string | null;
-    observed_at: string;
-    stale: true;
-  }>;
-}
-
 export function writePhoneLastBars(body: unknown): void {
-  if (typeof window === "undefined" || readPhonePairMeta() === null) return;
-  const pairingGeneration = phoneDisplayGeneration();
-  if (pairingGeneration == null) return;
-  const rows = meterRowsOf(body)
-    .filter((row) => row.percent !== null)
-    .slice(0, PHONE_LAST_BARS_LIMIT)
-    .map((row) => ({
-      account_id: row.accountId,
-      provider: row.provider,
-      code: row.code,
-      percent: row.percent as number,
-      resets_at: row.resetsAt,
-      observed_at: row.observedAt,
-      stale: true as const,
-    }));
-  const record: PhoneLastBarsRecord = {
-    version: PHONE_LAST_BARS_VERSION,
-    pairingGeneration,
-    rows,
-  };
-  try { window.localStorage.setItem(PHONE_LAST_BARS_KEY, JSON.stringify(record)); }
-  catch { /* An offline convenience must never block a fresh reading. */ }
+  if (!readPhonePairMeta()) return;
+  const generation = phoneDisplayGeneration();
+  if (generation) writeStoredBars(generation, body);
 }
 
-export function readPhoneLastBars(): { rows: PhoneLastBarsRecord["rows"] } | null {
-  if (typeof window === "undefined" || readPhonePairMeta() === null) return null;
-  try {
-    const raw = window.localStorage.getItem(PHONE_LAST_BARS_KEY);
-    if (raw === null) return null;
-    const value = record(JSON.parse(raw));
-    const revision = phoneDisplayGeneration();
-    if (value?.version !== PHONE_LAST_BARS_VERSION ||
-        typeof value.pairingGeneration !== "string" ||
-        value.pairingGeneration !== revision ||
-        !Array.isArray(value.rows) || value.rows.length > PHONE_LAST_BARS_LIMIT) return null;
-    const body = { rows: value.rows };
-    const parsed = meterRowsOf(body).filter((row) => row.percent !== null);
-    if (parsed.length !== value.rows.length) return null;
-    return { rows: value.rows as PhoneLastBarsRecord["rows"] };
-  } catch { return null; }
+export function readPhoneLastBars() {
+  return readPhonePairMeta() ? readStoredBars(phoneDisplayGeneration()) : null;
 }
 
 /** Read the account's meters through the same-origin route. */

@@ -4,13 +4,9 @@ import { PHONE_COOKIE_PATH, PHONE_REFRESH_COOKIE, PHONE_TOKEN_COOKIE, phonePairO
 /**
  * Where the phone's two secrets stop being something JavaScript can read.
  *
- * This route is called exactly once per pairing, right after the approving
- * poll hands the browser a fresh token and refresh credential. It writes both
- * as HttpOnly, Secure, SameSite=Strict cookies scoped to this one path and
- * answers nothing sensitive back: not the token, not the credential, not even
- * an echo of what was sent. From this point on the browser has no way to read
- * either secret again; only this path's own routes can, because only they run
- * on the server the cookies are sent to.
+ * Retrying a lost answer writes the same pair with the same absolute expiry.
+ * Both cookies are HttpOnly, Secure and SameSite=Strict, scoped to this
+ * path. The response body only confirms the write.
  *
  * DELETE clears both cookies, which is the only way this pairing ends from
  * the browser's side (the server side ending, a revoked epoch, is answered by

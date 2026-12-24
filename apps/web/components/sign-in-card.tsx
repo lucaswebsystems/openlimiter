@@ -96,7 +96,7 @@ export function SignInCard({
   keepSignedIn,
   onKeepSignedInChange,
 }: {
-  client: SupabaseClient;
+  client: SupabaseClient | (() => Promise<SupabaseClient>);
   children?: ReactNode;
   /** The dashboard has no other heading, the portal already carries one. */
   heading?: "h1" | "h2";
@@ -112,9 +112,9 @@ export function SignInCard({
   const [state, setState] = useState<SignInState>({ kind: "idle" });
   const [emailOpen, setEmailOpen] = useState(false);
   const [email, setEmail] = useState("");
-  const [switching, setSwitching] = useState(false);
+  const [switching, setSwitching] = useState<boolean | null>(null);
   const [switchFailed, setSwitchFailed] = useState(false);
-  const busy = state.kind === "working";
+  const busy = state.kind === "working" || switching !== null;
   /* A verifier is in play from the first press until the browser has gone, and
      from a sent link until it is opened. The switch may not move under it. */
   const authInFlight = busy || state.kind === "sent";
@@ -134,7 +134,8 @@ export function SignInCard({
     setState({ kind: "working", via: provider });
     const outcome = await startOAuth(provider, {
       authorizeUrl: async () => {
-        const { data, error } = await client.auth.signInWithOAuth({
+        const account = typeof client === "function" ? await client() : client;
+        const { data, error } = await account.auth.signInWithOAuth({
           provider,
           options: {
             redirectTo: authRedirectUrl(),
@@ -159,8 +160,8 @@ export function SignInCard({
     setState({ kind: "working", via: "email" });
     /* A request that throws is a link that did not go out, not a card left on
        Sending for good. */
-    const error = await client.auth
-      .signInWithOtp({ email: address, options: { emailRedirectTo: authRedirectUrl() } })
+    const error = await (typeof client === "function" ? client() : Promise.resolve(client))
+      .then(({ auth }) => auth.signInWithOtp({ email: address, options: { emailRedirectTo: authRedirectUrl() } }))
       .then(({ error: refused }) => refused, (thrown: unknown) => ({ message: String(thrown) }));
     if (error === null) {
       setState({ kind: "sent", email: address });
@@ -199,18 +200,18 @@ export function SignInCard({
 
       <Switch
         className="mt-3"
-        checked={keepSignedIn}
-        disabled={authInFlight || switching}
+        checked={switching ?? keepSignedIn}
+        disabled={authInFlight}
         onChange={(next) => {
           setSwitchFailed(false);
-          setSwitching(true);
+          setSwitching(next);
           void onKeepSignedInChange(next).then(
             (moved) => {
-              setSwitching(false);
+              setSwitching(null);
               setSwitchFailed(!moved);
             },
             () => {
-              setSwitching(false);
+              setSwitching(null);
               setSwitchFailed(true);
             },
           );
@@ -237,7 +238,8 @@ export function SignInCard({
       </div>
 
       {emailOpen ? (
-        <form ref={emailForm} id={formId} onSubmit={sendLink} className="grid scroll-mb-8 gap-2">
+        <form ref={emailForm} id={formId} onSubmit={sendLink} className="grid scroll-mb-8 gap-2"
+          data-ol-defer-reload={email && state.kind !== "sent" ? "" : undefined}>
           <label htmlFor={`${formId}-email`} className="text-sm font-medium text-heading">
             {t("emailLabel")}
           </label>

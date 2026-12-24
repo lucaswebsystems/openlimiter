@@ -2,12 +2,16 @@
 
 import {
   createElement,
+  lazy,
+  Suspense,
   useCallback,
   useEffect,
   useId,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
+  useSyncExternalStore,
   type KeyboardEvent as ReactKeyboardEvent,
   type PointerEvent as ReactPointerEvent,
   type ReactNode,
@@ -24,7 +28,6 @@ import {
 import { buildProviderDirectory, type ProviderDirectoryRow } from "./engine/generated/ui/provider-connect";
 /* Provider rows already load this registry to determine recognition order. */
 import registry from "./engine/generated/provider-specs.json";
-import { ProviderMark } from "./marks";
 import {
   moveVisibleCard,
   readCardOrder,
@@ -74,7 +77,7 @@ export function ProviderAccountRow({
 }) {
   const host = useRef<HTMLElement | null>(null);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     defineProviderRowElement();
     if (host.current !== null) setProviderRowData(host.current, row);
   }, [row]);
@@ -122,12 +125,20 @@ function cardStorage(): Storage | null {
   catch { return null; }
 }
 
+/* A phone gives every window its name and age in full, on a line above its bar. */
+const PHONE = "(max-width: 30rem)";
+function subscribePhone(changed: () => void) {
+  const media = window.matchMedia(PHONE);
+  media.addEventListener("change", changed);
+  return () => media.removeEventListener("change", changed);
+}
+
 export function ProviderRows({
   rows,
   orderScope,
   reorderable = false,
   onAddAccount,
-  layout,
+  layout: fixedLayout,
 }: {
   rows: readonly ProviderAccountRowView[];
   orderScope?: CardOrderScope;
@@ -136,6 +147,8 @@ export function ProviderRows({
   layout?: "stacked";
 }) {
   const t = useTranslations("hub.grid");
+  const phone = useSyncExternalStore(subscribePhone, () => window.matchMedia(PHONE).matches, () => false);
+  const layout = fixedLayout ?? (phone ? "stacked" : undefined);
   const visibleRows = useMemo(() => rows.filter((row) => row.windows.length > 0), [rows]);
   const presentKeys = useMemo(() => visibleRows.map((row) => row.key), [visibleRows]);
   const presentSignature = presentKeys.join("\u001f");
@@ -160,7 +173,7 @@ export function ProviderRows({
   const [announcement, setAnnouncement] = useState("");
   const keyboardHelpId = useId();
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     const activeScope = orderScopeRef.current;
     if (activeScope === undefined) return;
     const storage = cardStorage();
@@ -427,6 +440,19 @@ export function observationAgeMinutes(observedAt: string | null, now: string | n
   return Math.floor((current - observed) / 60_000);
 }
 
+export function useObservationLabel(now: string) {
+  const t = useTranslations("hub");
+  return useCallback((observedAt: string | null) => {
+    const age = observationAgeMinutes(observedAt, now);
+    if (age === null) return t("cloud.observationUnknown");
+    if (age === 0) return t("pairPage.justNow");
+    if (age === 1) return t("pairPage.oneMinute");
+    if (age < 60) return t("updatedMinutes", { count: age });
+    if (age < 1_440) return t("updatedHours", { count: Math.floor(age / 60) });
+    return t("updatedDays", { count: Math.floor(age / 1_440) });
+  }, [now, t]);
+}
+
 /**
  * One dollar reading, drawn the one way this product draws money.
  *
@@ -666,6 +692,8 @@ export function providerMarkCode(row: ProviderDirectoryRow): string {
   return (row.connectorId ?? row.specId).toUpperCase().replaceAll("-", "_");
 }
 
+const ProviderMark = lazy(() => import("./marks").then(m => ({ default: m.ProviderMark })));
+
 function DirectoryGroup({
   availability,
   label,
@@ -704,7 +732,7 @@ function DirectoryGroup({
           >
             <div className="ol-directory-identity">
               <span className="ol-provider-mark" data-provider={providerMarkCode(row)}>
-                <ProviderMark provider={providerMarkCode(row)} label={row.displayName} />
+                <Suspense fallback={null}><ProviderMark provider={providerMarkCode(row)} label={row.displayName} /></Suspense>
               </span>
               <span className="ol-directory-name">
                 <strong>{row.displayName}</strong>

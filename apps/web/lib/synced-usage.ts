@@ -1,5 +1,5 @@
-import { createClient, type SupabaseClient } from "@supabase/supabase-js";
-import { callProFunction, SUPABASE_ANON_KEY, SUPABASE_URL } from "@/lib/pro";
+import type { SupabaseClient } from "@supabase/supabase-js";
+import { callProFunction } from "@/lib/pro";
 
 const PROVIDER_PATTERN = /^[A-Z0-9_]{2,32}$/u;
 const ACCOUNT_PATTERN = /^[a-z0-9][a-z0-9-]{0,79}$/u;
@@ -68,13 +68,6 @@ interface UsageRow {
   observed_at: string;
   stale: boolean;
   account_label: string | null;
-}
-
-export function createSyncClient(): SupabaseClient | null {
-  if (SUPABASE_URL === "" || SUPABASE_ANON_KEY === "") return null;
-  return createClient(SUPABASE_URL, SUPABASE_ANON_KEY, {
-    auth: { persistSession: true, autoRefreshToken: true, detectSessionInUrl: true },
-  });
 }
 
 function instantOf(value: unknown): string | null {

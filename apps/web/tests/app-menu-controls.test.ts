@@ -31,6 +31,33 @@ afterEach(() => {
 });
 
 describe("application menu controls", () => {
+  it("waits until focus leaves the form before reloading a new worker", async () => {
+    vi.stubEnv("NODE_ENV", "production");
+    vi.spyOn(document, "readyState", "get").mockReturnValue("complete");
+    Object.defineProperty(window, "isSecureContext", { configurable: true, value: true });
+    const worker = Object.assign(new EventTarget(), {
+      controller: {}, register: async () => ({ update: vi.fn() }),
+    });
+    Object.defineProperty(navigator, "serviceWorker", { configurable: true, value: worker });
+    const reload = vi.fn();
+    vi.stubGlobal("location", { reload });
+    try {
+      mounted = render(createElement("form", null, createElement(RegisterServiceWorker),
+        createElement("input"), createElement("textarea")));
+      mounted.container.querySelector("input")!.focus();
+      worker.dispatchEvent(new Event("controllerchange"));
+      mounted.container.querySelector("textarea")!.focus();
+      await flush();
+      expect(reload).not.toHaveBeenCalled();
+      mounted.container.querySelector("textarea")!.blur();
+      await flush();
+      expect(reload).toHaveBeenCalledOnce();
+    } finally {
+      vi.unstubAllGlobals();
+      sessionStorage.removeItem("ol-sw-reload-at");
+    }
+  });
+
   it("leaves view caching to the installer on first control", async () => {
     vi.stubEnv("NODE_ENV", "production");
     vi.spyOn(document, "readyState", "get").mockReturnValue("complete");

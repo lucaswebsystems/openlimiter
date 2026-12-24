@@ -41,6 +41,25 @@ export function authStorageKey(url: string = SUPABASE_URL): string | null {
   }
 }
 
+export function returningToAccount(): boolean {
+  if (typeof window === "undefined") return false;
+  const { hash, search, pathname } = window.location;
+  return Boolean(hash) || (pathname !== "/app/cli" && new URLSearchParams(search).has("code"));
+}
+
+// This identity can select a local display document, never authorize a request.
+export function storedAccountId(): string | null {
+  const key = authStorageKey();
+  if (!key || typeof window === "undefined") return null;
+  try {
+    const storage = readKeepSignedIn() ? window.localStorage : window.sessionStorage;
+    const session = JSON.parse(storage.getItem(key) ?? "null");
+    const id = session?.user?.id;
+    return typeof id === "string" && id && typeof session.access_token === "string" &&
+      session.access_token && typeof session.refresh_token === "string" && session.refresh_token ? id : null;
+  } catch { return null; }
+}
+
 /**
  * The reader's answer, or the default.
  *

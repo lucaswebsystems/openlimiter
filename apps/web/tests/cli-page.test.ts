@@ -360,13 +360,16 @@ describe("/app/cli approve page", () => {
     );
     await flush();
 
+    expect(mounted.container.querySelector("[data-ol-defer-reload]")).not.toBeNull();
     press(byText(mounted.container, "button", hub.cliPage.approve));
+    expect(mounted.container.querySelector("[data-ol-defer-reload]")).not.toBeNull();
     await flush();
 
     expect(calledOptions).toMatchObject({
       body: { action: "approve", user_code: "23456789" },
     });
 
+    expect(mounted.container.querySelector("[data-ol-defer-reload]")).toBeNull();
     expect(mounted.container.textContent).toContain(hub.cliPage.successTitle);
     expect(mounted.container.textContent).toContain(hub.cliPage.successBody);
   });
