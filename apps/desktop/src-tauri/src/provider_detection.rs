@@ -14,6 +14,8 @@ use crate::fsx;
 use crate::native_snapshot::{epoch_ms_from_rfc3339, iso_from_epoch_ms};
 
 const MAX_PROFILE_DIRECTORIES: usize = 32;
+/// How far a walk over the application's own folders goes. The start up clean up shares it.
+pub(crate) const MAX_DIRECTORY_ENTRIES: usize = 4096;
 const MAX_MANAGED_CODEX_ACCOUNTS: usize = 32;
 const MAX_ACCOUNTS_PER_FILE: usize = 16;
 const MAX_TOKEN_BYTES: usize = 4_096;
@@ -928,7 +930,7 @@ fn managed_codex_candidates(root: Option<&Path>, completed: Option<&Path>) -> Ve
     // Empty attempts cost no account places. Bound the directory walk as at
     // startup and keep the existing cap on paths resolved for registration.
     let mut remaining = MAX_MANAGED_CODEX_ACCOUNTS * 2;
-    for entry in entries.take(crate::startup_cleanup::MAX_ENTRIES).flatten() {
+    for entry in entries.take(MAX_DIRECTORY_ENTRIES).flatten() {
         if found.len() >= limit || remaining == 0 {
             break;
         }

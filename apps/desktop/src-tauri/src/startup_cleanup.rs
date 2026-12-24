@@ -7,8 +7,9 @@ use std::{
 };
 use tauri::Manager;
 
+use crate::provider_detection::MAX_DIRECTORY_ENTRIES;
+
 pub(crate) const LOGIN_MARKER: &str = ".openlimiter-login";
-pub(crate) const MAX_ENTRIES: usize = 4096;
 const STUB: &[u8] = b"{\"stub\":true}";
 
 fn real(root: &Path, path: &Path) -> bool {
@@ -123,7 +124,7 @@ pub fn cleanup(root: &Path, references: &[PathBuf], now: SystemTime) -> Counts {
             return counts;
         };
         if let Ok(entries) = fs::read_dir(&accounts) {
-            for entry in entries.take(MAX_ENTRIES).flatten() {
+            for entry in entries.take(MAX_DIRECTORY_ENTRIES).flatten() {
                 let path = entry.path();
                 if !real(&root, &path) || !entry.file_type().is_ok_and(|kind| kind.is_dir()) {
                     continue;
@@ -183,7 +184,7 @@ pub fn cleanup(root: &Path, references: &[PathBuf], now: SystemTime) -> Counts {
         }
     }
     if let Ok(entries) = fs::read_dir(&root) {
-        for entry in entries.take(MAX_ENTRIES).flatten() {
+        for entry in entries.take(MAX_DIRECTORY_ENTRIES).flatten() {
             let name = entry.file_name();
             let name = name.to_string_lossy();
             if !["openlimiter-cache.json.", "openlimiter-providers.json.", "openlimiter-agent-context.json."]
