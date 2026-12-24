@@ -451,7 +451,7 @@ describe("terminal host installers", () => {
     const dependencies = { homeDirectory: home, stateDirectory, platform: "win32" as const, environment: { PATH: "", Path: "" } };
 
     const setup = await runCli(["setup"], dependencies);
-    expect(setup.stdout).toContain("antigravity: Wired Antigravity CLI status line.");
+    expect(setup.stdout).toContain("Updated the Antigravity status line.");
     // The same launcher and wrap state, with no quote left for Go's escaping to break.
     expect(await antigravityCommand(home)).toBe(quoted.replaceAll('"', ""));
     expect((await runCli(["terminal", "uninstall", "antigravity"], dependencies)).exitCode).toBe(0);

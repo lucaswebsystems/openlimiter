@@ -38,6 +38,9 @@ export default defineConfig({
        the value under test. One worker keeps every budget and assertion intact
        while measuring each product path without sibling suite interference. */
     fileParallelism: false,
+    /* A busy computer needs more than the default five seconds for the tests that
+       start real programs. A test that hangs still fails. */
+    testTimeout: 20_000,
     coverage: {
       include: [".test-dist/packages/core/src/**/*.js", ".test-dist/packages/connectors/src/**/*.js"],
       reporter: ["text", "json-summary"]

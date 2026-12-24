@@ -59,6 +59,12 @@ fn owner_stamp(token: &str) -> Value {
     serde_json::json!({ "pid": std::process::id(), "startedAt": started_at, "token": token })
 }
 
+/// Another writer can make its lock after `now` was read here. A time a moment
+/// ahead is a new lock, never an abandoned one.
+fn past_lock_age(modified: SystemTime, now: SystemTime) -> bool {
+    now.duration_since(modified).unwrap_or_else(|ahead| ahead.duration()) > MAX_LOCK_AGE
+}
+
 fn stale_lock(path: &Path) -> bool {
     let owner = read_owner(path);
     let now = SystemTime::now();
@@ -71,9 +77,7 @@ fn stale_lock(path: &Path) -> bool {
         .unwrap_or_else(|| {
             fs::metadata(path)
                 .and_then(|metadata| metadata.modified())
-                .ok()
-                .and_then(|modified| now.duration_since(modified).ok())
-                .is_none_or(|age| age > MAX_LOCK_AGE)
+                .is_ok_and(|modified| past_lock_age(modified, now))
         });
     stale_by_age || owner.as_ref().map(|(pid, _, _)| !pid_alive(*pid)).unwrap_or(false)
 }
@@ -453,6 +457,18 @@ mod tests {
         fs::write(path.join("owner.json"), r#"{"pid":0,"startedAt":0,"token":"stale"}"#).unwrap();
         write_captions(dir.path(), "short").unwrap();
         assert!(!path.exists());
+    }
+
+    #[test]
+    fn a_lock_made_a_moment_ago_is_never_taken_from_its_owner() {
+        let now = SystemTime::now();
+        assert!(!past_lock_age(now + Duration::from_millis(1), now));
+        assert!(!past_lock_age(now - MAX_LOCK_AGE, now));
+        assert!(past_lock_age(now - MAX_LOCK_AGE - Duration::from_millis(1), now));
+        /* The clock was set back: a lock from far ahead was left behind. */
+        assert!(past_lock_age(now + MAX_LOCK_AGE * 2, now));
+        /* A lock its owner has just removed is not there to take. */
+        assert!(!stale_lock(&TempDir::new().path().join(LOCK_DIR_NAME)));
     }
 
     #[test]

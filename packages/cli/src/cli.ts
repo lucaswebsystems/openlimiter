@@ -8,7 +8,11 @@ import {
   PROVIDER_CODES,
   acquireRefreshLock,
   clearRefreshSpawnFailure,
+  credentialRevision,
   persistAcquiredReport,
+  providerMeterLabel,
+  providerMeterVisible,
+  resetPassed,
   createFetchTransport,
   readRefreshSpawnFailure,
   buildAdvice,
@@ -19,6 +23,7 @@ import {
   dedupeFailures,
   desktopHoldsCache,
   failureFromConnectorReason,
+  floorFixed,
   freshness,
   geminiCliSpec,
   grokSpec,
@@ -147,14 +152,21 @@ import {
 import {
   failureLine,
   failureLines,
+  orderSnapshots,
   renderTable,
-  supportsColor
+  supportsColor,
+  supportsEighthBlocks,
+  windowName
 } from "./render.js";
 import {
+  availabilityText,
   claudeWeeklyHint,
+  compactResetDuration,
   detectTerminalColumns,
+  isBalanceSnapshot,
   isStatuslineHost,
   HOST_PROVIDER,
+  paintBand,
   STATUSLINE_HOSTS,
   renderPlainStatusline,
   renderStatuslineLayout,
@@ -164,6 +176,7 @@ import {
   statuslineUnicode,
   statuslineWide,
   statuslineWidth,
+  tenBlockBar,
   type StatuslineHost
 } from "./statusline.js";
 import { parseStatuslineSession } from "./statusline-ingest.js";
@@ -272,9 +285,9 @@ export interface CliDependencies {
    */
   windowsCredentialRunner?: CredentialCommandRunner;
   /**
-   * Interactive prompt choice helper.
+   * Only Enter returns an empty string. A closed input returns null.
    */
-  promptChoice?: (question: string) => Promise<string>;
+  promptChoice?: (question: string) => Promise<string | null>;
   /** True only when both terminal input and output can answer a question. */
   interactive?: boolean;
   /**
@@ -360,7 +373,6 @@ function defaults(): CliDependencies {
       throw new Error("No acquisition transport was injected");
     },
     spawnDetached: () => undefined,
-    promptChoice: async () => "",
     interactive: false,
     hubTransport: async () => {
       throw new Error("No hub transport was injected");
@@ -709,6 +721,22 @@ export function acquisitionSpecs(claudePoll: boolean): AcquisitionSpec[] {
   ];
 }
 
+async function findInstallation(dependencies: CliDependencies, agent: AgentId): Promise<AgentInstallation | null> {
+  if (Object.hasOwn(dependencies.detectedAgentInstallations, agent)) {
+    return dependencies.detectedAgentInstallations[agent] ?? null;
+  }
+  return detectAgentInstallation(agent, {
+    environment: dependencies.environment,
+    platform: dependencies.platform,
+    ...(agent === "codex" ? {
+      runCommand: async (executable, args, timeout) => {
+        const command = await execFileRunner(executable, args, timeout);
+        return command.ok ? { ...command, stderr: "" } : command;
+      }
+    } : {})
+  });
+}
+
 /**
  * Where each provider's credential is read from.
  *
@@ -766,21 +794,7 @@ function credentialReader(
           })
     });
     if (provider !== "CODEX" || !result.ok) return result;
-    const installation = Object.prototype.hasOwnProperty.call(
-      dependencies.detectedAgentInstallations,
-      "codex"
-    )
-      ? dependencies.detectedAgentInstallations.codex ?? null
-      : await detectAgentInstallation("codex", {
-          environment: dependencies.environment,
-          platform: dependencies.platform,
-          runCommand: async (executable, argumentsList, timeoutMilliseconds) => {
-            const command = await execFileRunner(executable, argumentsList, timeoutMilliseconds);
-            return command.ok
-              ? { ok: true, stdout: command.stdout, stderr: "" }
-              : command;
-          }
-        });
+    const installation = await findInstallation(dependencies, "codex");
     if (installation === null) return { ok: false, reason: "absent" };
     return {
       ok: true,
@@ -936,6 +950,15 @@ function acquisitionLine(
 
 const ACQUISITION_HEADER = "PROVIDER DETECTED STATUS NEXT NOTE";
 
+interface SetupRefresh {
+  credentials: ReadonlyMap<AcquisitionProvider, CredentialResult>;
+  ready: ReadonlyMap<AcquisitionProvider, Promise<void>>;
+  onCache: (snapshots: readonly Snapshot[], beforeReading?: true) => void;
+  onRow: (row: AcquisitionRow, entry: AcquisitionSchedule[ProviderCode] | undefined) => void;
+  codexOnly: boolean;
+  snapshots?: readonly Snapshot[];
+}
+
 /**
  * Run one round of acquisition and fold what it found into the cache.
  *
@@ -946,7 +969,13 @@ const ACQUISITION_HEADER = "PROVIDER DETECTED STATUS NEXT NOTE";
  * Successful reads replace observations. Expiry and rate limits record
  * availability while preserving the original observation time.
  */
-async function refreshCommand(dependencies: CliDependencies): Promise<CliResult> {
+async function refreshCommand(dependencies: CliDependencies, setup?: SetupRefresh): Promise<CliResult> {
+  // Setup syncs once, after any Codex login has supplied its new reading.
+  const afterRefresh = async (snapshots: readonly Snapshot[]): Promise<string[]> => {
+    if (!setup) return triggerSyncAfterRefresh(dependencies);
+    setup.snapshots = snapshots;
+    return [];
+  };
   const lock = await acquireRefreshLock(dependencies.stateDirectory);
   if (!lock.ok) {
     if (lock.reason === "unavailable") return fail(EXIT_FAILURE, "openlimiter refresh: the refresh did not complete.");
@@ -958,15 +987,18 @@ async function refreshCommand(dependencies: CliDependencies): Promise<CliResult>
   try {
     const claudePoll = await readClaudePoll(dependencies.stateDirectory);
     const settled = await readSnapshotCache(dependencies.stateDirectory, claudePoll);
+    if (setup && !setup.codexOnly) setup.onCache(settled.ok ? settled.snapshots : [], true);
     const now = dependencies.now();
     /* No desktop row stands this tool down for Claude: the shared lease and its
        persisted deadline, which both processes honour, decide who asks and
        when, so a desktop that exited is taken over at its deadline. */
-    const specs = acquisitionSpecs(claudePoll).filter((spec) => spec.provider === "CLAUDE" || !desktopHoldsCache(
-      settled.ok ? settled.snapshots.filter((row) => row.provider === spec.provider) : [], now
-    ));
+    const specs = acquisitionSpecs(claudePoll)
+      .filter(spec => !setup?.codexOnly || spec.provider === "CODEX")
+      .filter(spec => spec.provider === "CLAUDE" || !desktopHoldsCache(
+        settled.ok ? settled.snapshots.filter(row => row.provider === spec.provider) : [], now
+      ));
     if (specs.length === 0) {
-      const notices = await triggerSyncAfterRefresh(dependencies);
+      const notices = await afterRefresh(settled.ok ? settled.snapshots : []);
       return succeed([
         ACQUISITION_HEADER,
         "SKIPPED the desktop app refreshed this cache inside the last interval",
@@ -975,7 +1007,7 @@ async function refreshCommand(dependencies: CliDependencies): Promise<CliResult>
     }
     /* A round that got this far is proof a refresh can start on this machine. */
     await clearRefreshSpawnFailure(dependencies.stateDirectory);
-    const schedule = await readAcquisitionSchedule(dependencies.stateDirectory);
+    let schedule = await readAcquisitionSchedule(dependencies.stateDirectory);
     /*
      * Each provider's report is written while that provider's shared lease is
      * still held (hotfix 2.1.5 round 2 fix 3): written after the round, a
@@ -1002,28 +1034,72 @@ async function refreshCommand(dependencies: CliDependencies): Promise<CliResult>
       if (!report.ok) return;
       try {
         await persistAcquiredReport(report, dependencies.stateDirectory, dependencies.now());
+        if (setup) {
+          // The cache honours removals, other accounts and newer desktop readings.
+          const saved = await readSnapshotCache(dependencies.stateDirectory, claudePoll);
+          if (saved.ok) setup.onCache(saved.snapshots.filter(row => row.provider === report.provider));
+        }
       } catch {
         /* One provider's write failing is that provider's problem. The rest of
            the round still has readings worth keeping. */
       }
     };
-    const result = await runAcquisition(specs, {
-      stateDirectory: dependencies.stateDirectory ?? resolveStateDirectory(),
-      clock: () => Date.parse(dependencies.now()),
-      transport: dependencies.acquisitionTransport,
-      now: dependencies.now(),
-      schedule,
-      readCredential: credentialReader(dependencies),
-      stamp: acquisitionStamp,
-      persist
-    });
+    const readCredential: ReturnType<typeof credentialReader> = setup
+      ? async provider => setup.credentials.get(provider) ?? { ok: false, reason: "absent" }
+      : credentialReader(dependencies);
+    const rows: AcquisitionRow[] = [];
+    const started = dependencies.now();
+    const acquire = async (group: AcquisitionSpec[]): Promise<void> => {
+      const result = await runAcquisition(group, {
+        stateDirectory: dependencies.stateDirectory ?? resolveStateDirectory(),
+        clock: () => Date.parse(dependencies.now()),
+        transport: dependencies.acquisitionTransport,
+        now: started,
+        schedule,
+        readCredential,
+        stamp: acquisitionStamp,
+        persist
+      });
+      schedule = result.schedule;
+      rows.push(...result.rows);
+      if (setup) {
+        const login = setup.credentials.get(group[0]!.credentialProvider);
+        for (const row of result.rows) {
+          // A saved deadline can outlive the tool and its login.
+          if (row.status === "waiting" && !login?.ok) continue;
+          const entry = schedule[row.provider];
+          // A pending deadline can hide a refusal. Only the same login still needs replacing.
+          const refused = row.status === "waiting" && entry?.outcome === "unauthorized" &&
+            login?.ok && entry.refusalRevision === credentialRevision(login.credential.secret);
+          setup.onRow(refused ? { ...row, availability: "expired_credentials" } : row, entry);
+        }
+      }
+    };
+    if (!setup) {
+      await acquire(specs);
+    } else {
+      // Only local checks race. Each acquisition finishes under the same lock
+      // before the next provider gets the updated schedule.
+      const pending = new Map(specs.map(spec => [
+        spec.provider, setup.ready.get(spec.credentialProvider)!.then(() => spec)
+      ]));
+      while (pending.size && !lostLock && !dependencies.interruptSignal?.aborted) {
+        const spec = await Promise.race(pending.values());
+        pending.delete(spec.provider);
+        if (dependencies.interruptSignal?.aborted) break;
+        const saved = setup.credentials.get(spec.credentialProvider);
+        // An absent login with no local deadline has nothing to read or clear.
+        if (spec.enabled !== false && !schedule[spec.provider] && !saved?.ok && saved?.reason === "absent") continue;
+        await acquire([spec]);
+      }
+    }
     if (lostLock || !(await lock.stillOwned())) {
       return succeed([
         ACQUISITION_HEADER,
         "SKIPPED this refresh lost its lock before it could write"
       ].join(NEWLINE));
     }
-    await writeAcquisitionSchedule(result.schedule, dependencies.stateDirectory);
+    await writeAcquisitionSchedule(schedule, dependencies.stateDirectory);
     const merged = await cachedSnapshots(dependencies.stateDirectory);
     await writeAgentContextSnapshot(
       merged,
@@ -1036,10 +1112,10 @@ async function refreshCommand(dependencies: CliDependencies): Promise<CliResult>
      * already runs off the status line's own path (`startRefreshBehind` spawns
      * it detached and never waits), so nothing here can add to a render.
      */
-    const notices = await triggerSyncAfterRefresh(dependencies);
+    const notices = await afterRefresh(merged);
     return succeed([
       ACQUISITION_HEADER,
-      ...result.rows.map((row) => acquisitionLine(row, merged)),
+      ...rows.map((row) => acquisitionLine(row, merged)),
       ...notices
     ].join(NEWLINE));
   } catch {
@@ -1165,7 +1241,9 @@ const help = [
   "providers keys: " + PROVIDER_KEYS.join(", ") + ".",
   "terminal hosts: " + STATUSLINE_HOSTS.join(", ") + ".",
   "statusline and ingest read JSON from standard input when it is piped in.",
-  "openlimiter with no arguments runs setup: sign in, connect, show bars in.",
+  "openlimiter and openlimiter setup find your tools and show your bars first.",
+  "Choose status lines by number, press Enter for the recommended lines or n for none.",
+  "The shell prompt is optional. Sign in last to sync your bars for free.",
   "login opens the device code sign in; sync uploads one round to the hub when",
   "signed in with sync on. Refresh also syncs unless you run openlimiter sync off.",
   "refresh reads the logins your provider tools already stored on this machine",
@@ -2296,9 +2374,7 @@ async function syncCommandLocked(dependencies: CliDependencies, owned: () => Pro
 /**
  * Renew and upload behind an acquisition round, when a session exists.
  *
- * Called only from `refreshCommand`, which already runs off the status line's
- * own path (see `startRefreshBehind`): a round started from a status line
- * spawns this whole command detached and never waits on it, so nothing here
+ * A status line starts refresh in the background and never waits, so nothing here
  * can add to the milliseconds a render takes. Report unreadable local choices
  * without failing the refresh or printing a hub error.
  */
@@ -2314,101 +2390,147 @@ async function triggerSyncAfterRefresh(dependencies: CliDependencies): Promise<s
 
 /* -------------------------------------------------------------- setup */
 
-const SETUP_SIGN_IN_PROMPT = "Sign in to sync your bars to the hub and your phone (free)";
+const SETUP_TOOLS = [
+  { id: "claude", provider: "CLAUDE", name: "Claude Code" },
+  { id: "codex", provider: "CODEX", name: "Codex" },
+  { id: "gemini", provider: "GEMINI_CLI", name: "Gemini CLI" },
+  { id: "antigravity", provider: "ANTIGRAVITY", name: "Antigravity" },
+  { id: "grok", provider: "GROK", name: "Grok Build" },
+  { id: "kimi", provider: "KIMI", name: "Kimi" },
+  { id: "opencode", provider: "OPENCODE", name: "OpenCode" },
+  { id: "cursor", provider: "CURSOR", name: "Cursor" }
+] as const;
 
-async function promptOrSkip(dependencies: CliDependencies, question: string): Promise<boolean> {
-  if (!dependencies.interactive) return false;
-  const answer = await dependencies.promptChoice?.(question) ?? "";
-  return !answer.trim().toLowerCase().startsWith("s");
+function setupName(provider: ProviderCode): string {
+  return SETUP_TOOLS.find(tool => tool.provider === provider)?.name ??
+    (provider === "MANUAL" ? "Manual" : "OpenRouter");
 }
 
-/** Step one: sign in, or say plainly why this machine did not. */
-async function setupSignInStep(dependencies: CliDependencies): Promise<string[]> {
-  const lines: string[] = ["1. Sign in", SETUP_SIGN_IN_PROMPT];
-  lines.forEach(dependencies.emit);
-  const add = (line: string): void => {
-    lines.push(line);
-    dependencies.emit(line);
-  };
-  const existing = await readSession(dependencies.stateDirectory);
-  if (existing !== null) {
-    add("Already signed in as " + existing.accountLabel + ".");
-    return lines;
-  }
-  if (!hubConfigured(dependencies.environment)) {
-    add("Skipped: the hub is not configured on this build.");
-    return lines;
-  }
-  const proceed = await promptOrSkip(dependencies, "Enter to sign in, S to skip: ");
-  if (!proceed) {
-    add("Skipped.");
-    return lines;
-  }
-  const { runDeviceLogin, DELIVERY_UNCONFIRMED_SENTENCE } = await import("./hub-auth.js");
-  const outcome = await runDeviceLogin({
-    environment: dependencies.environment,
-    transport: dependencies.hubTransport,
-    sleep: dependencies.sleep,
-    emit: dependencies.emit,
-    ...(dependencies.interruptSignal === undefined ? {} : { interruptSignal: dependencies.interruptSignal }),
-    openBrowser: dependencies.openBrowser,
-    open: false,
-    storeSession: async (session) => await persistLoginSession(dependencies, session)
+function setupDuration(seconds: number): string {
+  return compactResetDuration(seconds).replace(/([dh])(?=\d)/u, "$1 ");
+}
+
+function setupBlock(provider: ProviderCode, snapshots: Snapshot[], dependencies: CliDependencies): string {
+  const { environment, platform } = dependencies;
+  const now = dependencies.now();
+  const color = supportsColor(environment, dependencies.colorOutput) && statuslineColor("auto", environment, true);
+  const unicode = supportsEighthBlocks(environment, color, platform) && statuslineUnicode(environment);
+  const rows = orderSnapshots(snapshots, now).map(({ snapshot, state }) => {
+    const { meter, accountId, accountLabel, resetAt, usedAmount, limitAmount, currency, unit, value } = snapshot;
+    const label = providerMeterLabel(provider, meter) ??
+      (meter === "FIVE_HOUR" ? "5 hour limit" : windowName(meter, provider));
+    const money = usedAmount !== undefined && limitAmount !== undefined && currency !== undefined;
+    const balance = isBalanceSnapshot(snapshot) || snapshot.kind === "money_balance";
+    let text = "";
+    let bar = "";
+    const notes: string[] = [];
+    if (resetPassed(snapshot, now)) {
+      text = "reset passed";
+    } else if (snapshot.availability !== undefined) {
+      text = availabilityText(snapshot, now);
+    } else if (state === "unknown" || snapshot.kind === "runtime_info" ||
+      (snapshot.window.kind === "unknown" && !money && !balance)) {
+      text = "unknown";
+    } else {
+      if (money) {
+        const amount = (n: number) => (currency === "USD" ? "$" : "CNY ") + floorFixed(n, 2);
+        text = balance ? amount(Math.max(0, limitAmount - usedAmount)) : amount(usedAmount) + " of " + amount(limitAmount);
+      } else if (balance || unit !== "PERCENT" || snapshot.kind === "spend") {
+        text = provider === "OPENROUTER" && balance && unit === "CREDITS" ? "$" + floorFixed(value, 2)
+          : unit === "PERCENT" ? "unknown" : String(value) + " " + unit.toLowerCase();
+      } else {
+        bar = tenBlockBar(value, unicode).slice(1, -1);
+        if (color) bar = paintBand(bar, value, state, statuslineWide(environment));
+        text = Math.round(value) + "%";
+      }
+      if (state === "stale") {
+        notes.push("stale, " + setupDuration(Math.floor((Date.parse(now) - Date.parse(snapshot.observedAt)) / 1000)) + " ago");
+      }
+      if (resetAt) notes.push("resets in " + setupDuration(Math.ceil((Date.parse(resetAt) - Date.parse(now)) / 1000)));
+    }
+    return { label, accountId, accountLabel, bar, text, notes };
   });
-  if (outcome.kind === "signed_in" || outcome.kind === "delivery_refused") {
-    add(outcome.kind === "signed_in" && outcome.deliveryConfirmed
-      ? "Signed in as " + outcome.session.accountLabel + "."
-      : DELIVERY_UNCONFIRMED_SENTENCE);
-  } else if (outcome.kind === "cancelled") {
-    add("Cancelled.");
-  } else if (outcome.kind === "storage_error") {
-    add(outcome.message);
-  } else {
-    add("Could not sign in this time. Run openlimiter login later.");
+  const accounts = [...new Set(rows.map(row => row.accountId))];
+  const indent = accounts.length > 1 ? "    " : "  ";
+  const width = Math.max(...rows.map(row => row.label.length));
+  const percentWidth = Math.max(...rows.map(row => row.bar ? row.text.length : 0));
+  const lines = [setupName(provider)];
+  for (const [index, row] of rows.entries()) {
+    if (accounts.length > 1 && (!index || rows[index - 1]!.accountId !== row.accountId)) {
+      // Use the same public labels and numbered fallback as the account list.
+      const label = row.accountLabel?.trim();
+      lines.push("  " + (label && label !== row.accountId && label !== "default" && !label.includes("@")
+        ? label : "Account " + (accounts.indexOf(row.accountId) + 1)));
+    }
+    const prefix = indent + row.label.padEnd(width) + "  ";
+    let line = prefix + (row.bar ? row.bar + "  " + row.text.padStart(percentWidth) : row.text);
+    let cells = prefix.length + (row.bar ? 12 + percentWidth : row.text.length);
+    for (const [i, note] of row.notes.entries()) {
+      if (cells + 2 + note.length > 80) {
+        lines.push(line);
+        line = indent + note;
+        cells = line.length;
+      } else {
+        line += (i ? ", " : "  ") + note;
+        cells += 2 + note.length;
+      }
+    }
+    lines.push(line);
   }
-  return lines;
+  return lines.join(NEWLINE);
 }
 
-/** Which acquisition provider reads this agent's own login, when one exists. */
-const AGENT_CREDENTIAL_PROVIDER: Readonly<Partial<Record<AgentId, AcquisitionProvider>>> = {
-  claude: "CLAUDE",
-  codex: "CODEX",
-  cursor: "CURSOR",
-  gemini: "GEMINI_CLI",
-  grok: "GROK",
-  kimi: "KIMI"
-};
-
-/**
- * Agents whose device style sign in is untested on this build (decision D5):
- * shown as "verified on install" instead of a plain install nudge, and never
- * offered an interactive sign in of their own.
- */
-const UNVERIFIED_DEVICE_LOGIN_AGENTS: ReadonlySet<AgentId> = new Set(["grok", "kimi"]);
-
-type ConnectRowState = "use_current_login" | "sign_in" | "install" | "verified_on_install" | "status_line";
-
-const CONNECT_ROW_LABEL: Readonly<Record<ConnectRowState, string>> = {
-  use_current_login: "use current login",
-  sign_in: "sign in",
-  install: "install",
-  verified_on_install: "verified on install",
-  status_line: "reads its status line, wire it in step 3"
-};
-
-async function connectRowState(
-  agent: AgentId,
-  installed: AgentInstallation | null,
-  readCredential: (provider: AcquisitionProvider) => Promise<CredentialResult>
-): Promise<ConnectRowState> {
-  if (agent === "antigravity") return "status_line";
-  if (installed === null) {
-    return UNVERIFIED_DEVICE_LOGIN_AGENTS.has(agent) ? "verified_on_install" : "install";
+async function answer(dependencies: CliDependencies, question: string): Promise<string | null> {
+  if (!dependencies.interactive || !dependencies.promptChoice || dependencies.interruptSignal?.aborted) return null;
+  let input: string | null;
+  try {
+    input = await dependencies.promptChoice(question);
+  } catch {
+    input = null;
   }
-  const provider = AGENT_CREDENTIAL_PROVIDER[agent];
-  if (provider === undefined) return "sign_in";
-  const credential = await readCredential(provider);
-  return credential.ok ? "use_current_login" : "sign_in";
+  if (typeof input !== "string" || dependencies.interruptSignal?.aborted) {
+    dependencies.interactive = false;
+    return null;
+  }
+  return input === "" ? "" : input.trim().toLowerCase() || null;
+}
+
+async function confirm(dependencies: CliDependencies, question: string): Promise<boolean> {
+  const choice = await answer(dependencies, question + " Enter for yes, n for no: ");
+  return choice === "" || choice === "y" || choice === "yes";
+}
+
+async function setupSignIn(dependencies: CliDependencies, refreshed: boolean): Promise<void> {
+  let existing = await readSession(dependencies.stateDirectory);
+  if (refreshed && existing) {
+    for (const notice of await triggerSyncAfterRefresh(dependencies)) dependencies.emit(notice);
+    existing = await readSession(dependencies.stateDirectory);
+  }
+  if (dependencies.interruptSignal?.aborted || !hubConfigured(dependencies.environment)) return;
+  if (existing) {
+    dependencies.emit("Already signed in as " + existing.accountLabel + ".");
+    return;
+  }
+  if (!dependencies.interactive) {
+    dependencies.emit("To sync your bars, run openlimiter login.");
+    return;
+  }
+  dependencies.emit("Sync uploads usage, reset times, balances, API spending and key labels to show the same bars on your phone and other computers for free.");
+  if (!await confirm(dependencies, "Sign in to OpenLimiter?")) return;
+  const login = await loginCommand(dependencies, ["login"]);
+  if (dependencies.interruptSignal?.aborted) return;
+  if (login.exitCode !== EXIT_OK) {
+    dependencies.emit("Could not confirm sign in. Run openlimiter login to try again.");
+    return;
+  }
+  dependencies.emit(login.stdout.split(NEWLINE)[0]!);
+  const sync = await syncCommand(dependencies);
+  if (sync.exitCode === EXIT_OK) {
+    dependencies.emit(sync.stdout.startsWith("Synced") ? "Synced your bars." : sync.stdout);
+  } else {
+    dependencies.emit([SYNC_UNKNOWN, SYNC_UNREADABLE, PROVIDERS_UNREADABLE].includes(sync.stderr)
+      ? sync.stderr : "Could not sync your bars. Run openlimiter sync to try again.");
+  }
 }
 
 function codexFailureSentence(reason: DeviceLoginFailure): string {
@@ -2430,7 +2552,7 @@ function codexFailureSentence(reason: DeviceLoginFailure): string {
 async function runCodexDeviceSignIn(
   dependencies: CliDependencies,
   installed: AgentInstallation
-): Promise<string> {
+): Promise<string | null> {
   if (!codexVersionIsSupported(installed.version)) {
     return "Codex: " + codexFailureSentence("too_old") + ".";
   }
@@ -2441,7 +2563,7 @@ async function runCodexDeviceSignIn(
   const runner = dependencies.codexDeviceLoginRunnerFactory(installed.executable);
   let started;
   try {
-    started = await startCodexDeviceLogin(runner, home, Date.now());
+    started = await startCodexDeviceLogin(runner, home, Date.now(), dependencies.interruptSignal);
   } catch (error) {
     const reason = error instanceof DeviceLoginError ? error.reason : "spawn";
     return "Codex: " + codexFailureSentence(reason) + ".";
@@ -2457,11 +2579,10 @@ async function runCodexDeviceSignIn(
     }
     const state = await session.state(Date.now());
     if (state.kind === "complete") {
-      if (!(await registerManagedCodexAccount(stateDirectory, sessionId, dependencies.now())) ||
-          !(await credentialReader(dependencies)("CODEX")).ok) {
+      if (!(await registerManagedCodexAccount(stateDirectory, sessionId, dependencies.now()))) {
         return "Codex: " + codexFailureSentence("storage") + ".";
       }
-      return "Codex: signed in.";
+      return null;
     }
     if (state.kind === "cancelled") return "Codex: sign in cancelled.";
     if (state.kind === "timed_out") return "Codex: sign in timed out.";
@@ -2476,100 +2597,255 @@ async function runCodexDeviceSignIn(
   }
 }
 
-/** Step two: detect installed agent CLIs and their logins, one row each. */
-async function setupConnectStep(dependencies: CliDependencies): Promise<string[]> {
-  const lines: string[] = ["2. Connect"];
-  dependencies.emit(lines[0]!);
-  const add = (line: string): void => {
-    lines.push(line);
-    dependencies.emit(line);
-  };
-  const environment = await environmentWithLocalMarkers(
-    dependencies.environment,
-    dependencies.stateDirectory
-  );
-  const readCredential = credentialReader(dependencies);
-  let codexInstalled: AgentInstallation | null = null;
-  let codexNeedsSignIn = false;
-  for (const agent of CONNECT_AGENT_IDS) {
-    const installed = Object.prototype.hasOwnProperty.call(dependencies.detectedAgentInstallations, agent)
-      ? dependencies.detectedAgentInstallations[agent] ?? null
-      : await detectAgentInstallation(agent, {
-        environment,
-        platform: dependencies.platform
-      });
-    const state = await connectRowState(agent, installed, readCredential);
-    add(agent + ": " + CONNECT_ROW_LABEL[state]);
-    if (agent === "codex") {
-      codexInstalled = installed;
-      codexNeedsSignIn = state === "sign_in";
-    }
-  }
-  if (codexNeedsSignIn && codexInstalled !== null) {
-    const proceed = await promptOrSkip(
-      dependencies,
-      "Codex has no login yet. Sign in now? Enter to start, S to skip: "
-    );
-    if (proceed) add(await runCodexDeviceSignIn(dependencies, codexInstalled));
-  } else {
-    await promptOrSkip(dependencies, "Enter to accept: ");
-  }
-  return lines;
+function hostName(host: StatuslineHost): string {
+  return host === "shell" ? "Shell prompt" : SETUP_TOOLS.find(tool => tool.id === host)!.name;
 }
 
-const CONNECT_AGENT_IDS: readonly AgentId[] = [
-  "claude",
-  "codex",
-  "gemini",
-  "antigravity",
-  "grok",
-  "kimi",
-  "opencode"
-];
+async function chooseLines(
+  dependencies: CliDependencies,
+  choices: StatuslineHost[],
+  foreign: ReadonlySet<StatuslineHost>
+): Promise<StatuslineHost[]> {
+  if (!choices.length || dependencies.interruptSignal?.aborted) return [];
+  if (!dependencies.interactive) {
+    if (choices.includes("shell")) dependencies.emit("For bars in every terminal, run openlimiter terminal install shell.");
+    return [];
+  }
+  const recommended = choices.filter(host => host !== "shell");
+  dependencies.emit("Where should the bars appear?");
+  for (const [index, host] of choices.entries()) {
+    const change = host === "shell" ? " in every terminal you open."
+      : host === "codex" ? " status line with built in 5h and weekly limits, context, model and folder."
+      : " status line with usage bars.";
+    const replacement = foreign.has(host)
+      ? " This saves and replaces your line. Restore it with openlimiter terminal uninstall " + host + "."
+      : "";
+    dependencies.emit(`${index + 1}. ${hostName(host)}${change}${replacement}`);
+  }
+  const prompt = recommended.length ? "Enter for recommended lines (" +
+    recommended.map(host => choices.indexOf(host) + 1).join(" ") + "), numbers separated by spaces to choose, n for none: "
+    : "Enter or n for none, 1 for the shell prompt: ";
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const input = await answer(dependencies, prompt);
+    if (input === null || input === "n") return [];
+    if (input === "") return recommended;
+    const numbers = input.split(/\s+/u);
+    if (numbers.every(value => /^[1-9]\d*$/u.test(value) && Number(value) <= choices.length)) {
+      return choices.filter((_, index) => numbers.includes(String(index + 1)));
+    }
+  }
+  return [];
+}
 
-/** Step three: show the checklist and install each host the person selects. */
-async function setupShowBarsStep(dependencies: CliDependencies): Promise<string[]> {
-  const { installHost, repairAntigravityCommand, hostStatus, TERMINAL_HOST_NAMES } = await import("./terminal.js");
+async function setupLines(
+  dependencies: CliDependencies, context: TerminalHostContext,
+  active: Set<StatuslineHost>, choices: StatuslineHost[], foreign: Set<StatuslineHost>
+): Promise<void> {
+  const { installHost, repairAntigravityCommand } = await import("./terminal.js");
   const { installLauncher, launcherDirectory } = await import("./terminal-launcher.js");
-  const result = await terminalCommand(dependencies, ["terminal"]);
-  const lines = ["3. Show bars in", result.stdout, ...await checkInstalledHooks(dependencies, true)];
-  lines.forEach(dependencies.emit);
-  const detected = await detectedProviderIds(dependencies);
-  const context = terminalContext(dependencies, detected);
-  for (const host of TERMINAL_HOST_NAMES) {
-    if (host !== "codex" && await hostStatus(host, context) === "Wired") {
-      await installLauncher(launcherDirectory(context));
-      // Rewrite the managed prompt block so an old hook picks up hook fixes.
-      const shell = host === "shell" ? await installHost("shell", context) : null;
-      const repaired = host === "antigravity" ? await repairAntigravityCommand(context)
-        : shell?.ok === false ? shell : null;
-      const line = host + ": " + (repaired?.message ?? "already wired, status line runtime updated.");
-      lines.push(line);
-      dependencies.emit(line);
-      continue;
-    }
-    if (await promptOrSkip(dependencies, host + ": Enter to install, S to skip: ")) {
-      const installed = await installHost(host, context);
-      lines.push(installed.message);
-      dependencies.emit(lines[lines.length - 1]!);
+  if (dependencies.interruptSignal?.aborted) return;
+  for (const warning of await checkInstalledHooks(dependencies, true)) dependencies.emit(warning);
+  if (dependencies.interruptSignal?.aborted) return;
+  if ([...active].some(host => host !== "codex")) {
+    await installLauncher(launcherDirectory(context));
+  }
+  const selected = await chooseLines(dependencies, choices, foreign);
+  for (const host of [...active, ...selected]) {
+    if (dependencies.interruptSignal?.aborted) return;
+    const update = active.has(host);
+    const result = !update || host === "shell" ? await installHost(host, context)
+      : host === "antigravity" ? await repairAntigravityCommand(context) : null;
+    if (!result) continue;
+    if (!result.ok) {
+      active.delete(host);
+      dependencies.emit(`Could not update ${hostName(host)}. Run openlimiter terminal install ${host} for details.`);
+    } else if (result.message.startsWith("Skipped ")) {
+      dependencies.emit(result.message);
+    } else if (result.message.includes("Antigravity cannot run")) {
+      dependencies.emit("Antigravity cannot run a status line from a path with spaces on this volume.");
+      active.delete(host);
+    } else {
+      active.add(host);
+      if (update && host === "antigravity") dependencies.emit("Updated the Antigravity status line.");
     }
   }
-  return lines;
 }
 
-/**
- * The three step first run: sign in, connect, show bars in, then the bars
- * themselves, once.
- */
 async function setupCommand(dependencies: CliDependencies): Promise<CliResult> {
-  await setupSignInStep(dependencies);
-  await setupConnectStep(dependencies);
-  const collected = await refreshCommand(dependencies);
-  if (collected.exitCode !== 0 && collected.stderr !== "") dependencies.emit(collected.stderr);
-  await setupShowBarsStep(dependencies);
-  const snapshots = await cachedSnapshots(dependencies.stateDirectory);
-  dependencies.emit(renderTable(snapshots, dependencies.now(), dependencies.colorOutput));
-  return succeed("");
+  const { emit, interruptSignal } = dependencies;
+  const done = succeed("");
+  if (interruptSignal?.aborted) return done;
+  const installations: Partial<Record<AgentId, AgentInstallation | null>> = {};
+  const probes = new Map<AgentId, Promise<void>>();
+  for (const { id } of SETUP_TOOLS) {
+    // Cursor is a desktop session. It has no executable probe.
+    if (id === "cursor") installations[id] = dependencies.detectedAgentInstallations.cursor ?? null;
+    else probes.set(id, findInstallation(dependencies, id).catch(() => null).then(found => {
+      installations[id] = found;
+    }));
+  }
+  const local = { ...dependencies, detectedAgentInstallations: installations };
+  const read = credentialReader(local);
+  const credentials = new Map<AcquisitionProvider, CredentialResult>();
+  const ready = new Map<AcquisitionProvider, Promise<void>>();
+  for (const provider of ACQUISITION_PROVIDERS) {
+    if (provider === "ANTIGRAVITY") continue;
+    // Only Codex needs its own trusted executable to use the login.
+    const login = provider === "CODEX" ? probes.get("codex")!.then(() => read(provider)) : read(provider);
+    ready.set(provider, login.then(
+      result => { credentials.set(provider, result); },
+      () => { credentials.set(provider, { ok: false, reason: "unreadable" }); }
+    ));
+  }
+
+  const list = new Intl.ListFormat("en");
+  const printed = new Set<ProviderCode>();
+  const firstCache = Promise.withResolvers<readonly Snapshot[]>();
+  const isPresent = ({ id, provider }: typeof SETUP_TOOLS[number]) => {
+    const login = provider === "OPENCODE" ? undefined : credentials.get(provider);
+    return installations[id] || (login && (login.ok || !["absent", "keychain_not_read"].includes(login.reason)));
+  };
+  const show = (cache: readonly Snapshot[], beforeReading?: true): void => {
+    const visible = cache.filter(row => row.meter !== "ACQUISITION" && providerMeterVisible(row.provider, row.meter));
+    for (const [provider, snapshots] of Map.groupBy(visible, row => row.provider)) {
+      if (interruptSignal?.aborted || printed.has(provider)) continue;
+      // A tool prints once, so an old reading waits for the new one.
+      if (beforeReading && snapshots.some(row => freshness(row.observedAt, row.expiresAt, local.now()) === "stale")) continue;
+      // A past CLI request alone cannot establish that a tool is still here.
+      if (snapshots.every(row => row.writer === "cli") && !(provider === "OPENROUTER" && credentials.get(provider)?.ok) &&
+          !SETUP_TOOLS.some(tool => tool.provider === provider && isPresent(tool))) continue;
+      emit(setupBlock(provider, snapshots, local));
+      printed.add(provider);
+    }
+  };
+  const scan = Promise.all([firstCache.promise, ...probes.values(), ...ready.values()]).then(([cache]) => {
+    // Include saved CLI readings whose tool was still being detected on the first pass.
+    show(cache, true);
+    const present = SETUP_TOOLS.filter(isPresent);
+    const found: string[] = present.filter(tool => !printed.has(tool.provider)).map(tool => tool.name);
+    if (credentials.get("OPENROUTER")?.ok && !printed.has("OPENROUTER")) found.push("OpenRouter");
+    if (found.length && !interruptSignal?.aborted) emit("Found " + new Intl.ListFormat("en-GB").format(found) + ".");
+    return present;
+  });
+  const rows = new Map<ProviderCode, AcquisitionRow>();
+  const onRow: SetupRefresh["onRow"] = (row, entry) => {
+    rows.set(row.provider, row);
+    if (interruptSignal?.aborted || row.status === "off" || row.status === "not_detected" || row.status === "read") return;
+    const name = setupName(row.provider);
+    if (row.availability === "expired_credentials") {
+      emit(name + " needs a new login.");
+      return;
+    }
+    if (!entry || entry.outcome === "ok") {
+      if (row.status === "waiting" && !printed.has(row.provider)) emit(name + " is waiting for the next update.");
+      return;
+    }
+    const reason = entry.outcome === "rate_limited" ? " asked us to wait."
+      : entry.outcome === "transport" || entry.outcome === "remote_error" ? " did not answer."
+      : " could not provide usage this time.";
+    // Never round a vendor's wait down to an earlier retry.
+    const delay = (Date.parse(entry.nextAttemptAt) - Date.parse(local.now())) / 1000;
+    const unit = delay >= 86400 ? 3600 : delay >= 60 ? 60 : 1;
+    const wait = delay > 0 ? " in " + setupDuration(Math.ceil(delay / unit) * unit) : "";
+    emit(name + reason + " Run openlimiter refresh" + wait + ".");
+  };
+  let refreshed = false;
+  const collect = async (codexOnly = false): Promise<void> => {
+    const onCache: SetupRefresh["onCache"] = (cache, beforeReading) => {
+      show(codexOnly ? cache.filter(row => row.provider === "CODEX") : cache, beforeReading);
+      firstCache.resolve(cache);
+    };
+    const refresh: SetupRefresh = { credentials, ready, codexOnly, onRow, onCache };
+    const result = await refreshCommand(local, refresh);
+    if (interruptSignal?.aborted) return;
+    refreshed ||= refresh.snapshots !== undefined;
+    if (result.exitCode !== EXIT_OK) emit("Could not update usage. Run openlimiter refresh to try again.");
+    onCache(refresh.snapshots ?? await cachedSnapshots(local.stateDirectory));
+  };
+  await collect();
+  if (interruptSignal?.aborted) return done;
+  const present = await scan;
+  const { hostStatus, STATUS_WIRED, STATUS_OWN_LINE_FOUND } = await import("./terminal.js");
+  const connected = [...credentials].filter(([, result]) => result.ok).map(([id]) => id.toLowerCase());
+  const context = terminalContext(local, connected);
+  const active = new Set<StatuslineHost>();
+  const foreign = new Set<StatuslineHost>();
+  const choices: StatuslineHost[] = [];
+  for (const host of STATUSLINE_HOSTS) {
+    if (interruptSignal?.aborted) return done;
+    const status = await hostStatus(host, context);
+    if (status === STATUS_WIRED) active.add(host);
+    else if (host === "shell" || installations[host]) {
+      choices.push(host);
+      if (status === STATUS_OWN_LINE_FOUND) foreign.add(host);
+    }
+  }
+
+  if (!present.length && !credentials.get("OPENROUTER")?.ok && !printed.size) {
+    await setupLines(local, context, active, [], foreign);
+    emit("No AI tools found on this computer (" + list.format(SETUP_TOOLS.map(tool => tool.name)) + ").");
+    emit("Install or sign in to one, then run openlimiter again.");
+    emit("You can also add a key for API balances in the desktop app.");
+    return done;
+  }
+  let codexLogin = false;
+  for (const { id, provider, name } of present) {
+    const row = rows.get(provider);
+    const hasBars = printed.has(provider);
+    const install = isStatuslineHost(id) && choices.includes(id);
+    const command = "openlimiter terminal install " + id;
+    let step = "";
+    const statusLine = id === "antigravity" ||
+      id === "claude" && (row ? row.status === "off" : !await readClaudePoll(local.stateDirectory));
+    if (statusLine) {
+      if (install || !hasBars) {
+        const action = install && local.interactive ? "Install it below, then " : `Run ${command}, then `;
+        step = `${name} gets its bar from its status line. ` +
+          (isStatuslineHost(id) && active.has(id) ? "Send" : action + "send") + " your next message or type /usage.";
+      }
+    } else if (provider === "OPENCODE") {
+      if (!hasBars) step = "OpenCode bars appear when the OpenLimiter desktop app runs on this computer. Get it at https://openlimiter.com/download";
+    } else {
+      const credential = credentials.get(provider);
+      if (credential && !credential.ok && (credential.reason === "unreadable" || credential.reason === "invalid")) {
+        step = `Could not read the ${name} login. Run openlimiter doctor.`;
+      } else if (!credential?.ok || row?.availability === "expired_credentials" || row?.status === "not_detected") {
+        codexLogin ||= id === "codex";
+        step = id === "codex" || id === "grok" || id === "kimi"
+          ? `For ${name}, run ${id} login.` : `Open ${name} and sign in.`;
+      }
+      if (install && !local.interactive) step += step ? ` Then run ${command}.` : `For bars in ${name}, run ${command}.`;
+    }
+    if (step) emit(step);
+  }
+  const missing = SETUP_TOOLS.filter(tool => !present.includes(tool) && !printed.has(tool.provider));
+  if (missing.length) emit("Not on this computer: " + missing.map(tool => tool.name).join(", ") + ".");
+
+  if (codexLogin && installations.codex && await confirm(local, "Sign in to Codex now?")) {
+    const failure = await runCodexDeviceSignIn(local, installations.codex);
+    if (interruptSignal?.aborted) return done;
+    if (failure) emit(failure);
+    else {
+      const credential = await read("CODEX");
+      if (!credential.ok) emit("Codex: " + codexFailureSentence("storage") + ".");
+      else {
+        emit("Codex: signed in.");
+        credentials.set("CODEX", credential);
+        await collect(true);
+        if (!printed.has("CODEX")) emit("Codex has no bars yet. Run openlimiter refresh to try again.");
+      }
+    }
+  }
+  if (interruptSignal?.aborted) return done;
+  await setupLines(local, context, active, choices, foreign);
+  if (interruptSignal?.aborted) return done;
+  await setupSignIn(local, refreshed);
+  if (interruptSignal?.aborted) return done;
+  const locations = [...active].map(host => host === "shell" ? "your shell prompt" : hostName(host));
+  const summary = locations.length ? "Bars are set up in " + list.format(locations) + "."
+    : printed.size ? "Your bars are shown above." : "No bars yet.";
+  emit(summary + " Run openlimiter to check again.");
+  return done;
 }
 
 export async function runCli(
@@ -2582,11 +2858,12 @@ export async function runCli(
   const dependencies = {
     ...defaults(),
     ...overrides,
-    interactive,
+    interactive: interactive && !(overrides.environment ?? process.env)["CI"],
     ...(hasOutputSink ? {} : { emit: (line: string) => capturedOutput.push(line) })
   };
   const command = argumentsList[0] ?? "setup";
   try {
+    if (command === "setup") dependencies.emit("Looking for your AI tools");
     // Only quota commands and the detached refresh maintain the cache.
     if (["setup", "sync", "snapshot", "config", "hooks", "terminal", "status",
       "refresh", "doctor", "export", "ingest", "init"].includes(command)) {
