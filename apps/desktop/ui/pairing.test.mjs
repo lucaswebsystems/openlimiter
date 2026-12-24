@@ -5,6 +5,7 @@ import test from "node:test";
 import {
   PAIRING_PHASES,
   SETTLED_COPY,
+  WAITING_COPY,
   claimHeadline,
   countdownText,
   decidingHeadline,
@@ -47,6 +48,10 @@ test("every phase a pairing can reach has a drawn state", () => {
     }
     if (phase === "deciding") {
       assert.match(source, /decidingState\(panel, session\)/u);
+      continue;
+    }
+    if (phase === "approved") {
+      assert.match(source, /approvedState\(panel, session\)/u);
       continue;
     }
     assert.ok(
@@ -93,12 +98,13 @@ test("denied and expired are told apart, because they are different facts", () =
   assert.notEqual(SETTLED_COPY.denied.sentence, SETTLED_COPY.expired.sentence);
   assert.equal(SETTLED_COPY.denied.title, "Not paired");
   assert.equal(SETTLED_COPY.expired.title, "That code ran out");
-  assert.equal(SETTLED_COPY.approved.title, "Paired");
+  // Only the phone picking up its access is Paired (audit finding 21).
+  assert.equal(SETTLED_COPY.approved, undefined);
   assert.equal(SETTLED_COPY.delivered.title, "Paired");
 });
 
 test("a settled pairing stops the poll instead of asking about a spent code", () => {
-  assert.equal(isSettled("approved"), true);
+  assert.equal(isSettled("approved"), false);
   assert.equal(isSettled("delivered"), true);
   assert.equal(isSettled("denied"), true);
   assert.equal(isSettled("expired"), true);
@@ -151,7 +157,7 @@ test("the device list offers a revoke on every device but this one", () => {
 
 test("no copy in the pairing surface carries a dash of any kind", () => {
   const strings = [
-    ...Object.values(SETTLED_COPY).flatMap((entry) => [entry.title, entry.sentence]),
+    ...[...Object.values(SETTLED_COPY), WAITING_COPY].flatMap((entry) => [entry.title, entry.sentence]),
     countdownText(90),
     countdownText(0),
     claimHeadline("Lucas iPhone"),
@@ -181,9 +187,9 @@ const pending = {
 const core = {};
 const flush = () => new Promise((resolve) => setImmediate(resolve));
 
-async function phonePanel(invoke, signedIn = true) {
+async function phonePanel(invoke, signedIn = true, ids = []) {
   const { fakeDocument } = await import("./test-dom.mjs");
-  const doc = fakeDocument(["phone-panel-body", "phone-button", "phone-popover", "sign-in"]);
+  const doc = fakeDocument(["phone-panel-body", "phone-button", "phone-popover", "sign-in", ...ids]);
   doc.createElementNS = (_namespace, tag) => doc.createElement(tag);
   const panel = doc.byId["phone-panel-body"];
   const dialog = doc.byId["sign-in"];
@@ -209,7 +215,8 @@ async function phonePanel(invoke, signedIn = true) {
   } });
   ui.setPairingAccountState(signedIn);
   return {
-    panel, popover, account: ui.setPairingAccountState,
+    panel, popover, account: ui.setPairingAccountState, devices: doc.byId["devices-mount"], close: ui.pairingPanelClosed,
+    open: ui.pairingPanelOpened, renderDevices: ui.renderDevices,
     async closeDialog() { dialog.open = false; await dialog.fire("close"); await flush(); },
     async press(id) { await panel.querySelector("#" + id).fire("click"); await flush(); },
     async tick() { poll?.(); await flush(); },
@@ -310,6 +317,102 @@ test("lost polls cannot keep the code alive past its deadline", async (t) => {
   const count = polls;
   await view.tick();
   assert.equal(polls, count);
+});
+
+test("an approved phone is paired only once it has picked up its access", async () => {
+  let phase = "claimed";
+  let polls = 0;
+  const view = await phonePanel(async (command) => {
+    if (command === "pairing_status") polls += 1;
+    if (command === "pairing_approve") phase = "approved";
+    return command === "pairing_start" ? pending : { ...pending, phase, deviceName: "Pixel" };
+  });
+  await view.press("phone-start");
+  await view.tick();
+  await view.press("phone-approve");
+  assert.match(view.panel.textContent, /Waiting for your phone/u);
+  assert.doesNotMatch(view.panel.textContent, /Paired/u);
+  assert.match(view.panel.textContent, /120 seconds left/u);
+  await view.tick();
+  assert.equal(polls, 2, "the approved code is still asked about");
+  phase = "delivered";
+  await view.tick();
+  assert.match(view.panel.textContent, /Paired/u);
+  await view.tick();
+  assert.equal(polls, 3, "a delivered one is not");
+});
+
+test("an approval nobody picked up ends with the code, and one picked up behind a closed panel does not", async (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: 1000 });
+  for (const [end, title] of [["expired", SETTLED_COPY.expired.title], ["delivered", "Paired"]]) {
+    let phase = "claimed";
+    const view = await phonePanel(async (command) => {
+      if (command === "pairing_approve") phase = "approved";
+      return command === "pairing_start" ? pending : { ...pending, phase };
+    });
+    await view.press("phone-start");
+    await view.tick();
+    await view.press("phone-approve");
+    view.close();
+    phase = end;
+    t.mock.timers.tick(121_000);
+    view.open();
+    await view.tick();
+    assert.ok(view.panel.textContent.includes(title), view.panel.textContent);
+  }
+});
+
+test("an unreachable service cannot keep an approved code waiting past its end", async (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: 1000 });
+  let offline = false;
+  const view = await phonePanel(async (command) => {
+    if (offline) throw { kind: "network" };
+    return command === "pairing_start" ? pending : { ...pending, phase: command === "pairing_status" ? "claimed" : "approved" };
+  });
+  await view.press("phone-start");
+  await view.tick();
+  await view.press("phone-approve");
+  offline = true;
+  t.mock.timers.tick(121_000);
+  await view.tick();
+  assert.ok(view.panel.textContent.includes(SETTLED_COPY.expired.title), view.panel.textContent);
+});
+
+test("Cancel is heard at once, whatever the service takes to answer", async () => {
+  const calls = [];
+  const view = await phonePanel((command) => {
+    calls.push(command);
+    return command === "pairing_cancel" ? new Promise(() => {}) : Promise.resolve(pending);
+  });
+  await view.press("phone-start");
+  await view.press("phone-cancel");
+  assert.deepEqual(calls, ["pairing_start", "pairing_cancel"]);
+  assert.equal(view.panel.querySelector(".pair-code"), null);
+  assert.ok(view.panel.querySelector("#phone-start"));
+});
+
+test("a device list or a revoke that failed says so and keeps the last known list", async () => {
+  const replies = { devices_list: () => ({ devices: [{ id: "a", name: "Desk", current: true }, { id: "b", name: "Pixel" }] }) };
+  const view = await phonePanel(async (command) => replies[command](), true, ["devices-mount"]);
+  await flush();
+  assert.match(view.devices.textContent, /Pixel/u);
+  const revoke = () => view.devices.all((node) => node.localName === "button")[0];
+  replies.device_revoke = () => { throw { kind: "network" }; };
+  await revoke().fire("click");
+  await flush();
+  assert.match(view.devices.textContent, /Pixel/u);
+  assert.match(view.devices.textContent, /That device was not revoked\. Try again\./u);
+  assert.equal(Boolean(revoke().disabled), false);
+  replies.devices_list = () => { throw { kind: "network" }; };
+  await view.renderDevices();
+  assert.match(view.devices.textContent, /Pixel/u);
+  assert.match(view.devices.textContent, /could not be reached/u);
+  // The next account starts without the last one's devices.
+  view.account(false);
+  await flush();
+  view.account(true);
+  await flush();
+  assert.doesNotMatch(view.devices.textContent, /Pixel/u);
 });
 
 test("the code is printed as text under the QR, for typing into the installed phone app", async () => {

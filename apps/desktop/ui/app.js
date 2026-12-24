@@ -32,7 +32,7 @@ import {
 import { providerCode, providerName, say } from "./names.js";
 import { createOrderStore, ORDER_CHANGED_EVENT, reorderList } from "./reorder.js";
 import { renderPlanCap } from "./plan-cap.js";
-import { paintSyncChoice, refreshDesktopTrial, renderSettings, tickDesktopTrial, useOrderStore, wireUpdates } from "./settings.js";
+import { paintSyncChoice, refreshDesktopTrial, renderSettings, tickDesktopTrial, TRIAL_URL, useOrderStore, wireUpdates } from "./settings.js";
 import { mountAgents } from "./agents.js";
 import { keyRows, refreshEntitlement, renderKeys, renderPro } from "./pro.js";
 /* The phone panel and the device list it produces. Both live behind an
@@ -82,7 +82,6 @@ import {
   listDetectedProviders,
   listen,
   normalizeConnectionList,
-  notificationGate,
   proDisconnect,
   openDownloadPage,
   providerOrder,
@@ -538,24 +537,14 @@ elements.signInMicrosoft?.addEventListener("click", () => void continueWith("azu
 
 /* Settings' "Check for updates" and the banner: one wiring (settings.js). */
 let announcedUpdate = null;
-let lastOffer = null;
 const runUpdateCheck = wireUpdates({ menu: elements.menuUpdate, banner: elements.updateBanner }, {
   // Feed a native announcement through the same controls without a network check.
-  checkForUpdate: async () => {
-    const result = announcedUpdate ?? await checkForUpdate();
-    if (result.ok) lastOffer = result.value;
-    return result;
-  },
+  checkForUpdate: async () => announcedUpdate ?? await checkForUpdate(),
   openDownloadPage,
-  installUpdate: async () => {
-    const result = await installUpdate();
-    if (!result.ok && lastOffer) window.requestAnimationFrame(() => showUpdate(lastOffer));
-    return result;
-  },
+  installUpdate,
 });
 
 function showUpdate(update) {
-  lastOffer = update;
   if (!update) {
     elements.updateBanner.hidden = true;
     elements.menuUpdate.textContent = "Check for updates";
@@ -566,31 +555,6 @@ function showUpdate(update) {
   announcedUpdate = null;
 }
 
-/* Ask once per window, when the menu that holds the Alerts switch opens.
-   Local desktop alerts are free, with or without an account. */
-let permissionAsked = false;
-
-async function requestAlertPermission(notification = globalThis.Notification) {
-  if (notification === undefined || typeof notification.requestPermission !== "function") {
-    return "unsupported";
-  }
-  if (notification.permission === "granted") return "granted";
-  if (notification.permission === "denied") return "denied";
-  try {
-    return await notification.requestPermission();
-  } catch (error) {
-    return "unsupported";
-  }
-}
-
-async function askAlertPermission() {
-  const result = await notificationGate();
-  const entitled = result.ok && result.value?.entitled === true;
-  if (!entitled || permissionAsked) return;
-  permissionAsked = true;
-  await requestAlertPermission();
-}
-
 const popovers = headerPopovers([
   { panel: elements.phonePopover, button: elements.phoneButton,
     onOpen: pairingPanelOpened, onClose: pairingPanelClosed },
@@ -599,9 +563,6 @@ const popovers = headerPopovers([
 tabSwitcher({
   tabs: document.querySelectorAll('[role="tab"]'),
   panels: document.querySelectorAll('[role="tabpanel"]'),
-  onSelect: (id) => {
-    if (id === "tab-settings") void askAlertPermission();
-  },
 });
 
 for (const node of document.querySelectorAll("[data-copy]")) {
@@ -640,11 +601,12 @@ elements.menuWhatsNew = document.getElementById("menu-whats-new");
 elements.menuWhatsNew?.addEventListener("click", () => { void openWhatsNew(); });
 
 elements.menuLogout?.addEventListener("click", () => {
-  void (async () => {
-    await proDisconnect();
-    const result = await accountLogout();
+  /* The native command owns the whole sign out: it still needs the device id
+     here to give this device's place back. */
+  void accountLogout().then((result) => {
     if (result.ok) window.location.reload();
-  })();
+    else elements.menuBackend.textContent = "Could not sign out. Try again.";
+  });
 });
 
 
@@ -880,7 +842,8 @@ function paintTools(snapshots, now) {
   if (elements.loading !== null) elements.loading.hidden = true;
 }
 
-/* A press of Remove that waits four seconds for its second press. */
+/* A press of Remove that waits four seconds for its second press. A refusal
+   takes the label's place until the next press. */
 function confirmButton(label, onConfirm) {
   const button = document.createElement("button");
   button.type = "button";
@@ -899,8 +862,9 @@ function confirmButton(label, onConfirm) {
     window.clearTimeout(armed);
     armed = null;
     button.disabled = true;
-    await onConfirm();
+    const result = await onConfirm();
     button.disabled = false;
+    button.textContent = result.ok ? label : "Could not remove it. Try again.";
   });
   return button;
 }
@@ -970,8 +934,9 @@ function fillMore(tool, panel) {
     for (const record of inventory.connections.filter((item) => providerCode(item.provider) === tool.code)) {
       panel.append(moreLine(text("q-morelabel", String(record.accountAlias ?? tool.name)),
         confirmButton(say("removeTool"), async () => {
-          await disconnectProvider(record.id);
-          await refresh();
+          const result = await disconnectProvider(record.id);
+          if (result.ok) await refresh();
+          return result;
         })));
     }
   }
@@ -988,8 +953,8 @@ const keyHandlers = {
     await refresh();
     return result;
   },
-  remove: async (row) => {
-    const result = row.kind === "quota" ? await disconnectProvider(row.recordId) : await apiSpendRemoveSource(row.sourceId, false);
+  remove: async (row, deleteReadings) => {
+    const result = row.kind === "quota" ? await disconnectProvider(row.recordId) : await apiSpendRemoveSource(row.sourceId, deleteReadings);
     await refresh();
     return result;
   },
@@ -1089,8 +1054,24 @@ const firstRun = initFirstRun({
   read: flow.read,
   changed: refresh,
   autostartFirstRun: autostartFirstRunComplete,
+  onAutostartFailed: sayOnUsage,
   onContinue: refresh,
 });
+
+/* What went wrong outside the window's own controls, on the tab it opens to. */
+function sayOnUsage(sentence) {
+  if (elements.refreshStatus) elements.refreshStatus.textContent = sentence;
+}
+
+/* The tray's items land here. The browser on this computer is not the phone,
+   so the phone item opens this window's own panel. */
+void listen("open-phone-panel", () => {
+  if (elements.phonePopover.hidden) elements.phoneButton.click();
+}).catch(() => {});
+void listen("trial-page-refused", () => {
+  document.getElementById("tab-usage").click();
+  sayOnUsage("Your browser did not open. Visit " + TRIAL_URL.replace("https://", "") + ".");
+}).catch(() => {});
 
 void followView(refresh);
 void listen("update-available", ({ payload }) => showUpdate(payload))

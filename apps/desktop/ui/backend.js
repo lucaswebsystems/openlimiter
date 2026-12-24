@@ -566,7 +566,7 @@ export async function pairingDeny() {
   return call("pairing_deny");
 }
 
-/** Forget the pairing in flight. The code lapses on the server on its own. */
+/** Forget the pairing in flight, and tell the service its code is spent. */
 export async function pairingCancel() {
   return call("pairing_cancel");
 }
@@ -738,17 +738,6 @@ export async function setNotificationSettings(settings) {
 /** Recent local transition events for the bell. */
 export async function notificationEvents() {
   return call("notification_events");
-}
-
-/**
- * Whether this machine may raise an alert at all.
- *
- * Every notification is a Pro capability, so the bell asks this before it
- * draws anything. A Free window says so plainly rather than offering switches
- * that would change nothing.
- */
-export async function notificationGate() {
-  return call("notification_gate");
 }
 
 /** Check the signed release channel without installing anything. */

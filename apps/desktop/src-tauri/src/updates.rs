@@ -4,16 +4,34 @@ use std::time::Duration;
 
 use serde::Serialize;
 use tauri::{AppHandle, Emitter, Manager, State};
-use tauri_plugin_notification::NotificationExt;
 use tauri_plugin_updater::{Update, UpdaterExt};
 
 #[derive(Default)]
-pub struct PendingUpdate(Mutex<Option<Update>>);
+pub struct PendingUpdate {
+    offer: Mutex<Option<Update>>,
+    /// The version whose install did not finish, in this run or the last one.
+    failed: Mutex<Option<String>>,
+}
 
 impl PendingUpdate {
     /// The version an install would bring, for the tray's Install update item.
     pub fn version(&self) -> Option<String> {
-        self.0.lock().ok().and_then(|slot| slot.as_ref().map(|update| update.version.clone()))
+        self.offer.lock().ok().and_then(|slot| slot.as_ref().map(|update| update.version.clone()))
+    }
+
+    /// On Windows the updater plugin starts the installer, does not look at
+    /// whether it started and ends this process. The version it left behind
+    /// tells the next start: when that one is offered again, it did not land.
+    pub fn set_failed(&self, version: Option<String>) {
+        if let Ok(mut failed) = self.failed.lock() {
+            *failed = version;
+        }
+    }
+
+    fn metadata(&self) -> Option<UpdateMetadata> {
+        let failed = self.failed.lock().ok().and_then(|version| version.clone());
+        let offer = self.offer.lock().ok()?;
+        offer.as_ref().map(|update| offered(&update.version, &update.current_version, failed.as_deref()))
     }
 }
 
@@ -50,23 +68,15 @@ pub(crate) fn needs_notice(marker: Option<&str>, version: &str) -> bool {
 }
 
 /// One desktop notification per new version, so an update is seen with the
-/// window closed. The marker is written only once the notification showed.
-fn notify_once(app: &AppHandle, version: &str) {
-    let Some(directory) = crate::state::state_directory() else {
-        return;
-    };
+/// window closed. The marker is written only once the notification showed, so
+/// the next check says it again.
+fn notify_once(directory: &std::path::Path, version: &str, show: impl FnOnce(&str, &str) -> bool) {
     let marker = directory.join(UPDATE_NOTIFIED_FILE);
     if !needs_notice(crate::fsx::bounded_read(&marker).as_deref(), version) {
         return;
     }
-    let shown = app
-        .notification()
-        .builder()
-        .title("OpenLimiter update ready")
-        .body(format!("Version {version} is ready. Press Update in OpenLimiter, or Install update in its tray menu."))
-        .show()
-        .is_ok();
-    if shown {
+    let body = format!("Version {version} is ready. Press Update in OpenLimiter, or Install update in its tray menu.");
+    if show("OpenLimiter update ready", &body) {
         let _ = crate::fsx::atomic_write(&marker, version);
     }
 }
@@ -106,6 +116,17 @@ pub struct UpdateMetadata {
     /// True where the manifest has no installer for this platform (macOS
     /// while it is unsigned): the window links to the download page.
     manual: bool,
+    /// True while this version is one whose install did not finish.
+    failed: bool,
+}
+
+fn offered(version: &str, current: &str, failed: Option<&str>) -> UpdateMetadata {
+    UpdateMetadata {
+        version: version.to_string(),
+        current_version: current.to_string(),
+        manual: false,
+        failed: failed == Some(version),
+    }
 }
 
 /// A manifest with no installer for this platform still names the newest
@@ -124,6 +145,7 @@ fn without_installer(
                 version,
                 current_version: current.to_string(),
                 manual: true,
+                failed: false,
             }))
         }
         _ => Err(UpdateFailure::UpdateCheckFailed),
@@ -181,7 +203,7 @@ async fn check_now(app: &AppHandle, pending: &PendingUpdate) -> Result<Option<Up
             let outcome = without_installer(&error, seen, &app.package_info().version.to_string())?;
             // Nothing this app could install is left pending.
             *pending
-                .0
+                .offer
                 .lock()
                 .map_err(|_| UpdateFailure::UpdateStateUnavailable)? = None;
             announce(app, &outcome);
@@ -189,21 +211,18 @@ async fn check_now(app: &AppHandle, pending: &PendingUpdate) -> Result<Option<Up
         }
     };
 
-    let metadata = update.as_ref().map(|available| UpdateMetadata {
-        version: available.version.clone(),
-        current_version: available.current_version.clone(),
-        manual: false,
-    });
-
-    let mut slot = pending
-        .0
+    *pending
+        .offer
         .lock()
-        .map_err(|_| UpdateFailure::UpdateStateUnavailable)?;
-    *slot = update;
-    drop(slot);
+        .map_err(|_| UpdateFailure::UpdateStateUnavailable)? = update;
+    let metadata = pending.metadata();
     announce(app, &metadata);
-    if let Some(found) = &metadata {
-        notify_once(app, &found.version);
+    if let (Some(found), Some(directory)) = (&metadata, crate::state::state_directory()) {
+        let (app, version) = (app.clone(), found.version.clone());
+        // The desktop may take seconds to answer, and the check is done.
+        tauri::async_runtime::spawn_blocking(move || {
+            notify_once(&directory, &version, |title, body| crate::notice::show(&app, title, body, false));
+        });
     }
     Ok(metadata)
 }
@@ -216,8 +235,8 @@ fn announce(app: &AppHandle, metadata: &Option<UpdateMetadata>) {
 /// The relaunch an update starts carries this process's arguments, the sign
 /// in entry's included, so the install starts only once the mark that brings
 /// the window back is written.
-fn mark_install(directory: Option<&std::path::Path>) -> Result<(), UpdateFailure> {
-    if crate::autostart::mark_update(directory) {
+fn mark_install(directory: Option<&std::path::Path>, version: &str) -> Result<(), UpdateFailure> {
+    if crate::autostart::mark_update(directory, version) {
         Ok(())
     } else {
         Err(UpdateFailure::UpdateStateUnavailable)
@@ -231,18 +250,33 @@ pub async fn install_update(app: AppHandle) -> Result<(), UpdateFailure> {
 
 /// Download and install the update a check left pending, then restart: the
 /// window's Update button and the tray's Install update item both land here.
+/// A failed one is announced as failed, so every later repaint says so too.
 pub async fn install_pending(app: &AppHandle) -> Result<(), UpdateFailure> {
     let pending = app.state::<PendingUpdate>();
     let directory = crate::state::state_directory();
-    let _installing = install_with(&pending.0, directory.as_deref(), |update| async move {
-        update.download_and_install(|_, _| {}, || {}).await
-    }).await?;
-    app.restart();
+    let installed = install_with(
+        &pending.offer,
+        directory.as_deref(),
+        |update| update.version.clone(),
+        |update| async move { update.download_and_install(|_, _| {}, || {}).await },
+    )
+    .await;
+    match installed {
+        Ok(_installing) => app.restart(),
+        // Nothing was tried: a check or another install holds the offer.
+        Err(UpdateFailure::NoPendingUpdate) => Err(UpdateFailure::NoPendingUpdate),
+        Err(failure) => {
+            pending.set_failed(pending.version());
+            announce(app, &pending.metadata());
+            Err(failure)
+        }
+    }
 }
 
 async fn install_with<T: Clone, E, F: std::future::Future<Output = Result<(), E>>>(
     pending: &Mutex<Option<T>>,
     directory: Option<&std::path::Path>,
+    version: impl FnOnce(&T) -> String,
     install: impl FnOnce(T) -> F,
 ) -> Result<Clears, UpdateFailure> {
     // Leave the offer in place through every failure. The guard alone owns
@@ -253,7 +287,7 @@ async fn install_with<T: Clone, E, F: std::future::Future<Output = Result<(), E>
         .map(|slot| slot.clone())
         .map_err(|_| UpdateFailure::UpdateStateUnavailable)
         .and_then(|update| update.ok_or(UpdateFailure::NoPendingUpdate))?;
-    mark_install(directory)?;
+    mark_install(directory, &version(&update))?;
     if install(update).await.is_err() {
         crate::autostart::take_update_mark(directory);
         return Err(UpdateFailure::UpdateInstallFailed);
@@ -280,6 +314,31 @@ mod tests {
         assert!(!super::needs_notice(Some("2.1.15\n"), "2.1.15"));
     }
 
+    #[test]
+    fn an_update_nobody_was_told_about_is_announced_at_the_next_check() {
+        let dir = crate::test_support::TempDir::new();
+        let mut asked = 0;
+        for shown in [false, true, true] {
+            notify_once(dir.path(), "2.1.15", |_, _| { asked += 1; shown });
+        }
+        assert_eq!(asked, 2, "refused, then shown, then known");
+    }
+
+    /// The plugin ends the process on Windows whether or not the installer
+    /// started, so the next start is the one that can say it failed.
+    #[test]
+    fn an_install_that_never_landed_is_known_at_the_next_start() {
+        let dir = crate::test_support::TempDir::new();
+        mark_install(Some(dir.path()), "2.1.15").unwrap();
+        let next = PendingUpdate::default();
+        next.set_failed(crate::autostart::take_update_mark(Some(dir.path())));
+        let failed = next.failed.lock().unwrap().clone();
+        assert!(offered("2.1.15", "2.1.14", failed.as_deref()).failed);
+        assert!(!offered("2.1.16", "2.1.15", failed.as_deref()).failed, "it landed, and a newer one is out");
+        assert!(!offered("2.1.15", "2.1.14", Some("{}")).failed, "a mark from before 3.0");
+        assert!(!offered("2.1.15", "2.1.14", None).failed);
+    }
+
     use super::*;
 
     #[tokio::test]
@@ -287,18 +346,18 @@ mod tests {
         let directory = crate::test_support::TempDir::new();
         let pending = Mutex::new(Some("2.1.15"));
         for root in [Some(directory.path()), None] {
-            let result = install_with(&pending, root, |_| async {
+            let result = install_with(&pending, root, |v| v.to_string(), |_| async {
                 assert!(claim(&BUSY).is_none());
                 Err("download failed")
             }).await;
             assert!(matches!((root, result),
                 (Some(_), Err(UpdateFailure::UpdateInstallFailed)) |
                 (None, Err(UpdateFailure::UpdateStateUnavailable))));
-            assert!(!crate::autostart::take_update_mark(root));
+            assert_eq!(crate::autostart::take_update_mark(root), None);
             assert!(claim(&BUSY).is_some(), "later checks are allowed");
             assert_eq!(*pending.lock().unwrap(), Some("2.1.15"), "the offer must survive a failed install");
         }
-        install_with(&pending, Some(directory.path()), |_| async { Ok::<_, ()>(()) }).await.unwrap();
+        install_with(&pending, Some(directory.path()), |v| v.to_string(), |_| async { Ok::<_, ()>(()) }).await.unwrap();
     }
 
     /// The relaunch keeps the sign in argument, so without the mark that
@@ -306,12 +365,12 @@ mod tests {
     #[test]
     fn an_install_starts_only_after_its_mark_is_written() {
         assert!(matches!(
-            mark_install(None),
+            mark_install(None, "2.1.15"),
             Err(UpdateFailure::UpdateStateUnavailable)
         ));
         let dir = crate::test_support::TempDir::new();
-        assert!(mark_install(Some(dir.path())).is_ok());
-        assert!(crate::autostart::take_update_mark(Some(dir.path())));
+        assert!(mark_install(Some(dir.path()), "2.1.15").is_ok());
+        assert_eq!(crate::autostart::take_update_mark(Some(dir.path())).as_deref(), Some("2.1.15"));
     }
 
     #[test]
@@ -326,6 +385,7 @@ mod tests {
             version: "1.0.1".to_string(),
             current_version: "1.0.0".to_string(),
             manual: false,
+            failed: false,
         })
         .expect("metadata");
         assert_eq!(
@@ -333,7 +393,8 @@ mod tests {
             serde_json::json!({
                 "version": "1.0.1",
                 "currentVersion": "1.0.0",
-                "manual": false
+                "manual": false,
+                "failed": false
             })
         );
     }
@@ -369,6 +430,7 @@ mod tests {
                 version: "2.1.7".to_string(),
                 current_version: "2.1.6".to_string(),
                 manual: true,
+                failed: false,
             })
         );
         assert_eq!(

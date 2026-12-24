@@ -147,7 +147,7 @@ export function lastSeen(device) {
     : "Not seen yet";
 }
 
-export function devicesMarkup(devices, cap) {
+export function devicesMarkup(devices, cap, note = "") {
   if (devices.length === 0) {
     return '<p class="note">No device is registered yet.</p>';
   }
@@ -158,9 +158,10 @@ export function devicesMarkup(devices, cap) {
     String(cap) +
     " devices in use</span>" +
     (devices.length > 1
-      ? '<button type="button" class="small danger" id="pro-revoke-others">Sign out every other device</button>'
+      ? '<button type="button" class="small danger" id="pro-revoke-others">Disconnect every other device</button>'
       : "") +
     "</p>" +
+    '<p class="note tight" id="pro-devices-note" role="status">' + escapeText(note) + "</p>" +
     devices
       .map(
         (device) =>
@@ -176,14 +177,19 @@ export function devicesMarkup(devices, cap) {
               '">Revoke</button>') +
           "</div>"
       )
-      .join("")
+      .join("") +
+    /* The service ends device grants here. A browser holds its own session. */
+    (devices.length > 1 ? '<p class="note tight">Browsers stay signed in. Sign out there to end them.</p>' : "")
   );
 }
 
-const card = { mount: null, staleGrant: false, billing: false, note: "" };
+const card = { mount: null, staleGrant: false, billing: false, note: "", devices: [] };
 
-/** The menu's plan block: the card, then the Pro devices when there are any. */
-export async function renderPro(mount) {
+/**
+ * The menu's plan block: the card, then the Pro devices when there are any.
+ * `note` is why the press that asked for this redraw did not work.
+ */
+export async function renderPro(mount, note = "") {
   card.mount = mount;
   if (mount === null) return;
 
@@ -199,7 +205,12 @@ export async function renderPro(mount) {
   }
 
   const pro = proResult.ok ? proResult.value : null;
-  const devices = devicesResult.ok ? (devicesResult.value?.devices ?? []) : [];
+  /* An unanswered read keeps the last known list and says so. A session that
+     ended has no devices to show. */
+  if (devicesResult.ok) card.devices = devicesResult.value?.devices ?? [];
+  else if (devicesResult.kind === "no_session") card.devices = [];
+  else note ||= "Could not refresh your devices.";
+  const devices = card.devices;
   /* The trial's end is the service's fact, read here and never invented. A
      window with no answer says "Pro trial running" rather than a made up
      number of days. */
@@ -209,7 +220,8 @@ export async function renderPro(mount) {
 
   mount.innerHTML =
     planMarkup(pro, trialDays, card.staleGrant) +
-    (devices.length === 0 ? "" : '<div class="plan-devices">' + devicesMarkup(devices, pro?.device_cap ?? 1) + "</div>");
+    (devices.length > 0 ? '<div class="plan-devices">' + devicesMarkup(devices, pro?.device_cap ?? 1, note) + "</div>"
+      : note && proEntitled(pro) ? '<p class="note tight" id="pro-devices-note" role="status">' + escapeText(note) + "</p>" : "");
 
   wirePro();
 }
@@ -259,13 +271,13 @@ function wirePro() {
     await refreshEntitlement();
   });
   document.getElementById("pro-revoke-others")?.addEventListener("click", async () => {
-    await proService("revoke_other_devices", {});
-    await renderPro(card.mount);
+    const result = await proService("revoke_other_devices", {});
+    await renderPro(card.mount, result.ok ? "" : "Your other devices were not disconnected. Try again.");
   });
   for (const control of document.querySelectorAll("[data-revoke]")) {
     control.addEventListener("click", async () => {
-      await proService("revoke_device", { device_id: control.getAttribute("data-revoke") });
-      await renderPro(card.mount);
+      const result = await proService("revoke_device", { device_id: control.getAttribute("data-revoke") });
+      await renderPro(card.mount, result.ok ? "" : "That device was not disconnected. Try again.");
     });
   }
 }
@@ -308,6 +320,10 @@ export const KEYS_EN = Object.freeze({
   refresh: "Refresh {name}",
   remove: "Remove {name}",
   confirmRemove: "Press again to remove {name}",
+  keepKey: "Do not remove {name}",
+  readings: "Remove the key. Its saved readings on this computer:",
+  keep: "Keep readings",
+  delete: "Delete readings",
   incomplete: "Incomplete",
   unavailable: "Unavailable",
   tooLow: "Too low for API calls",
@@ -512,28 +528,43 @@ function keyValue(doc, row) {
   return value;
 }
 
-/* Remove asks twice: the second press within four seconds is the yes. */
-function removeButton(doc, row, handlers, status) {
+/* Remove asks twice: the second press within four seconds is the yes. A
+   spending key also has saved readings, so there the yes is one of two
+   buttons in `ask`, and pressing Remove again takes the question back. */
+function removeButton(doc, row, handlers, status, ask) {
   const label = fill(KEYS_EN.remove, { name: row.name });
   const button = iconButton(doc, "remove", label, REMOVE_ICON);
-  let armed = null;
-  button.addEventListener("click", async () => {
-    if (armed === null) {
-      button.dataset.confirm = "";
-      button.setAttribute("aria-label", fill(KEYS_EN.confirmRemove, { name: row.name }));
-      armed = globalThis.setTimeout?.(() => {
-        armed = null;
-        delete button.dataset.confirm;
-        button.setAttribute("aria-label", label);
-      }, 4_000) ?? 0;
+  let timer = null;
+  const arm = (armed) => {
+    globalThis.clearTimeout?.(timer);
+    if (armed) button.dataset.confirm = "";
+    else delete button.dataset.confirm;
+    const question = row.kind === "spend" ? KEYS_EN.keepKey : KEYS_EN.confirmRemove;
+    button.setAttribute("aria-label", armed ? fill(question, { name: row.name }) : label);
+    if (row.kind !== "spend") {
+      if (armed) timer = globalThis.setTimeout?.(() => arm(false), 4_000);
       return;
     }
-    globalThis.clearTimeout?.(armed);
-    armed = null;
+    ask.replaceChildren(...(armed
+      ? [element(doc, "span", "q-morelabel", KEYS_EN.readings), choice("keep"), choice("delete")] : []));
+  };
+  const remove = async (deleteReadings) => {
+    arm(false);
     button.disabled = true;
-    const result = await handlers.remove(row);
+    const result = await handlers.remove(row, deleteReadings);
     button.disabled = false;
     if (!result?.ok) status.textContent = keyError(row.provider, result?.kind);
+  };
+  const choice = (action) => {
+    const node = element(doc, "button", "q-btn q-btn-ghost", KEYS_EN[action]);
+    node.type = "button";
+    node.dataset.keyAction = action;
+    node.addEventListener("click", () => remove(action === "delete"));
+    return node;
+  };
+  button.addEventListener("click", () => {
+    const armed = button.dataset.confirm !== undefined;
+    return armed && row.kind !== "spend" ? remove(false) : arm(!armed);
   });
   return button;
 }
@@ -558,6 +589,7 @@ export function renderKeys(doc, mount, rows, handlers, { readOnly = false } = {}
     if (row.error) status.textContent = row.error;
     const body = row.state === "error" ? element(doc, "div", "q-kvalue") : keyValue(doc, row);
     const tail = element(doc, "div", "q-kact");
+    const ask = element(doc, "div", "q-moreline q-kask");
     if (!readOnly) {
       status.setAttribute("role", "status");
       const refresh = iconButton(doc, "refresh", fill(KEYS_EN.refresh, { name: row.name }), REFRESH_ICON);
@@ -572,9 +604,9 @@ export function renderKeys(doc, mount, rows, handlers, { readOnly = false } = {}
       });
       const replace = iconButton(doc, "replace", "Replace " + row.name + " key", REPLACE_ICON);
       replace.addEventListener("click", () => handlers.replace(row, replace));
-      tail.append(refresh, replace, removeButton(doc, row, handlers, status));
+      tail.append(refresh, replace, removeButton(doc, row, handlers, status, ask));
     }
-    line.append(mark, name, body, tail, status);
+    line.append(mark, name, body, tail, ask, status);
     return line;
   });
   mount.replaceChildren(...desired);

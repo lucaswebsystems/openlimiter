@@ -26,9 +26,9 @@ export const PAIRING_PHASES = Object.freeze([
   "expired",
 ]);
 
-/** Phases that cannot change again, so the panel stops asking about them. */
+/** Phases that cannot change again, so the panel stops asking about them.
+    Approved is not one: the phone still has to pick up its access. */
 export const SETTLED_PHASES = Object.freeze([
-  "approved",
   "delivered",
   "denied",
   "expired",
@@ -65,24 +65,25 @@ export function claimHeadline(deviceName) {
   return "Phone wants to pair: " + name;
 }
 
+/** Between the approval and the phone picking up its access. */
+export const WAITING_COPY = Object.freeze({
+  title: "Approved. Waiting for your phone",
+  sentence: "Keep the page open on your phone. It is paired once it picks up its access.",
+});
+
 /**
- * The four endings, each with its own title, tone and next step.
+ * The three endings, each with its own title, tone and next step.
  *
  * Denied and expired are different facts and are said differently: one is a
  * decision somebody made, the other is a clock running out, and telling them
  * apart is the difference between "did I do that" and "try again".
  */
 export const SETTLED_COPY = Object.freeze({
-  approved: {
+  delivered: {
     title: "Paired",
     tone: "ok",
     sentence:
       "The phone has a read only view of these meters. Revoke it below whenever you want it gone.",
-  },
-  delivered: {
-    title: "Paired",
-    tone: "ok",
-    sentence: "The phone picked up its access. It is in the device list below.",
   },
   denied: {
     title: "Not paired",

@@ -158,7 +158,7 @@ test("walks connect, then bars, and says so on the screen", () => {
     source,
     /markStep\(screen, "bars"\);\s*document\.documentElement\.dataset\.firstRun = "complete";\s*screen\.hidden = true;/u,
   );
-  assert.match(source, /function finish\(\) \{[\s\S]*?completeFirstRun\(screen, options\);\s*options\.onContinue\(\);/u);
+  assert.match(source, /function finish\(\) \{[\s\S]*?completeFirstRun\(screen, options, true\);\s*options\.onContinue\(\);/u);
 });
 
 test("asks for nothing before the machine is read", () => {
@@ -384,6 +384,23 @@ test("a completed first run tells Rust, at its end and on every later launch", a
     });
     await waitFor(() => reports === 1, "a completed install did not report at launch");
     assert.equal(harness.screen.hidden, true);
+  }
+});
+
+test("a start at sign in that could not be set is said once, at the end of the first run", async () => {
+  for (const [finishedBefore, expected] of [[false, [firstRun.AUTOSTART_FAILED]], [true, []]]) {
+    const harness = firstRunDom(finishedBefore);
+    installFirstRunGlobals(harness);
+    const said = [];
+    let asked = 0;
+    initFirstRun({
+      autostartFirstRun: async () => { asked += 1; return { ok: false }; },
+      onAutostartFailed: (sentence) => said.push(sentence),
+    });
+    if (!finishedBefore) await harness.doc.byId["first-run-continue"].fire("click");
+    await waitFor(() => asked === 1, "Rust was not told");
+    await nextTurn();
+    assert.deepEqual(said, expected);
   }
 });
 

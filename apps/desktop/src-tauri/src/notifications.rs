@@ -213,6 +213,7 @@ struct Evaluation {
 pub struct NotificationState {
     file: Option<PathBuf>,
     document: Mutex<Option<NotificationDocument>>,
+    refused: crate::notice::Refused<Popup>,
 }
 
 impl Default for NotificationState {
@@ -234,7 +235,13 @@ impl NotificationState {
         Self {
             file,
             document: Mutex::new(document),
+            refused: Default::default(),
         }
+    }
+
+    /// Whether the desktop refused a popup that is still to be offered again.
+    pub(crate) fn waiting(&self) -> bool {
+        !self.refused.is_empty()
     }
 
     fn persist(&self, document: &NotificationDocument) -> Result<(), String> {
@@ -780,19 +787,6 @@ fn mark_popup(document: &mut NotificationDocument, event_id: &str, delivered: bo
     }
 }
 
-/// Retain the bell's capability response without requiring a login or Pro.
-/// OS permission and local preferences still determine delivery.
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct NotificationGate {
-    pub entitled: bool,
-}
-
-#[tauri::command]
-pub fn notification_gate() -> NotificationGate {
-    NotificationGate { entitled: true }
-}
-
 pub(crate) fn evaluate(
     state: &NotificationState,
     samples: Vec<NotificationSample>,
@@ -811,15 +805,39 @@ pub(crate) fn evaluate(
     *held = Some(next);
     drop(held);
 
-    for popup in evaluation.popups {
-        let (title, body) = popup_text(&popup.provider, &popup.threshold);
-        let delivered = show(title, body);
-        let mut held = state.document.lock().map_err(|_| storage_error())?;
-        let document = held.as_mut().ok_or_else(storage_error)?;
-        mark_popup(document, &popup.event_id, delivered);
-        state.persist(document)?;
+    let mut marked = Ok(());
+    state.refused.pass(evaluation.popups, |popup, last| {
+        deliver(state, popup, last, now, &mut show).unwrap_or_else(|reason| {
+            marked = Err(reason);
+            true
+        })
+    });
+    marked
+}
+
+/// Whether one popup is done with: shown, given up, or no longer wanted.
+fn deliver(
+    state: &NotificationState,
+    popup: &Popup,
+    last: bool,
+    now: i64,
+    show: &mut impl FnMut(String, String) -> bool,
+) -> Result<bool, String> {
+    // A popup that waited obeys a snooze or a quiet hour that began meanwhile.
+    let wanted = {
+        let held = state.document.lock().map_err(|_| storage_error())?;
+        popup_allowed(&held.as_ref().ok_or_else(storage_error)?.settings, &popup.threshold, now)
+    };
+    let (title, body) = popup_text(&popup.provider, &popup.threshold);
+    let shown = wanted && show(title, body);
+    if wanted && !shown && !last {
+        return Ok(false);
     }
-    Ok(())
+    let mut held = state.document.lock().map_err(|_| storage_error())?;
+    let document = held.as_mut().ok_or_else(storage_error)?;
+    mark_popup(document, &popup.event_id, shown);
+    state.persist(document)?;
+    Ok(true)
 }
 
 #[tauri::command]
@@ -1111,7 +1129,6 @@ mod tests {
 
     #[test]
     fn a_free_machine_without_a_login_gets_an_80_percent_popup() {
-        assert!(notification_gate().entitled);
         let mut document = NotificationDocument::default();
         let baseline = evaluate_document(
             &mut document,
@@ -1202,6 +1219,26 @@ mod tests {
         )
         .unwrap();
         assert!(resumed.popups.is_empty());
+    }
+
+    #[test]
+    fn a_refused_popup_obeys_a_snooze_that_began_while_it_waited() {
+        let dir = TempDir::new();
+        let state = NotificationState::at(Some(dir.path().to_path_buf()));
+        let mut asked = 0;
+        for (value, observed, now) in [
+            (50.0, "2026-09-01T10:00:00Z", 1_788_278_400),
+            (80.0, "2026-09-01T10:01:00Z", 1_788_278_460),
+        ] {
+            evaluate(&state, vec![sample(value, observed)], now, |_, _| { asked += 1; false }).unwrap();
+        }
+        assert!(state.waiting());
+        state.document.lock().unwrap().as_mut().unwrap().settings.snoozed_until =
+            Some("2026-09-02T00:00:00Z".into());
+        evaluate(&state, vec![], 1_788_278_520, |_, _| { asked += 1; true }).unwrap();
+        assert_eq!(asked, 1, "a snoozed popup is not offered");
+        assert!(!state.waiting());
+        assert_eq!(state.document.lock().unwrap().as_ref().unwrap().events[0].status, "suppressed");
     }
 
     #[test]

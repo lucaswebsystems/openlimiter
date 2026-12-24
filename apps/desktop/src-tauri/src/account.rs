@@ -1118,6 +1118,15 @@ fn sync_outcome(status: u16, body: &serde_json::Value, sent_sequence: u64) -> Sy
     }
 }
 
+/// Whether an accepted upload left any row on the server. An acceptance also
+/// ends an upload whose rows were all left out, and `skipped` then says why.
+/// A count the answer does not have is an older server, which kept every row.
+fn kept_rows(body: &serde_json::Value) -> bool {
+    ["usage_rows", "api_spend_rows"]
+        .iter()
+        .any(|part| body.get(part).and_then(serde_json::Value::as_u64) != Some(0))
+}
+
 /// Where the cursor stands after one answer.
 ///
 /// Only an acceptance advances it, and only an answer that reached us clears
@@ -1649,6 +1658,7 @@ fn prepare_upload(
     Ok(Some((cursor, envelope)))
 }
 
+/// Whether this upload left rows on the server.
 pub(crate) async fn sync_snapshot(
     app: &AppHandle<impl tauri::Runtime>,
     store: &dyn SecretStore,
@@ -1754,7 +1764,7 @@ where
             save_cursor(store, &cursor_after(&cursor, outcome))?;
         }
         match outcome {
-            SyncOutcome::Accepted(_) => return Ok(true),
+            SyncOutcome::Accepted(_) => return Ok(kept_rows(&body)),
             SyncOutcome::Reconcile(_) if !reconciled => reconciled = true,
             SyncOutcome::DeviceCapReached => return Err(AccountFailure::DeviceCapReached),
             SyncOutcome::Unavailable => return Err(AccountFailure::Network),
@@ -1862,10 +1872,34 @@ fn request_head(stream: &mut std::net::TcpStream, deadline: std::time::Instant) 
         .map(str::to_string)
 }
 
+/// The browser's own connection, still waiting for its page, then the code
+/// and the state it brought.
+type OauthCallback = (std::net::TcpStream, String, String);
+
+/// The page the browser tab ends on. It is sent once the sign in is over,
+/// because the page on the site says this device is signed in.
+fn answer_browser(mut browser: std::net::TcpStream, signed_in: bool) {
+    let (head, body) = if signed_in {
+        /* The browser leaves the loopback address at once and lands on the
+        live site, so nobody is left looking at a 127.0.0.1 page. */
+        (format!("303 See Other\r\nLocation: {SIGNED_IN_PAGE}"), "OpenLimiter is signed in. You can close this tab.")
+    } else {
+        ("502 Bad Gateway".to_string(), "Sign in did not finish. Return to OpenLimiter and try again.")
+    };
+    let _ = browser.set_write_timeout(Some(Duration::from_secs(OAUTH_CONNECTION_TIMEOUT_SECONDS)));
+    let _ = browser.write_all(
+        format!(
+            "HTTP/1.1 {head}\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            body.len()
+        )
+        .as_bytes(),
+    );
+}
+
 fn oauth_request_with_timeout(
     listener: &TcpListener,
     timeout: Duration,
-) -> Result<(String, String), AccountFailure> {
+) -> Result<OauthCallback, AccountFailure> {
     oauth_request_with_connection_timeout(
         listener,
         timeout,
@@ -1877,7 +1911,7 @@ fn oauth_request_with_connection_timeout(
     listener: &TcpListener,
     timeout: Duration,
     connection_timeout: Duration,
-) -> Result<(String, String), AccountFailure> {
+) -> Result<OauthCallback, AccountFailure> {
     let deadline = std::time::Instant::now() + timeout;
     loop {
         if std::time::Instant::now() >= deadline {
@@ -1922,6 +1956,9 @@ fn oauth_request_with_connection_timeout(
                     .find(|(key, _)| key == "code")
                     .map(|(_, value)| value.into_owned())
                 else {
+                    /* A sign in cancelled at the provider comes back without a
+                    code. The wait goes on: any program here could send this. */
+                    answer_browser(stream, false);
                     continue;
                 };
                 let state = url
@@ -1929,15 +1966,7 @@ fn oauth_request_with_connection_timeout(
                     .find(|(key, _)| key == "state")
                     .map(|(_, value)| value.into_owned())
                     .unwrap_or_default();
-                /* The browser leaves the loopback address at once and lands on
-                the live site, so nobody is left looking at a 127.0.0.1 page. */
-                let body = "OpenLimiter is signed in. You can close this tab.";
-                let response = format!(
-                    "HTTP/1.1 303 See Other\r\nLocation: {SIGNED_IN_PAGE}\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
-                    body.len(), body
-                );
-                let _ = stream.write_all(response.as_bytes());
-                return Ok((code, state));
+                return Ok((stream, code, state));
             }
             Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
                 if std::time::Instant::now() >= deadline {
@@ -1950,7 +1979,7 @@ fn oauth_request_with_connection_timeout(
     }
 }
 
-fn oauth_request(listener: &TcpListener) -> Result<(String, String), AccountFailure> {
+fn oauth_request(listener: &TcpListener) -> Result<OauthCallback, AccountFailure> {
     oauth_request_with_timeout(listener, Duration::from_secs(OAUTH_TIMEOUT_SECONDS))
 }
 
@@ -2081,7 +2110,9 @@ async fn complete_oauth(
                 AccountFailure::OauthRejected,
             )
         })?;
-    let (code, _state) = tauri::async_runtime::spawn_blocking(move || oauth_request(&listener))
+    /* The listener closes with this wait, so a slow exchange below holds one
+    browser tab and nothing else. */
+    let (browser, code, _state) = tauri::async_runtime::spawn_blocking(move || oauth_request(&listener))
         .await
         .map_err(|_| {
             record_plain_failure(
@@ -2091,6 +2122,18 @@ async fn complete_oauth(
             )
         })?
         .map_err(|failure| record_plain_failure(provider.as_str(), "callback", failure))?;
+    let saved = save_oauth_session(store, provider, code, verifier).await;
+    answer_browser(browser, saved.is_ok());
+    saved?;
+    Ok(status_for(store, true))
+}
+
+async fn save_oauth_session(
+    store: &KeyringStore,
+    provider: OauthProvider,
+    code: String,
+    verifier: String,
+) -> Result<(), AccountFailure> {
     let response = auth_post(
         "/auth/v1/token?grant_type=pkce",
         serde_json::json!({ "auth_code": code, "code_verifier": verifier }),
@@ -2100,7 +2143,7 @@ async fn complete_oauth(
     let previous = stored_session(store).ok();
     save_session(store, response, previous.as_ref())
         .map_err(|error| record_save_failure(provider.as_str(), "save", error))?;
-    Ok(status_for(store, true))
+    Ok(())
 }
 
 /// The authorize address of the sign in in flight, if there is one.
@@ -2522,17 +2565,61 @@ mod tests {
                 b"GET /auth/callback?code=real-code&state=real-state HTTP/1.1\r\nHost: x\r\n\r\n",
             )
             .expect("write");
-            let mut buffer = [0_u8; 256];
-            let count = real.read(&mut buffer).expect("read");
-            assert!(String::from_utf8_lossy(&buffer[..count]).starts_with("HTTP/1.1 303") && String::from_utf8_lossy(&buffer[..count]).contains("Location: https://openlimiter.com/app/desktop\r\n"));
+            let (browser, code, state) = handle
+                .join()
+                .expect("thread joined")
+                .expect("oauth_request");
+            assert_eq!(code, "real-code");
+            assert_eq!(state, "real-state");
+            answer_browser(browser, true);
+            assert_signed_in_page(real);
         }
+    }
 
-        let (code, state) = handle
-            .join()
-            .expect("thread joined")
-            .expect("oauth_request");
-        assert_eq!(code, "real-code");
-        assert_eq!(state, "real-state");
+    fn assert_signed_in_page(mut tab: std::net::TcpStream) {
+        let mut page = String::new();
+        tab.read_to_string(&mut page).expect("the page");
+        assert!(page.starts_with("HTTP/1.1 303"), "{page}");
+        assert!(page.contains("Location: https://openlimiter.com/app/desktop\r\n"), "{page}");
+    }
+
+    /// The page on the site says this device is signed in, so the tab waits
+    /// until that is true, and is told when it did not become true.
+    #[test]
+    fn the_browser_hears_nothing_until_the_sign_in_is_over() {
+        use std::net::TcpStream;
+
+        for signed_in in [true, false] {
+            let listener = TcpListener::bind("127.0.0.1:0").expect("the loopback port");
+            let address = listener.local_addr().expect("the listener address");
+            listener.set_nonblocking(true).expect("nonblocking");
+            let handle = std::thread::spawn(move || oauth_request(&listener));
+            // Cancelled at the provider: said at once, and the wait goes on.
+            let mut cancelled = TcpStream::connect(address).expect("connect");
+            cancelled
+                .write_all(b"GET /auth/callback?error=access_denied HTTP/1.1\r\nHost: x\r\n\r\n")
+                .expect("write");
+            let mut page = String::new();
+            cancelled.read_to_string(&mut page).expect("the page");
+            assert!(page.ends_with("Sign in did not finish. Return to OpenLimiter and try again."), "{page}");
+
+            let mut tab = TcpStream::connect(address).expect("connect");
+            tab.write_all(b"GET /auth/callback?code=c&state=s HTTP/1.1\r\nHost: x\r\n\r\n")
+                .expect("write");
+            let (browser, _, _) = handle.join().expect("thread joined").expect("oauth_request");
+            tab.set_read_timeout(Some(Duration::from_millis(100))).expect("bounded read");
+            assert!(tab.read(&mut [0_u8; 1]).is_err(), "a page was sent before the session was saved");
+            tab.set_read_timeout(None).expect("read");
+            answer_browser(browser, signed_in);
+            if signed_in {
+                assert_signed_in_page(tab);
+            } else {
+                let mut page = String::new();
+                tab.read_to_string(&mut page).expect("the page");
+                assert!(!page.contains("Location"), "{page}");
+                assert!(page.ends_with("Sign in did not finish. Return to OpenLimiter and try again."), "{page}");
+            }
+        }
     }
 
     #[test]
@@ -2576,15 +2663,10 @@ mod tests {
         callback
             .write_all(b"GET /auth/callback?code=queued-code&state=queued-state HTTP/1.1\r\nHost: x\r\n\r\n")
             .expect("callback");
-        let mut buffer = [0_u8; 256];
-        let count = callback.read(&mut buffer).expect("response");
-        assert!(String::from_utf8_lossy(&buffer[..count]).starts_with("HTTP/1.1 303") && String::from_utf8_lossy(&buffer[..count]).contains("Location: https://openlimiter.com/app/desktop\r\n"));
-
-        let answer = handle.join().expect("thread joined").expect("callback");
-        assert_eq!(
-            answer,
-            ("queued-code".to_string(), "queued-state".to_string())
-        );
+        let (browser, code, state) = handle.join().expect("thread joined").expect("callback");
+        assert_eq!((code.as_str(), state.as_str()), ("queued-code", "queued-state"));
+        answer_browser(browser, true);
+        assert_signed_in_page(callback);
         drop(idle);
     }
 
@@ -2606,11 +2688,9 @@ mod tests {
         callback
             .write_all(b"&state=fragmented-state HTTP/1.1\r\nHost: x\r\n\r\n")
             .expect("second fragment");
-        let mut buffer = [0_u8; 256];
-        let count = callback.read(&mut buffer).expect("response");
-        assert!(String::from_utf8_lossy(&buffer[..count]).starts_with("HTTP/1.1 303") && String::from_utf8_lossy(&buffer[..count]).contains("Location: https://openlimiter.com/app/desktop\r\n"));
-
-        let (code, state) = handle.join().expect("thread joined").expect("callback");
+        let (browser, code, state) = handle.join().expect("thread joined").expect("callback");
+        answer_browser(browser, true);
+        assert_signed_in_page(callback);
         assert_eq!(code, "fragmented-code");
         assert_eq!(state, "fragmented-state");
     }
@@ -2983,6 +3063,31 @@ mod tests {
             let cursor = load_cursor(&store, "device");
             assert_eq!(cursor.sequence, u64::from(first == 200));
             assert_eq!(cursor.pending_event_id.is_some(), pending, "wrong pending state after device renewal");
+        }
+    }
+
+    #[tokio::test]
+    async fn an_upload_whose_rows_were_all_left_out_is_settled_but_not_sent() {
+        for (counts, sent) in [
+            (serde_json::json!({}), true),
+            (serde_json::json!({"usage_rows":1}), true),
+            (serde_json::json!({"usage_rows":1,"api_spend_rows":0,"skipped":{"api_spend_feature_required":2}}), true),
+            (serde_json::json!({"usage_rows":0,"api_spend_rows":1}), true),
+            (serde_json::json!({"usage_rows":0,"api_spend_rows":0,"skipped":{"duplicate_spend":1}}), false),
+        ] {
+            let store = InMemorySecrets::new();
+            cache_sync_reading(&store);
+            assert!(sync_choice(&store, None).unwrap());
+            let mut body = counts.clone();
+            body["accepted"] = true.into();
+            let app = publish_for_sync();
+            let result = upload_snapshot(
+                app.handle(), &store, "device", None,
+                |_, _| std::future::ready(Ok((200, body.clone()))),
+                || std::future::ready(Err(AccountFailure::Network)),
+            ).await;
+            assert_eq!(result.unwrap(), sent, "{counts}");
+            assert_eq!(load_cursor(&store, "device").sequence, 1, "the server took the sequence");
         }
     }
 

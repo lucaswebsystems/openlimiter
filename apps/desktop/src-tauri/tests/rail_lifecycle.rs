@@ -27,6 +27,8 @@ mod native_snapshot;
 mod native_time;
 #[path = "../src/net.rs"]
 mod net;
+#[path = "../src/notice.rs"]
+mod notice;
 #[path = "../src/poll_identity.rs"]
 mod poll_identity;
 #[path = "../src/provider_detection.rs"]
