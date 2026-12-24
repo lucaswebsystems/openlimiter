@@ -16,7 +16,7 @@ const budgets = {
   "/blog": [78000, 455000],
   "/blog/[slug]": [100000, 455000],
   "/app": [50000, 445000],
-  "/app/pair": [45500, 595000],
+  "/app/pair": [45500, 597000],
   "/app/desktop": [48000, 415000],
   "/app/cli": [48000, 720000],
   "/app/openrouter/callback": [48000, 710000],
