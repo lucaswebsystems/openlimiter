@@ -647,7 +647,7 @@
         "detail": "Imprime cada lectura guardada en una tabla, con su hora de reinicio y de dónde vino."
       },
       "fileWriter": {
-        "name": "Cualquier herramienta que pueda escribir un archivo",
+        "name": "Todo lo que escriba un archivo",
         "detail": "Entrega un documento JSON pequeño y tus propios números aparecen junto a los demás."
       },
       "ci": {

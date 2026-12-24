@@ -647,7 +647,7 @@
         "detail": "Gibt jeden gespeicherten Messwert als Tabelle aus, mit Resetzeit und Herkunft."
       },
       "fileWriter": {
-        "name": "Jedes Tool, das eine Datei schreiben kann",
+        "name": "Tools, die Dateien schreiben",
         "detail": "Übergib ein kleines JSON Dokument, und deine eigenen Zahlen erscheinen neben den anderen."
       },
       "ci": {

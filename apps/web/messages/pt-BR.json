@@ -647,7 +647,7 @@
         "detail": "Imprime cada leitura salva numa tabela, com o horário de reinício e a origem dela."
       },
       "fileWriter": {
-        "name": "Qualquer ferramenta que grave um arquivo",
+        "name": "Tudo que grava um arquivo",
         "detail": "Entregue um documento JSON pequeno, e os seus próprios números aparecem ao lado dos demais."
       },
       "ci": {
