@@ -47,6 +47,8 @@ import { proAccessState } from "@/lib/pro";
 import { locksPro, offersTrial } from "@/lib/pro-trial";
 import type { AccountSessionRuntime } from "@/lib/session-runtime";
 import { clearAccountBars, openingAccountState } from "@/lib/account-bars";
+import { returningToAccount } from "@/lib/account-storage";
+import { localePath } from "@/i18n/routing";
 import { useAccountStart } from "./use-account-start";
 import { getDevPreviewSnapshots } from "./dev-preview";
 import { useTranslations } from "next-intl";
@@ -152,7 +154,7 @@ function AccountGate({
         <SectionPanel className="mx-auto w-full max-w-md">
           <h1 className="text-xl font-medium tracking-tight text-heading">{signIn("title")}</h1>
           <p className="mt-1 text-sm leading-relaxed text-muted">
-            {signIn("unavailable")} {signIn("offline")}
+            {signIn("unavailable")} {signIn("noAccount")}
           </p>
         </SectionPanel>
       ) : (
@@ -295,6 +297,9 @@ export function Dashboard({ lockup }: { lockup: ReactNode }) {
       throw somebody out of the screen they are reading. */
   const decidedFor = useRef<string | null>(null);
   const demo = mode === "demo";
+  /** Whether a link or a provider opened this page, and whether it is going on to the page that asked. */
+  const [returning] = useState(returningToAccount);
+  const [leaving, setLeaving] = useState(false);
 
   const [isDevPreview, setIsDevPreview] = useState(false);
 
@@ -334,6 +339,17 @@ export function Dashboard({ lockup }: { lockup: ReactNode }) {
     }, TICK_MILLISECONDS);
     return () => window.clearInterval(timer);
   }, [isDevPreview]);
+
+  /* A sign in begun on another page ends there. Opening the hub any other way forgets that page. */
+  useEffect(() => {
+    if (returning && !session) return;
+    const intent = pendingIntent(session?.user.id);
+    if (intent?.kind !== "return") return;
+    clearIntent();
+    if (!returning) return;
+    setLeaving(true);
+    window.location.replace(localePath(intent.locale, intent.path));
+  }, [returning, session]);
 
   useEffect(() => {
     if (session === undefined || session === null || deepLink) return;
@@ -625,7 +641,7 @@ export function Dashboard({ lockup }: { lockup: ReactNode }) {
     );
   };
 
-  if ((replaced && session) || (effectiveSession === undefined && (!hasReadings || demo) && !usageFailed)) {
+  if (leaving || (replaced && session) || (effectiveSession === undefined && (!hasReadings || demo) && !usageFailed)) {
     return <div className="ol-dashboard"><SkeletonRows /></div>;
   }
 

@@ -4,6 +4,7 @@ import { forwardRef, useCallback, useEffect, useImperativeHandle, useRef, useSta
 import { useTranslations } from "next-intl";
 import { Sheet } from "./sheet";
 import { Button } from "./pieces";
+import { runningInstalled } from "@/lib/installed";
 
 interface InstallPromptEvent extends Event {
   prompt: () => Promise<void>;
@@ -18,13 +19,6 @@ export type InstallPath =
   | "ios"
   | "inAppBrowser"
   | "manual";
-
-export function runningInstalled(): boolean {
-  if (typeof window === "undefined") return true;
-  return window.matchMedia("(display-mode: standalone)").matches ||
-    window.matchMedia("(display-mode: window-controls-overlay)").matches ||
-    (window.navigator as Navigator & { standalone?: boolean }).standalone === true;
-}
 
 export function detectInstallPath(agent: string, hasPrompt: boolean, installed: boolean): InstallPath {
   if (installed) return "installed";

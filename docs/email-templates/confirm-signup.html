@@ -1,0 +1,20 @@
+<!DOCTYPE html>
+<!-- Supabase dashboard, Authentication, Emails, Confirm sign up. Subject: Confirm your email for OpenLimiter -->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<title>Confirm your email for OpenLimiter</title>
+</head>
+<body style="margin: 0 auto; max-width: 30rem; padding: 24px; font-family: system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif; font-size: 16px; line-height: 1.5;">
+<h1 style="margin: 0 0 16px; font-size: 20px;">Welcome to OpenLimiter</h1>
+<p style="margin: 0;">Type this code where you asked for it to confirm your email and sign in:</p>
+<p style="margin: 8px 0 24px; font-family: ui-monospace, Consolas, monospace; font-size: 36px; font-weight: 700; letter-spacing: 4px;">{{ .Token }}</p>
+<p style="margin: 0 0 8px;">Or open this link in the browser where you asked for it:</p>
+<p style="margin: 0 0 24px;"><a href="{{ .ConfirmationURL }}" style="display: inline-block; padding: 10px 0;">Confirm your email</a></p>
+<p style="margin: 0 0 16px;">Either one works once, for one hour, and using one ends the other.</p>
+<p style="margin: 0 0 16px;"><strong>Nobody from OpenLimiter will ever ask you for this code.</strong></p>
+<p style="margin: 0;">You did not ask for this? Ignore this email. Without the code or the link nobody gets in.</p>
+</body>
+</html>

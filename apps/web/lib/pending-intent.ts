@@ -1,9 +1,13 @@
+import { isLocale, type Locale } from "@/i18n/locales";
 import { cleanCliCode, validateCliCode } from "./cli-login";
 
 const KEY = "openlimiter-pending-intent";
 // Local storage also covers an email link returning in a new tab. No action is auto approved.
 export const INTENT_TTL_MS = 10 * 60_000;
-type Intent = { kind: "cli"; code: string } | { kind: "trial" } | { kind: "alerts" };
+/** Every address outside the app that a sign in may come back to. Nothing else is ever followed. */
+const RETURN_PATHS = ["/pro", "/pro?plan=month", "/pro?plan=year"] as const;
+export type ReturnIntent = { kind: "return"; path: (typeof RETURN_PATHS)[number]; locale: Locale };
+type Intent = { kind: "cli"; code: string } | { kind: "trial" } | { kind: "alerts" } | ReturnIntent;
 type StoredIntent = Intent & { expiresAt: number; userId: string | null };
 // A full or refused storage still lets this page finish what its own link asked for.
 let memory: string | null = null;
@@ -48,6 +52,9 @@ export function pendingIntent(userId?: string | null): Intent | null {
       }
     }
     if (value.kind === "trial" || value.kind === "alerts") return { kind: value.kind };
+    if (value.kind === "return" && RETURN_PATHS.includes(value.path) && isLocale(value.locale)) {
+      return { kind: "return", path: value.path, locale: value.locale };
+    }
     if (value.kind === "cli" && typeof value.code === "string" && validateCliCode(value.code).valid) {
       return { kind: "cli", code: cleanCliCode(value.code) };
     }

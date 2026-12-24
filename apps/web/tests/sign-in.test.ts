@@ -1,15 +1,18 @@
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it, vi } from "vitest";
+import { LOCALES } from "@/i18n/locales";
 import {
   OAUTH_PROVIDERS,
   PROBE_TIMEOUT_MILLISECONDS,
   PROVIDER_SCOPES,
+  codeDigits,
+  codeRefusal,
+  emailRefusal,
   emailSwitchedOff,
   otherProvider,
   probeAuthorize,
   providerName,
-  providerOffKey,
   providerSwitchedOff,
   startOAuth,
 } from "@/lib/sign-in";
@@ -44,6 +47,31 @@ describe("providerSwitchedOff", () => {
     expect(providerSwitchedOff({ status: 400, body: { msg: "Bad redirect" } })).toBe(false);
     expect(providerSwitchedOff({ status: 500, body: OFF.body })).toBe(false);
     expect(providerSwitchedOff({ status: 400, body: "not enabled" })).toBe(false);
+  });
+});
+
+describe("what a refused email or code says", () => {
+  it("names a wait only when the service names one", () => {
+    const wait = "For security purposes, you can only request this after";
+    expect(emailRefusal({ status: 429, message: `${wait} 47 seconds.` })).toEqual({ reason: "wait", seconds: 47 });
+    expect(emailRefusal({ status: 429, message: `${wait} 1 second.` })).toEqual({ reason: "wait", seconds: 1 });
+    expect(emailRefusal({ status: 429, message: `${wait} 0 seconds.` })).toEqual({ reason: "wait", seconds: 1 });
+    expect(emailRefusal({ status: 429, message: "Email rate limit exceeded" })).toEqual({ reason: "emailFailed" });
+    expect(emailRefusal({ status: 500, message: "Error sending magic link email" })).toEqual({ reason: "emailFailed" });
+    expect(emailRefusal({ status: 422, message: "Email logins are disabled" })).toEqual({ reason: "emailOff" });
+    expect(emailRefusal({ status: 0, message: "Failed to fetch" })).toEqual({ reason: "failed" });
+  });
+
+  it("calls a code wrong only when the service judged it", () => {
+    expect([403, 400, 422].map((status) => codeRefusal({ status, message: "" }))).toEqual(Array(3).fill("codeWrong"));
+    expect(codeRefusal({ status: 429, message: "" })).toBe("tooMany");
+    expect([0, undefined, 500, 503].map((status) => codeRefusal({ status, message: "" }))).toEqual(Array(4).fill("failed"));
+  });
+
+  it("finds the digits however they were typed", () => {
+    expect(codeDigits(" 482 913\n")).toBe("482913");
+    expect(codeDigits("４８２９１３")).toBe("482913");
+    expect(codeDigits("482-91")).toBe("48291");
   });
 });
 
@@ -205,12 +233,11 @@ describe("the three providers", () => {
     expect(PROVIDER_SCOPES.google).toBeUndefined();
   });
 
-  it("names each provider's own refusal sentence", () => {
-    expect(providerOffKey("github")).toBe("githubOff");
-    expect(providerOffKey("google")).toBe("googleOff");
-    expect(providerOffKey("azure")).toBe("azureOff");
-    /* A refusal that named no provider still has a sentence to fall back on. */
-    expect(providerOffKey(undefined)).toBe("githubOff");
+  it("names the refused provider in every language", () => {
+    for (const locale of LOCALES) {
+      const { providerOff } = JSON.parse(source(`../messages/${locale}.json`)).signIn;
+      expect(providerOff, locale).toContain("{provider}");
+    }
   });
 });
 

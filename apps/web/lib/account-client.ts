@@ -2,7 +2,7 @@ import { createClient, type Session, type SupabaseClient } from "@supabase/supab
 import { SUPABASE_ANON_KEY, SUPABASE_URL } from "@/lib/pro";
 import { releasePhonePush } from "./pro-notifications";
 import { endPhoneSession } from "./phone-marker";
-import { accountCallback, authStorageKey, KEEP_SIGNED_IN_KEY, localStore, rejectedSignInLinks, type SessionStore } from "./account-storage";
+import { accountCallback, authStorageKey, KEEP_SIGNED_IN_KEY, localStore, rejectedSignInLinks, rememberSentAddress, sessionStore, type SessionStore } from "./account-storage";
 import { cliReturnPath } from "./cli-login";
 
 export {
@@ -59,16 +59,6 @@ export function pendingAccountCleanup(client: SupabaseClient | null): Promise<vo
 export interface EnumerableStore extends SessionStore {
   readonly length: number;
   key: (index: number) => string | null;
-}
-
-function sessionStore(): Storage | null {
-  if (typeof window === "undefined") return null;
-  try {
-    return window.sessionStorage;
-  } catch {
-    /* Same answer, same reason. */
-    return null;
-  }
 }
 
 /**
@@ -279,7 +269,11 @@ export function clearPrivateSessionState(next: Session | null = null): void {
   void endPhoneSession();
 }
 
-/** Same origin destinations only; pairing fragments never travel to an auth server. */
+/**
+ * The one rule for where a link or a provider comes back to. Only the paths the auth
+ * service already allows; any other page is remembered as an intent (lib/pending-intent.ts).
+ * Pairing fragments never travel to an auth server.
+ */
 export function accountReturnDestination(href: string): string {
   const url = new URL(href);
   if (url.pathname === "/app/cli") return cliReturnPath(url.searchParams);
@@ -287,21 +281,8 @@ export function accountReturnDestination(href: string): string {
   return url.pathname === "/app" && url.searchParams.get("trial") === "1" ? "/app?trial=1" : "/app";
 }
 
-function accountRedirect(proposed?: string): string {
-  const current = accountReturnDestination(window.location.href);
-  if (proposed) {
-    try {
-      const url = new URL(proposed, window.location.origin);
-      const candidate = accountReturnDestination(url.href);
-      // The CLI removes its code from the address bar before asking for auth.
-      // Keep the validated destination its pending intent adapter already supplied.
-      if (url.origin === window.location.origin &&
-          (current === "/app" || (url.pathname === current.split("?")[0] && candidate.length >= current.length))) {
-        return window.location.origin + candidate;
-      }
-    } catch { /* Fall back to this page, never an untrusted redirect. */ }
-  }
-  return window.location.origin + current;
+function accountRedirect(): string {
+  return window.location.origin + accountReturnDestination(window.location.href);
 }
 
 /**
@@ -319,6 +300,7 @@ export function createAccountClient(keep: boolean): SupabaseClient | null {
   if (SUPABASE_URL === "" || SUPABASE_ANON_KEY === "") return null;
   const storageKey = authStorageKey();
   const callback = accountCallback();
+  const storage = sessionStorageAdapter(keep);
   const client = createClient(SUPABASE_URL, SUPABASE_ANON_KEY, {
     global: { fetch: (input, init) => fetch(input, { ...init, cache: "no-store" }) },
     auth: {
@@ -327,7 +309,7 @@ export function createAccountClient(keep: boolean): SupabaseClient | null {
       flowType: "pkce",
       // A function here only gates implicit callbacks. The SDK checks PKCE separately.
       detectSessionInUrl: callback === "pkce",
-      storage: sessionStorageAdapter(keep),
+      storage,
       ...(storageKey === null ? {} : { storageKey }),
     },
   });
@@ -345,19 +327,20 @@ export function createAccountClient(keep: boolean): SupabaseClient | null {
       catch { /* Still offer another link if history is unavailable. */ }
     });
   }
-  // Preserve the requested page even when a sign in component supplies /app.
+  // No caller chooses where a sign in comes back to.
   const oauth = client.auth.signInWithOAuth.bind(client.auth);
   client.auth.signInWithOAuth = (credentials) => {
-    return oauth({ ...credentials, options: { ...credentials.options,
-      redirectTo: accountRedirect(credentials.options?.redirectTo),
-    } });
+    return oauth({ ...credentials, options: { ...credentials.options, redirectTo: accountRedirect() } });
   };
   const otp = client.auth.signInWithOtp.bind(client.auth);
-  client.auth.signInWithOtp = (credentials) => {
+  client.auth.signInWithOtp = async (credentials) => {
     if (!("email" in credentials)) return otp(credentials);
-    return otp({ ...credentials, options: { ...credentials.options,
-      emailRedirectTo: accountRedirect(credentials.options?.emailRedirectTo),
-    } });
+    const key = storageKey + "-code-verifier";
+    const verifier = storage.getItem(key);
+    const answer = await otp({ ...credentials, options: { ...credentials.options, emailRedirectTo: accountRedirect() } });
+    // A refused email takes the only verifier with it. The email sent before still needs its own.
+    if (answer.error && verifier !== null) storage.setItem(key, verifier);
+    return answer;
   };
   let current: Session | null = null;
   const signOut = client.auth.signOut.bind(client.auth);
@@ -369,7 +352,10 @@ export function createAccountClient(keep: boolean): SupabaseClient | null {
     return signOut(options);
   };
   client.auth.onAuthStateChange((event, session) => {
-    if (session) rejectedSignInLinks.delete(client);
+    if (session) {
+      rejectedSignInLinks.delete(client);
+      rememberSentAddress(null);
+    }
     const departing = current;
     current = session;
     if (departing?.user.id !== session?.user.id) releasePhonePush(departing, session);

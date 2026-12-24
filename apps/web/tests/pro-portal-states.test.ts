@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
+import { accountReturnDestination } from "@/lib/account-client";
 import {
-  authRedirectUrl,
   devicesOf,
   entitlementOf,
   failureForStatus,
@@ -8,6 +8,7 @@ import {
   proCanManageBilling,
   proCanUpgrade,
   proCheckoutOutcome,
+  proChosenPlan,
   proTrialDaysLeft,
   type ProEntitlement,
 } from "@/lib/pro";
@@ -195,19 +196,22 @@ describe("devicesOf", () => {
   });
 });
 
-describe("authRedirectUrl", () => {
-  it("returns the page, with no query and no fragment on it", () => {
-    window.history.replaceState(null, "", "/pro?checkout=success#code=ABCD2345");
-    expect(authRedirectUrl()).toBe(`${window.location.origin}/pro`);
+describe("accountReturnDestination", () => {
+  it.each([
+    "/pro?checkout=success#code=ABCD2345", "/pro#https://elsewhere.example", "/pt-BR/pro?plan=year",
+    "//evil.example", "/\\evil", "/appx",
+  ])("answers %s with the one address the auth service knows, and nothing from the link", (page) => {
+    /* The portal is no callback address. The way back to it is a pending intent. */
+    expect(accountReturnDestination(window.location.origin + page)).toBe("/app");
   });
+});
 
-  it("does not carry a fragment somebody put in the link", () => {
-    /* Cutting at the question mark used to leave this attached, which handed
-       the identity provider an address a crafted link had chosen. */
-    window.history.replaceState(null, "", "/pro#https://elsewhere.example");
-    expect(authRedirectUrl()).toBe(`${window.location.origin}/pro`);
-    expect(authRedirectUrl()).not.toContain("#");
-    expect(authRedirectUrl()).not.toContain("elsewhere");
+describe("proChosenPlan", () => {
+  it("reads the two plans there are and nothing else", () => {
+    expect(proChosenPlan("?plan=month")).toBe("month");
+    expect(proChosenPlan("?plan=year&checkout=cancel")).toBe("year");
+    expect(proChosenPlan("?plan=lifetime")).toBeNull();
+    expect(proChosenPlan("")).toBeNull();
   });
 });
 

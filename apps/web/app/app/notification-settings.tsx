@@ -8,7 +8,8 @@ import { StartTrialButton } from "./trial";
 import { Switch } from "@/components/ui";
 import { isLocale } from "@/i18n/locales";
 import { localePath } from "@/i18n/routing";
-import { detectInstallPath, runningInstalled } from "./install";
+import { detectInstallPath } from "./install";
+import { runningInstalled } from "@/lib/installed";
 import {
   PRO_ALERT_THRESHOLDS,
   browserTimeZone,

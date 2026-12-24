@@ -293,14 +293,15 @@ describe("the sign in card", () => {
       });
     }
 
-    it("says the same when the request itself throws, and never hangs on Sending", async () => {
+    it("names the connection when the request itself throws, and never hangs on Sending", async () => {
       await sendWith(async () => {
         throw new TypeError("Failed to fetch");
       });
       const status = mounted?.container.querySelector('[role="status"]:not(.sr-only) > span:last-child');
-      expect(status?.textContent?.trim()).toBe(signIn.emailFailed);
+      expect(status?.textContent?.trim()).toBe(signIn.failed);
       expect(mounted?.container.textContent).not.toContain(signIn.sending);
-      expect(offered(signIn.github)).toHaveLength(2);
+      /* Another provider needs the same connection, so it is not offered as the way out. */
+      expect(offered(signIn.github)).toHaveLength(1);
     });
 
     it("keeps the switched off sentence for a service that has email turned off", async () => {

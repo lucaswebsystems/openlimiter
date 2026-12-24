@@ -129,12 +129,12 @@ it.each([
       createElement(Dashboard, { lockup: null }),
     }));
     await flush(5);
-    expect(mounted.container.textContent).toContain("Open the new link in this browser");
+    expect(mounted.container.textContent).toContain("Get a new email and type its code where you want to sign in");
     expect(window.location.href).toBe(window.location.origin + "/app");
     expect(requests).toEqual([]);
     const input = mounted.container.querySelector<HTMLInputElement>('input[type="email"]')!;
     const send = mounted.container.querySelector<HTMLButtonElement>('button[type="submit"]')!;
-    expect(send.textContent).toBe("Send a new link");
+    expect(send.textContent).toBe(messages.signIn.send);
     mounted.run(() => {
       Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, messages.signIn.emailPlaceholder);
       input.dispatchEvent(new Event("input", { bubbles: true }));
