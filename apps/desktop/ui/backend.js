@@ -217,29 +217,22 @@ async function call(command, args) {
 
 /* --------------------------------------------------------- reading commands */
 
-/* The four commands the first desktop release shipped with. They exist in
-   every build this window can be running inside, but they go through the same
-   result shape anyway, so a static serve of these files degrades to the empty
-   state instead of a module level crash. */
-
-/** The snapshot cache as text, or null when there is nothing to read. */
+/** The same native projection in Home, the panel and the tray. */
 export async function readCache() {
   return call("read_cache");
 }
 
-/** The manual quota document as text, or null. */
-export async function readManual() {
-  return call("read_manual");
+export const VIEW_CHANGED_EVENT = "desktop-view-changed";
+
+/** Subscribe before the first read so a publish during startup cannot be lost. */
+export async function followView(repaint, subscribe = listen) {
+  await subscribe(VIEW_CHANGED_EVENT, () => repaint()).catch(() => {});
+  await repaint();
 }
 
 /** Where the cache is looked for, so the window can say so plainly. */
 export async function stateDirectory() {
   return call("state_directory");
-}
-
-/** Put one normalized percentage per provider on the native tray. */
-export async function setTrayStatus(status) {
-  return call("set_tray_status", status);
 }
 
 /** The provider order, { mode, providers, revision } (provider_order.rs). */
@@ -728,12 +721,6 @@ export async function apiSpendSetBudget(sourceId, budgetUsd) {
   return call("api_spend_set_budget", {
     input: { sourceId, budgetUsd },
   });
-}
-
-/** Feed only bounded percentages into the free native notification rules. */
-export async function evaluateNotifications(samples) {
-  const systemTimeZone = Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC";
-  return call("evaluate_notifications", { samples, systemTimeZone });
 }
 
 /** Read the persisted local threshold, quiet hours, and snooze preferences. */

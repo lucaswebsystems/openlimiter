@@ -3,7 +3,7 @@ use std::sync::Mutex;
 use std::time::Duration;
 
 use serde::Serialize;
-use tauri::{AppHandle, Manager, State};
+use tauri::{AppHandle, Emitter, Manager, State};
 use tauri_plugin_notification::NotificationExt;
 use tauri_plugin_updater::{Update, UpdaterExt};
 
@@ -17,13 +17,8 @@ impl PendingUpdate {
     }
 }
 
-/// Set from the moment an install takes the pending update until it restarts
-/// or fails: no second install, and no check that would refill the update
-/// while one is being installed.
-static INSTALLING: AtomicBool = AtomicBool::new(false);
-
-/// One check at a time, whichever window, timer or tray asked.
-static CHECKING: AtomicBool = AtomicBool::new(false);
+/// Neither a second install nor a check may replace an offer in use.
+static BUSY: AtomicBool = AtomicBool::new(false);
 
 /// How long one check may wait on the release manifest.
 const CHECK_DEADLINE: Duration = Duration::from_secs(30);
@@ -103,7 +98,7 @@ fn open_download_page_with<E>(open: impl FnOnce(&str) -> Result<(), E>) -> Resul
     open(DOWNLOAD_PAGE).map_err(|_| UpdateFailure::DownloadPageUnavailable)
 }
 
-#[derive(Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct UpdateMetadata {
     version: String,
@@ -156,11 +151,7 @@ pub fn spawn_periodic_checks(app: AppHandle) {
 }
 
 async fn check_now(app: &AppHandle, pending: &PendingUpdate) -> Result<Option<UpdateMetadata>, UpdateFailure> {
-    /* While an install runs, nothing may refill the update it took. */
-    if INSTALLING.load(Ordering::Acquire) {
-        return Err(UpdateFailure::UpdateCheckFailed);
-    }
-    let Some(_checking) = claim(&CHECKING) else {
+    let Some(_checking) = claim(&BUSY) else {
         return Err(UpdateFailure::UpdateCheckFailed);
     };
     /* The comparator reads the manifest's version before the plugin looks
@@ -193,6 +184,7 @@ async fn check_now(app: &AppHandle, pending: &PendingUpdate) -> Result<Option<Up
                 .0
                 .lock()
                 .map_err(|_| UpdateFailure::UpdateStateUnavailable)? = None;
+            announce(app, &outcome);
             return Ok(outcome);
         }
     };
@@ -209,10 +201,16 @@ async fn check_now(app: &AppHandle, pending: &PendingUpdate) -> Result<Option<Up
         .map_err(|_| UpdateFailure::UpdateStateUnavailable)?;
     *slot = update;
     drop(slot);
+    announce(app, &metadata);
     if let Some(found) = &metadata {
         notify_once(app, &found.version);
     }
     Ok(metadata)
+}
+
+fn announce(app: &AppHandle, metadata: &Option<UpdateMetadata>) {
+    crate::desktop_view::wake(app);
+    let _ = app.emit("update-available", metadata);
 }
 
 /// The relaunch an update starts carries this process's arguments, the sign
@@ -234,36 +232,45 @@ pub async fn install_update(app: AppHandle) -> Result<(), UpdateFailure> {
 /// Download and install the update a check left pending, then restart: the
 /// window's Update button and the tray's Install update item both land here.
 pub async fn install_pending(app: &AppHandle) -> Result<(), UpdateFailure> {
-    /* Ownership first: a second click, from the window or the tray, is
-    refused before it can touch the update or the restart mark. */
-    let Some(_installing) = claim(&INSTALLING) else {
-        return Err(UpdateFailure::NoPendingUpdate);
-    };
     let pending = app.state::<PendingUpdate>();
+    let directory = crate::state::state_directory();
+    let _installing = install_with(&pending.0, directory.as_deref(), |update| async move {
+        update.download_and_install(|_, _| {}, || {}).await
+    }).await?;
+    app.restart();
+}
+
+async fn install_with<T: Clone, E, F: std::future::Future<Output = Result<(), E>>>(
+    pending: &Mutex<Option<T>>,
+    directory: Option<&std::path::Path>,
+    install: impl FnOnce(T) -> F,
+) -> Result<Clears, UpdateFailure> {
+    // Leave the offer in place through every failure. The guard alone owns
+    // the install until restart, including while the download is in flight.
+    let installing = claim(&BUSY).ok_or(UpdateFailure::NoPendingUpdate)?;
     let update = pending
-        .0
         .lock()
-        .map(|mut slot| slot.take())
+        .map(|slot| slot.clone())
         .map_err(|_| UpdateFailure::UpdateStateUnavailable)
         .and_then(|update| update.ok_or(UpdateFailure::NoPendingUpdate))?;
-    let directory = crate::state::state_directory();
-    mark_install(directory.as_deref())?;
-    if update.download_and_install(|_, _| {}, || {}).await.is_err() {
-        crate::autostart::take_update_mark(directory.as_deref());
+    mark_install(directory)?;
+    if install(update).await.is_err() {
+        crate::autostart::take_update_mark(directory);
         return Err(UpdateFailure::UpdateInstallFailed);
     }
-    app.restart();
+    Ok(installing)
 }
 
 #[cfg(test)]
 mod tests {
     #[test]
     fn one_install_and_one_check_at_a_time() {
-        let first = super::claim(&super::INSTALLING).expect("free");
-        assert!(super::claim(&super::INSTALLING).is_none());
-        assert!(super::claim(&super::INSTALLING).is_none(), "a refusal does not free it");
+        static FLAG: AtomicBool = AtomicBool::new(false);
+        let first = claim(&FLAG).expect("free");
+        assert!(claim(&FLAG).is_none());
+        assert!(claim(&FLAG).is_none(), "a refusal does not free it");
         drop(first);
-        assert!(super::claim(&super::INSTALLING).is_some());
+        assert!(claim(&FLAG).is_some());
     }
 
     #[test]
@@ -274,6 +281,25 @@ mod tests {
     }
 
     use super::*;
+
+    #[tokio::test]
+    async fn a_failed_install_keeps_the_offer_for_the_window_and_tray() {
+        let directory = crate::test_support::TempDir::new();
+        let pending = Mutex::new(Some("2.1.15"));
+        for root in [Some(directory.path()), None] {
+            let result = install_with(&pending, root, |_| async {
+                assert!(claim(&BUSY).is_none());
+                Err("download failed")
+            }).await;
+            assert!(matches!((root, result),
+                (Some(_), Err(UpdateFailure::UpdateInstallFailed)) |
+                (None, Err(UpdateFailure::UpdateStateUnavailable))));
+            assert!(!crate::autostart::take_update_mark(root));
+            assert!(claim(&BUSY).is_some(), "later checks are allowed");
+            assert_eq!(*pending.lock().unwrap(), Some("2.1.15"), "the offer must survive a failed install");
+        }
+        install_with(&pending, Some(directory.path()), |_| async { Ok::<_, ()>(()) }).await.unwrap();
+    }
 
     /// The relaunch keeps the sign in argument, so without the mark that
     /// brings the window back the install does not start.

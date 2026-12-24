@@ -21,10 +21,8 @@
  * them. The second half is the wiring, and it is the only half that knows a
  * window exists.
  */
-import { BACKEND_ABSENT, readCache, readManual } from "./backend.js";
+import * as backend from "./backend.js";
 import { meterLabel, meterRank } from "./names.js";
-
-const REFRESH_INTERVAL = 30_000;
 
 const TRIAL_URL = "https://openlimiter.com/app?trial=1";
 const PAIR_URL = "https://openlimiter.com/app/pair";
@@ -427,7 +425,7 @@ export {
 /*
  * The wiring.
  *
- * Three modules below this line are asked for when the popover starts rather
+ * The modules below this line are asked for when the popover starts rather
  * than when this file is parsed. The engine is assembled into ui/dist by the
  * build and does not sit beside this file in a checkout, and the live meter
  * extends a class only a browser defines, so both exist only inside the
@@ -439,6 +437,9 @@ let shared = null;
 let countdownText = null;
 let elements = null;
 let rendered = [];
+let readings = null;
+let snapshots = [];
+let request = 0;
 
 function rowMarkup(row, now) {
   const account = row.accountId === null ? "" : " " + row.accountId;
@@ -535,7 +536,6 @@ function tick() {
     cell.textContent = resetCellText(row, countdownText(row.resetAt, now));
   });
   if (rendered.length > 0) paintGlance(rendered, now);
-  setTimeout(tick, 1000 - (Date.now() % 1000));
 }
 
 function observedSentence(rows) {
@@ -548,51 +548,13 @@ function observedSentence(rows) {
   return COPY.observed + new Date(newest).toLocaleTimeString();
 }
 
-/* The cache is a document on disk that this window is handed as text. It is
-   parsed and validated by the same core the command line tool uses, so the
-   popover and the terminal cannot disagree about what a valid row is. */
-function parseJson(text) {
-  if (typeof text !== "string" || text.trim() === "") return null;
-  try {
-    const value = JSON.parse(text);
-    return typeof value === "object" && value !== null ? value : null;
-  } catch (error) {
-    return null;
-  }
-}
-
-async function collect(nowIso) {
-  const cacheRead = await readCache();
-  if (!cacheRead.ok && cacheRead.reason === BACKEND_ABSENT) return null;
-
-  const cached = parseJson(cacheRead.ok ? cacheRead.value : null);
-  let fromCache = [];
-  if (cached !== null && Array.isArray(cached.snapshots)) {
-    const report = core.normalizeMetersReport(cached.snapshots);
-    const suppressionRead = core.readSuppressions(cached.suppressions);
-    fromCache = suppressionRead.ok
-      ? core.visibleSnapshots({
-          snapshots: report.snapshots,
-          suppressions: suppressionRead.suppressions,
-        })
-      : [];
-  }
-
-  const manualRead = await readManual();
-  const manual = parseJson(manualRead.ok ? manualRead.value : null);
-  const fromManual =
-    manual === null || !Array.isArray(manual.snapshots)
-      ? []
-      : core.normalizeMetersReport(manual.snapshots).snapshots;
-
-  return rowsFrom(core.mergeSnapshots(fromCache, fromManual), nowIso);
-}
-
-async function refresh() {
+async function repaint({ readCache, claudePollEnabled, BACKEND_ABSENT }) {
+  const id = ++request;
+  const cache = await readCache();
+  const poll = !cache.ok && cache.reason !== BACKEND_ABSENT ? await claudePollEnabled() : null;
+  if (id !== request) return;
   const nowIso = new Date().toISOString();
-  const rows = await collect(nowIso);
-
-  if (rows === null) {
+  if (!cache.ok && cache.reason === BACKEND_ABSENT) {
     elements.absent.hidden = false;
     elements.list.hidden = true;
     elements.empty.hidden = true;
@@ -603,16 +565,20 @@ async function refresh() {
     return;
   }
 
+  const projected = cache.ok ? readings.projectReadings(cache.value, nowIso) : null;
+  snapshots = projected?.snapshots ?? readings.holdReadings(snapshots, nowIso, poll?.value?.enabled === true);
+  const rows = rowsFrom(snapshots, nowIso);
   elements.absent.hidden = true;
   elements.list.hidden = false;
   rendered = rows;
 
   if (rows.length === 0) {
-    elements.empty.hidden = false;
+    const failed = !cache.ok || projected.cacheError !== null;
+    elements.empty.hidden = failed;
     elements.glance.hidden = true;
     elements.list.innerHTML = "";
     elements.state.dataset.live = "false";
-    elements.stateText.textContent = COPY.nothingConnected;
+    elements.stateText.textContent = failed ? COPY.noReliableReading : COPY.nothingConnected;
     elements.observed.textContent = "";
     return;
   }
@@ -628,13 +594,16 @@ async function refresh() {
   elements.observed.textContent = observedSentence(rows);
 }
 
-async function start() {
-  const [coreModule, sharedModule, meterModule] = await Promise.all([
+export async function startTray(document, api = backend) {
+  const refresh = () => repaint(api);
+  const [coreModule, sharedModule, meterModule, readingsModule] = await Promise.all([
     import("./engine/core/index.js"),
     import("./engine/ui/provider-row.js"),
     import("./tray-countdown.js"),
+    import("./readings.js"),
   ]);
   core = coreModule;
+  readings = readingsModule;
   shared = sharedModule;
   countdownText = meterModule.countdownText;
 
@@ -682,13 +651,21 @@ async function start() {
     void tauri.core.invoke("hide_tray_popover").catch(() => {});
   });
 
-  await refresh();
-  setInterval(() => {
-    void refresh();
-  }, REFRESH_INTERVAL);
-  setTimeout(tick, 1000 - (Date.now() % 1000));
+  let timer;
+  function countdown() {
+    clearTimeout(timer);
+    if (document.visibilityState !== "visible") return;
+    tick();
+    timer = setTimeout(countdown, 1000 - (Date.now() % 1000));
+  }
+  document.addEventListener("visibilitychange", () => {
+    countdown();
+    if (document.visibilityState === "visible") void refresh();
+  });
+  await api.followView(refresh);
+  countdown();
 }
 
 /* A document is the one thing the wiring cannot do without. Node imports this
    file for the rules above and never reaches this line's other side. */
-if (typeof document !== "undefined") void start();
+if (globalThis.document?.getElementById?.("tray-list")) void startTray(document);

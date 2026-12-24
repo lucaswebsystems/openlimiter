@@ -1,13 +1,13 @@
 use std::collections::{BTreeMap, VecDeque};
 use std::path::PathBuf;
 use std::sync::Mutex;
-use std::time::{SystemTime, UNIX_EPOCH};
 
-use chrono::{DateTime, NaiveTime, Timelike as _, Utc};
+use chrono::{DateTime, Local, NaiveTime, TimeZone, Utc};
 use chrono_tz::Tz;
 use serde::{Deserialize, Serialize};
-use tauri::{AppHandle, State};
-use tauri_plugin_notification::NotificationExt;
+use tauri::State;
+
+use crate::{data_rules, native_snapshot::Snapshot, native_time::epoch_ms_from_rfc3339};
 
 const NOTIFICATIONS_FILE_NAME: &str = "notifications-v2.json";
 const DOCUMENT_VERSION: u8 = 2;
@@ -50,15 +50,13 @@ impl NotificationMeter {
     }
 }
 
-#[derive(Clone, Debug, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct NotificationSample {
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct NotificationSample {
     account_id: String,
     provider: String,
     meter: NotificationMeter,
     window_name: String,
     window_id: String,
-    #[serde(default)]
     window_is_authoritative: bool,
     value: f64,
     observed_at: String,
@@ -205,20 +203,11 @@ struct Popup {
 }
 
 struct Evaluation {
+    #[cfg(test)]
     created: Vec<NotificationEvent>,
     popups: Vec<Popup>,
     /// One short code per sample left out, in batch order.
     skipped: Vec<&'static str>,
-}
-
-/// What `evaluate_notifications` answers: the events it created, and how many
-/// samples it skipped and why, so the window can log them.
-#[derive(Debug, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct NotificationBatch {
-    events: Vec<NotificationEvent>,
-    skipped: usize,
-    skip_reasons: Vec<&'static str>,
 }
 
 pub struct NotificationState {
@@ -318,24 +307,27 @@ fn checked_sample(sample: &NotificationSample) -> Result<i64, &'static str> {
     }
 }
 
-/// Decode each sample on its own, so one that does not decode is skipped
-/// like one that fails validation instead of refusing the batch.
-fn decode_samples(
-    values: Vec<serde_json::Value>,
-) -> Result<(Vec<NotificationSample>, Vec<&'static str>), String> {
-    if values.len() > MAX_SAMPLES {
-        return Err("invalid_input".to_string());
-    }
-    let mut skipped = Vec::new();
-    let samples = values
-        .into_iter()
-        .filter_map(|value| {
-            serde_json::from_value(value)
-                .map_err(|_| skipped.push("malformed_sample"))
-                .ok()
+/// Projection sets each row's expiry from its own source and meter.
+pub(crate) fn alert_samples(rows: &[Snapshot], now: u64) -> Vec<NotificationSample> {
+    rows.iter()
+        .filter(|row| {
+            row.unit == "PERCENT"
+                && row.value.is_finite()
+                && epoch_ms_from_rfc3339(&row.observed_at).is_some_and(|at| at <= now)
+                && epoch_ms_from_rfc3339(&row.expires_at).is_some_and(|at| now < at)
+                && !data_rules::reset_passed(row, now as i64)
         })
-        .collect();
-    Ok((samples, skipped))
+        .map(|row| NotificationSample {
+            account_id: row.account_id.clone().unwrap_or_else(|| "default".into()),
+            provider: row.provider.clone(),
+            meter: NotificationMeter::ProviderUsagePercent,
+            window_name: row.meter.clone(),
+            window_id: row.reset_at.clone().unwrap_or_else(|| format!("meter:{}", row.meter)),
+            window_is_authoritative: row.reset_at.is_some(),
+            value: row.value,
+            observed_at: row.observed_at.clone(),
+        })
+        .collect()
 }
 
 fn parse_observed_at(value: &str) -> Option<i64> {
@@ -392,9 +384,13 @@ fn in_quiet_hours(settings: &NotificationSettings, now: i64) -> bool {
     let Some(utc) = DateTime::<Utc>::from_timestamp(now, 0) else {
         return true;
     };
-    let local = utc.with_timezone(&zone);
-    let current = NaiveTime::from_hms_opt(local.hour(), local.minute(), local.second())
-        .unwrap_or(NaiveTime::MIN);
+    // Ask the OS for this instant's local clock, including daylight saving.
+    // If it cannot resolve the instant, keep the saved zone (initially UTC).
+    let current = if settings.follow_system_time_zone {
+        Local.timestamp_opt(now, 0).single().map(|local| local.time())
+    } else {
+        None
+    }.unwrap_or_else(|| utc.with_timezone(&zone).time());
     if start < end {
         current >= start && current < end
     } else {
@@ -600,18 +596,12 @@ fn record_event(
 fn evaluate_document(
     document: &mut NotificationDocument,
     samples: Vec<NotificationSample>,
-    system_time_zone: &str,
     now: i64,
 ) -> Result<Evaluation, String> {
     if samples.len() > MAX_SAMPLES {
         return Err("invalid_input".to_string());
     }
-    if document.settings.follow_system_time_zone {
-        if system_time_zone.parse::<Tz>().is_err() {
-            return Err("invalid_input".to_string());
-        }
-        document.settings.time_zone = system_time_zone.to_string();
-    }
+    #[cfg(test)]
     let mut created = Vec::new();
     let mut popups = Vec::new();
     let mut skipped = Vec::new();
@@ -677,6 +667,7 @@ fn evaluate_document(
                         threshold: "reset".to_string(),
                     });
                 }
+                #[cfg(test)]
                 created.push(event);
             }
         }
@@ -735,6 +726,7 @@ fn evaluate_document(
                         threshold: highest_text,
                     });
                 }
+                #[cfg(test)]
                 created.push(event);
             }
         }
@@ -762,14 +754,12 @@ fn evaluate_document(
         previous.last_value = sample.value;
         document.meters.insert(key, previous);
     }
-    Ok(Evaluation { created, popups, skipped })
-}
-
-fn now_seconds() -> i64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_secs() as i64
+    Ok(Evaluation {
+        #[cfg(test)]
+        created,
+        popups,
+        skipped,
+    })
 }
 
 fn mark_popup(document: &mut NotificationDocument, event_id: &str, delivered: bool) {
@@ -803,54 +793,33 @@ pub fn notification_gate() -> NotificationGate {
     NotificationGate { entitled: true }
 }
 
-#[tauri::command]
-pub fn evaluate_notifications(
-    samples: Vec<serde_json::Value>,
-    system_time_zone: String,
-    app: AppHandle,
-    state: State<'_, NotificationState>,
-) -> Result<NotificationBatch, String> {
-    let (samples, mut skipped) = decode_samples(samples)?;
+pub(crate) fn evaluate(
+    state: &NotificationState,
+    samples: Vec<NotificationSample>,
+    now: i64,
+    mut show: impl FnMut(String, String) -> bool,
+) -> Result<(), String> {
     let mut held = state.document.lock().map_err(|_| storage_error())?;
     let current = held.as_ref().ok_or_else(storage_error)?;
     let mut next = current.clone();
-    let evaluation = evaluate_document(&mut next, samples, &system_time_zone, now_seconds())?;
-    skipped.extend(evaluation.skipped);
+    let evaluation = evaluate_document(&mut next, samples, now)?;
+    if !evaluation.skipped.is_empty() {
+        eprintln!("Alerts skipped {} samples ({})", evaluation.skipped.len(), evaluation.skipped.join(", "));
+    }
+    // Save the crossing before delivery so a restart cannot repeat it.
     state.persist(&next)?;
     *held = Some(next);
     drop(held);
 
     for popup in evaluation.popups {
         let (title, body) = popup_text(&popup.provider, &popup.threshold);
-        let delivered = app
-            .notification()
-            .builder()
-            .title(title)
-            .body(body)
-            .show()
-            .is_ok();
+        let delivered = show(title, body);
         let mut held = state.document.lock().map_err(|_| storage_error())?;
         let document = held.as_mut().ok_or_else(storage_error)?;
         mark_popup(document, &popup.event_id, delivered);
         state.persist(document)?;
     }
-    let held = state.document.lock().map_err(|_| storage_error())?;
-    let document = held.as_ref().ok_or_else(storage_error)?;
-    let events = evaluation
-        .created
-        .into_iter()
-        .map(|mut event| {
-            if let Some(saved) = document.events.iter().find(|saved| saved.id == event.id) {
-                event.status.clone_from(&saved.status);
-            }
-            event
-        })
-        .collect();
-    Ok(NotificationBatch {
-        events,
-        skipped: skipped.len(),
-        skip_reasons: skipped,
-    })
+    Ok(())
 }
 
 #[tauri::command]
@@ -969,8 +938,8 @@ mod tests {
     fn a_cursor_sample_beside_a_claude_sample_records_both_alerts() {
         let mut document = NotificationDocument::default();
         let pair = |value: f64, observed: &str| vec![reading("CURSOR", value, observed), reading("CLAUDE", value, observed)];
-        evaluate_document(&mut document, pair(50.0, "2026-09-01T10:00:00Z"), "UTC", 1_788_278_400).unwrap();
-        let result = evaluate_document(&mut document, pair(85.0, "2026-09-01T10:01:00Z"), "UTC", 1_788_278_460).unwrap();
+        evaluate_document(&mut document, pair(50.0, "2026-09-01T10:00:00Z"), 1_788_278_400).unwrap();
+        let result = evaluate_document(&mut document, pair(85.0, "2026-09-01T10:01:00Z"), 1_788_278_460).unwrap();
         let mut alerted = result.created.iter().map(|event| (event.provider.as_str(), event.kind.as_str())).collect::<Vec<_>>();
         alerted.sort_unstable();
         assert_eq!(alerted, [("CLAUDE", "threshold_80"), ("CURSOR", "threshold_80")]);
@@ -981,37 +950,66 @@ mod tests {
     #[test]
     fn a_bad_sample_is_skipped_and_never_rejects_the_batch() {
         let mut document = NotificationDocument::default();
-        evaluate_document(&mut document, vec![reading("CLAUDE", 50.0, "2026-09-01T10:00:00Z")], "UTC", 1_788_278_400).unwrap();
+        evaluate_document(&mut document, vec![reading("CLAUDE", 50.0, "2026-09-01T10:00:00Z")], 1_788_278_400).unwrap();
         let batch = vec![
             reading("UNRECOGNIZED", 85.0, "2026-09-01T10:01:00Z"),
             reading("CODEX", 85.0, "yesterday"),
             reading("CODEX", 140.0, "2026-09-01T10:01:00Z"),
             reading("CLAUDE", 85.0, "2026-09-01T10:01:00Z"),
         ];
-        let result = evaluate_document(&mut document, batch, "UTC", 1_788_278_460).expect("a bad sample never rejects the batch");
+        let result = evaluate_document(&mut document, batch, 1_788_278_460).expect("a bad sample never rejects the batch");
         assert_eq!(result.created.iter().map(|event| (event.provider.as_str(), event.kind.as_str())).collect::<Vec<_>>(), [("CLAUDE", "threshold_80")]);
         assert_eq!(result.skipped, ["unknown_provider", "invalid_observed_at", "invalid_value"]);
         assert_eq!(document.meters.len(), 1, "a skipped sample leaves no meter behind");
     }
 
     #[test]
-    fn a_sample_that_does_not_decode_is_skipped_like_an_invalid_one() {
-        let good = serde_json::json!({
-            "accountId": "account-one", "provider": "CURSOR", "meter": "provider_usage_percent",
-            "windowName": "MONTHLY", "windowId": "meter:MONTHLY", "value": 31.0,
-            "observedAt": "2026-09-01T10:00:00Z",
-        });
-        let mut extra = good.clone();
-        extra["windowLabel"] = serde_json::json!("Monthly");
-        let mut unknown_meter = good.clone();
-        unknown_meter["meter"] = serde_json::json!("tokens");
-        let (samples, skipped) = decode_samples(vec![extra, good, unknown_meter]).unwrap();
-        assert_eq!(samples.len(), 1);
+    fn samples_keep_their_own_window_and_only_fresh_percentages() {
+        let now = 1_788_278_400_000;
+        let row = |provider, meter, unit, expiry, reset: Option<u64>| -> Snapshot {
+            serde_json::from_value(serde_json::json!({
+                "provider":provider, "meter":meter, "unit":unit, "value":85.0,
+                "observedAt":crate::cache_write::policy_iso(now - 1_000),
+                "expiresAt":crate::cache_write::policy_iso(expiry),
+                "resetAt":reset.map(crate::cache_write::policy_iso),
+                "window":{"kind":"fixed"}, "source":"internal_payload", "precision":"exact",
+                "labels":{"credentialOrigin":"official-local-tool","dataInterfaceStatus":"internal-endpoint",
+                    "automationRisk":"high","verification":"UNVERIFIED"}
+            })).unwrap()
+        };
+        let rows = [
+            row("CURSOR", "MONTHLY", "PERCENT", now + 1, None),
+            row("CLAUDE", "FIVE_HOUR", "PERCENT", now + 1, Some(now + 1)),
+            row("CODEX", "WEEKLY", "PERCENT", now, None),
+            row("CODEX", "PRIMARY", "PERCENT", now + 1, Some(now)),
+            row("OPENROUTER", "BALANCE", "CREDITS", now + 1, None),
+        ];
+        let samples = alert_samples(&rows, now);
+        assert_eq!(samples.len(), 2);
         assert_eq!(samples[0].provider, "CURSOR");
-        assert_eq!(skipped, ["malformed_sample", "malformed_sample"]);
-        assert!(decode_samples(vec![serde_json::Value::Null; MAX_SAMPLES + 1]).is_err(), "the batch bound still holds");
-        let batch = serde_json::to_value(NotificationBatch { events: Vec::new(), skipped: 1, skip_reasons: vec!["unknown_provider"] }).unwrap();
-        assert_eq!(batch, serde_json::json!({ "events": [], "skipped": 1, "skipReasons": ["unknown_provider"] }));
+        assert_eq!(samples[0].account_id, "default");
+        assert_eq!(samples[0].window_id, "meter:MONTHLY");
+        assert!(!samples[0].window_is_authoritative);
+        assert_eq!(samples[1].provider, "CLAUDE");
+        assert_eq!(samples[1].window_name, "FIVE_HOUR");
+        assert_eq!(samples[1].window_id, crate::cache_write::policy_iso(now + 1));
+        assert!(samples[1].window_is_authoritative);
+        assert!(alert_samples(&rows, now - 2_000).is_empty());
+        assert!(evaluate_document(&mut NotificationDocument::default(),
+            vec![samples[0].clone(); MAX_SAMPLES + 1], 0).is_err());
+    }
+
+    #[test]
+    fn quiet_hours_follow_the_local_clock_at_the_crossing() {
+        let now = 1_788_278_400;
+        let local = Local.timestamp_opt(now, 0).single().unwrap();
+        let settings = NotificationSettings {
+            quiet_start: local.format("%H:%M").to_string(),
+            quiet_end: (local + chrono::Duration::minutes(1)).format("%H:%M").to_string(),
+            ..Default::default()
+        };
+        assert!(in_quiet_hours(&settings, now));
+        assert!(!in_quiet_hours(&settings, now + 60));
     }
 
     /* Contract: every provider code the TypeScript engine can put on a row
@@ -1046,22 +1044,22 @@ mod tests {
             window_id: window.to_string(),
             ..sample(value, observed)
         };
-        evaluate_document(&mut document, vec![at(40.0, "2026-10-08T13:00:00Z", "2026-10-08T10:00:00Z")], "UTC", 1_791_453_600).unwrap();
+        evaluate_document(&mut document, vec![at(40.0, "2026-10-08T13:00:00Z", "2026-10-08T10:00:00Z")], 1_791_453_600).unwrap();
         let mut created = 0;
         for (index, window) in ["2026-10-08T13:00:01Z", "2026-10-08T13:00:00Z", "2026-10-08T13:00:02Z", "2026-10-08T13:00:03Z"].iter().enumerate() {
             let observed = format!("2026-10-08T10:00:{:02}Z", index + 1);
-            created += evaluate_document(&mut document, vec![at(40.0, window, &observed)], "UTC", 1_791_453_601 + index as i64).unwrap().created.len();
+            created += evaluate_document(&mut document, vec![at(40.0, window, &observed)], 1_791_453_601 + index as i64).unwrap().created.len();
         }
         assert_eq!(created, 0, "seconds of drift are the same window");
-        let next = evaluate_document(&mut document, vec![at(2.0, "2026-10-08T18:00:00Z", "2026-10-08T13:00:10Z")], "UTC", 1_791_471_610).unwrap();
+        let next = evaluate_document(&mut document, vec![at(2.0, "2026-10-08T18:00:00Z", "2026-10-08T13:00:10Z")], 1_791_471_610).unwrap();
         assert_eq!(next.created.iter().filter(|event| event.kind == "reset").count(), 1, "a five hour advance is one reset");
         let mut flips = 0;
         for (index, window) in ["2026-10-08T13:00:00Z", "2026-10-08T18:00:00Z", "2026-10-08T13:00:00Z", "2026-10-08T18:00:00Z"].iter().enumerate() {
             let observed = format!("2026-10-08T13:01:{:02}Z", index);
-            flips += evaluate_document(&mut document, vec![at(2.0, window, &observed)], "UTC", 1_791_471_670 + index as i64).unwrap().created.len();
+            flips += evaluate_document(&mut document, vec![at(2.0, window, &observed)], 1_791_471_670 + index as i64).unwrap().created.len();
         }
         assert_eq!(flips, 0, "a writer reporting the earlier window never raises another reset");
-        let kimi = evaluate_document(&mut document, vec![at(1.0, "2026-10-08T18:05:00Z", "2026-10-08T18:00:30Z")], "UTC", 1_791_489_630).unwrap();
+        let kimi = evaluate_document(&mut document, vec![at(1.0, "2026-10-08T18:05:00Z", "2026-10-08T18:00:30Z")], 1_791_489_630).unwrap();
         assert_eq!(kimi.created.iter().filter(|event| event.kind == "reset").count(), 1, "a five minute window advance still counts");
     }
 
@@ -1077,7 +1075,7 @@ mod tests {
         let sequence = [Some("2026-10-08T13:00:00Z"), Some("2026-10-08T18:00:00Z"), None, Some("2026-10-08T13:00:00Z"), Some("2026-10-08T18:00:00Z"), None, Some("2026-10-08T13:00:00Z")];
         for (index, window) in sequence.iter().enumerate() {
             let observed = format!("2026-10-08T12:{:02}:00Z", index);
-            resets += evaluate_document(&mut document, vec![at(*window, &observed)], "UTC", 1_791_460_800 + index as i64 * 60).unwrap().created.iter().filter(|event| event.kind == "reset").count();
+            resets += evaluate_document(&mut document, vec![at(*window, &observed)], 1_791_460_800 + index as i64 * 60).unwrap().created.iter().filter(|event| event.kind == "reset").count();
         }
         assert_eq!(resets, 1, "only the one real advance from 13:00 to 18:00");
     }
@@ -1088,14 +1086,12 @@ mod tests {
         evaluate_document(
             &mut document,
             vec![sample(50.0, "2026-09-01T10:00:00Z")],
-            "UTC",
             1_788_278_400,
         )
         .unwrap();
         let result = evaluate_document(
             &mut document,
             vec![sample(95.0, "2026-09-01T10:01:00Z")],
-            "UTC",
             1_788_278_460,
         )
         .unwrap();
@@ -1120,7 +1116,6 @@ mod tests {
         let baseline = evaluate_document(
             &mut document,
             vec![sample(50.0, "2026-09-01T10:00:00Z")],
-            "UTC",
             1_788_278_400,
         )
         .unwrap();
@@ -1128,7 +1123,6 @@ mod tests {
         let result = evaluate_document(
             &mut document,
             vec![sample(80.0, "2026-09-01T10:01:00Z")],
-            "UTC",
             1_788_278_460,
         )
         .unwrap();
@@ -1148,7 +1142,7 @@ mod tests {
             let mut reading = sample(value, observed);
             reading.window_is_authoritative = false;
             reading.window_id = "weekly".to_string();
-            let result = evaluate_document(&mut document, vec![reading], "UTC", now).unwrap();
+            let result = evaluate_document(&mut document, vec![reading], now).unwrap();
             assert_eq!(result.popups.len(), expected);
         }
         assert!(document
@@ -1172,13 +1166,12 @@ mod tests {
         evaluate_document(
             &mut document,
             vec![sample(50.0, "2026-09-01T10:00:00Z")],
-            "UTC",
             1_788_278_400,
         )
         .unwrap();
         let mut other = sample(95.0, "2026-09-01T10:01:00Z");
         other.account_id = "account-two".to_string();
-        let result = evaluate_document(&mut document, vec![other], "UTC", 1_788_278_460).unwrap();
+        let result = evaluate_document(&mut document, vec![other], 1_788_278_460).unwrap();
         assert!(result.created.is_empty());
         assert!(result.popups.is_empty());
         assert_eq!(document.meters.len(), 2);
@@ -1191,14 +1184,12 @@ mod tests {
         evaluate_document(
             &mut document,
             vec![sample(50.0, "2026-09-01T10:00:00Z")],
-            "UTC",
             parse_observed_at("2026-09-01T10:00:00Z").unwrap(),
         )
         .unwrap();
         let held = evaluate_document(
             &mut document,
             vec![sample(80.0, "2026-09-01T10:01:00Z")],
-            "UTC",
             parse_observed_at("2026-09-01T10:01:00Z").unwrap(),
         )
         .unwrap();
@@ -1207,7 +1198,6 @@ mod tests {
         let resumed = evaluate_document(
             &mut document,
             vec![sample(81.0, "2026-09-01T10:03:00Z")],
-            "UTC",
             parse_observed_at("2026-09-01T10:03:00Z").unwrap(),
         )
         .unwrap();
@@ -1221,14 +1211,12 @@ mod tests {
         evaluate_document(
             &mut document,
             vec![sample(50.0, "2026-09-01T10:00:00Z")],
-            "UTC",
             1_788_278_400,
         )
         .unwrap();
         let result = evaluate_document(
             &mut document,
             vec![sample(95.0, "2026-09-01T10:01:00Z")],
-            "UTC",
             1_788_278_460,
         )
         .unwrap();
@@ -1246,14 +1234,12 @@ mod tests {
         evaluate_document(
             &mut document,
             vec![sample(50.0, "2026-09-01T10:00:00Z")],
-            "UTC",
             1_788_278_400,
         )
         .unwrap();
         let result = evaluate_document(
             &mut document,
             vec![sample(95.0, "2026-09-01T09:59:59Z")],
-            "UTC",
             1_788_278_460,
         )
         .unwrap();
@@ -1269,14 +1255,12 @@ mod tests {
         evaluate_document(
             &mut document,
             vec![sample(50.0, "2026-09-01T10:00:00Z")],
-            "UTC",
             1_788_278_400,
         )
         .unwrap();
         evaluate_document(
             &mut document,
             vec![sample(95.0, "2026-09-01T10:01:00Z")],
-            "UTC",
             1_788_278_460,
         )
         .unwrap();
@@ -1286,7 +1270,6 @@ mod tests {
         let result = evaluate_document(
             &mut loaded,
             vec![sample(96.0, "2026-09-01T10:02:00Z")],
-            "UTC",
             1_788_278_520,
         )
         .unwrap();
@@ -1299,12 +1282,12 @@ mod tests {
         let mut high = sample(80.0, "2026-09-01T10:00:00Z");
         high.window_is_authoritative = false;
         high.window_id = "weekly".to_string();
-        evaluate_document(&mut document, vec![high], "UTC", 1_788_278_400).unwrap();
+        evaluate_document(&mut document, vec![high], 1_788_278_400).unwrap();
         let mut first = sample(5.0, "2026-09-01T10:01:00Z");
         first.window_is_authoritative = false;
         first.window_id = "weekly".to_string();
         assert!(
-            evaluate_document(&mut document, vec![first], "UTC", 1_788_278_460)
+            evaluate_document(&mut document, vec![first], 1_788_278_460)
                 .unwrap()
                 .created
                 .is_empty()
@@ -1312,7 +1295,7 @@ mod tests {
         let mut second = sample(4.0, "2026-09-01T10:06:00Z");
         second.window_is_authoritative = false;
         second.window_id = "weekly".to_string();
-        let result = evaluate_document(&mut document, vec![second], "UTC", 1_788_278_760).unwrap();
+        let result = evaluate_document(&mut document, vec![second], 1_788_278_760).unwrap();
         assert_eq!(result.created.len(), 1);
         assert_eq!(result.created[0].kind, "reset");
     }
@@ -1327,14 +1310,12 @@ mod tests {
         evaluate_document(
             &mut document,
             vec![sample(50.0, "2026-09-02T01:00:00Z")],
-            "UTC",
             1_788_332_400,
         )
         .unwrap();
         let result = evaluate_document(
             &mut document,
             vec![sample(80.0, "2026-09-02T01:01:00Z")],
-            "UTC",
             1_788_332_460,
         )
         .unwrap();
@@ -1385,7 +1366,7 @@ mod tests {
 
     fn feed(document: &mut NotificationDocument, reading: NotificationSample) -> Evaluation {
         let now = parse_observed_at(&reading.observed_at).unwrap();
-        evaluate_document(document, vec![reading], "UTC", now).unwrap()
+        evaluate_document(document, vec![reading], now).unwrap()
     }
 
     const FIVE_HOURS: i64 = 5 * 3600;

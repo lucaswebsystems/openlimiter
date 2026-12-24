@@ -20,15 +20,12 @@
  * and optional Pro sync after sign in.
  */
 import {
-  buildAdvice,
   dedupeFailures,
   failureSentence,
   freshness,
 } from "./engine/core/index.js";
 /* The one projection, names and drawing Home shares with the edge panel. */
 import {
-  alertBatchNote,
-  alertSamples,
   fixWords,
   holdReadings,
   inventoryModel,
@@ -44,7 +41,7 @@ import { createOrderStore, ORDER_CHANGED_EVENT, reorderList } from "./reorder.js
 import { renderPlanCap } from "./plan-cap.js";
 import { paintSyncChoice, refreshDesktopTrial, renderSettings, tickDesktopTrial, useOrderStore, wireUpdates } from "./settings.js";
 import { mountAgents } from "./agents.js";
-import { keyRepaintGate, keyRows, proEntitled, refreshEntitlement, renderKeys, renderPro, saveOpenrouterConnection } from "./pro.js";
+import { keyRepaintGate, keyRows, refreshEntitlement, renderKeys, renderPro, saveOpenrouterConnection } from "./pro.js";
 /* The phone panel and the device list it produces. Both live behind an
    account, and both are drawn by their own module rather than here. */
 import {
@@ -88,22 +85,22 @@ import {
   codexDeviceLoginCancel,
   codexDeviceLoginStart,
   codexDeviceLoginStatus,
-  evaluateNotifications,
+  checkForUpdate,
+  followView,
+  installUpdate,
   listConnections,
   listDetectedProviders,
   listen,
   normalizeConnectionList,
   notificationGate,
   proDisconnect,
-  proStatus,
+  openDownloadPage,
   providerOrder,
   readCache,
-  readManual,
   refreshHome,
   setClaudePollEnabled,
   setProviderEnabled,
   setProviderOrder,
-  setTrayStatus,
 } from "./backend.js";
 import { readConfiguredProviders, readRemovedProviders, adoptDetectedProviders, homeSelectionControl } from "./configured-providers.js";
 import { bindHomeRefresh } from "./home-refresh.js";
@@ -131,9 +128,6 @@ import {
 import { ACCOUNT_OFFER_STORAGE_KEY, initFirstRun } from "./first-run.js";
 import { initWhatsNew, openWhatsNew } from "./whats-new.js";
 import { tabSwitcher } from "./tabs.js";
-
-/** How often the window re reads the cache, in milliseconds. */
-const REFRESH_INTERVAL = 30_000;
 
 /** Where the theme choice is kept, matching the key the site's toggle uses. */
 const THEME_KEY = "openlimiter-theme";
@@ -195,24 +189,6 @@ const elements = {
   proMount: document.getElementById("pro-mount"),
   settingsMount: document.getElementById("settings-appearance"),
 };
-
-/*
- * Whether the tray should still be offering a trial.
- *
- * Held here because the entitlement is read here, and the tray menu is drawn
- * by Rust from what this window tells it. It starts as offered, which is the
- * honest answer before anything has been read, and the first plan read past
- * this point settles it.
- */
-let trialOffered = true;
-
-async function readPlan() {
-  const result = await proStatus();
-  const pro = result.ok ? result.value : null;
-  const entitled = proEntitled(pro);
-  trialOffered = !entitled;
-  return result;
-}
 
 /* ------------------------------------------------ account, menu and alerts */
 
@@ -588,7 +564,34 @@ elements.signInGoogle?.addEventListener("click", () => void continueWith("google
 elements.signInMicrosoft?.addEventListener("click", () => void continueWith("azure"));
 
 /* Settings' "Check for updates" and the banner: one wiring (settings.js). */
-const runUpdateCheck = wireUpdates({ menu: elements.menuUpdate, banner: elements.updateBanner });
+let announcedUpdate = null;
+let lastOffer = null;
+const runUpdateCheck = wireUpdates({ menu: elements.menuUpdate, banner: elements.updateBanner }, {
+  // Feed a native announcement through the same controls without a network check.
+  checkForUpdate: async () => {
+    const result = announcedUpdate ?? await checkForUpdate();
+    if (result.ok) lastOffer = result.value;
+    return result;
+  },
+  openDownloadPage,
+  installUpdate: async () => {
+    const result = await installUpdate();
+    if (!result.ok && lastOffer) window.requestAnimationFrame(() => showUpdate(lastOffer));
+    return result;
+  },
+});
+
+function showUpdate(update) {
+  lastOffer = update;
+  if (!update) {
+    elements.updateBanner.hidden = true;
+    elements.menuUpdate.textContent = "Check for updates";
+    return;
+  }
+  announcedUpdate = { ok: true, value: update };
+  void runUpdateCheck(true);
+  announcedUpdate = null;
+}
 
 /* Ask once per window, when the menu that holds the Alerts switch opens.
    Local desktop alerts are free, with or without an account. */
@@ -677,6 +680,7 @@ elements.menuLogout?.addEventListener("click", () => {
    back into focus. Refreshing then is the difference between "it worked" and
    "restart the app". */
 window.addEventListener("focus", () => {
+  void refresh();
   if (!signedIn) return;
   void refreshDesktopTrial();
   void refreshEntitlement();
@@ -691,58 +695,33 @@ window.addEventListener("focus", () => {
 /* The three Settings blocks, mounted once the plan is read. */
 const mountPlanCap = () => renderPlanCap(elements.planCapMount, { onChange: () => void refresh() });
 void (async () => {
-  await readPlan();
   await renderPro(elements.proMount);
   await renderSettings(elements.settingsMount);
   await mountPlanCap();
 })();
 
-/* One refresh repaints every control gated on the entitlement: the tray
-   offer, the account cap, the plan card and the preset. */
+/* One refresh repaints every control gated on the entitlement: the
+   account cap, the plan card and the preset. */
 window.addEventListener("openlimiter:pro-changed", () => {
   void (async () => {
-    await readPlan();
     await mountPlanCap();
     await renderPro(elements.proMount);
     await renderSettings(elements.settingsMount);
   })();
 });
 
-window.setInterval(tickDesktopTrial, 60_000);
-
 /* ------------------------------------------------------------------ reading */
 
-/**
- * Everything displayable on this machine right now, what cannot be shown, and
- * what was lost getting it.
- *
- * read_cache hands over rows the native data rules already projected, with the
- * flags for everything they held back; the manual document never passed through
- * native code. Both go through projectReadings, the one projection Home shares
- * with the edge panel, so a hidden row has no side door back onto this screen.
- * A file that is simply absent is not a failure.
- */
 async function collect(now) {
   const cacheRead = await readCache();
   if (!cacheRead.ok && cacheRead.reason !== BACKEND_ABSENT) {
     throw new Error(cacheRead.message === "cache_invalid" ? "cache_invalid" : "cache_unreadable");
   }
-  const manualRead = await readManual();
-  return projectReadings(cacheRead.ok ? cacheRead.value : null, manualRead.ok ? manualRead.value : null, now);
-}
-
-/** One bounded percentage per provider for the native tray menu. */
-function trayProviders(advice, configuredProviders) {
-  const byProvider = new Map(
-    advice.providers.map((entry) => [entry.provider, entry.usagePercent])
-  );
-  return configuredProviders.map((provider) => ({
-    provider,
-    usage_percent: byProvider.get(provider) ?? null,
-  }));
+  return projectReadings(cacheRead.ok ? cacheRead.value : null, now);
 }
 
 let refreshing = null;
+let repaintAgain = false;
 let selectedHomeProviders = [];
 /* The rows on screen, held so a failed read can age them out by the one
    freshness policy rather than leave them frozen. */
@@ -781,8 +760,17 @@ function paintFailures(failures) {
 }
 
 function refresh() {
-  if (refreshing) return refreshing;
-  refreshing = repaintHome().finally(() => { refreshing = null; });
+  if (refreshing) {
+    repaintAgain = true;
+    return refreshing;
+  }
+  refreshing = (async () => {
+    do {
+      repaintAgain = false;
+      await repaintHome();
+    } while (repaintAgain);
+    return !cacheError;
+  })().finally(() => { refreshing = null; });
   return refreshing;
 }
 
@@ -815,7 +803,6 @@ async function repaintHome() {
     const visibleFailures = collected.failures.filter((failure) =>
       configuredProviders.includes(failure.provider)
     );
-    const advice = buildAdvice(visible, now, configuredProviders);
     freshLocalClaude = visible.some(
       (snapshot) =>
         snapshot.provider === "CLAUDE" &&
@@ -836,19 +823,8 @@ async function repaintHome() {
     else if (elements.refreshStatus?.textContent === say("cacheUnreadable")) elements.refreshStatus.textContent = "";
     paintFailures(visibleFailures);
 
-    const notificationSamples = alertSamples(visible, now);
-    if (notificationSamples.length > 0) {
-      const alertNote = alertBatchNote(await evaluateNotifications(notificationSamples));
-      if (alertNote !== null) console.warn(alertNote);
-    }
-
-    await setTrayStatus({
-      providers: trayProviders(advice, configuredProviders),
-      trialOffered,
-    });
     /* Claude Code's setup panel reads the cache through the flag set above. */
     noteMetersRefreshed();
-    return true;
   } catch (error) {
     /* A failed read keeps what the data rules still draw of the rows already
        on screen (fresh, or stale with its age), and says why in one sentence. */
@@ -857,8 +833,6 @@ async function repaintHome() {
     cacheError = error?.message === "cache_invalid" ? "cache_invalid" : "cache_unreadable";
     paintTools(heldSnapshots, now);
     if (elements.refreshStatus) elements.refreshStatus.textContent = say("cacheUnreadable");
-    await setTrayStatus({ providers: [], trialOffered });
-    return false;
   }
 }
 
@@ -890,8 +864,7 @@ const usageList = reorderList(document, elements.usageRows, {
     }
   },
 });
-/* An order written here, in the edge panel or in Settings: the lists follow,
-   and the repaint tells the tray menu, which reads the order from disk. */
+/* Follow an order written here, in the edge panel or in Settings. */
 order.subscribe(() => {
   void (async () => {
     if (refreshing) await refreshing;
@@ -1211,7 +1184,6 @@ function syncConfigured() {
 void accountStatus().then(async (result) => {
   if (!result.ok) return;
   applyAccountState(result.value);
-  await readPlan();
   await renderSettings(elements.settingsMount);
   syncConfigured();
 }, () => {});
@@ -1233,26 +1205,28 @@ initFirstRun({
   },
 });
 
-void refresh();
-/* Updates are looked for at start, every two hours, and whenever the window
-   comes back after half an hour: one check at start left a window that stays
-   open for days never offering the release that came out meanwhile. */
-const UPDATE_CHECK_EVERY = 2 * 60 * 60 * 1000;
-const UPDATE_RECHECK_AFTER = 30 * 60 * 1000;
-let lastUpdateCheck = 0;
-const checkForUpdatesQuietly = () => {
-  lastUpdateCheck = Date.now();
-  void runUpdateCheck(true);
-};
-checkForUpdatesQuietly();
-window.setInterval(checkForUpdatesQuietly, UPDATE_CHECK_EVERY);
-document.addEventListener("visibilitychange", () => {
-  if (document.visibilityState === "visible" && Date.now() - lastUpdateCheck > UPDATE_RECHECK_AFTER) checkForUpdatesQuietly();
-});
+void followView(refresh);
+void listen("update-available", ({ payload }) => showUpdate(payload))
+  .catch(() => {}).then(() => runUpdateCheck(true));
+
 window.addEventListener("openlimiter:providers-changed", () => {
   syncConfigured();
   void refresh();
 });
-window.setInterval(() => {
-  void refresh();
-}, REFRESH_INTERVAL);
+let visualTimer;
+function ageReadings() {
+  window.clearTimeout(visualTimer);
+  if (document.visibilityState !== "visible") return;
+  visualTimer = window.setTimeout(() => {
+    tickDesktopTrial();
+    const now = new Date().toISOString();
+    paintTools(heldSnapshots, now);
+    paintKeys(now);
+    ageReadings();
+  }, 60_000);
+}
+document.addEventListener("visibilitychange", () => {
+  ageReadings();
+  if (document.visibilityState === "visible") void refresh();
+});
+ageReadings();

@@ -1,44 +1,68 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
-// readings.js reaches the compiled engine, which only exists in the build.
-import { alertBatchNote, alertSamples } from "./dist/readings.js";
+import { messyFixtures } from "./messy-fixtures.mjs";
+import { fakeDocument } from "./test-dom.mjs";
 
-const NOW = Date.parse("2026-10-21T12:00:00.000Z");
-const now = new Date(NOW).toISOString();
 const read = (file) => readFileSync(new URL(file, import.meta.url), "utf8");
-const row = (provider, value) => ({
-  provider, accountId: "default", meter: "MONTHLY", unit: "PERCENT", value,
-  observedAt: new Date(NOW - 60_000).toISOString(),
-  expiresAt: new Date(NOW + 600_000).toISOString(),
-  resetAt: new Date(NOW + 86_400_000).toISOString(),
+
+test("Home and the tray repaint on a published revision without running native jobs", async () => {
+  const app = read("./app.js");
+  const tray = read("./tray.js");
+  for (const source of [app, tray, read("./backend.js"), read("./readings.js")]) {
+    assert.equal(/alertSamples|evaluateNotifications|evaluate_notifications|setTrayStatus|set_tray_status|REFRESH_INTERVAL/u.test(source),
+      false, "the window still owns alert or tray work");
+  }
+  for (const source of [app, tray]) assert.ok(source.includes("followView(refresh)"));
+  const { followView } = await import("./backend.js");
+  const listeners = {};
+  const subscribe = async (name, callback) => { listeners[name] = callback; };
+  let draws = 0;
+  await followView(() => { draws++; }, subscribe);
+  assert.equal(draws, 1);
+  await listeners["desktop-view-changed"]({ payload: 2 });
+  assert.equal(draws, 2);
 });
 
-/* 2.1.8: a Cursor sample failed native validation, the whole batch went with
-   it and the caller never looked, so no provider raised any alert. */
-test("a Cursor row still yields an alert batch beside the other providers", () => {
-  const samples = alertSamples([row("CURSOR", 85), row("CLAUDE", 85)], now);
-  assert.deepEqual(samples.map((sample) => sample.provider), ["CURSOR", "CLAUDE"]);
-  assert.equal(samples[0].meter, "provider_usage_percent");
+test("the updater has one schedule and announces its offer to the window", () => {
+  const app = read("./app.js");
+  assert.ok(!/UPDATE_CHECK_EVERY|UPDATE_RECHECK_AFTER|checkForUpdatesQuietly/u.test(app), "second update schedule");
+  assert.ok(app.includes('listen("update-available"'));
 });
 
-test("skipped samples and a refused batch are logged, never ignored", () => {
-  assert.equal(alertBatchNote({ ok: true, value: { events: [], skipped: 0, skipReasons: [] } }), null);
-  assert.equal(
-    alertBatchNote({ ok: true, value: { events: [], skipped: 2, skipReasons: ["unknown_provider", "invalid_value"] } }),
-    "Alerts skipped 2 samples: unknown_provider, invalid_value.",
-  );
-  assert.equal(
-    alertBatchNote({ ok: false, reason: "command_failed", message: "invalid_input" }),
-    "Alerts could not be evaluated: invalid_input.",
-  );
-  /* A static serve of the window has no native side to refuse anything. */
-  assert.equal(alertBatchNote({ ok: false, reason: "backend_absent" }), null);
-  /* The caller hands the result to the note and logs it. */
-  assert.match(
-    read("./app.js"),
-    /const alertNote = alertBatchNote\(await evaluateNotifications\(notificationSamples\)\);\s*if \(alertNote !== null\) console\.warn\(alertNote\);/u,
-  );
-  /* The native batch reports what it skipped under the names read above. */
-  assert.match(read("../src-tauri/src/notifications.rs"), /pub struct NotificationBatch \{\s*events: [^,]+,\s*skipped: usize,\s*skip_reasons: /u);
+test("the tray keeps the last reading on a rejected cache read and heals on an event", async (t) => {
+  const doc = fakeDocument([...read("./tray.js").matchAll(/getElementById\("([^"]+)"\)/gu)].map((match) => match[1]));
+  const list = doc.getElementById("tray-list");
+  const listeners = {};
+  const fixture = messyFixtures(Date.now()).projected;
+  fixture.snapshots = fixture.snapshots.filter(row => row.provider === "CODEX");
+  let failed = false;
+  const calls = [];
+  const { startTray } = await import("./dist/tray.js");
+  const { followView } = await import("./backend.js");
+  doc.visibilityState = "hidden";
+  const timers = t.mock.method(globalThis, "setTimeout", () => 1);
+  await startTray(doc, {
+    followView: repaint => followView(repaint, async (name, handler) => { listeners[name] = handler; }),
+    claudePollEnabled: async () => ({ ok: true, value: { enabled: true } }),
+    readCache: async () => {
+      calls.push("read_cache");
+      return failed ? { ok: false, reason: "command_failed" } : { ok: true, value: JSON.stringify(fixture) };
+    },
+  });
+  assert.ok(list.innerHTML.includes("Codex"), "a successful first draw");
+  assert.equal(timers.mock.callCount(), 0, "a hidden tray does not run a clock");
+  failed = true;
+  await doc.getElementById("tray-refresh").fire("click");
+  await new Promise(resolve => setImmediate(resolve));
+  assert.ok(list.innerHTML.includes("Codex"), "failed cache read blanked the tray");
+  failed = false;
+  fixture.snapshots = [];
+  await listeners["desktop-view-changed"]({ payload: 2 });
+  assert.equal(list.innerHTML, "");
+  assert.equal(calls.filter(name => name === "read_cache").length, 3);
+  assert.equal(doc.getElementById("tray-empty").hidden, false);
+  failed = true;
+  await listeners["desktop-view-changed"]({ payload: 3 });
+  assert.equal(doc.getElementById("tray-empty").hidden, true, "an unreadable file is not an empty one");
 });

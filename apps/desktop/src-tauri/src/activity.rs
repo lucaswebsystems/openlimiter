@@ -60,7 +60,7 @@ fn activity_set_notification_preferences(preferences: notify::Preferences) -> Re
 }
 
 /// Mirrors ActivityDisplayRecord, never the local ActivitySession or process identity.
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ActivityDisplayRecord {
     pub session_id: String,

@@ -6,6 +6,7 @@ use crate::provider_detection::DetectedProviderId;
 pub struct ProviderSwitches {
     file: Option<PathBuf>,
     disabled: Mutex<BTreeSet<DetectedProviderId>>,
+    pub(crate) changed: crate::state::ViewWake,
 }
 
 impl ProviderSwitches {
@@ -22,6 +23,7 @@ impl ProviderSwitches {
         Self {
             file,
             disabled: Mutex::new(disabled),
+            changed: Default::default(),
         }
     }
 
@@ -57,6 +59,7 @@ impl ProviderSwitches {
             crate::fsx::atomic_write(path, &text).map_err(|_| error())
         }).map_err(|_| error())??;
         *held = next;
+        self.changed.notify();
         Ok(())
     }
 }

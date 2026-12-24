@@ -18,6 +18,7 @@ mod connections;
 mod cli_config;
 mod credentials;
 mod data_rules;
+mod desktop_view;
 #[cfg(test)]
 mod deps_smoke;
 mod fsx;
@@ -78,122 +79,23 @@ mod windows_system_tool_tests {
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use tauri::{AppHandle, Manager, WindowEvent};
 
-/// OpenLimiter for the desktop.
-///
-/// A window and a tray icon around the engine that already exists. Rust does
-/// only what the webview cannot: find the state directory, read and replace
-/// state files, keep provider secrets in the operating system credential
-/// store, speak HTTPS to a closed allowlist of provider endpoints, and run the
-/// durable collector the operating system will not throttle. The webview
-/// retains freshness, advice and rendering policy, while native readers close
-/// remote collection before any result crosses IPC.
-///
-/// The webview itself gains nothing: its content security policy and its
-/// capabilities are unchanged, every request leaves from this process, and a
-/// secret that has entered `connect_provider` can never be read back across
-/// the boundary.
-/// The snapshot cache, projected, as text. A cache that is not there yet reads
-/// as an empty one; a cache that is there but cannot be read or parsed right
-/// now rejects, so the window keeps what it holds instead of drawing nothing.
+/// Every window reads the same revision, including while a writer is busy.
 #[tauri::command(async)]
 async fn read_cache(app: AppHandle) -> Result<String, String> {
-    tauri::async_runtime::spawn_blocking(move || window_cache(&app)).await.map_err(|e| e.to_string())?
-}
-
-fn window_cache<R: tauri::Runtime>(app: &tauri::AppHandle<R>) -> Result<String, String> {
-    let text = state::read_cache_document()?;
-    let failure = text.as_deref().and_then(|raw| serde_json::from_str::<serde_json::Value>(raw).ok())
-        .and_then(|doc| doc.get("cacheError").cloned());
-    let projection = data_rules::for_app(app, text.as_deref(), chrono::Utc::now().timestamp_millis())?;
-    if projection.snapshots.is_empty() {
-        if let Some(reason) = failure.as_ref().and_then(serde_json::Value::as_str) {
-            return Err(reason.into());
-        }
-    }
-    serde_json::to_string(&serde_json::json!({
-        "version": 2, "snapshots": projection.snapshots, "flags": projection.flags, "cacheError": failure,
-    })).map_err(|_| "cache_invalid".to_string())
+    tauri::async_runtime::spawn_blocking(move || desktop_view::first(&app)?.payload.clone())
+        .await.map_err(|e| e.to_string())?
 }
 
 #[tauri::command(async)]
 async fn connection_flags(app: AppHandle) -> Result<Vec<data_rules::ConnectionFlag>, String> {
-    tauri::async_runtime::spawn_blocking(move || {
-        Ok(data_rules::for_app(
-            &app,
-            state::read_cache_document()?.as_deref(),
-            chrono::Utc::now().timestamp_millis(),
-        )?
-        .flags)
-    }).await.map_err(|e| e.to_string())?
-}
-
-/// The manual quota document as text, for the one connector that reads a file.
-#[tauri::command(async)]
-async fn read_manual() -> Result<Option<String>, String> {
-    tauri::async_runtime::spawn_blocking(|| {
-        state::read_manual()
-    }).await.map_err(|e| e.to_string())
+    tauri::async_runtime::spawn_blocking(move || Ok(desktop_view::first(&app)?.projection.flags.clone()))
+        .await.map_err(|e| e.to_string())?
 }
 
 /// Where the cache is looked for, so the window can say so plainly.
 #[tauri::command]
 fn state_directory() -> Option<String> {
     state::state_directory().map(|path| path.to_string_lossy().into_owned())
-}
-
-/// Put the current provider readings on the tray.
-///
-/// The window sends one normalized percentage per provider. Rust derives the
-/// worst headroom, pressure icon, tooltip and native menu from that bounded
-/// input, so every shell surface moves together.
-///
-/// `trial_offered` comes from the window too, because the entitlement lives on
-/// the account and the window is the surface that already holds it. It
-/// defaults to offering the trial only where nothing has been read yet, which
-/// is the first paint, and an entitled account clears it on the first update.
-#[tauri::command(async)]
-async fn set_tray_status(
-    app: AppHandle,
-    providers: Vec<tray::ProviderStatus>,
-    trial_offered: Option<bool>,
-) -> Result<(), String> {
-    let _ = providers;
-    tauri::async_runtime::spawn_blocking(move || {
-        let now = chrono::Utc::now().timestamp_millis();
-        let projection = data_rules::for_app(
-            &app,
-            state::read_cache_document()?.as_deref(),
-            now,
-        )?;
-        let mut values = std::collections::BTreeMap::<String, f64>::new();
-        // A stale reading draws flat grey everywhere, so it never colours the
-        // tray; it only keeps the tooltip from saying there is no reading.
-        let mut stale_readings = false;
-        for row in projection.snapshots.into_iter().filter(|row| row.unit == "PERCENT") {
-            if data_rules::reason(&row, now) == Some("stale") {
-                stale_readings = true;
-                continue;
-            }
-            values
-                .entry(row.provider)
-                .and_modify(|value| *value = value.max(row.value))
-                .or_insert(row.value);
-        }
-        tray::update(
-            &app,
-            values
-                .into_iter()
-                .map(|(provider, value)| tray::ProviderStatus {
-                    provider,
-                    usage_percent: Some(value),
-                })
-                .collect(),
-            trial_offered.unwrap_or(true),
-            stale_readings,
-            // The menu lists providers in the order the window shows them.
-            &app.state::<provider_order::OrderStore>().read(),
-        )
-    }).await.map_err(|e| e.to_string())?
 }
 
 /// Open one of the two hub destinations the tray menu names.
@@ -258,6 +160,7 @@ pub fn run() {
         .manage(gemini_cli_oauth::GeminiCliOauthRuntime::default())
         .manage(collector_runtime::CollectorRuntime::default())
         .manage(request_policy::RequestPolicy::at_state_directory())
+        .manage(desktop_view::DesktopView::default())
         .manage(updates::PendingUpdate::default())
         .manage(notifications::NotificationState::default())
         .manage(pairing::PairingRuntime::default())
@@ -270,13 +173,11 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             read_cache,
             connection_flags,
-            read_manual,
             state_directory,
             cli_config::terminal_captions,
             cli_config::set_terminal_captions,
             cli_config::terminal_runtime_status,
             terminal_setup::run_terminal_setup,
-            set_tray_status,
             provider_order::provider_order,
             provider_order::set_provider_order,
             api_spend::api_spend_status,
@@ -334,7 +235,6 @@ pub fn run() {
             pairing::devices_list,
             pairing::device_revoke,
             notifications::notification_gate,
-            notifications::evaluate_notifications,
             notifications::notification_events,
             notifications::notification_settings,
             notifications::set_notification_settings,
@@ -356,41 +256,6 @@ pub fn run() {
             let args: Vec<String> = std::env::args_os()
                 .map(|arg| arg.to_string_lossy().into_owned())
                 .collect();
-            let kept = app.state::<autostart::SecondLaunch>().open();
-            if kept || autostart::starts_visible(&args, after_update) {
-                show_window(app.handle());
-            }
-            /* The full collector outlives every window. Its schedule, reads,
-            parsing and cache commits never depend on a webview receiving an
-            event or being allowed to run a timer. */
-            let startup = app.handle().clone();
-            tauri::async_runtime::spawn(async move {
-                let worker = startup.clone();
-                let _ = tauri::async_runtime::spawn_blocking(move || {
-                    account::migrate_sync_settings(worker.state::<credentials::KeyringStore>().inner());
-                    let _ = worker
-                        .state::<connections::ConnectionsStore>()
-                        .cleanup_retired_credentials(
-                            worker.state::<credentials::KeyringStore>().inner(),
-                        );
-                    worker
-                        .state::<provider_detection::DetectionStore>()
-                        .rescan_due(false, std::time::Duration::ZERO);
-                    // The fresh scan applies the moment it lands, hidden panel included.
-                    use tauri::Emitter;
-                    let _ = worker.emit(collector_runtime::COLLECTOR_UPDATED_EVENT, ());
-                    startup_cleanup::run(&worker);
-                })
-                .await;
-                collector_runtime::spawn_collector(startup.clone());
-                updates::spawn_periodic_checks(startup.clone());
-                provider_detection::spawn_rescans(startup);
-            });
-            api_spend::spawn_polling(app.handle().clone());
-            account::spawn_sync();
-            pro::spawn_silent_refresh();
-            #[cfg(windows)]
-            cli_config::spawn_runtime_sweep();
             let initial = tray::view(Vec::new()).expect("an empty tray view is valid");
             let menu = tray::menu(app.handle(), &initial)?;
             let icon = tray::icon(&initial)?;
@@ -430,6 +295,42 @@ pub fn run() {
                     }
                 })
                 .build(app)?;
+            desktop_view::start(app.handle().clone());
+            let kept = app.state::<autostart::SecondLaunch>().open();
+            if kept || autostart::starts_visible(&args, after_update) {
+                show_window(app.handle());
+            }
+            /* The full collector outlives every window. Its schedule, reads,
+            parsing and cache commits never depend on a webview receiving an
+            event or being allowed to run a timer. */
+            let startup = app.handle().clone();
+            tauri::async_runtime::spawn(async move {
+                let worker = startup.clone();
+                let _ = tauri::async_runtime::spawn_blocking(move || {
+                    account::migrate_sync_settings(worker.state::<credentials::KeyringStore>().inner());
+                    let _ = worker
+                        .state::<connections::ConnectionsStore>()
+                        .cleanup_retired_credentials(
+                            worker.state::<credentials::KeyringStore>().inner(),
+                        );
+                    worker
+                        .state::<provider_detection::DetectionStore>()
+                        .rescan_due(false, std::time::Duration::ZERO);
+                    // The fresh scan applies the moment it lands, hidden panel included.
+                    use tauri::Emitter;
+                    let _ = worker.emit(collector_runtime::COLLECTOR_UPDATED_EVENT, ());
+                    startup_cleanup::run(&worker);
+                })
+                .await;
+                collector_runtime::spawn_collector(startup.clone());
+                updates::spawn_periodic_checks(startup.clone());
+                provider_detection::spawn_rescans(startup);
+            });
+            api_spend::spawn_polling(app.handle().clone());
+            account::spawn_sync();
+            pro::spawn_silent_refresh();
+            #[cfg(windows)]
+            cli_config::spawn_runtime_sweep();
             Ok(())
         })
         .on_window_event(|window, event| {

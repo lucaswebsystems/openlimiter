@@ -608,6 +608,7 @@ fn validate_document(document: &ConnectionsDocument) -> Result<(), StoreError> {
 pub struct ConnectionsStore {
     directory: Option<PathBuf>,
     guard: Mutex<()>,
+    pub(crate) changed: crate::state::ViewWake,
 }
 
 /// One connection document held behind the store's writer lock.
@@ -658,6 +659,7 @@ impl ConnectionsStore {
         Self {
             directory,
             guard: Mutex::new(()),
+            changed: Default::default(),
         }
     }
 
@@ -760,6 +762,7 @@ impl ConnectionsStore {
             serde_json::from_str(&text).map_err(|_| StoreError::Io)?;
         validate_document(&round_trip)?;
         fsx::atomic_write(&self.file()?, &text)?;
+        self.changed.notify();
         Ok(())
     }
 

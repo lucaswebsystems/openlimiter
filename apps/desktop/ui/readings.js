@@ -14,14 +14,11 @@ import {
   claudeRowCounts,
   dedupeFailures,
   freshness,
-  mergeSnapshots,
   normalizeMetersReport,
   projectSnapshots,
   readSuppressions,
-  resetPassed,
   visibleSnapshots,
 } from "./engine/core/index.js";
-import { parseManualPayload } from "./engine/connectors/manual.js";
 import { bandForPercent, bandIconSvg, closestToLimit, providerMarkMarkup, windowRank } from "./engine/ui/provider-row.js";
 import { duration, meterLabel, meterPresentation, meterRank, providerCode, providerName, say, updatedLabel } from "./names.js";
 import { arrange, byOrder } from "./reorder.js";
@@ -45,13 +42,10 @@ function readFlags(value) {
 /**
  * Everything displayable right now, and everything that is not, as flags.
  *
- * `cacheText` is what read_cache returned: rows the native data rules already
- * projected, plus their flags. `manualText` is the manual document, which never
- * passed through native code. Every row goes through the one TypeScript twin of
- * the data rules on the way in, so a row the native side already accepted
- * passes unchanged and nothing that skipped it can bring a hidden row back.
+ * Native code includes the manual meters. Validate the published rows
+ * again at the boundary, including the time that passed during delivery.
  */
-export function projectReadings(cacheText, manualText, now) {
+export function projectReadings(cacheText, now) {
   const failures = [];
   const cached = parseJson(cacheText);
   const cacheError = cached?.cacheError === "cache_unreadable" ? "cache_unreadable"
@@ -72,52 +66,11 @@ export function projectReadings(cacheText, manualText, now) {
     }
     flags = readFlags(cached.flags);
   }
-  const manual = parseJson(manualText);
-  if (manual !== null) {
-    const report = normalizeMetersReport(parseManualPayload(manual, now) ?? []);
-    rows = mergeSnapshots(rows, report.snapshots);
-    for (const provider of report.rejected) failures.push({ provider, category: "VALIDATION_REJECTED" });
-  } else if (typeof manualText === "string" && manualText.trim() !== "") {
+  if (cached?.manualError === true) {
     failures.push({ provider: "MANUAL", category: "PAYLOAD_UNREADABLE" });
   }
   const projected = projectSnapshots(rows, now);
   return { snapshots: projected.snapshots, flags: [...flags, ...readFlags(projected.flags)], failures: dedupeFailures(failures), cacheError };
-}
-
-/**
- * The alert samples for the rows on screen: percentages, and fresh ones only.
- * A stale reading draws flat grey with its age, so it never raises an alert,
- * and a reading whose window already reset raises none either.
- */
-export function alertSamples(snapshots, now) {
-  return snapshots
-    .filter((snapshot) => snapshot.unit === "PERCENT" && Number.isFinite(snapshot.value) &&
-      freshness(snapshot.observedAt, snapshot.expiresAt, now) === "fresh" && !resetPassed(snapshot, now))
-    .map((snapshot) => ({
-      accountId: snapshot.accountId ?? "default",
-      provider: snapshot.provider,
-      meter: "provider_usage_percent",
-      windowName: snapshot.meter,
-      windowId: snapshot.resetAt ?? `meter:${snapshot.meter}`,
-      windowIsAuthoritative: snapshot.resetAt !== null && snapshot.resetAt !== undefined,
-      value: snapshot.value,
-      observedAt: snapshot.observedAt,
-    }));
-}
-
-/**
- * What to log about one alert batch, or null when there is nothing to say.
- * The native side skips a sample it cannot use and evaluates the rest; the
- * skip is logged here, never ignored, because one silent refusal once stopped
- * every alert (2.1.8, Cursor).
- */
-export function alertBatchNote(result) {
-  if (result?.ok !== true) {
-    return result?.reason === "backend_absent" ? null : `Alerts could not be evaluated: ${result?.message ?? "no reason given"}.`;
-  }
-  const skipped = result.value?.skipped ?? 0;
-  if (skipped === 0) return null;
-  return `Alerts skipped ${skipped} sample${skipped === 1 ? "" : "s"}: ${(result.value.skipReasons ?? []).join(", ")}.`;
 }
 
 /** Providers a person switched off: native flags them, the window may remember more. */

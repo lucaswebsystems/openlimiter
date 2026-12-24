@@ -1,15 +1,14 @@
 use std::collections::HashSet;
 
-use serde::Deserialize;
 use tauri::image::Image;
 use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
-use tauri::{AppHandle, Manager, Runtime};
+use tauri::{AppHandle, Runtime};
 
 use crate::provider_order::ProviderOrder;
 
 pub const ID: &str = "openlimiter-tray";
 
-const PROVIDER_LIMIT: usize = 9;
+const PROVIDER_LIMIT: usize = crate::native_snapshot::PROVIDER_CODES.len();
 
 const ICON_UNKNOWN: &[u8] = include_bytes!("../icons/tray-unknown-32.png");
 const ICON_OK: &[u8] = include_bytes!("../icons/tray-ok-32.png");
@@ -17,8 +16,8 @@ const ICON_WATCH: &[u8] = include_bytes!("../icons/tray-watch-32.png");
 const ICON_HIGH: &[u8] = include_bytes!("../icons/tray-high-32.png");
 const ICON_CRITICAL: &[u8] = include_bytes!("../icons/tray-critical-32.png");
 
-/// One configured provider and its worst window reading, delivered by the webview.
-#[derive(Clone, Debug, Deserialize, PartialEq)]
+/// One configured provider and its worst window reading.
+#[derive(Clone, Debug, PartialEq)]
 pub struct ProviderStatus {
     pub provider: String,
     pub usage_percent: Option<f64>,
@@ -68,23 +67,14 @@ pub struct View {
     providers: Vec<ProviderLine>,
     /// Whether the trial entry belongs in this menu.
     trial_offered: bool,
+    pub(crate) update: Option<String>,
 }
 
 /// A provider the tray lists, by code, named the way the registry names it
 /// everywhere else (the window reads the same directory label).
 fn provider(code: &str) -> Option<(&'static str, &'static str)> {
-    let code = match code.to_ascii_uppercase().as_str() {
-        "CLAUDE" => "CLAUDE",
-        "OPENROUTER" => "OPENROUTER",
-        "CODEX" => "CODEX",
-        "ANTIGRAVITY" => "ANTIGRAVITY",
-        "GEMINI_CLI" => "GEMINI_CLI",
-        "OPENCODE" => "OPENCODE",
-        "GROK" => "GROK",
-        "KIMI" => "KIMI",
-        "CURSOR" => "CURSOR",
-        _ => return None,
-    };
+    let code = *crate::native_snapshot::PROVIDER_CODES.iter()
+        .find(|known| known.eq_ignore_ascii_case(code))?;
     Some((code, crate::rail::provider_display_name(code)?))
 }
 
@@ -184,6 +174,7 @@ pub fn view_with_trial(
             summary: summary.to_string(),
             providers,
             trial_offered,
+            update: None,
         });
     };
 
@@ -195,6 +186,7 @@ pub fn view_with_trial(
         summary: format!("{headroom}% headroom"),
         providers,
         trial_offered,
+        update: None,
     })
 }
 
@@ -227,10 +219,7 @@ pub fn menu<R: Runtime>(app: &AppHandle<R>, view: &View) -> tauri::Result<Menu<R
 
     menu.append(&PredefinedMenuItem::separator(app)?)?;
     /* An update a check found is one click away here too, window closed or not. */
-    if let Some(version) = app
-        .try_state::<crate::updates::PendingUpdate>()
-        .and_then(|pending| pending.version())
-    {
+    if let Some(version) = &view.update {
         menu.append(&MenuItem::with_id(
             app,
             "install-update",
@@ -271,20 +260,12 @@ pub fn menu<R: Runtime>(app: &AppHandle<R>, view: &View) -> tauri::Result<Menu<R
     Ok(menu)
 }
 
-pub fn update<R: Runtime>(
-    app: &AppHandle<R>,
-    statuses: Vec<ProviderStatus>,
-    trial_offered: bool,
-    stale_readings: bool,
-    order: &ProviderOrder,
-) -> Result<(), String> {
-    let view =
-        view_with_trial(statuses, trial_offered, stale_readings, order).map_err(str::to_string)?;
+pub fn update<R: Runtime>(app: &AppHandle<R>, view: &View) -> Result<(), String> {
     let tray = app
         .tray_by_id(ID)
         .ok_or_else(|| "the tray is not available".to_string())?;
-    let icon = icon(&view).map_err(|_| "the tray icon could not be decoded".to_string())?;
-    let menu = menu(app, &view).map_err(|_| "the tray menu could not be built".to_string())?;
+    let icon = icon(view).map_err(|_| "the tray icon could not be decoded".to_string())?;
+    let menu = menu(app, view).map_err(|_| "the tray menu could not be built".to_string())?;
     tray.set_icon_with_as_template(Some(icon), false)
         .map_err(|_| "the tray icon could not be updated".to_string())?;
     #[cfg(not(target_os = "linux"))]
@@ -344,6 +325,7 @@ mod tests {
             status("GROK", None),
             status("KIMI", None),
             status("CURSOR", None),
+            status("MANUAL", None),
         ])
         .expect("every provider is valid");
         assert_eq!(rendered.providers.len(), PROVIDER_LIMIT);
@@ -366,6 +348,7 @@ mod tests {
             ("GROK", "Grok (xAI)"),
             ("KIMI", "Kimi"),
             ("CURSOR", "Cursor"),
+            ("MANUAL", "Manual"),
         ] {
             assert_eq!(provider(code), Some((code, name)));
             assert_eq!(provider(&code.to_ascii_lowercase()), Some((code, name)));
@@ -484,7 +467,7 @@ mod tests {
     #[test]
     fn invalid_input_is_refused() {
         assert!(view(vec![status("OTHER", Some(10.0))]).is_err());
-        assert!(view(vec![status("MANUAL", Some(10.0))]).is_err());
+        assert!(view(vec![status("MANUAL_OTHER", Some(10.0))]).is_err());
         assert!(view(vec![status("CODEX", Some(101.0))]).is_err());
         assert!(view(vec![status("CODEX", None), status("codex", None)]).is_err());
     }

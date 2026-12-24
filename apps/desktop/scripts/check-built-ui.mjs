@@ -100,10 +100,11 @@ function installCaptureStub({ providers = 0 } = {}) {
   const account = { provider: "claude", account: null, headlineMeterId: "quota", kind: "quota_percent", value: 42, meaning: "used", windowLabel: "Session", resetAt: null, freshness: "fresh", availability: "available", band: "green", precision: "exact", fidelityMarker: null, sessions: { busy: 1, waiting: 0, done: 0, idle: 0, unknown: 0 } };
   window.__TAURI__ = {
     core: { invoke: async (name, args) => {
-      if (["set_tray_status", "set_provider_order", "plugin:rail|rail_card_height", "plugin:rail|rail_card_hold",
+      if (["read_cache", "set_tray_status", "evaluate_notifications", "check_for_update", "install_update", "set_provider_order", "plugin:rail|rail_card_height", "plugin:rail|rail_card_hold",
         "plugin:rail|rail_card_close", "refresh_home"].includes(name)) {
         window.__calls.push([name, args]);
       }
+      if (name === "install_update") throw { kind: "update_install_failed" };
       /* A refresh pass: held until a check lands it, refused when it says so. */
       if (name === "refresh_home") {
         if (window.__refreshHeld) await new Promise((resolve) => { window.__landRefresh = resolve; });
@@ -135,7 +136,6 @@ function installCaptureStub({ providers = 0 } = {}) {
         const taken = snapshots.map((reading) => ({ ...reading, observedAt: window.__observedAt }));
         return JSON.stringify({ version: 2, snapshots: desk.noReadings ? [] : taken, suppressions: [] });
       }
-      if (name === "read_manual") return "";
       if (name === "state_directory") return "the demo fixtures";
       if (name === "account_status") return { signedIn: false, syncEnabled: false, backendReachable: false };
       if (name === "notification_settings") return { enabled: false };
@@ -481,7 +481,10 @@ async function inspectReorder(page, width, height, shots) {
   if ((await order()).join() !== dropped.join()) findings.push(`the drop shows ${(await order()).join()}`);
   const after = await page.evaluate(() => ({ order: window.__order, calls: window.__calls.map(([name]) => name) }));
   if (after.order.mode !== "custom" || after.order.providers.join() !== dropped.join()) findings.push(`stored ${JSON.stringify(after.order)}`);
-  if (after.calls.lastIndexOf("set_tray_status") < after.calls.indexOf("set_provider_order")) findings.push("the tray was not repainted after the move");
+  if (after.calls.some(name => name === "set_tray_status" || name === "evaluate_notifications")) findings.push("the window ran a native view job");
+  const reads = after.calls.filter(name => name === "read_cache").length;
+  await page.evaluate(() => window.__emit("desktop-view-changed", 2));
+  await page.waitForFunction(count => window.__calls.filter(([name]) => name === "read_cache").length > count, reads);
   if (await page.locator("#usage-rows .q-ordermenu").count()) findings.push("the drop's click opened the menu");
   await shot("usage-dropped");
   // The keyboard path: Enter on the first grip, End, Enter moves it to the bottom.
@@ -776,6 +779,17 @@ async function inspectPanelRefresh(browser, origin, shots) {
   await main.locator("#home-refresh").click();
   await main.waitForFunction(() => window.__calls.some(([name]) => name === "refresh_home"));
   const windowAsked = await main.evaluate(() => window.__calls.find(([name]) => name === "refresh_home")[1]);
+  // The native offer can be retried after a failed install without a second check.
+  await main.evaluate(() => window.__emit("update-available", { version: "2.1.15", manual: false }));
+  const offer = main.locator("#update-banner");
+  await offer.click();
+  await main.waitForFunction(() => {
+    const button = document.getElementById("update-banner");
+    return !button.hidden && !button.disabled && button.textContent === "Update to 2.1.15";
+  });
+  const updates = await main.evaluate(() => window.__calls.map(([name]) => name)
+    .filter(name => name === "check_for_update" || name === "install_update"));
+  if (updates.join() !== "check_for_update,install_update") findings.push("the window repeated an update check or lost the install");
   const page = await context.newPage();
   await page.goto(`${origin}/edge-panel.html`);
   await page.waitForLoadState("networkidle");

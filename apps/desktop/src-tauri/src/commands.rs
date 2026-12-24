@@ -2538,7 +2538,7 @@ mod tests {
                     &connections, &*secrets, &transport, writer.clone(), record.id.clone(), CollectionMode::Test,
                 ).await.unwrap();
                 assert!(matches!(outcome, CollectionOutcome::Tested { .. }), "{provider:?}: {outcome:?}");
-                let payload: serde_json::Value = serde_json::from_str(&crate::window_cache(app.handle()).unwrap()).unwrap();
+                let payload: serde_json::Value = serde_json::from_str(&crate::desktop_view::test_cache(app.handle()).unwrap()).unwrap();
                 let identity = crate::poll_identity::resolve_connection(&record, &*secrets);
                 assert!(payload["snapshots"].as_array().unwrap().iter().any(|row|
                     row["provider"] == provider.code() && row["accountId"] == identity.account_id()
@@ -2617,7 +2617,7 @@ mod tests {
             &RecordingTransport::replying(200, body.to_string().into_bytes(), None),
             writer, &cursor, now,
         ).await.0);
-        let payload: serde_json::Value = serde_json::from_str(&crate::window_cache(app.handle()).unwrap()).unwrap();
+        let payload: serde_json::Value = serde_json::from_str(&crate::desktop_view::test_cache(app.handle()).unwrap()).unwrap();
         for account in [cursor, grok, claude, gemini] {
             assert!(payload["snapshots"].as_array().unwrap().iter().any(|row|
                 row["accountId"] == account && row["value"] == 25.0
@@ -2628,15 +2628,15 @@ mod tests {
     #[test]
     fn the_window_tells_no_cache_from_a_broken_one() {
         let app = tauri::test::mock_builder().build(tauri::generate_context!(test = true)).unwrap();
-        let empty: serde_json::Value = serde_json::from_str(&crate::window_cache(app.handle()).unwrap()).unwrap();
+        let empty: serde_json::Value = serde_json::from_str(&crate::desktop_view::test_cache(app.handle()).unwrap()).unwrap();
         assert_eq!(empty["snapshots"], serde_json::json!([]));
         assert!(empty["cacheError"].is_null());
         let cache = crate::state::state_directory().unwrap().join(crate::cache_write::CACHE_FILE_NAME);
         std::fs::write(&cache, "{").unwrap();
-        assert_eq!(crate::window_cache(app.handle()).unwrap_err(), "cache_invalid");
+        assert_eq!(crate::desktop_view::test_cache(app.handle()).unwrap_err(), "cache_invalid");
         std::fs::remove_file(&cache).unwrap();
         std::fs::create_dir(&cache).unwrap();
-        assert_eq!(crate::window_cache(app.handle()).unwrap_err(), "cache_unreadable");
+        assert_eq!(crate::desktop_view::test_cache(app.handle()).unwrap_err(), "cache_unreadable");
     }
 
     #[tokio::test]

@@ -12,7 +12,24 @@ pub(crate) use crate::cache_write::AUTHORITATIVE_CACHE_FILE_NAME;
 use crate::cache_write::{CACHE_FILE_NAME, PROVIDER_CACHE_FILE_NAME};
 
 /// The manual quota document, from `packages/connectors/src/manual.ts`.
-const MANUAL_FILE_NAME: &str = "manual.json";
+pub(crate) const MANUAL_FILE_NAME: &str = "manual.json";
+
+/// Stores can wake the view after a durable write without waiting for it
+/// or holding an application handle. Multiple writes need just one wake.
+#[derive(Default)]
+pub(crate) struct ViewWake(std::sync::OnceLock<std::sync::mpsc::SyncSender<()>>);
+
+impl ViewWake {
+    pub(crate) fn listen(&self, sender: &std::sync::mpsc::SyncSender<()>) {
+        let _ = self.0.set(sender.clone());
+    }
+
+    pub(crate) fn notify(&self) {
+        if let Some(sender) = self.0.get() {
+            let _ = sender.try_send(());
+        }
+    }
+}
 
 /// The direct Claude usage request's one store of truth, beside the cache.
 pub(crate) const CLAUDE_POLL_FILE_NAME: &str = "claude-poll.json";
@@ -185,12 +202,9 @@ pub(crate) fn read_cache_at(directory: &std::path::Path) -> Result<Option<String
 
 /// Read the manual quota document as text, or nothing at all.
 ///
-/// This is the one connector whose input lives on disk and needs no network,
-/// so it is the one connector the window can run for itself. The parsing and
-/// the validation happen in the engine, exactly as they do in the command line
-/// tool. Only the open file can tell the parser when the person edited it.
-pub fn read_manual() -> Option<String> {
-    let file = state_directory()?.join(MANUAL_FILE_NAME);
+/// Only the open file can tell the parser when the person edited it.
+pub(crate) fn read_manual(directory: &std::path::Path) -> Option<String> {
+    let file = directory.join(MANUAL_FILE_NAME);
     let (text, metadata) = crate::fsx::bounded_read_with_metadata(&file, 65_536).ok()?;
     let Ok(mut document) = serde_json::from_str::<serde_json::Value>(&text) else {
         return Some(text);
@@ -263,7 +277,9 @@ mod tests {
         let file = std::fs::OpenOptions::new().write(true).open(path).unwrap();
         let edit = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_767_225_600);
         file.set_modified(edit).unwrap();
-        let document: serde_json::Value = serde_json::from_str(&super::read_manual().unwrap()).unwrap();
+        let document: serde_json::Value = serde_json::from_str(
+            &super::read_manual(&super::state_directory().unwrap()).unwrap()
+        ).unwrap();
         assert_eq!(document["observedAt"], "2026-01-01T00:00:00.000Z");
     }
 
