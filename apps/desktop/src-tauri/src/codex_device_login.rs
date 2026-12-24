@@ -41,7 +41,6 @@ use std::time::{Duration, Instant};
 
 use serde::Serialize;
 use tauri::State;
-use url::Url;
 
 use crate::cache_write::CacheWriter;
 use crate::codex_oauth::CodexOauthRuntime;
@@ -67,11 +66,10 @@ pub const LOGIN_TIMEOUT_SECONDS: u64 = 180;
 /// only means the command that started it waits longer.
 pub const START_TIMEOUT_SECONDS: u64 = 20;
 
-/// Codex 0.153.3 prints this device login origin and path. Keep the accepted
-/// destination pinned to the CLI's documented output shape, because the
-/// child's text is untrusted and must not choose a browser destination.
-const CODEX_DEVICE_LOGIN_ORIGIN: &str = "https://auth.openai.com";
-const CODEX_DEVICE_LOGIN_PATH_PREFIX: &str = "/device";
+/// The one page Codex sends a person to, the same in its source from 0.100.0
+/// to 0.177.4. The child's text is untrusted and must not choose a browser
+/// destination, so nothing but this exact address is taken from it.
+const CODEX_DEVICE_LOGIN_URL: &str = "https://auth.openai.com/codex/device";
 
 /// The file the client writes when the login succeeded.
 const CREDENTIAL_FILE: &str = "auth.json";
@@ -175,10 +173,9 @@ pub fn version_is_supported(value: &str) -> bool {
 /// The user code and the address, taken out of the client's own output.
 ///
 /// Both are bounded and validated: the code is short and alphanumeric with
-/// hyphens, and the address must be an https URL. A line that carries neither
-/// is passed over. A line that carries something claiming to be a URL over
-/// plain HTTP is refused outright, because a device code typed into an
-/// unencrypted page is a device code somebody else can read.
+/// hyphens, and the address must be the one page above. A line that carries
+/// neither is passed over. Codex prints the address first, so a word before
+/// it is never the code: a warning on its error stream can start with one.
 pub fn scan_line(line: &str, code: &mut Option<String>, url: &mut Option<String>) {
     let mut untrusted_url = false;
     scan_line_with_url_guard(line, code, url, &mut untrusted_url);
@@ -190,39 +187,34 @@ fn scan_line_with_url_guard(
     url: &mut Option<String>,
     untrusted_url: &mut bool,
 ) {
-    let line = line.get(..MAX_LINE_BYTES).unwrap_or(line);
+    let line = without_colours(line.get(..MAX_LINE_BYTES).unwrap_or(line));
     for token in line.split_whitespace() {
         let token = token.trim_matches(|character: char| {
             matches!(character, '"' | '\'' | ',' | '.' | ')' | '(' | ':')
         });
         if url.is_none() && token.starts_with("https://") && token.len() <= 256 {
-            if expected_device_url(token) {
+            if token == CODEX_DEVICE_LOGIN_URL {
                 *url = Some(token.to_string());
             } else {
                 *untrusted_url = true;
             }
             continue;
         }
-        if code.is_none() && is_user_code(token) {
+        if code.is_none() && url.is_some() && is_user_code(token) {
             *code = Some(token.to_string());
         }
     }
 }
 
-fn expected_device_url(value: &str) -> bool {
-    let Ok(url) = Url::parse(value) else {
-        return false;
-    };
-    url.scheme() == "https"
-        && url.host_str() == Some(CODEX_DEVICE_LOGIN_ORIGIN.strip_prefix("https://").unwrap())
-        && url.port().is_none()
-        && url.username().is_empty()
-        && url.password().is_none()
-        && (url.path() == CODEX_DEVICE_LOGIN_PATH_PREFIX
-            || url
-                .path()
-                .strip_prefix(CODEX_DEVICE_LOGIN_PATH_PREFIX)
-                .is_some_and(|suffix| suffix.starts_with('/')))
+/// Codex colours the address and the code even when its output is a pipe:
+/// `ESC [ 94 m` in front of each and `ESC [ 0 m` behind.
+fn without_colours(line: &str) -> String {
+    let mut parts = line.split('\u{1b}');
+    let mut plain = parts.next().unwrap_or_default().to_string();
+    for part in parts {
+        plain.push_str(part.split_once('m').map_or("", |(_, text)| text));
+    }
+    plain
 }
 
 /// Whether a token looks like a device user code.
@@ -1082,7 +1074,7 @@ mod tests {
 
     fn started_lines() -> [&'static str; 2] {
         [
-            "Open https://auth.openai.com/device",
+            "Open https://auth.openai.com/codex/device",
             "Your code is BDXK-9QTZ",
         ]
     }
@@ -1114,13 +1106,45 @@ mod tests {
         let mut code = None;
         let mut url = None;
         scan_line(
-            "Open https://auth.openai.com/device and enter",
+            "Open https://auth.openai.com/codex/device and enter",
             &mut code,
             &mut url,
         );
         scan_line("Your code is BDXK-9QTZ", &mut code, &mut url);
-        assert_eq!(url.as_deref(), Some("https://auth.openai.com/device"));
+        assert_eq!(url.as_deref(), Some("https://auth.openai.com/codex/device"));
         assert_eq!(code.as_deref(), Some("BDXK-9QTZ"));
+    }
+
+    /// What `codex login --device-auth` 0.177.4 really wrote on 2026-12-24,
+    /// with the code replaced and the warning first, as its streams arrive.
+    #[test]
+    fn the_real_codex_prompt_gives_its_address_and_its_code() {
+        let (_, start) = DeviceLoginSession::start(
+            &runner(
+                &[
+                    "WARNING: proceeding, even though we could not create PATH aliases",
+                    "",
+                    "Welcome to Codex [v\u{1b}[90m0.177.4\u{1b}[0m]",
+                    "\u{1b}[90mOpenAI's command-line coding agent\u{1b}[0m",
+                    "",
+                    "Follow these steps to sign in with ChatGPT using device code authorization:",
+                    "",
+                    "1. Open this link in your browser and sign in to your account",
+                    "   \u{1b}[94mhttps://auth.openai.com/codex/device\u{1b}[0m",
+                    "",
+                    "2. Enter this one-time code \u{1b}[90m(expires in 15 minutes)\u{1b}[0m",
+                    "   \u{1b}[94mBDXK-9QTZR\u{1b}[0m",
+                    "",
+                    "\u{1b}[90mContinue only if you started this login in Codex.\u{1b}[0m",
+                ],
+                false,
+            ),
+            &session_id(),
+            Instant::now(),
+        )
+        .unwrap();
+        assert_eq!(start.verification_url, "https://auth.openai.com/codex/device");
+        assert_eq!(start.user_code, "BDXK-9QTZR");
     }
 
     /// A code typed into an unencrypted page is a code somebody else can read,
@@ -1129,7 +1153,7 @@ mod tests {
     fn plain_http_and_lookalikes_are_refused() {
         let mut code = None;
         let mut url = None;
-        scan_line("Open http://auth.openai.com/device", &mut code, &mut url);
+        scan_line("Open http://auth.openai.com/codex/device", &mut code, &mut url);
         scan_line("codex 0.153.3 starting", &mut code, &mut url);
         scan_line("listening on 127.0.0.1:1455", &mut code, &mut url);
         assert_eq!(url, None);
@@ -1146,7 +1170,7 @@ mod tests {
             &mut url,
         );
         assert_eq!(url, None);
-        assert_eq!(code.as_deref(), Some("BDXK-9QTZ"));
+        assert_eq!(code, None);
 
         let stub = runner(
             &["Open https://example.com/device", "Your code is BDXK-9QTZ"],
@@ -1282,7 +1306,7 @@ mod tests {
         let stub = runner(
             &[
                 "codex 0.153.3 starting",
-                "Open http://auth.openai.com/device",
+                "Open http://auth.openai.com/codex/device",
                 "listening on 127.0.0.1:1455",
             ],
             false,
@@ -1479,7 +1503,7 @@ mod tests {
     fn success_is_the_credential_appearing_and_nothing_else() {
         let stub = runner(
             &[
-                "Open https://auth.openai.com/device",
+                "Open https://auth.openai.com/codex/device",
                 "Your code is BDXK-9QTZ",
             ],
             true,
@@ -1488,7 +1512,7 @@ mod tests {
         let (session, start) = DeviceLoginSession::start(&stub, &session_id(), Instant::now())
             .expect("a started login");
         assert_eq!(start.user_code, "BDXK-9QTZ");
-        assert_eq!(start.verification_url, "https://auth.openai.com/device");
+        assert_eq!(start.verification_url, "https://auth.openai.com/codex/device");
         assert_eq!(start.expires_in_seconds, LOGIN_TIMEOUT_SECONDS);
         /* Nothing has been written yet, so it is still waiting. */
         assert_eq!(session.state(Instant::now()), DeviceLoginState::Pending);
@@ -1517,7 +1541,7 @@ mod tests {
     fn the_start_reports_the_lifetime_that_is_left_not_the_whole_timeout() {
         let stub = runner(
             &[
-                "Open https://auth.openai.com/device",
+                "Open https://auth.openai.com/codex/device",
                 "Your code is BDXK-9QTZ",
             ],
             false,
@@ -1539,7 +1563,7 @@ mod tests {
     fn cancel_stops_the_client_and_the_state_says_so() {
         let stub = runner(
             &[
-                "Open https://auth.openai.com/device",
+                "Open https://auth.openai.com/codex/device",
                 "Your code is BDXK-9QTZ",
             ],
             false,
@@ -1557,7 +1581,7 @@ mod tests {
     fn the_deadline_ends_it_and_takes_the_client_with_it() {
         let stub = runner(
             &[
-                "Open https://auth.openai.com/device",
+                "Open https://auth.openai.com/codex/device",
                 "Your code is BDXK-9QTZ",
             ],
             false,
@@ -1578,7 +1602,7 @@ mod tests {
     fn a_credential_written_at_the_deadline_still_counts() {
         let stub = runner(
             &[
-                "Open https://auth.openai.com/device",
+                "Open https://auth.openai.com/codex/device",
                 "Your code is BDXK-9QTZ",
             ],
             false,
@@ -1601,7 +1625,7 @@ mod tests {
     fn the_backend_timer_ends_a_login_nobody_polls_again() {
         let stub = runner(
             &[
-                "Open https://auth.openai.com/device",
+                "Open https://auth.openai.com/codex/device",
                 "Your code is BDXK-9QTZ",
             ],
             false,
@@ -1632,7 +1656,7 @@ mod tests {
         let dir = TempDir::new();
         let stub = runner(
             &[
-                "Open https://auth.openai.com/device",
+                "Open https://auth.openai.com/codex/device",
                 "Your code is BDXK-9QTZ",
             ],
             false,
@@ -1664,7 +1688,7 @@ mod tests {
     fn cancel_open_stops_whatever_is_open_with_no_session_id_in_hand() {
         let stub = runner(
             &[
-                "Open https://auth.openai.com/device",
+                "Open https://auth.openai.com/codex/device",
                 "Your code is BDXK-9QTZ",
             ],
             false,

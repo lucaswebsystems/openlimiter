@@ -22,7 +22,7 @@
  * The UI never runs its own poll. Rust owns the cadence, so a manual refresh
  * reports a too soon answer rather than retrying behind it.
  */
-import { proCheckoutUrl, proPortalUrl, proRefresh, proService, proStatus, BACKEND_ABSENT } from "./backend.js";
+import { openLink, proCheckoutUrl, proPortalUrl, proRefresh, proService, proStatus, BACKEND_ABSENT } from "./backend.js";
 import { say, updatedLabel } from "./names.js";
 import proList from "../../web/lib/pro-features.json" with { type: "json" };
 
@@ -228,6 +228,12 @@ function billingNote(sentence) {
   if (note !== null) note.textContent = sentence;
 }
 
+/** The server answers with a hosted address. Nothing is open until this opens it. */
+export async function openHosted(answer, done, failed, open = openLink) {
+  const opened = answer.ok && (await open(answer.value)).ok;
+  return opened ? done : answer.message ?? failed;
+}
+
 function wirePro() {
   for (const [id, plan] of [
     ["pro-upgrade-monthly", "monthly"],
@@ -235,13 +241,11 @@ function wirePro() {
   ]) {
     document.getElementById(id)?.addEventListener("click", async () => {
       billingNote("Opening Checkout in your browser.");
-      const result = await proCheckoutUrl(plan);
-      billingNote(result.ok ? "Checkout is open in your browser." : (result.message ?? "Checkout could not be opened."));
+      billingNote(await openHosted(await proCheckoutUrl(plan), "Checkout is open in your browser.", "Checkout could not be opened."));
     });
   }
   document.getElementById("pro-portal")?.addEventListener("click", async () => {
-    const result = await proPortalUrl("manage");
-    if (!result.ok) billingNote(result.message ?? "Billing could not be opened.");
+    billingNote(await openHosted(await proPortalUrl("manage"), "Billing is open in your browser.", "Billing could not be opened."));
   });
   document.getElementById("pro-refresh-plan")?.addEventListener("click", async () => {
     await refreshEntitlement();
