@@ -15,13 +15,13 @@ Start the trial from [openlimiter.com/pricing](https://openlimiter.com/pricing) 
 3. More than one account per provider. Free keeps one active account per provider.
 4. Cloud metering for the API spend keys you opt in, so spend is read while your computer is off. OpenAI and Anthropic spend needs an organisation admin key.
 
-Pro also unlocks two cosmetic desktop extras: theme presets beyond the default, and the tagged caption preset. Dark and light stay free.
+Pro also unlocks one cosmetic desktop extra, the Ember theme preset. Every other theme and the tagged captions are free.
 
 ## What stays free
 
 Every connector, meter and desktop alert is free and stays free, and so are the edge tab, the tray, agent activity, the terminal status line, the command line tool, local advice, manual entry and local ingestion, with one account per provider. A free account adds sync of current readings between your devices, the phone included.
 
-An entitlement check protects hosted Pro work, more than one account per provider, and two cosmetic touches, theme presets and tagged status line captions. When a trial or subscription ends, the hosted services stop, extra accounts are no longer read (nothing is deleted), and the cosmetics return to the default look. Free sync and the local application keep every connector, meter and alert for one account per provider, with no reinstall.
+An entitlement check protects hosted Pro work, more than one account per provider, and one cosmetic touch, the Ember theme preset. When a trial or subscription ends, the hosted services stop, extra accounts are no longer read (nothing is deleted), and the Ember preset returns to the default look. Free sync and the local application keep every connector, meter and alert for one account per provider, with no reinstall.
 
 ## The public and private line
 

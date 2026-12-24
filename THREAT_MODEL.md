@@ -26,7 +26,7 @@ The credential library call is behind an interface. Tests use only a memory impl
 
 ## Connector drift
 
-Unofficial interfaces may change without notice. Every connector is marked UNVERIFIED. Parsing fails closed to unknown on missing fields, new shapes, unsafe numbers, expired windows, or invalid timestamps.
+Unofficial interfaces may change without notice. Codex and Cursor pass their recorded fixtures, and every other connector is marked UNVERIFIED. Parsing fails closed to unknown on missing fields, new shapes, unsafe numbers, expired windows, or invalid timestamps.
 
 Doctor output reports drift as UNVERIFIED until an explicit verifier exists. It remains redacted.
 

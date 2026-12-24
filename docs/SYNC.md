@@ -1,6 +1,6 @@
 # Snapshot sync
 
-The local product and the OpenLimiter account are free. The desktop requires sign in before its dashboard opens, while local collection keeps running even when the network is unavailable. A cached session keeps the application usable offline. Sync is free, enabled by default after sign in, and has no entitlement check. It can be turned off from the application menu. Signing out removes only OpenLimiter account material. It never changes `openlimiter-cache.json`, `openlimiter-providers.json`, local connectors, the tray, or local advice.
+The local product and the OpenLimiter account are free. The desktop works without sign in, and local collection keeps running when the network is unavailable. A cached session keeps the account usable offline. Sync is free, enabled by default after sign in, and has no entitlement check. It can be turned off from the application menu, and in a terminal with `openlimiter sync off`; `openlimiter sync on` turns it back on. Signing out removes only OpenLimiter account material. It never changes `openlimiter-cache.json`, `openlimiter-providers.json`, local connectors, the tray, or local advice.
 
 ## Stored shape
 
@@ -16,7 +16,7 @@ The Tauri backend exposes the account and sync commands used by the desktop inte
 
 2. `account_email` creates or signs in with email and password. When email confirmation is required, it returns a closed failure that tells the person to confirm and then sign in.
 
-3. `account_oauth` supports Google and GitHub through PKCE and an exact loopback callback.
+3. `account_oauth` supports Google, GitHub and Microsoft through PKCE and an exact loopback callback.
 
 4. `account_set_sync` changes the clear sync switch. Disabling never changes local data.
 

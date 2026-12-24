@@ -125,7 +125,7 @@ export default async function ProvidersPage({ params }: LocaleParams) {
                     values: (
                       <>
                         <Code>official-local-tool</Code>, <Code>user-key</Code>,{" "}
-                        <Code>browser-session</Code>, <Code>user-entered</Code>
+                        <Code>user-entered</Code>
                       </>
                     ),
                   },
@@ -134,8 +134,7 @@ export default async function ProvidersPage({ params }: LocaleParams) {
                     values: (
                       <>
                         <Code>native-statusline-payload</Code>, <Code>documented-api</Code>,{" "}
-                        <Code>internal-endpoint</Code>, <Code>authenticated-scrape</Code>,{" "}
-                        <Code>manual</Code>
+                        <Code>internal-endpoint</Code>, <Code>manual</Code>
                       </>
                     ),
                   },
@@ -147,7 +146,11 @@ export default async function ProvidersPage({ params }: LocaleParams) {
                   },
                   {
                     label: <Code>verification</Code>,
-                    values: <Code>UNVERIFIED</Code>,
+                    values: (
+                      <>
+                        <Code>UNVERIFIED</Code>, <Code>VERIFIED_FIXTURES</Code>
+                      </>
+                    ),
                   },
                 ]}
               />

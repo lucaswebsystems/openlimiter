@@ -6,19 +6,18 @@ import ja from "../messages/ja.json";
 import ptBR from "../messages/pt-BR.json";
 
 /**
- * The status line's room, as the docs describe it in 2.1.7.
+ * The status line's room, as the docs describe it in 3.0.
  *
- * The bar style keeps to one row of ten block bars: what does not fit the
- * width gives way to the readings closest to their caps, and the line ends with
- * +N more. Only the cells style still stacks onto a second row. The
- * configuration entries for width, rows and stacking, and the command line
- * page's stacking paragraph, said the bar style stacked.
+ * The bar style wraps whole cells onto up to three lines: past that the readings
+ * closest to their caps stay, and the line ends with +N more. Only the cells
+ * style stacks within its own row limit. The configuration entries for width,
+ * rows and stacking said the bar style kept one row.
  */
 
 const catalogs = { en, de, es, ja, "pt-BR": ptBR } as const;
 
 describe("the status line docs on running out of room", () => {
-  it("say the bar style keeps one row and ends with +N more, and only the cells style stacks, in every locale", () => {
+  it("say the bar style ends with +N more, and the cells style stacks, in every locale", () => {
     for (const [locale, catalog] of Object.entries(catalogs)) {
       const statusline = catalog.docs.pages.configuration.sections.statusline;
       const rows = statusline["statusline-keys"].rows;

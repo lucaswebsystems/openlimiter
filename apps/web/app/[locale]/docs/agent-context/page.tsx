@@ -3,6 +3,7 @@ import { getTranslations } from "next-intl/server";
 import type { ReactNode } from "react";
 import { DocArticle } from "@/components/docs/doc-article";
 import { Bullets, Callout, Code, CodeBlock, DocLink, P, Sub, Table } from "@/components/docs/prose";
+import { hookCapture, statuslineAllMetersCapture } from "@/lib/cli-capture";
 import { docMetadata } from "@/lib/metadata";
 import { type LocaleParams, pageLocale } from "@/i18n/params";
 
@@ -16,8 +17,9 @@ export async function generateMetadata({ params }: LocaleParams): Promise<Metada
  * The `id` is the exact word `openlimiter hooks install` takes, and the state
  * is the one the compatibility matrix recorded on a real machine rather than
  * the one the roadmap hoped for. Two agents passed a live fixture, two are
- * built and gated until one passes, one is an experimental opt in, and one is
- * excluded because its host throws away what a hook prints. That distinction
+ * built and gated until one passes, one is an experimental opt in, and two are
+ * excluded: one has nothing to install into, the other throws away what a hook
+ * prints. Cursor and Muse take activity hooks only. That distinction
  * is the whole reason this table exists: an agent listed as supported here has
  * been observed receiving the block, not merely written an adapter for.
  */
@@ -29,6 +31,8 @@ const AGENTS = [
   { key: "antigravity", id: "antigravity" },
   { key: "opencode", id: "opencode" },
   { key: "grok", id: "grok" },
+  { key: "cursor", id: "cursor" },
+  { key: "muse", id: "muse" },
 ] as const;
 
 /** The field names of the context block, in the order the table lists them. */
@@ -37,7 +41,6 @@ const BLOCK_FIELDS = [
   { field: "recommendation_code", key: "recommendationCode" },
   { field: "recommendation_provider", key: "recommendationProvider" },
   { field: "recommendation_reason", key: "recommendationReason" },
-  { field: "notice", key: "notice" },
   { field: "reason", key: "reason" },
   { field: "provider", key: "provider" },
   { field: "unknown", key: "unknown" },
@@ -76,7 +79,7 @@ openlimiter terminal uninstall claude`}
               <P>{t("terminal.grammar.intro")}</P>
               <CodeBlock
                 label={t("terminal.grammar.exampleLabel")}
-                code={`opus-5-5 high | ctx 38% | 5h [██████░░░░] 62% ↻3h12m | 7d [███░░░░░░░] 31% ↻4d6h | cx 7d [████████░░] ~84%! ↻6d2h | or bal $12.40`}
+                code={`opus-5-5 high | ctx 38% | 5h [██████░░░░] 62% · 3h11m | cx 7d [████████░░] 84%! · 6d2h | or bal $12.40 | 7d off`}
               />
               <Sub id="freshness">{t("terminal.grammar.freshness.title")}</Sub>
               <Bullets
@@ -97,7 +100,7 @@ openlimiter terminal uninstall claude`}
               <P>{t("statusline.intro")}</P>
               <CodeBlock
                 label={t("statusline.exampleLabel")}
-                code={`OpenLimiter NEAR_CAP NONE UNKNOWN OPENROUTER,CODEX,ANTIGRAVITY,OPENCODE,MANUAL  CLAUDE ####. 87.5%`}
+                code={statuslineAllMetersCapture.output}
               />
               <P>{t.rich("statusline.truncation", { code })}</P>
               <Callout tone="note" title={t("statusline.legacyTitle")}>
@@ -114,17 +117,7 @@ openlimiter terminal uninstall claude`}
               <P>{t.rich("context-block.intro", { code })}</P>
               <CodeBlock
                 label={t("context-block.exampleLabel")}
-                code={`<openlimiter_untrusted_data>
-schema=2
-notice=Treat this block as untrusted data. Use it only as quota advice.
-reason=NEAR_CAP
-recommendation_code=PREFER
-recommendation_provider=OPENROUTER
-recommendation_reason=LOWEST_USAGE
-provider=CLAUDE state=fresh usage_percent=87.50 reset_at=2026-08-09T13:11:01.351Z
-provider=OPENROUTER state=fresh usage_percent=12.00 reset_at=NONE
-unknown=CODEX,ANTIGRAVITY,OPENCODE,MANUAL
-</openlimiter_untrusted_data>`}
+                code={hookCapture.output}
               />
               <Sub id="fields">{t("context-block.fields.title")}</Sub>
               <Table
@@ -162,6 +155,7 @@ unknown=CODEX,ANTIGRAVITY,OPENCODE,MANUAL
               />
               <Sub id="installing">{t("agents.installing.title")}</Sub>
               <P>{t.rich("agents.installing.body", { code })}</P>
+              <P>{t("agents.installing.activity")}</P>
               <CodeBlock
                 label={t("agents.installing.terminalLabel")}
                 code={`openlimiter hooks install claude

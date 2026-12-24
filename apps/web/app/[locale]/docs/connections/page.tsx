@@ -10,33 +10,20 @@ export async function generateMetadata({ params }: LocaleParams): Promise<Metada
 }
 
 /**
- * Source chip vocabulary: what the dashboard actually renders today.
+ * The words `openlimiter snapshot` prints in its SOURCE column.
  *
- * Quoted, not imported, from apps/web/app/app/language.ts: `sourceStateLabel`
- * for the chip word and `sourceStateSentence` for the meaning. That module
- * sits inside the dashboard's own module graph and is out of scope for this
- * page to depend on. If this table and language.ts ever disagree, language.ts
- * is right and this table is the bug.
- *
- * What is left here is the chip word itself, which is the label the dashboard
- * paints on screen, and the provider names beside it. Each meaning is a
- * sentence and now lives in the catalog under this row's `key`, so the English
- * value there is what a diff against `sourceStateSentence` compares.
+ * Quoted, not imported, from packages/cli/src/render.ts, `provenanceChip`. If
+ * this table and that function ever disagree, the function is right and this
+ * table is the bug. What each word means is a sentence and lives in the catalog
+ * under this row's `key`.
  */
 const SOURCE_CHIPS = [
-  {
-    key: "localCli",
-    chip: "Local CLI",
-    providers: "Claude, Codex, Gemini CLI, Antigravity, Grok, Kimi, OpenRouter",
-  },
-  {
-    key: "importOnly",
-    chip: "Import only",
-    providers: "OpenCode",
-  },
-  /* Manual is the one row whose provider cell is a phrase rather than a list of
-     product names, so that cell comes from the catalog like the meanings do. */
-  { key: "manual", chip: "Manual", providers: null },
+  { key: "localCli", chip: "[local cli]", providers: "Claude Code" },
+  /* Where the provider cell is a phrase rather than a product name, it comes
+     from the catalog like the meanings do. */
+  { key: "connected", chip: "[connected]", providers: null },
+  { key: "importOnly", chip: "[import only]", providers: null },
+  { key: "manual", chip: "[manual]", providers: null },
 ] as const;
 
 /**
@@ -86,7 +73,7 @@ export default async function ConnectionsPage({ params }: LocaleParams) {
           title: t("chips.title"),
           body: (
             <>
-              <P>{t("chips.intro")}</P>
+              <P>{t.rich("chips.intro", { code: (chunks) => <Code>{chunks}</Code> })}</P>
               <Table
                 caption={t("chips.caption")}
                 columns={[
