@@ -158,6 +158,11 @@ impl DetectedProviderId {
         Self::Cursor,
     ];
 
+    /// The name in a saved document. None is a tool only a newer version knows.
+    pub(crate) fn from_saved(name: &str) -> Option<Self> {
+        serde_json::from_value(name.into()).ok()
+    }
+
     pub(crate) const fn slug(self) -> &'static str {
         match self {
             Self::Claude => "claude",
