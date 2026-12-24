@@ -129,20 +129,21 @@ async function cachedProviders(directory: string): Promise<string[]> {
 }
 
 describe("openlimiter refresh", () => {
-  it("dates refresh context after acquisition and draws setup after the last prompt", async () => {
+  it("dates refresh context and the setup table after acquisition, before the first prompt", async () => {
     const state = await temporaryDirectory("openlimiter-state-");
     const recorder = recordingTransport();
-    const afterLogin = "2026-01-01T00:01:00.000Z";
     const afterNetwork = "2026-01-01T00:01:10.000Z";
     const afterPrompts = "2026-01-01T00:02:00.000Z";
     let clock = NOW;
+    let firstQuestion: number | undefined;
     const output: string[] = [];
     const result = await runCli(["setup"], {
       ...dependencies(state, await machineWithLogins(), recorder.transport),
       emit: (line) => output.push(line),
       now: () => clock,
       promptChoice: async () => {
-        clock = recorder.sent.length ? afterPrompts : afterLogin;
+        firstQuestion ??= output.length;
+        clock = afterPrompts;
         return "s";
       },
       acquisitionTransport: async (request) => {
@@ -153,8 +154,11 @@ describe("openlimiter refresh", () => {
     const cache = await readSnapshotCache(state);
     expect(result.exitCode).toBe(0);
     expect(clock).toBe(afterPrompts);
+    expect(firstQuestion).toBeGreaterThan(output.findIndex(line => line.startsWith("PROVIDER")));
     expect(cache.ok && cache.snapshots.length).toBeGreaterThan(0);
-    expect.soft(output.at(-1)).toBe(renderTable(cache.ok ? cache.snapshots : [], afterPrompts, false));
+    expect(output.filter(line => line.startsWith("PROVIDER"))).toEqual([
+      renderTable(cache.ok ? cache.snapshots : [], afterNetwork, false)
+    ]);
     const context = JSON.parse(await readFile(path.join(state, AGENT_CONTEXT_FILE_NAME), "utf8"));
     expect(context.generated_at).toBe(afterNetwork);
   });

@@ -102,7 +102,7 @@ describe("P1 audit regressions", () => {
     const result = await runCli(["setup"], {
       ...d, emit: (line) => emitted.push(line),
       detectedAgentInstallations: { codex: { version: "0.153.3", executable: "synthetic-codex", fileSize: 1, mtimeMilliseconds: 1 } },
-      promptChoice: async (question) => question.startsWith("Codex has") ? "" : "s",
+      promptChoice: async (question) => question.includes("Codex") ? "" : "n",
       codexDeviceLoginRunnerFactory: () => ({ start: async (home) => {
         managed = home;
         await writeFile(path.join(home, "auth.json"), JSON.stringify(credentialDocuments.codex));
@@ -149,30 +149,26 @@ describe("P1 audit regressions", () => {
       const body = recordedResponses(NOW)[request.endpoint];
       return { status: body === undefined ? 404 : 200, body: JSON.stringify(body ?? {}), retryAfterSeconds: null };
     };
-    let accepted = false;
-    const result = await runCli(["setup"], { ...d, emit: (line) => emitted.push(line),
+    const result = await runCli(["setup"], { ...d,
+      detectedAgentInstallations: { ...d.detectedAgentInstallations,
+        claude: { version: "2.1.257", executable: "fixture", fileSize: 1, mtimeMilliseconds: 1 } },
+      emit: (line) => { emitted.push(line); timeline.push(line); },
       promptChoice: async (question) => {
         timeline.push("prompt:" + question);
-        if (question === "Enter to accept: ") {
-          expect(emitted.some((line) => line.startsWith("codex:"))).toBe(true);
-          accepted = true;
-        }
-        return question.startsWith("claude: Enter to install") ? "" : "s";
+        return question.includes("recommended") ? "1" : "n";
       }
     });
-    expect(accepted).toBe(true);
     expect(await readFile(path.join(d.homeDirectory, ".claude", "settings.json"), "utf8")).toContain("openlimiter");
     const output = [...emitted, result.stdout].filter(Boolean).join("\n");
-    expect(output.match(/^1\. Sign in$/gm)?.length).toBe(1);
-    expect(output.match(/^2\. Connect$/gm)?.length).toBe(1);
-    expect(output.match(/^3\. Show bars in$/gm)?.length).toBe(1);
+    expect(output.match(/^Looking for your AI tools$/gm)?.length).toBe(1);
+    expect(output.match(/^1\. Claude Code/gm)?.length).toBe(1);
+    expect(output.match(/on your phone/gm)?.length).toBe(1);
     expect(output.match(/^CODEX/gm)?.length).toBe(1);
-    expect(timeline.findIndex((entry) => entry === "acquire:codex_usage")).toBeGreaterThan(
-      timeline.findIndex((entry) => entry === "prompt:Enter to accept: ")
-    );
-    expect(timeline.findIndex((entry) => entry.startsWith("prompt:claude: Enter to install"))).toBeGreaterThan(
-      timeline.findIndex((entry) => entry === "acquire:codex_usage")
-    );
+    const acquired = timeline.indexOf("acquire:codex_usage");
+    const table = timeline.findIndex(entry => entry.startsWith("PROVIDER"));
+    expect(acquired).toBeGreaterThan(0);
+    expect(table).toBeGreaterThan(acquired);
+    expect(timeline.findIndex(entry => entry.startsWith("prompt:"))).toBeGreaterThan(table);
     const cache = await readSnapshotCache(d.stateDirectory);
     expect(cache.ok && cache.snapshots.length > 0).toBe(true);
   }, 20_000);
