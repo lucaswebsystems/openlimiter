@@ -1,4 +1,6 @@
-import { AppSurface } from "./surface";
+import type { LocaleParams } from "@/i18n/params";
+import { AppMessages, appMetadata } from "@/app/app/app-messages";
+import { AppSurface } from "../surface";
 import { BrandLockup } from "@/components/brand";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
@@ -58,9 +60,11 @@ function Splash() {
   );
 }
 
-export default function AppPage() {
+export const generateMetadata = ({ params }: LocaleParams) => appMetadata(params, "/app");
+
+export default function AppPage({ params }: LocaleParams) {
   return (
-    <>
+    <AppMessages page="/app" params={params}>
       {process.env.NODE_ENV === "production" && <script dangerouslySetInnerHTML={{ __html: preloadView() }} />}
       <Splash />
       <main
@@ -78,6 +82,6 @@ export default function AppPage() {
           }
         />
       </main>
-    </>
+    </AppMessages>
   );
 }

@@ -7,7 +7,7 @@ import { all, flush, messages, render, type Mounted } from "./render";
 
 vi.mock("next-intl", async () => {
   const catalog = (await import("../messages/en.json")).default as Record<string, unknown>;
-  return { useTranslations: (namespace: string) => (key: string, values?: Record<string, unknown>) => {
+  return { useLocale: () => "en", useTranslations: (namespace: string) => (key: string, values?: Record<string, unknown>) => {
     const path = `${namespace}.${key}`.split(".");
     let node: unknown = catalog;
     for (const step of path) node = (node as Record<string, unknown>)[step];

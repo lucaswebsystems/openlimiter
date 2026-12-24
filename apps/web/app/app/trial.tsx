@@ -317,6 +317,7 @@ export function ProLockCard({
   /** A frozen clock, for a fixture. Live everywhere else. */
   now?: number;
 }) {
+  const locale = useLocale();
   const t = useTranslations("hub.pro");
   const portal = useTranslations("proPortal");
   const feature = useTranslations("proFeatures");
@@ -333,7 +334,7 @@ export function ProLockCard({
       /* A paired phone has no account session to check out with, so its two
          plans open /pro, where the account signs in and picks one. */
       if (client === null) {
-        window.location.assign("/pro");
+        window.location.assign(localePath(isLocale(locale) ? locale : "en", "/pro"));
         return;
       }
       if (inFlight.current) return;
@@ -357,7 +358,7 @@ export function ProLockCard({
         },
       );
     },
-    [client],
+    [client, locale],
   );
 
   /* Nothing to lock and nothing to offer: a running trial and a paid plan both

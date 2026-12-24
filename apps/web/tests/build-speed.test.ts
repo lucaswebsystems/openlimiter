@@ -42,7 +42,7 @@ it("keeps the full engine and account SDK off the first bar path", () => {
 });
 
 it("preloads a chosen view from HTML and budgets each view in addition to the shell", () => {
-  expect(readFileSync("app/app/page.tsx", "utf8")).toContain("preload");
+  expect(readFileSync("app/app/[locale]/page.tsx", "utf8")).toContain("preload");
   const sizes = readFileSync("scripts/check-page-sizes.mjs", "utf8");
   expect(sizes).toContain("react-loadable-manifest");
   for (const view of ["dashboard", "device-view"]) expect(sizes).toContain(view);
@@ -51,9 +51,10 @@ it("preloads a chosen view from HTML and budgets each view in addition to the sh
 it("uses one copy of the engine registry for the app and phone", () => {
   for (const file of ["pieces.tsx", "connect.tsx"]) {
     const source = readFileSync("app/app/" + file, "utf8");
-    expect(source).toContain('from "./engine/generated/provider-specs.json"');
+    expect(source.includes('from "./engine/generated/provider-specs.json"')).toBe(file === "connect.tsx");
     expect(source).not.toContain("provider-specs.generated.json");
   }
+  expect(readFileSync("app/app/dashboard.tsx", "utf8")).toMatch(/lazy\(.*import\("\.\/connect"\).*ProviderDirectory/u);
   expect(JSON.parse(readFileSync("app/app/engine/generated/provider-specs.json", "utf8")))
     .toEqual(JSON.parse(readFileSync("lib/provider-specs.generated.json", "utf8")));
 });

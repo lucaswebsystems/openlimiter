@@ -7,7 +7,7 @@ import { byText, flush, messages, render, type Mounted } from "./render";
 
 vi.mock("next-intl", async () => {
   const catalog = (await import("../messages/en.json")).default as Record<string, unknown>;
-  return { useTranslations: (namespace: string) => (key: string) => {
+  return { useLocale: () => "en", useTranslations: (namespace: string) => (key: string) => {
     const path = `${namespace}.${key}`.split(".");
     let node: unknown = catalog;
     for (const step of path) node = (node as Record<string, unknown>)[step];
@@ -42,7 +42,7 @@ describe("application menu controls", () => {
     const reload = vi.fn();
     vi.stubGlobal("location", { reload });
     try {
-      mounted = render(createElement("form", null, createElement(RegisterServiceWorker),
+      mounted = render(createElement("form", null, createElement(RegisterServiceWorker, { locale: "en" }),
         createElement("input"), createElement("textarea")));
       mounted.container.querySelector("input")!.focus();
       worker.dispatchEvent(new Event("controllerchange"));
@@ -73,7 +73,7 @@ describe("application menu controls", () => {
       history.replaceState(null, "", "/app");
       vi.stubGlobal("fetch", fetch);
       vi.stubGlobal("performance", Object.assign(Object.create(performance), { getEntriesByType: resources }));
-      mounted = render(createElement(RegisterServiceWorker));
+      mounted = render(createElement(RegisterServiceWorker, { locale: "en" }));
       worker.dispatchEvent(new Event("controllerchange"));
       await flush();
       expect(resources).not.toHaveBeenCalled();
@@ -81,6 +81,26 @@ describe("application menu controls", () => {
     } finally {
       vi.unstubAllGlobals();
       history.replaceState(null, "", previous);
+    }
+  });
+
+  it("records a previous site choice for workers that cannot read cookies", async () => {
+    vi.stubEnv("NODE_ENV", "production");
+    Object.defineProperty(window, "isSecureContext", { configurable: true, value: true });
+    Object.defineProperty(navigator, "serviceWorker", { configurable: true, value: {
+      controller: null, register: async () => ({ update: vi.fn() }), addEventListener: vi.fn(), removeEventListener: vi.fn(),
+    } });
+    const put = vi.fn(async (_url: string, _response: Response) => undefined);
+    vi.stubGlobal("caches", { open: async () => ({ put }) });
+    document.cookie = "NEXT_LOCALE=de; Path=/";
+    try {
+      mounted = render(createElement(RegisterServiceWorker, { locale: "de" }));
+      await flush(4);
+      expect(put).toHaveBeenCalledWith("/app-language", expect.any(Response));
+      expect(await put.mock.calls[0][1].json()).toMatchObject({ locale: "de" });
+    } finally {
+      document.cookie = "NEXT_LOCALE=; Path=/; Max-Age=0";
+      vi.unstubAllGlobals();
     }
   });
 
@@ -94,7 +114,7 @@ describe("application menu controls", () => {
       configurable: true,
       value: { controller: null, register, addEventListener: vi.fn(), removeEventListener: vi.fn() },
     });
-    mounted = render(createElement(RegisterServiceWorker));
+    mounted = render(createElement(RegisterServiceWorker, { locale: "en" }));
     await flush(4);
     expect(register).toHaveBeenCalledWith(expect.stringMatching(/^\/sw\.js\?build=6-/u), {
       scope: "/app",
@@ -131,6 +151,21 @@ describe("application menu controls", () => {
       triggerRef: createRef<HTMLButtonElement>(),
     }));
     mounted.run(() => mounted?.container.querySelector<HTMLButtonElement>('[aria-label="Open menu"]')?.click());
+    const language = mounted.container.querySelector("select");
+    expect(language?.options).toHaveLength(5);
+    const reload = vi.fn();
+    vi.stubGlobal("location", { protocol: window.location.protocol, reload });
+    try {
+      await mounted.run(async () => {
+        language!.value = "pt-BR";
+        language!.dispatchEvent(new Event("change", { bubbles: true }));
+      });
+      expect(document.cookie).toContain("NEXT_LOCALE=pt-BR");
+      expect(reload).toHaveBeenCalledOnce();
+    } finally {
+      vi.unstubAllGlobals();
+      document.cookie = "NEXT_LOCALE=; Path=/; Max-Age=0";
+    }
     const installed = byText(mounted.container, "button", messages.hub.menu.installed) as HTMLButtonElement | null;
     expect(installed?.disabled).toBe(true);
     expect(mounted.container.textContent).not.toContain(messages.hub.menu.install);

@@ -160,8 +160,6 @@
   "docs.pages.roadmap.sections.mobile.bullets.dependsOnSync": {"digest":"1226e4d1746867a70f879196b5050c456f57fb80a61efbd8efe183b99bf2347a","locales":["de","es","ja","pt-BR"]},
   "docs.pages.roadmap.sections.sync.title": {"digest":"4299e6336bf9aeb211d5010a8117531c5b75516eafb055c7fe22ca4d8fd1668b","locales":["de","es","ja","pt-BR"]},
   "proPortal.title": {"digest":"8d8f09956c23ce3b275f7103cb411772e1013b1a3fb626882896552d38b924c2","locales":["de","es","ja","pt-BR"]},
-  "proPortal.plan.none.body": {"digest":"ceb3b054840b99417fd37a8b0d42fcbfa9f3b06807569f9176515396b49da4ee","locales":["de","es","ja","pt-BR"]},
-  "hub.cliPage.deviceLabel": {"digest":"e8cef83dc224e5aebc98ff28cd034d65fcd938db9e1b707bf1d5930c18289a8c","locales":["de","es","pt-BR"]},
   "integrations.surfaces.statusline.name": {"digest":"85afac30dfe22dd2229fac8c746e9ac29fb204e8163363882722ca2080b1f464","locales":["es","ja"]},
   "integrations.surfaces.promptHook.name": {"digest":"906398447b904ada5e14675047ed5cc0625e0d9d6eb5577247b0edf1741d06c2","locales":["es","ja"]},
   "proPortal.offer.countdown": {"digest":"5d0cd27bba0602d71e4cd58fc508bd446efe00fefc0cff01c0a16fe3cc860af3","locales":["es","pt-BR"]},

@@ -1,6 +1,6 @@
 import { createElement } from "react";
 import { afterEach, expect, it, vi } from "vitest";
-import AppError from "@/app/app/error";
+import AppError from "@/app/app/[locale]/error";
 import { flush, messages, render } from "./render";
 
 vi.mock("next-intl", async () => {

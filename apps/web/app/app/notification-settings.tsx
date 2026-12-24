@@ -198,7 +198,7 @@ export function NotificationSettings({
 
       {loadState === "ready" && (
         <div className="ol-notification-settings" aria-busy={busy}>
-          <p>{t("alerts.thresholds", { levels: PRO_ALERT_THRESHOLDS.map((n) => n + "%").join(", ") })}</p>
+          <p>{t("alerts.thresholds", { levels: PRO_ALERT_THRESHOLDS.map(n => (n / 100).toLocaleString(locale, { style: "percent" })).join(", ") })}</p>
           {watched > 0 && <p>{t("alerts.watched", { count: watched })}</p>}
           {preferences.map((preference) => (
             <div key={preference.channel}>

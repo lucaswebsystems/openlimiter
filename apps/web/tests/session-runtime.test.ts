@@ -1,5 +1,7 @@
 import { readFileSync } from "node:fs";
 import { runInNewContext } from "node:vm";
+import { LOCALES } from "@/i18n/locales";
+import { rememberLocale } from "@/lib/locale-choice";
 import { NextRequest } from "next/server";
 import type { Session, SupabaseClient } from "@supabase/supabase-js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -467,6 +469,57 @@ describe("account persistence and isolation", () => {
 });
 
 describe("the actual service worker cache boundary", () => {
+  it.each([true, false])("keeps the chosen language across offline restarts with Cookie Store %s", async (cookies) => {
+    const handlers = new Map<string, (event: Record<string, unknown>) => void>();
+    const entries = new Map<string, Response>();
+    const cache = {
+      put: async (path: string, response: Response) => { entries.set(path, response); },
+      match: async (path: string) => entries.get(path)?.clone(),
+    };
+    let offline = false;
+    let choice = "de";
+    const start = () => runInNewContext(readFileSync("public/sw.js", "utf8"), {
+      self: {
+        location: new URL("https://app.test/sw.js?build=current"),
+        cookieStore: cookies ? { get: async (key: string) => key === "NEXT_LOCALE" ? { value: choice } : null } : undefined,
+        navigator: { languages: ["fr", "es-MX"] },
+        addEventListener: (name: string, handler: (event: Record<string, unknown>) => void) => handlers.set(name, handler),
+        skipWaiting: vi.fn(),
+      },
+      URL, Response, caches: { open: async () => cache, match: cache.match },
+      fetch: async (path: string, options: RequestInit) => {
+        if (offline) throw new Error("offline");
+        expect(options.credentials).toBe("omit");
+        if (path === "/app-assets.json") return Response.json(["/_next/static/chunks/view.js"]);
+        return new Response(path + '<script src="/_next/static/chunks/app/app/%5Blocale%5D/page-123.js"></script>');
+      },
+    });
+    start();
+    let install!: Promise<void>;
+    handlers.get("install")!({ waitUntil: (work: Promise<void>) => { install = work; } });
+    await install;
+    offline = true;
+    vi.stubGlobal("caches", { open: async () => cache });
+    for (const locale of [...LOCALES, null]) {
+      choice = locale ?? "invalid";
+      if (!cookies) {
+        if (locale) await rememberLocale(locale);
+        else entries.set("/app-language", Response.json({ locale: "ja", expires: 0 }));
+      }
+      start();
+      for (const path of ["", "/pair"]) {
+        let response!: Promise<Response>;
+        handlers.get("fetch")!({
+          request: { url: "https://app.test/app" + path + "?trial=1", mode: "navigate", headers: new Headers(), method: "GET" },
+          respondWith: (work: Promise<Response>) => { response = work; },
+        });
+        expect(await (await response).text()).toContain("/app/" + (locale ?? "es") + path + "<script");
+      }
+    }
+    document.cookie = "NEXT_LOCALE=; Path=/; Max-Age=0";
+    expect(entries.has("/_next/static/chunks/app/app/%5Blocale%5D/page-123.js")).toBe(true);
+  });
+
   it("installs the real shells, fails a broken asset, activates an update, and hydrates offline", async () => {
     const source = readFileSync("public/sw.js", "utf8");
     const handlers = new Map<string, (event: Record<string, unknown>) => void>();
@@ -495,7 +548,7 @@ describe("the actual service worker cache boundary", () => {
       if (offline) throw new Error("offline");
       const path = typeof input === "string" ? input : new URL(input.url).pathname;
       if (path === "/app-assets.json") return Response.json(["/_next/static/chunks/app-shell.js"]);
-      if (path === "/app" || path === "/app/pair") {
+      if (path === "/app/en" || path === "/app/en/pair") {
         return new Response('<main id="app">waiting</main><script src="/_next/static/app-shell.js"></script>', {
           headers: { "cache-control": "public, max-age=60" },
         });
@@ -517,8 +570,8 @@ describe("the actual service worker cache boundary", () => {
     let installed: Promise<void> | undefined;
     handlers.get("install")!({ waitUntil: (promise: Promise<void>) => { installed = promise; } });
     await installed;
-    expect(entries.has("/app")).toBe(true);
-    expect(entries.has("/app/pair")).toBe(true);
+    expect(entries.has("/app/en")).toBe(true);
+    expect(entries.has("/app/en/pair")).toBe(true);
     expect(entries.has("/_next/static/app-shell.js")).toBe(true);
     expect(entries.has("/_next/static/chunks/app-shell.js")).toBe(true);
     expect(entries.has("/brand/openlimiter-lockup-dark.svg")).toBe(true);
@@ -603,14 +656,14 @@ describe("the actual service worker cache boundary", () => {
     const handlers = new Map<string, (event: Record<string, unknown>) => void>();
     const pair = new Response("pair");
     const hub = new Response("hub");
-    const match = vi.fn(async (key: string) => key === "/app/pair" ? pair.clone() : hub.clone());
+    const match = vi.fn(async (key: string) => key === "/app/en/pair" ? pair.clone() : hub.clone());
     runInNewContext(readFileSync("public/sw.js", "utf8"), {
       self: { location: { href: "https://app.test/sw.js", origin: "https://app.test" }, addEventListener: (name: string, handler: (event: Record<string, unknown>) => void) => handlers.set(name, handler) },
       URL, Response, caches: { match }, fetch: vi.fn(async () => { throw new Error("offline"); }),
     });
     for (const [path, shell, text] of [
-      ["/app/pair?capture=1", "/app/pair", "pair"],
-      ["/app?trial=1", "/app", "hub"],
+      ["/app/pair?capture=1", "/app/en/pair", "pair"],
+      ["/app?trial=1", "/app/en", "hub"],
     ] as const) {
       let response: Promise<Response> | undefined;
       handlers.get("fetch")!({
@@ -618,7 +671,7 @@ describe("the actual service worker cache boundary", () => {
         respondWith: (next: Promise<Response>) => { response = next; },
       });
       expect(await (await response)?.text()).toBe(text);
-      expect(match).toHaveBeenLastCalledWith(shell);
+      expect(match).toHaveBeenLastCalledWith(shell, { cacheName: expect.stringMatching(/^openlimiter-app-/u) });
     }
   });
 });
