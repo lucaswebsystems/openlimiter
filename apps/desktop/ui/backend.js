@@ -821,6 +821,7 @@ export function normalizeConnection(record) {
     /* Which reader this connection uses, and therefore which parser its body
        may be handed to. Read from the record, never chosen here. */
     readerId: pick(record, ["reader_id", "readerId"]),
+    resolvedAccountId: pick(record, ["resolved_account_id", "resolvedAccountId"]),
     attemptGeneration: numberOf(
       pick(record, ["attempt_generation", "attemptGeneration"]),
     ),

@@ -1,23 +1,14 @@
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
 import test from "node:test";
 import {
   KEY_CONSENT,
   KEY_PROVIDERS,
   keyError,
-  keyRepaintGate,
   keyRows,
   periodLabel,
   renderKeys,
-  saveOpenrouterConnection,
 } from "./pro.js";
-import { fakeDocument, leaks, spoken } from "./test-dom.mjs";
-
-/*
- * The API keys on the one screen: one row per provider, a field and Save when
- * empty, then the money with its real period. OpenRouter's field is the quota
- * connection; the other five are API spend sources.
- */
+import { fakeDocument } from "./test-dom.mjs";
 
 const NOW = "2026-09-29T12:00:00.000Z";
 const FIRST = "b28c9d51-7f0a-4c3e-9d64-5a1b8e2f7c03";
@@ -45,8 +36,6 @@ function draw(rows, overrides = {}) {
   const calls = [];
   const handlers = {
     markFor: () => "<svg></svg>",
-    saveOpenrouter: async (secret, recordId) => { calls.push(["openrouter", secret, recordId]); return { ok: true }; },
-    save: async (input) => { calls.push(["spend", input]); return { ok: true }; },
     refresh: async (row) => { calls.push(["refresh", row.provider]); return { ok: true }; },
     remove: async (row) => { calls.push(["remove", row.provider]); return { ok: true }; },
     ...overrides,
@@ -54,239 +43,18 @@ function draw(rows, overrides = {}) {
   renderKeys(doc, mount, rows, handlers);
   const row = (provider, index = 0) => mount.all((node) => node.dataset.keyRow === provider)[index];
   const field = (provider, name = "secret") => row(provider).all((node) => node.localName === "input" && node.dataset.field === name)[0];
-  const save = (provider) => row(provider).all((node) => node.localName === "button" && node.dataset.keyAction === "save")[0];
-  return { doc, mount, calls, handlers, row, field, save };
+  return { doc, mount, calls, handlers, row, field };
 }
 
-test("seven rows, including both OpenRouter credentials, each empty with a short placeholder, Save and a Get key link, under one consent line", () => {
+test("all seven key definitions remain available to the dialog, none creates an empty row", () => {
   const rows = keyRows({}, NOW);
-  assert.deepEqual(rows.map((row) => row.provider), ["openrouter", "openrouter", "openai", "anthropic", "xai", "moonshot", "deepseek"]);
-  assert.ok(rows.every((row) => row.state === "empty"));
-  const { mount, row, field, save } = draw(rows);
-  const consent = mount.all((node) => node.id === "key-consent");
-  assert.equal(consent.length, 1);
-  assert.equal(consent[0].textContent, "Saving lets OpenLimiter check this provider's billing. Keys stay on this device.");
-  assert.equal(mount.children[0], consent[0], "the line sits above the first Save");
-  const placeholders = Object.fromEntries(KEY_PROVIDERS.map((provider) => [provider.id, field(provider.id).getAttribute("placeholder")]));
-  assert.deepEqual(placeholders, {
-    openrouter: "API key", openai: "Admin key", anthropic: "Admin key", xai: "Management key", moonshot: "API key", deepseek: "API key",
-  });
-  assert.equal(row("openrouter", 1).all((node) => node.localName === "input" && node.dataset.field === "secret")[0].getAttribute("placeholder"), "Management key");
-  for (const provider of KEY_PROVIDERS) {
-    assert.equal(field(provider.id).type, "password");
-    assert.ok(field(provider.id).getAttribute("placeholder").split(" ").length <= 3);
-    assert.equal(save(provider.id).textContent, "Save");
-    const link = row(provider.id).all((node) => node.localName === "a")[0];
-    assert.equal(link.textContent, "Get key");
-    assert.match(link.getAttribute("href"), /^https:\/\//u);
-    assert.equal(link.getAttribute("target"), "_blank");
-    assert.equal(link.getAttribute("rel"), "noopener noreferrer");
-  }
-  assert.equal(field("xai", "team").getAttribute("placeholder"), "Team ID");
-  assert.equal(field("openai", "team"), undefined);
-  assert.deepEqual(leaks(spoken(mount)), []);
-});
-
-test("Save stays quiet until its field holds a key, and an empty Save points at the field", async () => {
-  const { doc, calls, field, save } = draw(keyRows({}, NOW));
-  for (const provider of KEY_PROVIDERS) assert.equal(save(provider.id).className, "q-btn q-btn-ghost", provider.id);
-  field("openai").value = "sk-admin-example";
-  await field("openai").fire("input");
-  assert.equal(save("openai").className, "q-btn q-btn-primary");
-  assert.equal(save("anthropic").className, "q-btn q-btn-ghost", "one typed field lights only its own Save");
-  field("openai").value = "   ";
-  await field("openai").fire("input");
-  assert.equal(save("openai").className, "q-btn q-btn-ghost", "spaces are not a key");
-  await save("deepseek").fire("click");
-  assert.deepEqual(calls, [], "an empty Save sent something");
-  assert.equal(doc.activeElement, field("deepseek"), "an empty Save did not point at its field");
-  field("deepseek").value = "sk-example";
-  await field("deepseek").fire("input");
-  await save("deepseek").fire("click");
-  assert.equal(calls.length, 1);
-  assert.equal(save("deepseek").className, "q-btn q-btn-ghost", "the cleared field left Save lit");
-});
-
-test("the OpenRouter Save creates the quota connection and never an API spend source", async () => {
-  const { calls, field, save } = draw(keyRows({}, NOW));
-  field("openrouter").value = "  sk-or-example  ";
-  await save("openrouter").fire("click");
-  assert.deepEqual(calls, [["openrouter", "sk-or-example", undefined]]);
-  assert.equal(field("openrouter").value, "", "the field is cleared the moment it is sent");
-});
-
-test("replacing a refused OpenRouter account keeps the healthy account", async () => {
-  const records = new Set(["healthy", "refused"]);
-  const actions = [];
-  const rows = keyRows({
-    openrouter: {
-      records: [
-        { id: "refused", provider: "OPENROUTER", state: "NEEDS_AUTH" },
-        { id: "healthy", provider: "OPENROUTER", state: "CONNECTED" },
-      ],
-      readings: [],
-    },
-  }, NOW);
-  const drawn = draw(rows, {
-    saveOpenrouter: (secret, recordId) => saveOpenrouterConnection(secret, recordId, {
-      save: async () => { actions.push(["save", secret]); records.add("replacement"); return { ok: true }; },
-      replace: async (id) => { actions.push(["replace", id, secret]); return { ok: true }; },
-    }),
-  });
-  drawn.field("openrouter").value = "sk-or-replacement";
-  await drawn.save("openrouter").fire("click");
-  assert.deepEqual(actions, [["replace", "refused", "sk-or-replacement"]]);
-  assert.deepEqual([...records], ["healthy", "refused"]);
-  const app = readFileSync(new URL("./app.js", import.meta.url), "utf8");
-  const connections = readFileSync(new URL("./connections.js", import.meta.url), "utf8");
-  const backend = readFileSync(new URL("./backend.js", import.meta.url), "utf8");
-  assert.match(app, /replace:\s*replaceOpenrouterKey/u);
-  assert.match(connections, /backend\.replaceConnectionSecret\(recordId, secret\)/u);
-  assert.match(backend, /call\("replace_connection_secret"/u);
-});
-
-test("a rejected OpenRouter replacement keeps the old account", async () => {
-  const records = new Set(["healthy", "refused"]);
-  const actions = [];
-  const result = await saveOpenrouterConnection("sk-or-rejected", "refused", {
-    save: async () => { actions.push("save"); return { ok: false, kind: "ineligible_or_revoked" }; },
-    replace: async () => { actions.push("replace"); return { ok: false, kind: "ineligible_or_revoked" }; },
-  });
-  assert.deepEqual(result, { ok: false, kind: "ineligible_or_revoked" });
-  assert.deepEqual(actions, ["replace"]);
-  assert.deepEqual([...records], ["healthy", "refused"]);
-});
-
-test("adding an OpenRouter key keeps an existing paused account", async () => {
-  const records = new Set(["paused"]);
-  const removed = [];
-  const rows = keyRows({
-    openrouter: {
-      records: [{ id: "paused", provider: "OPENROUTER", state: "CONNECTED", active: false }],
-      readings: [],
-    },
-  }, NOW);
-  const drawn = draw(rows, {
-    saveOpenrouter: (secret, recordId) => saveOpenrouterConnection(secret, recordId, {
-      save: async () => { records.add("new"); return { ok: true }; },
-      replace: async (id) => { removed.push(id); return { ok: true }; },
-    }),
-  });
-  drawn.field("openrouter").value = "sk-or-new";
-  await drawn.save("openrouter").fire("click");
-  assert.deepEqual(removed, []);
-  assert.deepEqual([...records], ["paused", "new"]);
-});
-
-test("the other Saves send confirmed with the consent version on screen, the team for xAI, the source to replace", async () => {
-  const { calls, field, save } = draw(keyRows({}, NOW));
-  field("openai").value = "sk-admin-example";
-  await save("openai").fire("click");
-  field("xai").value = "xai-example";
-  field("xai", "team").value = "team-123";
-  await save("xai").fire("click");
-  assert.deepEqual(calls, [
-    ["spend", { provider: "openai", keyLabel: "OpenAI", secret: "sk-admin-example", consentVersion: KEY_CONSENT.version, confirmed: true }],
-    ["spend", { provider: "xai", keyLabel: "xAI", secret: "xai-example", teamId: "team-123", consentVersion: KEY_CONSENT.version, confirmed: true }],
+  assert.deepEqual(rows.map(({ provider, placeholder }) => [provider, placeholder]), [
+    ["openrouter", "API key"], ["openrouter", "Management key"], ["openai", "Admin key"],
+    ["anthropic", "Admin key"], ["xai", "Management key"], ["moonshot", "API key"], ["deepseek", "API key"],
   ]);
-  // A refused key is replaced on its own source, which keeps its history.
-  const refused = keyRows({ status: status([source(FIRST, "anthropic", { status: "ineligible_or_revoked" })]) }, NOW);
-  const again = draw(refused);
-  again.field("anthropic").value = "sk-ant-admin-example";
-  await again.save("anthropic").fire("click");
-  assert.equal(again.calls[0][1].sourceId, FIRST);
-  assert.equal(again.calls[0][1].confirmed, true);
-  // Nothing typed, nothing sent.
-  const empty = draw(keyRows({}, NOW));
-  await empty.save("moonshot").fire("click");
-  assert.deepEqual(empty.calls, []);
-});
-
-test("a successful xAI Save ends its edit and requests a repaint", async () => {
-  const repainted = [];
-  const drawn = draw(keyRows({}, NOW), {
-    saved: async (row) => { repainted.push([row.provider, drawn.field("xai", "team").value]); },
-  });
-  drawn.field("xai").value = "xai-example";
-  drawn.field("xai", "team").value = "team-123";
-  drawn.field("xai", "team").focus();
-  await drawn.save("xai").fire("click");
-  assert.equal(drawn.doc.activeElement, null);
-  assert.deepEqual(repainted, [["xai", "team-123"]]);
-});
-
-test("leaving the window keeps a typed key and its queued repaint", async () => {
-  const drawn = draw(keyRows({}, NOW));
-  const editing = drawn.field("openai");
-  editing.value = "sk-admin-pasted";
-  await editing.focus();
-  let repaints = 0;
-  const requestRepaint = keyRepaintGate(drawn.doc, drawn.mount);
-  requestRepaint(() => { repaints += 1; });
-  drawn.doc.hasFocus = () => false;
-  await drawn.mount.fire("focusout", { relatedTarget: null });
-  assert.equal(repaints, 0, "a window switch does not repaint over the typed key");
-  assert.equal(editing.value, "sk-admin-pasted");
-  drawn.doc.hasFocus = () => true;
-  await drawn.mount.fire("focusout", { relatedTarget: null });
-  assert.equal(repaints, 1, "the queued repaint runs once focus really leaves");
-});
-
-test("a repaint request leaves the focused key section untouched, then focusout repaints it once", async () => {
-  const drawn = draw(keyRows({}, NOW));
-  const originalChildren = [...drawn.mount.children];
-  const editing = drawn.field("openai");
-  editing.value = "sk-admin-being-edited";
-  await editing.focus();
-  const next = keyRows({
-    status: status([source(FIRST, "xai", { status: "pending_validation", lastObservedAt: null })]),
-  }, NOW);
-  let repaints = 0;
-  const requestRepaint = keyRepaintGate(drawn.doc, drawn.mount);
-  assert.equal(requestRepaint(() => {
-    repaints += 1;
-    renderKeys(drawn.doc, drawn.mount, next, drawn.handlers);
-  }), false);
-  assert.deepEqual(drawn.mount.children, originalChildren, "no node in the section moves while its input has focus");
-  assert.equal(drawn.doc.activeElement, editing);
-  assert.equal(editing.value, "sk-admin-being-edited");
-  assert.equal(repaints, 0);
-  const nextInput = drawn.field("xai", "team");
-  await nextInput.focus();
-  assert.equal(repaints, 0, "moving between inputs inside the section does not flush the repaint");
-  assert.equal(drawn.doc.activeElement, nextInput);
-  await nextInput.blur();
-  assert.equal(repaints, 1);
-  assert.equal(drawn.doc.activeElement, null);
-  assert.equal(drawn.field("xai"), undefined, "the submitted xAI row repaints after focus leaves");
-  await drawn.mount.fire("focusout", { relatedTarget: null });
-  assert.equal(repaints, 1, "the queued repaint is consumed only once");
-  const app = readFileSync(new URL("./app.js", import.meta.url), "utf8");
-  assert.match(app, /requestKeyRepaint\(\(\) => \{[\s\S]*?renderKeys\(document, elements\.keyRows, rows, keyHandlers\)/u);
-  assert.doesNotMatch(app, /preserveRows|insertBefore|querySelectorAll\("\[data-key-id\]"\)/u);
-});
-
-test("a successful xAI Save repaints while its kept Team ID cannot block the section", async () => {
-  const drawn = draw(keyRows({}, NOW));
-  const next = keyRows({
-    status: status([source(FIRST, "xai", { status: "pending_validation", lastObservedAt: null })]),
-  }, NOW);
-  const requestRepaint = keyRepaintGate(drawn.doc, drawn.mount);
-  const team = drawn.field("xai", "team");
-  drawn.field("xai").value = "xai-example";
-  team.value = "team-123";
-  await team.focus();
-  drawn.handlers.saved = async () => {
-    requestRepaint(() => renderKeys(drawn.doc, drawn.mount, next, drawn.handlers));
-  };
-  await drawn.save("xai").fire("click");
-  assert.equal(team.value, "team-123", "the submitted Team ID stayed in the old row until repaint");
-  assert.equal(drawn.doc.activeElement, null);
-  assert.equal(drawn.field("xai"), undefined, "Save repainted xAI into its checking state");
-  const app = readFileSync(new URL("./app.js", import.meta.url), "utf8");
-  assert.match(app, /saved: async \(\) => \{\s*drawnKeys = "";\s*await refresh\(\);/u);
-  assert.doesNotMatch(app, /input\.value !== ""/u);
-  assert.doesNotMatch(readFileSync(new URL("./pro.js", import.meta.url), "utf8"), /team\.value = ""/u);
+  for (const provider of KEY_PROVIDERS) assert.match(provider.url, /^https:\/\//u);
+  assert.ok(rows.every((row) => row.state === "empty"));
+  assert.equal(draw(rows).mount.children.length, 0);
 });
 
 test("the period is the sample's real month: this month, last month, an older month, or a balance", () => {
@@ -312,7 +80,7 @@ test("after Save a row checks the key, then shows the amount, its period, the cu
   for (const part of ["$12.34", "spent this month", "USD", "Updated 2 min ago"]) assert.ok(text.includes(part), part);
   assert.doesNotMatch(text, /Incomplete|Unavailable/u);
   const buttons = row("openai").all((node) => node.localName === "button");
-  assert.deepEqual(buttons.map((button) => button.dataset.keyAction), ["refresh", "remove"]);
+  assert.deepEqual(buttons.map((button) => button.dataset.keyAction), ["refresh", "replace", "remove"]);
   await buttons[0].fire("click");
   assert.deepEqual(calls, [["refresh", "openai"]]);
 });
@@ -375,13 +143,8 @@ test("errors are one short line that says what to do", async () => {
   const refused = keyRows({ status: status([source(FIRST, "openai", { status: "ineligible_or_revoked" })]) }, NOW);
   const drawn = draw(refused);
   assert.match(drawn.row("openai").textContent, /Project key won't work, use an Admin key/u);
-  assert.ok(drawn.field("openai"), "a refused key can be replaced right there");
-  // A refusal on Save lands on its own row.
-  const failing = draw(keyRows({}, NOW), { save: async () => ({ ok: false, kind: "invalid_input" }) });
-  failing.field("xai").value = "xai-example";
-  failing.field("xai", "team").value = "nope";
-  await failing.save("xai").fire("click");
-  assert.match(failing.row("xai").textContent, /Wrong team ID/u);
+  assert.equal(drawn.field("openai"), undefined);
+  assert.ok(drawn.row("openai").all((node) => node.dataset.keyAction === "replace").length);
   for (const provider of ["openai", "anthropic", "xai", "openrouter", "moonshot", "deepseek"]) {
     for (const kind of ["ineligible_or_revoked", "invalid_input", "keyring_unavailable", "rate_limited", "network", "storage"]) {
       const line = keyError(provider, kind);
@@ -404,10 +167,10 @@ test("OpenRouter's row reads its credits connection: checking, then the account 
   const text = draw([management]).row("openrouter").textContent;
   for (const part of ["$37.50", "balance", "USD", "Updated 2 min ago"]) assert.ok(text.includes(part), part);
   const refused = keyRows({ openrouter: { records: [{ id: "c1", provider: "OPENROUTER", state: "NEEDS_AUTH", readerId: "openrouter_credits" }], readings: [] } }, NOW).find((row) => row.credentialKind === "openrouter_management_key");
-  assert.deepEqual([refused.state, refused.error, refused.replace], ["error", "Key not accepted, paste a new one", true]);
-  // Its field is right there, so the tool row's Connect has somewhere to go.
+  assert.deepEqual([refused.state, refused.error], ["error", "Key not accepted, paste a new one"]);
   const drawn = draw([refused]);
-  assert.equal(drawn.field("openrouter").getAttribute("placeholder"), "Management key");
+  assert.equal(drawn.field("openrouter"), undefined);
+  assert.ok(drawn.row("openrouter").all((node) => node.dataset.keyAction === "replace").length);
 });
 
 test("OpenRouter key allowance never borrows the account balance identity", () => {
@@ -443,7 +206,7 @@ test("two OpenRouter accounts each show, refresh and remove their own, and a pau
   const act = (kind) => async (row) => { calls.push([kind, row.recordId]); return { ok: true }; };
   const drawn = draw(rows, { refresh: act("refresh"), remove: act("remove") });
   for (const index of [0, 1]) {
-    const [refresh, remove] = drawn.row("openrouter", index).all((node) => node.localName === "button");
+    const [refresh, , remove] = drawn.row("openrouter", index).all((node) => node.localName === "button");
     await refresh.fire("click");
     await remove.fire("click");
     await remove.fire("click");
@@ -458,4 +221,14 @@ test("two OpenRouter accounts each show, refresh and remove their own, and a pau
   // A paused connection alone has no row to read, refresh or remove.
   const paused = keyRows({ openrouter: { records: [record("acct-paused", false)], readings } }, NOW)[0];
   assert.deepEqual([paused.state, paused.recordId, paused.amount], ["empty", undefined, undefined]);
+});
+
+test("only saved keys have rows and replacement reopens the flow for the same source", async () => {
+  const rows = keyRows({ status: status([source(FIRST, "xai")]) }, NOW);
+  let target;
+  const { mount, row } = draw(rows, { replace: (item) => { target = item; } });
+  assert.equal(mount.querySelectorAll("input").length, 0, "a key field was left open on the page");
+  assert.equal(mount.querySelectorAll(".q-key").length, 1);
+  await row("xai").all((item) => item.dataset.keyAction === "replace")[0].fire("click");
+  assert.equal(target.sourceId, FIRST);
 });

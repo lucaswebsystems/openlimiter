@@ -51,7 +51,7 @@ function render(status) {
   const rows = keyRows({ status: { version: 1, localDisplayIsFree: true, ...status } }, NOW);
   const doc = fakeDocument();
   const mount = doc.createElement("div");
-  renderKeys(doc, mount, rows, { markFor: () => "", save: async () => ({ ok: true }), saveOpenrouter: async () => ({ ok: true }), refresh: async () => ({ ok: true }), remove: async () => ({ ok: true }) });
+  renderKeys(doc, mount, rows, { markFor: () => "", refresh: async () => ({ ok: true }), remove: async () => ({ ok: true }) });
   return { rows, cards: (provider) => mount.all((node) => node.dataset.keyRow === provider).map((node) => node.textContent) };
 }
 
@@ -64,10 +64,9 @@ test("two sources of one provider render their own amounts, each from its newest
       sample(FIRST, "3.33", "2026-09-07T12:00:00Z"),
     ],
   });
-  // OpenRouter's two key rows precede its two source rows.
-  const [inference, management, first, second] = cards("openrouter");
-  assert.match(inference, /Save/u);
-  assert.match(management, /Save/u);
+  assert.equal(cards("openrouter").length, 2, "only saved sources have rows");
+  const [first, second] = cards("openrouter");
+  assert.doesNotMatch(first + second, /Save/u);
   assert.ok(first.includes("Personal") && second.includes("Work"), first + second);
   assert.match(first, /\$3\.33/u);
   assert.equal(first.includes("22.20") || first.includes("1.11"), false, first);
@@ -80,7 +79,7 @@ test("a source with no sample of its own is checking its key, never showing a si
     sources: [source(FIRST, "Personal"), source(SECOND, "Work", { lastObservedAt: null, status: "pending_validation" })],
     samples: [sample(FIRST, "3.33", "2026-09-07T12:00:00Z")],
   });
-  const [, , first, second] = cards("openrouter");
+  const [first, second] = cards("openrouter");
   assert.match(first, /\$3\.33/u);
   assert.match(second, /Checking key/u);
   assert.equal(second.includes("3.33"), false, second);

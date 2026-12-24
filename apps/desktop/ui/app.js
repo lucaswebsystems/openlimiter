@@ -8,13 +8,6 @@
  * packages/connectors and packages/adapters as compiled. Nothing about quota
  * is decided in this file.
  *
- * The screen is one list of tools, built from the provider inventory (every
- * tool detected, connected, keyed or flagged, plus Claude Code, Antigravity
- * and OpenRouter always), each with its bars or one step; then one row per
- * API key; then the agents while any run. Settings, the plan, the account and
- * the links live in the menu. There are no tabs: everything is mounted when
- * the window starts (Lucas, 2026-10-01).
- *
  * Rust sits behind ./backend.js for everything this file cannot do itself.
  * Network traffic is limited to provider reads a person explicitly connected
  * and optional Pro sync after sign in.
@@ -22,7 +15,6 @@
 import {
   dedupeFailures,
   failureSentence,
-  freshness,
 } from "./engine/core/index.js";
 /* The one projection, names and drawing Home shares with the edge panel. */
 import {
@@ -30,6 +22,7 @@ import {
   holdReadings,
   inventoryModel,
   limitsKey,
+  limitRow,
   officialMark,
   patchLimits,
   projectReadings,
@@ -41,7 +34,7 @@ import { createOrderStore, ORDER_CHANGED_EVENT, reorderList } from "./reorder.js
 import { renderPlanCap } from "./plan-cap.js";
 import { paintSyncChoice, refreshDesktopTrial, renderSettings, tickDesktopTrial, useOrderStore, wireUpdates } from "./settings.js";
 import { mountAgents } from "./agents.js";
-import { keyRepaintGate, keyRows, refreshEntitlement, renderKeys, renderPro, saveOpenrouterConnection } from "./pro.js";
+import { keyRows, refreshEntitlement, renderKeys, renderPro } from "./pro.js";
 /* The phone panel and the device list it produces. Both live behind an
    account, and both are drawn by their own module rather than here. */
 import {
@@ -78,13 +71,10 @@ import {
   accountSyncConfiguredSnapshot,
   apiSpendRefresh,
   apiSpendRemoveSource,
-  apiSpendSaveSource,
+  disconnectProvider,
   apiSpendStatus,
   autostartFirstRunComplete,
   claudePollEnabled,
-  codexDeviceLoginCancel,
-  codexDeviceLoginStart,
-  codexDeviceLoginStatus,
   checkForUpdate,
   followView,
   installUpdate,
@@ -109,22 +99,7 @@ import { accountOfferShown, homeProviders } from "./home-state.js";
 /* Every value on a failure card came off a file this window did not write, so
    the card is built out of nodes and text rather than out of a markup string. */
 import { buildFailureRow } from "./failure-rows.js";
-import {
-  catalogueModel,
-  checkTool,
-  chooseTool,
-  claudeRuntimeNotice,
-  claudeState,
-  connectTool,
-  initConnections,
-  noteMetersRefreshed,
-  placeSetupPanels,
-  recordsFor,
-  refreshConnection,
-  removeConnection,
-  replaceOpenrouterKey,
-  saveOpenrouterKey,
-} from "./connections.js";
+import { claudeRuntimeNotice, initConnections, refreshConnection } from "./connections.js";
 import { ACCOUNT_OFFER_STORAGE_KEY, initFirstRun } from "./first-run.js";
 import { initWhatsNew, openWhatsNew } from "./whats-new.js";
 import { tabSwitcher } from "./tabs.js";
@@ -139,8 +114,6 @@ const elements = {
   spendSection: document.getElementById("spend-section"),
   spendRows: document.getElementById("spend-rows"),
   toolRows: document.getElementById("tool-rows"),
-  addTool: document.getElementById("add-tool"),
-  catalogue: document.getElementById("tool-catalogue"),
   keyRows: document.getElementById("key-rows"),
   agentsSection: document.getElementById("agents-section"),
   agentsMount: document.getElementById("agents-mount"),
@@ -623,7 +596,7 @@ const popovers = headerPopovers([
     onOpen: pairingPanelOpened, onClose: pairingPanelClosed },
 ]);
 
-const tabs = tabSwitcher({
+tabSwitcher({
   tabs: document.querySelectorAll('[role="tab"]'),
   panels: document.querySelectorAll('[role="tabpanel"]'),
   onSelect: (id) => {
@@ -642,7 +615,7 @@ for (const node of document.querySelectorAll("[data-copy-aria]")) {
     node.setAttribute("title", value);
   }
 }
-elements.usageConnect?.addEventListener("click", () => tabs.select(document.getElementById("tab-tools")));
+elements.usageConnect?.addEventListener("click", (event) => flow.open({ trigger: event.currentTarget }));
 document.getElementById("pair-phone")?.addEventListener("click", (event) => {
   event.stopPropagation();
   elements.phoneButton?.click();
@@ -712,10 +685,14 @@ window.addEventListener("openlimiter:pro-changed", () => {
 
 /* ------------------------------------------------------------------ reading */
 
-async function collect(now) {
-  const cacheRead = await readCache();
+function collect(cacheRead, now) {
   if (!cacheRead.ok && cacheRead.reason !== BACKEND_ABSENT) {
-    throw new Error(cacheRead.message === "cache_invalid" ? "cache_invalid" : "cache_unreadable");
+    /* The scan and billing have their own results even when Usage cannot read. */
+    return {
+      snapshots: holdReadings(heldSnapshots, now, claudePoll === true),
+      flags: inventory.flags, failures: [],
+      cacheError: cacheRead.message === "cache_invalid" ? "cache_invalid" : "cache_unreadable",
+    };
   }
   return projectReadings(cacheRead.ok ? cacheRead.value : null, now);
 }
@@ -736,13 +713,6 @@ let claudePoll = null;
 /* The last change from this window stands, and the copy an older terminal
    runtime reads could not be written. */
 let claudePollMirrorFailed = false;
-
-/**
- * Whether a fresh Claude reading that arrived through the local statusline is
- * in the cache right now: the difference between Claude Code being set up
- * and collecting, and set up and waiting.
- */
-let freshLocalClaude = false;
 
 /** One alert per failed provider, in the core's own sentence. */
 function paintFailures(failures) {
@@ -779,7 +749,6 @@ async function repaintHome() {
      a repaint of numbers already on screen and must not blank them. */
   if (elements.loading !== null && heldSnapshots.length === 0 && drawnTools === "") elements.loading.hidden = false;
   try {
-    const now = new Date().toISOString();
     /* The Claude request switch first, so every row this pass draws, held
        ones included, is validated against it as it stands now. */
     const pollResult = await claudePollEnabled();
@@ -787,11 +756,13 @@ async function repaintHome() {
       ? pollResult.value.enabled
       : null;
     claudePollMirrorFailed = pollResult.ok && pollResult.value?.mirrorFailed === true;
-    const [collected, detectionResult, connectionResult, spendResult] = await Promise.all([
-      collect(now), listDetectedProviders(), listConnections(), apiSpendStatus(),
+    const [cacheRead, detectionResult, connectionResult, spendResult] = await Promise.all([
+      readCache(), listDetectedProviders(), listConnections(), apiSpendStatus(),
     ]);
+    const now = new Date().toISOString();
+    const collected = collect(cacheRead, now);
     const detections = detectionResult.ok ? detectionResult.value : null;
-    const connections = connectionResult.ok ? normalizeConnectionList(connectionResult.value) : [];
+    const connections = connectionResult.ok ? normalizeConnectionList(connectionResult.value) : inventory.connections;
     adoptDetectedProviders(detections);
     const removed = readRemovedProviders();
     /* Displayable rows only: the active account, measured, fresh or held stale
@@ -803,28 +774,16 @@ async function repaintHome() {
     const visibleFailures = collected.failures.filter((failure) =>
       configuredProviders.includes(failure.provider)
     );
-    freshLocalClaude = visible.some(
-      (snapshot) =>
-        snapshot.provider === "CLAUDE" &&
-        (snapshot.provenance?.sourceKind === "statusline_payload" ||
-          ((snapshot.provenance === undefined ||
-            snapshot.provenance === null) &&
-            snapshot.source === "native_payload")) &&
-        freshness(snapshot.observedAt, snapshot.expiresAt, now) === "fresh"
-    );
-
     heldSnapshots = visible;
     cacheError = collected.cacheError;
     inventory = { flags: collected.flags, detections, connections, removed };
     spendStatus = spendResult.ok ? spendResult.value : null;
-    paintTools(visible, now);
+    flow.update({ ...inventory, snapshots: visible, status: spendStatus });
     paintKeys(now);
+    paintTools(visible, now);
     if (cacheError && elements.refreshStatus) elements.refreshStatus.textContent = say("cacheUnreadable");
     else if (elements.refreshStatus?.textContent === say("cacheUnreadable")) elements.refreshStatus.textContent = "";
     paintFailures(visibleFailures);
-
-    /* Claude Code's setup panel reads the cache through the flag set above. */
-    noteMetersRefreshed();
   } catch (error) {
     /* A failed read keeps what the data rules still draw of the rows already
        on screen (fresh, or stale with its age), and says why in one sentence. */
@@ -840,10 +799,8 @@ async function repaintHome() {
 
 let drawnUsage = "";
 let drawnTools = "";
-let drawnCatalogue = "";
 /* Which rows have their small menu open, kept across redraws. */
 const openMenus = new Set();
-let catalogueOpen = false;
 
 /* The provider order the Usage list, the edge panel and the tray menu share,
    and the Usage list's grips (reorder.js). Claude's runtime notice rides in
@@ -876,21 +833,12 @@ document.addEventListener("keydown", (event) => {
   if (event.key === "Escape") usageList.escape();
 });
 
-const toolHandlers = {
-  /* OpenRouter connects through its key row, so its Connect goes there. */
-  connect: (code) => {
-    document.getElementById("tab-tools")?.click();
-    return code === "OPENROUTER" ? focusKey("openrouter") : connectTool(code);
-  },
-  check: (code) => checkTool(code),
-};
+function openTool(code, trigger) {
+  flow.open({ code, trigger });
+}
 
-const catalogueHandlers = {
-  connect: (code) => chooseTool(code, "connect"),
-  check: (code) => chooseTool(code, "check"),
-};
+const toolHandlers = { connect: openTool, check: openTool };
 
-/** Draw the list from the inventory, and the catalogue of what is not in it. */
 function paintTools(snapshots, now) {
   const model = inventoryModel({
     snapshots,
@@ -899,16 +847,18 @@ function paintTools(snapshots, now) {
     connections: inventory.connections,
     configured: readConfiguredProviders(),
     removed: inventory.removed,
-    claude: claudeState(),
+    claude: flow.claude,
+    progress: flow.progress,
     order: order.state,
   }, now);
   /* Redrawn only when something on it changed, so a step in flight keeps
      its button and its line. */
   const { usage, tools } = splitInventory(model);
+  firstRun?.update({ detections: inventory.detections, model });
   hasBars = usage.some((tool) => tool.windows.length > 0);
   paintAccountOffer();
   /* Under Claude's bars while the terminal runtime is older than this app. */
-  const runtimeNotice = claudeRuntimeNotice();
+  const runtimeNotice = claudeRuntimeNotice(flow.runtime);
   /* The order's generation too: a save that did not land redraws from the
      order on disk even where the model reads the same as the last drawn. */
   const usageKey = limitsKey(usage) + (runtimeNotice === null ? "" : "runtime notice") + "@" + order.generation;
@@ -919,7 +869,7 @@ function paintTools(snapshots, now) {
   } else {
     patchLimits(elements.usageRows, usage);
   }
-  if (elements.usageEmpty !== null) elements.usageEmpty.hidden = cacheError !== null || usage.length !== 0;
+  if (elements.usageEmpty !== null) elements.usageEmpty.hidden = cacheError !== null || usage.length !== 0 || !elements.spendSection.hidden;
   const key = limitsKey(tools);
   if (key !== drawnTools) {
     drawnTools = key;
@@ -927,30 +877,8 @@ function paintTools(snapshots, now) {
   } else {
     patchLimits(elements.toolRows, tools);
   }
-  placeSetupPanels();
   if (elements.loading !== null) elements.loading.hidden = true;
-  const catalogue = catalogueModel(tools.map((tool) => tool.code));
-  const catalogueKey = limitsKey(catalogue);
-  if (catalogueKey !== drawnCatalogue) {
-    drawnCatalogue = catalogueKey;
-    renderLimits(document, elements.catalogue, catalogue, { handlers: catalogueHandlers });
-  } else {
-    patchLimits(elements.catalogue, catalogue);
-  }
-  elements.addTool.hidden = catalogue.length === 0;
-  paintCatalogue();
 }
-
-function paintCatalogue() {
-  const open = catalogueOpen && !elements.addTool.hidden;
-  elements.catalogue.hidden = !open;
-  elements.addTool.setAttribute("aria-expanded", String(open));
-}
-
-elements.addTool?.addEventListener("click", () => {
-  catalogueOpen = !catalogueOpen;
-  paintCatalogue();
-});
 
 /* A press of Remove that waits four seconds for its second press. */
 function confirmButton(label, onConfirm) {
@@ -993,8 +921,7 @@ function text(className, value) {
 
 /**
  * A row's small menu: its switch, a fix for another account that needs one,
- * and Remove for a stored connection. A switched off tool that always has a
- * row is switched back on from here.
+ * and Remove for a stored connection.
  */
 function fillMore(tool, panel) {
   if (tool.code !== "MANUAL") {
@@ -1036,14 +963,14 @@ function fillMore(tool, panel) {
     fix.className = "q-btn q-btn-ghost";
     fix.textContent = say(words.action);
     fix.setAttribute("title", say(words.detail, { name: tool.name }));
-    fix.addEventListener("click", () => void (route === "connect" ? connectTool(tool.code) : checkTool(tool.code)));
+    fix.addEventListener("click", () => openTool(tool.code, fix));
     panel.append(moreLine(text("q-morelabel", say(words.issue, { name: tool.name })), fix));
   }
   if (tool.code !== "OPENROUTER") {
-    for (const record of recordsFor(tool.code)) {
-      panel.append(moreLine(text("q-morelabel", String(record.accountAlias ?? record.maskedLabel ?? tool.name)),
+    for (const record of inventory.connections.filter((item) => providerCode(item.provider) === tool.code)) {
+      panel.append(moreLine(text("q-morelabel", String(record.accountAlias ?? tool.name)),
         confirmButton(say("removeTool"), async () => {
-          await removeConnection(record.id);
+          await disconnectProvider(record.id);
           await refresh();
         })));
     }
@@ -1053,67 +980,33 @@ function fillMore(tool, panel) {
 /* ------------------------------------------------------------ the key rows */
 
 let drawnKeys = "";
-const requestKeyRepaint = keyRepaintGate(document, elements.keyRows);
-
-/** Move to a key row's field, for a tool row whose Connect is its key. */
-function focusKey(provider) {
-  const field = elements.keyRows.querySelector(`[data-key-row="${provider}"] input`);
-  field?.scrollIntoView({ behavior: "smooth", block: "center" });
-  field?.focus({ preventScroll: true });
-  return say("pasteOpenRouterKey");
-}
-
 const keyHandlers = {
   markFor: officialMark,
-  /* A refused row replaces only its connection. An empty row adds one. */
-  saveOpenrouter: async (secret, recordId, credentialKind) => {
-    return saveOpenrouterConnection(secret, recordId, credentialKind, {
-      replace: replaceOpenrouterKey,
-      save: saveOpenrouterKey,
-    });
-  },
-  /* A saved source reads once right away, so the row goes from Checking key
-     to its amount without waiting for the next native poll. */
-  save: async (input) => {
-    const known = new Set((spendStatus?.sources ?? []).map((source) => source.id));
-    const result = await apiSpendSaveSource(input);
-    if (result.ok) {
-      const saved = input.sourceId ?? result.value?.sources?.find((source) => !known.has(source.id))?.id;
-      if (saved) await apiSpendRefresh(saved, false);
-    }
-    return result;
-  },
-  saved: async () => {
-    drawnKeys = "";
-    await refresh();
-  },
+  replace: (key, trigger) => flow.open({ key, trigger }),
   refresh: async (row) => {
     const result = row.kind === "quota" ? await refreshConnection(row.recordId) : await apiSpendRefresh(row.sourceId, true);
     await refresh();
     return result;
   },
   remove: async (row) => {
-    const result = row.kind === "quota" ? await removeConnection(row.recordId) : await apiSpendRemoveSource(row.sourceId, false);
+    const result = row.kind === "quota" ? await disconnectProvider(row.recordId) : await apiSpendRemoveSource(row.sourceId, false);
     await refresh();
     return result;
   },
 };
 
-/** Draw every current key row once no key field owns focus. */
 function paintKeys(now) {
-  requestKeyRepaint(() => {
-    const records = inventory.connections.filter((entry) => providerCode(entry.provider) === "OPENROUTER");
-    /* Every account's readings: keyRows binds each row to its own connection's. */
-    const readings = heldSnapshots.filter((row) => row.provider === "OPENROUTER" && Number.isFinite(row.limitAmount));
-    const rows = keyRows({ status: spendStatus, openrouter: { records, readings } }, now);
-    const key = JSON.stringify(rows);
-    if (key === drawnKeys) return;
-    renderKeys(document, elements.keyRows, rows, keyHandlers);
-    const spendRows = rows.filter((row) => row.state === "reading" && (row.amount || row.cny));
-    elements.spendSection.hidden = spendRows.length === 0;
-    renderKeys(document, elements.spendRows, spendRows, keyHandlers, { readOnly: true });
-    drawnKeys = key;
-  });
+  const records = inventory.connections.filter((entry) => providerCode(entry.provider) === "OPENROUTER");
+  const readings = heldSnapshots.filter((row) => row.provider === "OPENROUTER" && Number.isFinite(row.limitAmount));
+  const opencode = inventory.connections.filter((entry) => providerCode(entry.provider) === "OPENCODE");
+  const rows = keyRows({ status: spendStatus, opencode, openrouter: { records, readings } }, now);
+  const key = JSON.stringify(rows);
+  if (key === drawnKeys) return;
+  renderKeys(document, elements.keyRows, rows, keyHandlers);
+  const spendRows = rows.filter((row) => row.state === "reading" && (row.amount || row.cny));
+  elements.spendSection.hidden = spendRows.length === 0;
+  renderKeys(document, elements.spendRows, spendRows, keyHandlers, { readOnly: true });
+  drawnKeys = key;
 }
 
 bindHomeRefresh({
@@ -1153,12 +1046,11 @@ document.addEventListener("click", (event) => {
   if (choice !== null) setTheme(choice.getAttribute("data-theme-choice") === "light" ? "light" : "dark");
 });
 
-/* The tools' steps: Claude Code's setup, the pasted keys, Codex's import. */
-initConnections({
-  onMetersChanged: () => {
-    void refresh();
+const flow = initConnections({
+  onMetersChanged: refresh,
+  repaint: () => {
+    if (inventory.detections || drawnTools) paintTools(heldSnapshots, new Date().toISOString());
   },
-  hasFreshLocalClaude: () => freshLocalClaude,
 });
 
 /* The agents section exists only while a session does. */
@@ -1188,21 +1080,16 @@ void accountStatus().then(async (result) => {
   syncConfigured();
 }, () => {});
 
-initFirstRun({
+const firstRun = initFirstRun({
   setProviderEnabled,
-  detectProviders: listDetectedProviders,
   markFor: officialMark,
+  limitRow,
+  open: flow.open,
+  scan: flow.scan,
+  read: flow.read,
+  changed: refresh,
   autostartFirstRun: autostartFirstRunComplete,
-  codexSignIn: codexDeviceLoginStart,
-  codexSignInPoll: codexDeviceLoginStatus,
-  codexSignInCancel: codexDeviceLoginCancel,
-  /* Rust says so once its first scan lands, and after every collection, so
-     Connect fills in from the real scan rather than the empty inventory a
-     window opened before it. */
-  onScanUpdate: (handler) => listen("collector-updated", handler),
-  onContinue: () => {
-    void refresh();
-  },
+  onContinue: refresh,
 });
 
 void followView(refresh);

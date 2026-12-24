@@ -60,54 +60,38 @@
       aria-describedby="first-run-intro"
     >
       <div class="first-run-panel surface">
-        <div class="first-run-lockup" role="img" aria-label="OpenLimiter">
-          <img class="brand-lockup-light" src="./brand/openlimiter-lockup-light.svg" alt="" />
-          <img class="brand-lockup-dark" src="./brand/openlimiter-lockup-dark.svg" alt="" />
-        </div>
-        <!--
-          Two steps, named before the first one starts. A person who can see
-          where the setup ends is a person who will finish it, and there is
-          nothing here worth hiding behind a progress bar with no labels.
+        <div class="first-run-content">
+          <div class="first-run-lockup" role="img" aria-label="OpenLimiter">
+            <img class="brand-lockup-light" src="./brand/openlimiter-lockup-light.svg" alt="" />
+            <img class="brand-lockup-dark" src="./brand/openlimiter-lockup-dark.svg" alt="" />
+          </div>
+          <!--
+            Two steps, named before the first one starts. A person who can see
+            where the setup ends is a person who will finish it, and there is
+            nothing here worth hiding behind a progress bar with no labels.
 
-          Connect is the whole setup: the first bar comes before any account,
-          and the window offers the account under that bar once it lands. Bars
-          is not a screen at all: it is the window.
-        -->
-        <ol class="first-run-steps" id="first-run-steps" hidden>
-          <li data-step="connect" aria-current="step">Connect</li>
-          <li data-step="bars">Bars</li>
-        </ol>
+            Connect is the whole setup: the first bar comes before any account,
+            and the window offers the account under that bar once it lands. Bars
+            is not a screen at all: it is the window.
+          -->
+          <ol class="first-run-steps" id="first-run-steps" hidden>
+            <li data-step="connect" aria-current="step">Connect</li>
+            <li data-step="bars">Bars</li>
+          </ol>
 
-        <!--
-          Connect. A detection list that fills itself in: one row for each tool
-          this machine has, and one line naming the tools it does not. Nothing
-          here asks for an account or turns on anything a person did not see.
-          Show my bars is the only way out, and it stays on screen at any
-          window height.
-        -->
-        <div id="first-run-setup" hidden>
-          <h1 id="first-run-title" tabindex="-1">Connect your tools</h1>
-          <p id="first-run-intro" class="first-run-intro">Each login goes only to its own provider. Nothing goes to OpenLimiter unless you sign in.</p>
-          <div id="first-run-launch-note" class="first-run-launch-note" role="note" hidden>
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-              <path d="M12 3 20 6v5c0 5-3.4 8.2-8 10-4.6-1.8-8-5-8-10V6l8-3Z" />
-              <path d="M12 8v4M12 16h.01" />
-            </svg>
-            <p>
-              <strong id="first-run-launch-title"></strong>
-              <span id="first-run-launch-detail"></span>
+          <div id="first-run-setup" hidden>
+            <h1 id="first-run-title" tabindex="-1">Connect your tools</h1>
+            <p id="first-run-intro" class="first-run-intro">Each login goes only to its own provider. Nothing goes to OpenLimiter unless you sign in.</p>
+            <p id="first-run-status" class="first-run-status" role="status" aria-live="polite" aria-atomic="true">
+              Checking local tools.
             </p>
+            <div id="first-run-providers" class="first-run-providers" hidden></div>
           </div>
-          <div id="first-run-providers" class="first-run-providers" hidden></div>
-          <p id="first-run-absent" class="first-run-absent"></p>
-          <p id="first-run-status" class="first-run-status" role="status" aria-live="polite" aria-atomic="true">
-            Checking local tools.
-          </p>
-          <div class="first-run-footer">
-            <button type="button" id="first-run-continue" class="first-run-continue">
-              Show my bars
-            </button>
-          </div>
+        </div>
+        <div class="first-run-footer">
+          <button type="button" id="first-run-continue" class="first-run-continue">
+            Show my bars
+          </button>
         </div>
       </div>
     </section>
@@ -289,48 +273,21 @@
           <div class="q-card q-tools">
             <div id="tool-rows" class="q-limits" aria-label="Tools"></div>
 
-          <!-- The one setup panel a Connect opens, under the list. -->
-            <section id="claude-card" class="q-setup" aria-labelledby="claude-setup-title" tabindex="-1" hidden>
-            <div class="q-setup-header">
-              <h3 id="claude-setup-title" class="q-setup-title">Connect Claude Code</h3>
-              <button type="button" class="q-iconbtn q-setup-close" data-setup-close aria-label="Close">
-                <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" aria-hidden="true" focusable="false"><path d="m4.5 4.5 7 7M11.5 4.5l-7 7" /></svg>
-              </button>
-            </div>
-            <div id="claude-body" class="q-setup-body"></div>
-            <p id="claude-note" class="q-fstatus" role="status"></p>
-            </section>
-            <section id="antigravity-add" class="q-setup" aria-labelledby="antigravity-setup-title" tabindex="-1" hidden>
-            <div class="q-setup-header">
-              <h3 id="antigravity-setup-title" class="q-setup-title">Connect Antigravity</h3>
-              <button type="button" class="q-iconbtn q-setup-close" data-setup-close aria-label="Close">
-                <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" aria-hidden="true" focusable="false"><path d="m4.5 4.5 7 7M11.5 4.5l-7 7" /></svg>
-              </button>
-            </div>
-            <div id="antigravity-body" class="q-setup-body"></div>
-            <p id="antigravity-note" class="q-fstatus" role="status"></p>
-            </section>
-            <section id="opencode-add" class="q-setup" aria-labelledby="opencode-setup-title" tabindex="-1" hidden>
-            <div class="q-setup-header">
-              <h3 id="opencode-setup-title" class="q-setup-title">Connect OpenCode</h3>
-              <button type="button" class="q-iconbtn q-setup-close" data-setup-close aria-label="Close">
-                <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" aria-hidden="true" focusable="false"><path d="m4.5 4.5 7 7M11.5 4.5l-7 7" /></svg>
-              </button>
-            </div>
-            <div id="opencode-body" class="q-setup-body"></div>
-            <p id="opencode-note" class="q-fstatus" role="status"></p>
-            </section>
-
-            <button type="button" id="add-tool" class="q-addrow" aria-expanded="false" aria-controls="tool-catalogue">
+            <button type="button" id="add-tool" class="q-addrow" aria-haspopup="dialog">
             <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" aria-hidden="true" focusable="false"><path d="M8 3.2v9.6M3.2 8h9.6" /></svg>
             <span>Add a tool</span>
             </button>
-            <div id="tool-catalogue" class="q-limits q-catalogue" aria-label="Add a tool" hidden></div>
           </div>
         </section>
         <section class="q-section" aria-labelledby="keys-title">
           <div class="q-head"><h2 id="keys-title">API keys</h2></div>
-          <div id="key-rows" class="q-card q-keys"></div>
+          <div class="q-card">
+            <div id="key-rows" class="q-keys"></div>
+            <button type="button" id="add-key" class="q-addrow" aria-haspopup="dialog">
+              <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" aria-hidden="true" focusable="false"><path d="M8 3.2v9.6M3.2 8h9.6" /></svg>
+              <span>Add a key</span>
+            </button>
+          </div>
         </section>
       </div>
 

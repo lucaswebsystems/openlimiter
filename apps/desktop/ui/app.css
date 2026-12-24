@@ -117,14 +117,6 @@ html[data-first-run="complete"] .first-run {
   color: var(--heading);
 }
 
-.first-run-kicker {
-  margin: var(--ol-space-5) 0 var(--ol-space-1);
-  font: var(--ol-weight-semibold) var(--ol-text-micro) / var(--ol-leading-body)
-    var(--ol-font-mono);
-  letter-spacing: 0.14em;
-  color: var(--accent);
-}
-
 .first-run h1 {
   margin: 0;
   font-family: var(--ol-font-sans);
@@ -161,8 +153,7 @@ html[data-first-run="complete"] .first-run {
   border-bottom: 0;
 }
 
-.first-run-identity,
-.first-run-fact {
+.first-run-identity {
   display: flex;
   align-items: center;
   min-width: 0;
@@ -186,80 +177,16 @@ html[data-first-run="complete"] .first-run {
   color: var(--heading);
 }
 
-.first-run-fact {
-  justify-content: flex-end;
-  gap: var(--ol-space-2);
-  color: var(--heading);
-  font-size: var(--ol-text-body);
-}
-
-.first-run-check {
-  color: var(--meter-ok);
-  font-weight: var(--ol-weight-semibold);
-}
-
-.first-run-detail,
-.first-run-caption,
 .first-run-status {
   color: var(--muted);
   font-size: var(--ol-text-caption);
-}
-
-.first-run[data-empty="true"] .first-run-panel {
-  width: min(28rem, 100%);
-  text-align: center;
-}
-
-.first-run[data-empty="true"] .first-run-lockup,
-.first-run[data-empty="true"] .first-run-intro,
-.first-run[data-empty="true"] .first-run-launch-note,
-.first-run[data-empty="true"] .first-run-status,
-.first-run[data-empty="true"] .first-run-continue {
-  display: none;
-}
-
-.first-run[data-empty="true"] h1 {
-  margin: 0;
-  font-size: var(--ol-text-title);
-}
-
-.first-run[data-empty="true"] .first-run-providers {
-  margin-top: var(--ol-space-5);
 }
 
 .first-run-empty-actions {
   display: flex;
   justify-content: center;
   gap: var(--ol-space-2);
-}
-
-.first-run-empty-action {
-  display: inline-flex;
-  min-height: 2.5rem;
-  align-items: center;
-  justify-content: center;
-  padding: 0 var(--ol-space-4);
-  border: 1px solid var(--ol-hairline-strong);
-  border-radius: var(--ol-radius-xs);
-  color: var(--ol-heading);
-  font-size: var(--ol-text-caption);
-  font-weight: var(--ol-weight-semibold);
-  text-decoration: none;
-}
-
-.first-run-empty-action.primary {
-  border-color: var(--ol-primary);
-  background: var(--ol-primary);
-  color: var(--ol-on-primary);
-}
-
-.first-run-detail::before {
-  content: "·";
-  margin-right: var(--ol-space-2);
-}
-
-.first-run-caption {
-  text-align: right;
+  margin-block: var(--ol-space-2);
 }
 
 button.first-run-install {
@@ -1452,39 +1379,6 @@ button.confirming {
   }
 }
 
-/* Layout rules for provider catalogue rows */
-.catalogue-row {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: space-between;
-  gap: var(--ol-space-3) var(--ol-space-4);
-  padding: var(--ol-space-3) var(--ol-space-4);
-  border-bottom: 1px solid var(--hairline);
-}
-
-.catalogue-row:last-child {
-  border-bottom: 0;
-}
-
-.catalogue-ident {
-  display: flex;
-  align-items: center;
-  gap: var(--ol-space-3);
-  min-width: 0;
-}
-
-.catalogue-platforms {
-  font-size: var(--ol-text-caption);
-  color: var(--muted);
-}
-
-.catalogue-action {
-  display: flex;
-  align-items: center;
-  gap: var(--ol-space-2);
-}
-
 /* Product surface */
 
 body {
@@ -1563,6 +1457,7 @@ button.first-run-continue:hover {
 }
 
 .first-run {
+  grid-template-columns: minmax(0, 1fr);
   min-height: 100svh;
   padding: var(--ol-space-5);
   background: radial-gradient(
@@ -1623,60 +1518,6 @@ button.first-run-continue:hover {
   margin: var(--ol-space-2) 0 var(--ol-space-4);
   color: var(--ol-muted);
   font-size: var(--ol-text-caption);
-}
-
-.first-run-launch-note {
-  display: grid;
-  grid-template-columns: auto minmax(0, 1fr);
-  align-items: start;
-  gap: var(--ol-space-3);
-  margin: var(--ol-space-2) 0 var(--ol-space-3);
-  padding: var(--ol-space-2) var(--ol-space-3);
-  border: 1px solid var(--ol-accent-subtle);
-  border-radius: var(--ol-radius-sm);
-  background: var(--ol-accent-subtle);
-  color: var(--ol-accent);
-}
-
-.first-run-launch-note > svg {
-  width: 1rem;
-  height: 1rem;
-  margin-top: calc(var(--ol-space-1) / 2);
-}
-
-.first-run-launch-note p {
-  display: flex;
-  min-width: 0;
-  flex-direction: column;
-  gap: var(--ol-space-1);
-  margin: 0;
-}
-
-.first-run-launch-note strong {
-  color: var(--ol-heading);
-  font-size: var(--ol-text-caption);
-  font-weight: var(--ol-weight-semibold);
-}
-
-.first-run-launch-note span {
-  color: var(--ol-soft);
-  font-size: var(--ol-text-micro);
-  line-height: var(--ol-leading-body);
-}
-
-/* The launch notice replaces the generic intro instead of pushing the primary
-   action below the native 520 by 720 window. The rows return to the compact
-   density used by the original first run surface only while that notice is
-   present, which keeps all nine providers and the dashboard action visible.
-   Only the setup step's intro gives way: the account step's sentence is what
-   says why an account exists, and the notice is not on that screen. */
-.first-run[data-launch-notice="visible"] #first-run-setup .first-run-intro {
-  display: none;
-}
-
-.first-run[data-launch-notice="visible"] .first-run-row {
-  min-height: var(--ol-first-run-row-min-height);
-  padding-block: var(--ol-space-1);
 }
 
 .first-run-providers {
@@ -1771,32 +1612,12 @@ button.first-run-continue:hover {
 .first-run-subtitle {
   color: var(--ol-muted);
   font-size: var(--ol-text-micro);
-  line-height: 1;
+  line-height: var(--ol-leading-tight);
 }
 
-.first-run-fact,
-.first-run-missing {
-  display: flex;
-  align-items: center;
-  justify-content: flex-end;
-  gap: var(--ol-space-2);
-  color: var(--ol-heading);
-  font-size: var(--ol-text-caption);
-}
-
-.first-run-check {
-  color: var(--ol-meter-ok);
-}
-
-.first-run-caption,
-.first-run-detail,
 .first-run-status {
   color: var(--ol-muted);
   font-size: var(--ol-text-micro);
-}
-
-.first-run-missing .first-run-caption {
-  color: var(--ol-meter-critical);
 }
 
 /* The link blue, which reads 7.4:1 dark and 7.6:1 light; the brand blue on
@@ -2211,239 +2032,6 @@ pre {
   font-size: var(--ol-text-micro);
 }
 
-#catalogue-rows {
-  overflow: visible;
-}
-
-.catalogue-group {
-  position: sticky;
-  z-index: 2;
-  top: 0;
-  display: flex;
-  min-height: 2rem;
-  align-items: center;
-  justify-content: space-between;
-  padding: var(--ol-space-1) var(--ol-space-3);
-  border-bottom: 1px solid var(--ol-hairline);
-  background: color-mix(in srgb, var(--ol-surface) 94%, transparent);
-  backdrop-filter: blur(12px);
-}
-
-.catalogue-group[data-availability="planned"] {
-  background: var(--ol-raised);
-}
-
-.catalogue-group-copy {
-  display: flex;
-  min-width: 0;
-  flex-wrap: wrap;
-  align-items: baseline;
-  gap: var(--ol-space-1) var(--ol-space-2);
-}
-
-.catalogue-group-name,
-.catalogue-group-count {
-  color: var(--ol-muted);
-  font-family: var(--ol-font-sans);
-  font-size: var(--ol-text-micro);
-  font-weight: var(--ol-weight-semibold);
-  letter-spacing: 0.08em;
-  text-transform: uppercase;
-}
-
-.catalogue-group-note {
-  color: var(--ol-faint);
-  font-size: var(--ol-text-micro);
-}
-
-.catalogue-row {
-  display: grid;
-  min-height: 3.75rem;
-  grid-template-columns: minmax(10rem, 1fr) 6.5rem 8.5rem auto auto;
-  align-items: center;
-  gap: var(--ol-space-3);
-  padding: var(--ol-space-2) var(--ol-space-3);
-  border-bottom: 1px solid var(--ol-hairline);
-  transition: background-color var(--ol-motion-fast) var(--ol-ease-out);
-}
-
-.catalogue-row[data-availability="planned"] {
-  background: color-mix(in srgb, var(--ol-raised) 38%, transparent);
-}
-
-.catalogue-row[data-availability="planned"] .catalogue-mark {
-  border-color: var(--ol-hairline);
-  background: transparent;
-  color: var(--ol-faint);
-  box-shadow: none;
-}
-
-.catalogue-row[data-availability="planned"] .catalogue-name .name {
-  color: var(--ol-soft);
-}
-
-.catalogue-row[data-availability="planned"] .catalogue-access {
-  border-color: var(--ol-hairline);
-  background: transparent;
-  color: var(--ol-muted);
-}
-
-.catalogue-row[data-availability="planned"] .catalogue-state .state-dot {
-  background: transparent;
-  box-shadow: inset 0 0 0 1px var(--ol-faint);
-}
-
-.catalogue-row[data-availability="ready"]:hover {
-  background: var(--ol-raised);
-}
-
-.catalogue-ident {
-  display: flex;
-  min-width: 0;
-  align-items: center;
-  gap: var(--ol-space-3);
-}
-
-.catalogue-mark {
-  display: grid;
-  width: 2rem;
-  height: 2rem;
-  flex: none;
-  place-items: center;
-  border: 1px solid var(--ol-hairline);
-  border-radius: var(--ol-radius-sm);
-  background: var(--ol-raised);
-  color: var(--ol-soft);
-  font-family: var(--ol-font-sans);
-  font-size: var(--ol-text-micro);
-  font-weight: var(--ol-weight-bold);
-  letter-spacing: 0.04em;
-}
-
-.catalogue-mark svg {
-  width: 1.25rem;
-  height: 1.25rem;
-}
-
-.catalogue-mark[data-provider="CLAUDE"] {
-  color: var(--ol-provider-claude);
-}
-.catalogue-mark[data-provider="OPENROUTER"] {
-  color: var(--ol-provider-openrouter);
-}
-.catalogue-mark[data-provider="CODEX"] {
-  color: var(--ol-provider-codex);
-}
-.catalogue-mark[data-provider="ANTIGRAVITY"] {
-  color: var(--ol-provider-antigravity);
-}
-.catalogue-mark[data-provider="GEMINI_CLI"] {
-  color: var(--ol-provider-gemini);
-}
-.catalogue-mark[data-provider="OPENCODE"] {
-  color: var(--ol-provider-opencode);
-}
-.catalogue-mark[data-provider="GROK"] {
-  color: var(--ol-provider-grok);
-}
-.catalogue-mark[data-provider="KIMI"] {
-  color: var(--ol-provider-kimi);
-}
-.catalogue-mark[data-provider="MANUAL"] {
-  color: var(--ol-provider-manual);
-}
-
-.catalogue-name {
-  display: flex;
-  min-width: 0;
-  flex-direction: column;
-  gap: var(--ol-space-1);
-}
-
-.catalogue-name .name,
-.catalogue-description {
-  overflow: hidden;
-  line-height: 1.1;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.catalogue-name .name {
-  color: var(--ol-heading);
-  font-size: var(--ol-text-body);
-  font-weight: var(--ol-weight-semibold);
-}
-
-.catalogue-description {
-  color: var(--ol-muted);
-  font-size: var(--ol-text-micro);
-}
-
-.catalogue-access,
-.catalogue-state {
-  display: inline-flex;
-  width: max-content;
-  align-items: center;
-  gap: var(--ol-space-1);
-  color: var(--ol-muted);
-  font-size: var(--ol-text-micro);
-  white-space: nowrap;
-}
-
-.catalogue-access {
-  padding: var(--ol-space-1) var(--ol-space-2);
-  border: 1px solid var(--ol-hairline);
-  border-radius: var(--ol-radius-pill);
-  background: var(--ol-raised);
-}
-
-.catalogue-access[data-access="automatic"] {
-  border-color: color-mix(in srgb, var(--ol-live) 35%, var(--ol-hairline));
-  color: var(--ol-live);
-}
-
-.catalogue-access[data-access="key"] {
-  border-color: var(--ol-accent-subtle);
-  color: var(--ol-accent);
-}
-
-.catalogue-state .state-dot {
-  width: 0.4rem;
-  height: 0.4rem;
-  background: var(--ol-faint);
-}
-
-.catalogue-state[data-tone="live"] .state-dot {
-  background: var(--ol-live);
-  box-shadow: 0 0 0 0.2rem var(--ol-live-soft);
-}
-
-.catalogue-state[data-tone="ready"] .state-dot {
-  background: var(--ol-accent);
-}
-
-.catalogue-state[data-tone="attention"] .state-dot {
-  background: var(--ol-meter-high);
-}
-
-.catalogue-action {
-  display: flex;
-  justify-content: flex-end;
-}
-
-.catalogue-action button {
-  min-width: 5.75rem;
-  min-height: 2rem;
-  padding: var(--ol-space-1) var(--ol-space-3);
-  font-size: var(--ol-text-caption);
-}
-
-.catalogue-action button.primary {
-  border-color: var(--ol-primary);
-  background: var(--ol-primary);
-  color: var(--ol-on-primary);
-}
-
 .provider-editor {
   margin-top: var(--ol-space-3);
   border: 1px solid var(--ol-accent-subtle);
@@ -2609,10 +2197,25 @@ pre {
 
 /* ----------------------------------------------- the two step first run */
 
-/* Show my bars and its helper line, pinned to the bottom of the window while
-   the list scrolls under them, so the one way out is never below the fold of
-   the 520 by 720 window, whatever the machine has installed. */
+/* Reserve the footer outside the scrolling content so it cannot cover a mark. */
+.first-run-panel {
+  display: flex;
+  min-width: 0;
+  max-height: calc(100dvh - 2 * var(--ol-space-5));
+  flex-direction: column;
+}
+
+.first-run-content {
+  overflow-y: auto;
+}
+
+.first-run-bars {
+  grid-column: 1 / -1;
+  min-width: 0;
+}
+
 .first-run-footer {
+  flex: none;
   position: sticky;
   bottom: 0;
   margin-top: var(--ol-space-3);
@@ -2623,18 +2226,6 @@ pre {
 
 .first-run-footer button.first-run-continue {
   margin-top: 0;
-}
-
-/* The tools this machine does not have, named once under the list. */
-.first-run-absent {
-  margin: var(--ol-space-2) var(--ol-space-1) 0;
-  color: var(--ol-muted);
-  font-size: var(--ol-text-micro);
-  line-height: var(--ol-leading-body);
-}
-
-.first-run-absent:empty {
-  display: none;
 }
 
 /* The action slot, and the reason it has a floor width.
@@ -2658,72 +2249,14 @@ pre {
   outline: none;
 }
 
-/* A note is words, not a control: it wraps inside a fixed width and never
-   squeezes the tool name to an ellipsis. Below 560 pixels the slot gives up
-   its floor and a note moves under the description. */
-.first-run-note {
-  max-width: 16rem;
-}
-
 @media (max-width: 559px) {
   .first-run-action {
     min-width: 0;
   }
 
-  .first-run-action[data-kind="note"] {
-    grid-column: 1 / -1;
-    justify-content: flex-start;
-    /* Lined up with the description, past the mark and its gap. */
-    padding-left: calc(2rem + var(--ol-space-3));
+  .first-run-name {
+    white-space: normal;
   }
-
-  .first-run-action[data-kind="note"] .first-run-note {
-    max-width: none;
-    text-align: left;
-  }
-}
-
-/* What a row says when it has no honest control to offer. */
-.first-run-note {
-  color: var(--ol-muted);
-  font-size: var(--ol-text-micro);
-  text-align: right;
-}
-
-/* Everything a state needs to say that a button cannot hold. It spans both
-   columns and grows the row downward, so the identity column keeps its place
-   while an install line or a device code is on screen. */
-.first-run-disclosure {
-  display: grid;
-  gap: var(--ol-space-2);
-  grid-column: 1 / -1;
-  margin-top: var(--ol-space-2);
-}
-
-.first-run-hint {
-  margin: 0;
-  color: var(--ol-muted);
-  font-size: var(--ol-text-micro);
-  line-height: var(--ol-leading-body);
-}
-
-.first-run-hint:empty {
-  display: none;
-}
-
-/* The line a person copies, drawn as the code it is: the darkest ground in
-   the sheet, one hairline, and it scrolls sideways rather than wrapping a
-   command in half. */
-.first-run-command {
-  overflow-x: auto;
-  margin: 0;
-  padding: var(--ol-space-2) var(--ol-space-3);
-  border: 1px solid var(--ol-hairline);
-  border-radius: var(--ol-radius-sm);
-  background: var(--ol-code);
-  color: var(--ol-body);
-  font-size: var(--ol-text-caption);
-  white-space: pre;
 }
 
 /* The device code, read off the screen and typed into a browser, so it is
@@ -2736,14 +2269,6 @@ pre {
   letter-spacing: 0.12em;
 }
 
-.first-run-device-actions {
-  display: flex;
-  align-items: center;
-  gap: var(--ol-space-2);
-}
-
-/* Cancel, and the copy controls. Present from the first frame of a device
-   flow and never styled as a mistake, because leaving is a real answer. */
 button.first-run-quiet-button {
   min-height: var(--ol-control-height);
   padding-inline: var(--ol-space-3);
@@ -2752,19 +2277,8 @@ button.first-run-quiet-button {
   font-size: var(--ol-text-caption);
 }
 
-/* The one line a sign in row says out loud. It has no :empty rule, so it is
-   in the accessibility tree before its first sentence arrives. */
-.first-run-said {
-  margin: 0;
-  color: var(--ol-muted);
-  font-size: var(--ol-text-micro);
-  line-height: var(--ol-leading-body);
-}
-
-/* The page, the code, its countdown and Cancel, removed when the flow ends. */
-.first-run-device {
-  display: grid;
-  gap: var(--ol-space-2);
+button.first-run-continue.first-run-quiet-button {
+  background: transparent;
 }
 
 /* The time the device code has left, under the code. Not a live region: a
