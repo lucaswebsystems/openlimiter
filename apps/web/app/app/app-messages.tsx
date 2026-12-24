@@ -36,7 +36,7 @@ type ClientPage = Exclude<keyof typeof pages, "/app/desktop">;
 export function appMessagesFor(messages: AbstractIntlMessages, page: ClientPage): AbstractIntlMessages {
   const { hub } = messages;
   if (!hub || typeof hub === "string" || typeof hub.cloud === "string") throw new Error("Missing app messages");
-  if (page === "/app/cli") return pickClientMessages(messages, ["signIn", ["hub", "cliPage"]]);
+  if (page === "/app/cli") return pickClientMessages(messages, ["signIn", ["hub", "cliPage", "syncFailed"]]);
   if (page === "/app/openrouter/callback") return { hub: { cloud: { callback: hub.cloud.callback, unconfirmed: hub.cloud.unconfirmed } } };
 
   const pair = page === "/app/pair";

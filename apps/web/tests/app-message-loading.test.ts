@@ -64,6 +64,17 @@ afterEach(() => {
 });
 
 describe("app message loading", () => {
+  it("gives the terminal page every sentence it asks for", () => {
+    const { hub } = appMessagesFor(catalog, "/app/cli");
+    const source = readFileSync("app/app/cli/cli-page-view.tsx", "utf8");
+    const keys = [...source.matchAll(/\bt\("([\w.]+)"/gu)].map(([, key]) => key!);
+    expect(keys.length).toBeGreaterThan(20);
+    for (const key of keys) {
+      const sentence = key.split(".").reduce<unknown>((copy, part) => (copy as Record<string, unknown> | undefined)?.[part], hub);
+      expect(typeof sentence, key).toBe("string");
+    }
+  });
+
   it("keeps visible sentences and control labels in the catalogs", () => {
     const literals: string[] = [];
     const files = readdirSync("app/app", { recursive: true, encoding: "utf8" })
