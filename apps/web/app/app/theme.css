@@ -504,7 +504,7 @@
   border-radius: var(--ol-radius-sm);
   background-color: var(--ol-surface);
   box-shadow: var(--ol-elev-2);
-  max-height: min(42rem, calc(100svh - 5rem));
+  max-height: calc(100svh - 5rem);
   overflow-y: auto;
   /* The toolbar never wraps; its menu must, or a long note widens every button. */
   overflow-x: hidden;

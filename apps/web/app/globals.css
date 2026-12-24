@@ -514,6 +514,12 @@ main:has([data-account-removed]) > header {
   color: var(--ol-heading);
 }
 
+@media (pointer: coarse) {
+  .ol-switch {
+    min-height: var(--ol-control-height-touch);
+  }
+}
+
 .ol-switch-track {
   position: relative;
   display: inline-flex;

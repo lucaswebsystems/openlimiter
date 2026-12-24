@@ -136,7 +136,7 @@ export type ButtonProps = ComponentProps<"button"> & { tone?: ButtonTone };
 
 export function Button({ tone = "ghost", className = "", type = "button", children, ...rest }: ButtonProps) {
   return (
-    <button type={type} className={`${buttonBase} ${buttonTone[tone]} ${className}`} {...rest}>
+    <button type={type} className={`${buttonBase} pointer-coarse:min-h-control-touch ${buttonTone[tone]} ${className}`} {...rest}>
       {children}
     </button>
   );
