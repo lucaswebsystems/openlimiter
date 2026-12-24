@@ -103,4 +103,12 @@ describe("built statusline entry on a fresh install", () => {
     expect(readFileSync(output, "utf8")).toMatch(/^\d+\.\d+\.\d+\S*\n$/u);
     expect(readdirSync(profile)).toEqual([]);
   });
+
+  // Windows opens each file slowly, and a host starts this command at every event.
+  it("starts from one file", () => {
+    const entry = readFileSync("packages/cli/dist/bin.js", "utf8");
+    const loaded = [...entry.matchAll(/^import\b[^"\n]*"([^"]+)";$|\bawait import\("([^"]+)"\)/gmu)].map(match => match[1] ?? match[2]!);
+    expect(loaded).toContain("node:fs");
+    expect(loaded.filter(name => !name.startsWith("node:"))).toEqual([]);
+  });
 });

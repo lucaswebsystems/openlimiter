@@ -18,5 +18,6 @@ export * from "./types.js";
 export * from "./windows-system-tool.js";
 export * from "./contracts/wire.js";
 export * from "./activity/contract.js";
+export { writeActivityEvent } from "./activity/spool.js";
 export * from "./contracts/notify.js";
 export * from "./contracts/surfaces.js";
