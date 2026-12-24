@@ -101,9 +101,9 @@
 
       Every way into an account goes through this body: the account menu, the
       phone popover and the offer under the first bar all open this sheet. Two
-      copies of a password field is two places for a bug to live, and the
-      second one is always the one that stops being fixed, so the body is one
-      set of nodes. The GitHub mark is the file in marks/, inlined on
+      copies of a code field is two places for a bug to live, and the second
+      one is always the one that stops being fixed, so the body is one set of
+      nodes. The GitHub mark is the file in marks/, inlined on
       currentColor so it takes the colour of the control it sits in; a test
       fails if the drawing and the file ever drift. The Google G is that file,
       in its own four colours, unmodified. Microsoft's four squares are four
@@ -156,18 +156,25 @@
             <form id="account-email-form" class="sign-in-email" hidden>
               <label class="sign-in-field" for="account-email">Email</label>
               <input id="account-email" class="field" type="email" autocomplete="email" required />
-              <label class="sign-in-field" for="account-password">Password</label>
-              <input id="account-password" class="field" type="password" autocomplete="current-password" minlength="8" required />
-              <div class="sign-in-email-actions">
-                <button type="submit" id="account-email-sign-in" class="filled">Sign in</button>
-                <button type="button" id="account-email-create">Create account</button>
-              </div>
-              <!-- The form's own answer lands under the form. -->
-              <p id="sign-in-email-status" class="sign-in-status" role="status" aria-live="polite">
-                <span class="sign-in-status-mark" aria-hidden="true"></span>
-                <span id="sign-in-email-status-text"></span>
-              </p>
+              <button type="submit" id="account-email-send" class="filled">Email me a code</button>
             </form>
+            <!-- The second step. A provider button above still works while the
+                 code is waited for. -->
+            <form id="account-code-form" class="sign-in-email" hidden>
+              <p id="account-code-sent" class="sign-in-sent"></p>
+              <label class="sign-in-field" for="account-code">6 digit code</label>
+              <input id="account-code" class="field sign-in-code" type="text" inputmode="numeric" autocomplete="one-time-code" spellcheck="false" aria-describedby="account-code-sent" />
+              <button type="submit" id="account-code-submit" class="filled">Sign in</button>
+            </form>
+            <!-- What either email step has to say lands under its form. -->
+            <p id="sign-in-email-status" class="sign-in-status" role="status" aria-live="polite">
+              <span class="sign-in-status-mark" aria-hidden="true"></span>
+              <span id="sign-in-email-status-text"></span>
+            </p>
+            <div id="account-code-choices" class="sign-in-choices" hidden>
+              <button type="button" id="account-code-again" class="sign-in-link">Send a new code</button>
+              <button type="button" id="account-code-other" class="sign-in-link">Use another address</button>
+            </div>
             <!-- The arrival. The body gives way to one check and the address
                  for a moment, with nothing live underneath it; the sentence
                  is announced from the status row above, which keeps its place

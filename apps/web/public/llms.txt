@@ -32,7 +32,7 @@ OpenLimiter never asks for a vendor password: every sign in happens on that vend
 - Desktop tray application for Windows and Linux, with a macOS preview, built on continuous integration and attached to the GitHub release. The Windows build is unsigned: in SmartScreen, choose More info, then Run anyway. The macOS preview is ad hoc signed but not notarised: open it once, then System Settings, Privacy and Security, Open Anyway. It updates by new download.
 - Web hub at https://openlimiter.com/app, account first: sign in, connect, bars. Signed in, it shows the bounded percentages your own devices synced.
 - Progressive web app. The hub installs to a phone or desktop home screen from the browser and keeps working offline.
-- An account, with sign in through GitHub, Google, Microsoft, or a six digit code sent to your email address. Sync is on from the moment you sign in. It syncs bounded quota readings and nothing else. The account page has Your data, where you download a copy of what the hosted service holds about you or delete the account.
+- An account, with the same sign in on the web and in the desktop app: GitHub, Google, Microsoft, or a six digit code sent to your email address. Sync is on from the moment you sign in. It syncs bounded quota readings and nothing else. The account page has Your data, where you download a copy of what the hosted service holds about you or delete the account.
 - The phone. Signing in to the web app on a phone is free. Pairing by code is part of Pro: choose Pair your phone on the desktop, scan the code, then add the web app to a home screen.
 - Agent adapters that inject the bounded budget block, installed with `openlimiter hooks install <agent>`.
 

@@ -42,16 +42,20 @@ const AUTH_DIAGNOSTICS_FILE: &str = "auth-diagnostics.log";
 const AUTH_DIAGNOSTICS_LINES: usize = 50;
 /// The Supabase Auth error codes a diagnostics line or a sentence may name.
 /// Any other code is `other`, and no server text is ever kept at all.
-const NAMED_AUTH_ERROR_CODES: [&str; 11] = [
+const NAMED_AUTH_ERROR_CODES: [&str; 15] = [
     "flow_state_not_found",
     "flow_state_expired",
     "bad_code_verifier",
-    "email_not_confirmed",
     "user_banned",
     "signup_disabled",
     "provider_disabled",
     "validation_failed",
-    "invalid_credentials",
+    "otp_expired",
+    "otp_disabled",
+    "email_provider_disabled",
+    "email_address_invalid",
+    "email_address_not_authorized",
+    "over_email_send_rate_limit",
     "over_request_rate_limit",
     "unexpected_failure",
 ];
@@ -107,7 +111,18 @@ pub enum AccountFailure {
     /// The service has not switched this provider on. Answered before a
     /// browser tab is opened, so the window can say so in its own words.
     ProviderDisabled,
-    EmailConfirmationRequired,
+    /// The service has not switched email sign in on.
+    EmailDisabled,
+    /// The mail could not be sent, for its own limit or any other reason.
+    EmailNotSent,
+    /// Asked again too soon. The last email is still good, so the window keeps
+    /// its code field and says how long to wait.
+    EmailTooSoon {
+        seconds: u32,
+    },
+    /// A wrong and an expired code get one answer from the service.
+    CodeRefused,
+    TooManyTries,
     /// The account already holds as many devices as it may. The upload was
     /// refused for that reason alone, so the window says which reason it was
     /// instead of showing a sync that quietly never happens.
@@ -151,6 +166,7 @@ struct AuthPostFailure {
     failure: AccountFailure,
     status: Option<u16>,
     error_code: Option<&'static str>,
+    wait_seconds: Option<u32>,
 }
 
 impl AuthPostFailure {
@@ -159,6 +175,7 @@ impl AuthPostFailure {
             failure,
             status: None,
             error_code: None,
+            wait_seconds: None,
         }
     }
 }
@@ -185,12 +202,18 @@ impl SaveSessionFailure {
     }
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct EmailAccountInput {
+pub struct EmailAddressInput {
     pub email: String,
-    pub password: String,
-    pub create: bool,
+}
+
+/// No `Debug`: nothing may print the address or the code.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct EmailCodeInput {
+    pub email: String,
+    pub code: String,
 }
 
 #[derive(Debug, Deserialize)]
@@ -263,8 +286,9 @@ fn valid_email(value: &str) -> bool {
     trimmed.len() <= 320 && trimmed.contains('@') && !trimmed.chars().any(char::is_control)
 }
 
-fn valid_password(value: &str) -> bool {
-    (8..=512).contains(&value.len()) && !value.chars().any(char::is_control)
+/// The window turns what was typed or pasted into plain digits first.
+fn valid_code(value: &str) -> bool {
+    value.len() == 6 && value.bytes().all(|byte| byte.is_ascii_digit())
 }
 
 fn configured() -> bool {
@@ -276,7 +300,7 @@ fn configured() -> bool {
 
 /// Supabase's error code from an error body of either shape it sends,
 /// `{"error_code": ...}` or `{"error": ...}`, as a named code or `other`.
-/// Message text (`msg`, `error_description`) is never read.
+/// Message text (`msg`, `error_description`) is never read here.
 fn auth_error_code(body: &[u8]) -> Option<&'static str> {
     let value = serde_json::from_slice::<serde_json::Value>(body).ok()?;
     let code = ["error_code", "error"]
@@ -290,11 +314,21 @@ fn auth_error_code(body: &[u8]) -> Option<&'static str> {
     )
 }
 
+/// How long the service asks to wait, which it says in its sentence and
+/// nowhere else ("... you can only request this after 42 seconds."). This is
+/// the one place that sentence is read, and only its number leaves here.
+fn wait_seconds(body: &[u8]) -> Option<u32> {
+    let value = serde_json::from_slice::<serde_json::Value>(body).ok()?;
+    let (_, rest) = value.get("msg")?.as_str()?.split_once(" after ")?;
+    let (seconds, unit) = rest.split_once(' ')?;
+    let seconds = seconds.parse::<u32>().ok()?;
+    unit.starts_with("second").then(|| seconds.clamp(1, 3_600))
+}
+
 fn auth_failure_from_code(error_code: Option<&'static str>) -> AccountFailure {
     match error_code {
         Some("flow_state_not_found" | "flow_state_expired") => AccountFailure::OauthFlowExpired,
         Some("bad_code_verifier") => AccountFailure::OauthRejected,
-        Some("email_not_confirmed") => AccountFailure::EmailConfirmationRequired,
         Some("user_banned") => AccountFailure::UserBanned,
         Some("signup_disabled") => AccountFailure::SignupDisabled,
         Some("other") | None => AccountFailure::authentication(),
@@ -302,6 +336,34 @@ fn auth_failure_from_code(error_code: Option<&'static str>) -> AccountFailure {
             error_code: Some(error_code),
         },
     }
+}
+
+/// Why an email with a code did not go out. Whatever is not named here is the
+/// mail itself failing, and the window points at the ways in that need none.
+fn email_request_failure(mut error: AuthPostFailure) -> AuthPostFailure {
+    error.failure = match (error.error_code, error.wait_seconds) {
+        (_, Some(seconds)) => AccountFailure::EmailTooSoon { seconds },
+        (Some("email_provider_disabled" | "otp_disabled"), _) => AccountFailure::EmailDisabled,
+        (Some("validation_failed" | "email_address_invalid"), _) => AccountFailure::InvalidInput,
+        (Some("over_request_rate_limit"), _) => AccountFailure::TooManyTries,
+        _ if matches!(error.failure, AccountFailure::Authentication { .. }) => {
+            AccountFailure::EmailNotSent
+        }
+        _ => error.failure,
+    };
+    error
+}
+
+/// Why a code did not sign anybody in.
+fn email_code_failure(mut error: AuthPostFailure) -> AuthPostFailure {
+    match (error.error_code, error.status) {
+        (Some("otp_expired"), _) => error.failure = AccountFailure::CodeRefused,
+        (Some("over_request_rate_limit"), _) | (_, Some(429)) => {
+            error.failure = AccountFailure::TooManyTries
+        }
+        _ => {}
+    }
+    error
 }
 
 fn auth_diagnostic_lock() -> &'static std::sync::Mutex<()> {
@@ -737,7 +799,15 @@ async fn auth_post(path: &str, body: serde_json::Value) -> Result<AuthResponse, 
     if !configured() {
         return Err(AuthPostFailure::plain(AccountFailure::Unconfigured));
     }
-    let endpoint = format!("{}{}", configured_url().trim_end_matches('/'), path);
+    auth_post_to(configured_url(), path, body).await
+}
+
+async fn auth_post_to(
+    base: &str,
+    path: &str,
+    body: serde_json::Value,
+) -> Result<AuthResponse, AuthPostFailure> {
+    let endpoint = format!("{}{}", base.trim_end_matches('/'), path);
     let payload = serde_json::to_vec(&body)
         .map_err(|_| AuthPostFailure::plain(AccountFailure::InvalidInput))?;
     let mut response = client()
@@ -756,16 +826,14 @@ async fn auth_post(path: &str, body: serde_json::Value) -> Result<AuthResponse, 
         .chunk()
         .await
         .map_err(|_| AuthPostFailure {
-            failure: AccountFailure::Network,
             status: Some(status.as_u16()),
-            error_code: None,
+            ..AuthPostFailure::plain(AccountFailure::Network)
         })?
     {
         if bytes.len() + chunk.len() > MAX_RESPONSE_BYTES {
             return Err(AuthPostFailure {
-                failure: AccountFailure::authentication(),
                 status: Some(status.as_u16()),
-                error_code: None,
+                ..AuthPostFailure::plain(AccountFailure::authentication())
             });
         }
         bytes.extend_from_slice(&chunk);
@@ -776,12 +844,12 @@ async fn auth_post(path: &str, body: serde_json::Value) -> Result<AuthResponse, 
             failure: auth_failure_from_code(error_code),
             status: Some(status.as_u16()),
             error_code,
+            wait_seconds: wait_seconds(&bytes).filter(|_| status.as_u16() == 429),
         });
     }
     serde_json::from_slice(&bytes).map_err(|_| AuthPostFailure {
-        failure: AccountFailure::authentication(),
         status: Some(status.as_u16()),
-        error_code: None,
+        ..AuthPostFailure::plain(AccountFailure::authentication())
     })
 }
 
@@ -1800,40 +1868,89 @@ pub async fn account_status(
     })
 }
 
+/// A PKCE verifier and its challenge.
+fn pkce_pair() -> (String, String) {
+    let verifier = format!(
+        "{}{}",
+        uuid::Uuid::new_v4().simple(),
+        uuid::Uuid::new_v4().simple()
+    );
+    let challenge = URL_SAFE_NO_PAD.encode(Sha256::digest(verifier.as_bytes()));
+    (verifier, challenge)
+}
+
+/// Where a request for a code says it comes from. Both email templates know it.
+const CODE_ASKED_FROM: &str = "https://openlimiter.com/app?from=desktop";
+
+/// Send the email that carries the code. The first one makes the account, as
+/// it does on the site.
 #[tauri::command]
-pub async fn account_email(
-    input: EmailAccountInput,
-    store: State<'_, KeyringStore>,
-) -> Result<AccountStatus, AccountFailure> {
-    let email = input.email.trim().to_lowercase();
-    if !valid_email(&email) || !valid_password(&input.password) {
+pub async fn account_email_code(input: EmailAddressInput) -> Result<(), AccountFailure> {
+    if !configured() {
+        return Err(AccountFailure::Unconfigured);
+    }
+    request_email_code(configured_url(), &input.email).await
+}
+
+async fn request_email_code(base: &str, email: &str) -> Result<(), AccountFailure> {
+    let email = email.trim().to_lowercase();
+    if !valid_email(&email) {
         return Err(AccountFailure::InvalidInput);
     }
-    let path = if input.create {
-        "/auth/v1/signup"
-    } else {
-        "/auth/v1/token?grant_type=password"
-    };
-    let response = auth_post(
-        path,
-        serde_json::json!({ "email": email, "password": input.password }),
+    /* The email templates leave the link out for this address, because a link
+    cannot sign in a window. The verifier is dropped on purpose as well: should
+    a link ever be sent, it leaves a code that nobody can exchange instead of a
+    session in a browser's address bar, and the six digits work as ever. */
+    let (_, challenge) = pkce_pair();
+    let asked_from = url::form_urlencoded::byte_serialize(CODE_ASKED_FROM.as_bytes())
+        .collect::<String>();
+    auth_post_to(
+        base,
+        &format!("/auth/v1/otp?redirect_to={asked_from}"),
+        serde_json::json!({
+            "email": email,
+            "create_user": true,
+            "code_challenge": challenge,
+            "code_challenge_method": "s256",
+        }),
     )
     .await
-    .map_err(|error| record_auth_post_failure("email", "exchange", error))?;
-    if input.create
-        && response.access_token.is_none()
-        && response
-            .user
-            .as_ref()
-            .and_then(|user| user.email.as_deref())
-            .is_some_and(valid_email)
-    {
-        return Err(AccountFailure::EmailConfirmationRequired);
+    .map(|_| ())
+    .map_err(|error| record_auth_post_failure("email", "request", email_request_failure(error)))
+}
+
+/// Trade the six digits from the email for a session.
+#[tauri::command]
+pub async fn account_email_verify(
+    input: EmailCodeInput,
+    store: State<'_, KeyringStore>,
+) -> Result<AccountStatus, AccountFailure> {
+    if !configured() {
+        return Err(AccountFailure::Unconfigured);
     }
-    let previous = stored_session(store.inner()).ok();
-    save_session(store.inner(), response, previous.as_ref())
+    verify_email_code(configured_url(), store.inner(), input).await
+}
+
+async fn verify_email_code(
+    base: &str,
+    store: &dyn SecretStore,
+    input: EmailCodeInput,
+) -> Result<AccountStatus, AccountFailure> {
+    let email = input.email.trim().to_lowercase();
+    if !valid_email(&email) || !valid_code(&input.code) {
+        return Err(AccountFailure::InvalidInput);
+    }
+    let response = auth_post_to(
+        base,
+        "/auth/v1/verify",
+        serde_json::json!({ "type": "email", "email": email, "token": input.code }),
+    )
+    .await
+    .map_err(|error| record_auth_post_failure("email", "exchange", email_code_failure(error)))?;
+    let previous = stored_session(store).ok();
+    save_session(store, response, previous.as_ref())
         .map_err(|error| record_save_failure("email", "save", error))?;
-    Ok(status_for(store.inner(), true))
+    Ok(status_for(store, true))
 }
 
 fn request_head(stream: &mut std::net::TcpStream, deadline: std::time::Instant) -> Option<String> {
@@ -2048,12 +2165,7 @@ pub async fn account_oauth(
     listener
         .set_nonblocking(true)
         .map_err(|_| AccountFailure::OauthBusy)?;
-    let verifier = format!(
-        "{}{}",
-        uuid::Uuid::new_v4().simple(),
-        uuid::Uuid::new_v4().simple()
-    );
-    let challenge = URL_SAFE_NO_PAD.encode(Sha256::digest(verifier.as_bytes()));
+    let (verifier, challenge) = pkce_pair();
     let mut authorize = Url::parse(&format!(
         "{}/auth/v1/authorize",
         configured_url().trim_end_matches('/')
@@ -2394,10 +2506,6 @@ mod tests {
             serde_json::json!({ "kind": "oauth_rejected" })
         );
         assert_eq!(
-            serde_json::to_value(failure("email_not_confirmed")).expect("confirmation failure"),
-            serde_json::json!({ "kind": "email_confirmation_required" })
-        );
-        assert_eq!(
             serde_json::to_value(failure("user_banned")).expect("banned failure"),
             serde_json::json!({ "kind": "user_banned" })
         );
@@ -2696,11 +2804,381 @@ mod tests {
     }
 
     #[test]
-    fn email_and_password_validation_is_bounded() {
+    fn both_emails_leave_the_link_out_for_the_desktop() {
+        for template in [
+            include_str!("../../../../docs/email-templates/magic-link.html"),
+            include_str!("../../../../docs/email-templates/confirm-signup.html"),
+        ] {
+            let (before, rest) = template
+                .split_once(&format!("{{{{ if ne .RedirectTo \"{CODE_ASKED_FROM}\" }}}}"))
+                .expect("the condition names this address");
+            let (browser, rest) = rest.split_once("{{ else }}").expect("the desktop's own words");
+            assert!(before.contains("{{ .Token }}") && browser.contains("{{ .ConfirmationURL }}"));
+            assert!(!before.contains("ConfirmationURL") && !rest.contains("ConfirmationURL"));
+        }
+    }
+
+    #[test]
+    fn email_and_code_validation_is_strict() {
         assert!(valid_email("person@example.com"));
         assert!(!valid_email("missing-at.example.com"));
-        assert!(valid_password("eight888"));
-        assert!(!valid_password("short"));
+        assert!(valid_code("012345"));
+        for code in [
+            "",
+            "12345",
+            "1234567",
+            "12 456",
+            "12345a",
+            "-12345",
+            "\u{ff11}\u{ff12}\u{ff13}\u{ff14}\u{ff15}\u{ff16}",
+            "\u{661}\u{662}\u{663}",
+        ] {
+            assert!(!valid_code(code), "{code}");
+        }
+        let address = |value| serde_json::from_value::<EmailAddressInput>(value).is_ok();
+        assert!(address(
+            serde_json::json!({ "email": "person@example.com" })
+        ));
+        assert!(!address(
+            serde_json::json!({ "email": "person@example.com", "password": "eight888" })
+        ));
+        let code = |value| serde_json::from_value::<EmailCodeInput>(value).is_ok();
+        assert!(code(
+            serde_json::json!({ "email": "person@example.com", "code": "012345" })
+        ));
+        assert!(!code(serde_json::json!({ "email": "person@example.com" })));
+        assert!(!code(
+            serde_json::json!({ "email": "person@example.com", "code": "012345", "create": true })
+        ));
+    }
+
+    /// A service on this machine that gives each request the next answer, and
+    /// hands back the head and the body of everything it was sent.
+    fn stub_service(
+        answers: Vec<(u16, String)>,
+    ) -> (
+        String,
+        std::thread::JoinHandle<Vec<(String, serde_json::Value)>>,
+    ) {
+        let _ = rustls::crypto::ring::default_provider().install_default();
+        let listener = TcpListener::bind("127.0.0.1:0").expect("listener");
+        let base = format!("http://{}/", listener.local_addr().expect("address"));
+        let served = std::thread::spawn(move || {
+            answers
+                .into_iter()
+                .map(|(status, answer)| {
+                    let (mut stream, _) = listener.accept().expect("connection");
+                    let mut received = Vec::new();
+                    let mut chunk = [0_u8; 1024];
+                    let (head, body) = loop {
+                        let count = stream.read(&mut chunk).expect("read");
+                        assert!(count > 0, "the request ended early");
+                        received.extend_from_slice(&chunk[..count]);
+                        let text = String::from_utf8(received.clone()).expect("text");
+                        let Some((head, body)) = text.split_once("\r\n\r\n") else { continue };
+                        let length = head
+                            .lines()
+                            .find_map(|line| line.to_ascii_lowercase().strip_prefix("content-length: ").map(str::to_string))
+                            .and_then(|length| length.parse::<usize>().ok())
+                            .expect("a length");
+                        if body.len() == length {
+                            break (head.to_string(), serde_json::from_str(body).expect("json"));
+                        }
+                    };
+                    stream
+                        .write_all(
+                            format!(
+                                "HTTP/1.1 {status} Stub\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{answer}",
+                                answer.len()
+                            )
+                            .as_bytes(),
+                        )
+                        .expect("answer");
+                    (head, body)
+                })
+                .collect()
+        });
+        (base, served)
+    }
+
+    fn typed_code(code: &str) -> EmailCodeInput {
+        EmailCodeInput {
+            email: " Person@Example.com ".to_string(),
+            code: code.to_string(),
+        }
+    }
+
+    fn auth_diagnostics() -> String {
+        let path = crate::state::state_directory()
+            .expect("a test directory")
+            .join(AUTH_DIAGNOSTICS_FILE);
+        std::fs::read_to_string(path).unwrap_or_default()
+    }
+
+    #[tokio::test]
+    async fn an_address_alone_asks_for_a_code_and_the_link_can_never_carry_a_session() {
+        let (base, served) = stub_service(vec![(200, "{}".to_string()), (200, "{}".to_string())]);
+        for _ in 0..2 {
+            request_email_code(&base, " Person@Example.com ")
+                .await
+                .expect("the email went out");
+        }
+        let requests = served.join().expect("requests");
+        for (head, body) in &requests {
+            assert!(
+                head.starts_with("POST /auth/v1/otp?redirect_to=https%3A%2F%2Fopenlimiter.com%2Fapp%3Ffrom%3Ddesktop HTTP/1.1\r\n"),
+                "{head}"
+            );
+            assert!(head.to_ascii_lowercase().contains("\r\napikey:"));
+            let challenge = body["code_challenge"].as_str().expect("a challenge");
+            assert_eq!(
+                URL_SAFE_NO_PAD.decode(challenge).expect("base64url").len(),
+                32
+            );
+            /* The whole request: no password, and nothing that says who holds the verifier. */
+            assert_eq!(
+                *body,
+                serde_json::json!({
+                    "email": "person@example.com",
+                    "create_user": true,
+                    "code_challenge": challenge,
+                    "code_challenge_method": "s256",
+                })
+            );
+        }
+        assert_ne!(
+            requests[0].1["code_challenge"],
+            requests[1].1["code_challenge"]
+        );
+        assert_eq!(auth_diagnostics(), "");
+    }
+
+    #[test]
+    fn a_challenge_belongs_to_its_verifier() {
+        let (verifier, challenge) = pkce_pair();
+        assert_eq!(verifier.len(), 64);
+        assert_eq!(
+            challenge,
+            URL_SAFE_NO_PAD.encode(Sha256::digest(verifier.as_bytes()))
+        );
+        assert_ne!(verifier, pkce_pair().0);
+    }
+
+    #[tokio::test]
+    async fn six_digits_end_in_the_session_every_other_way_in_saves() {
+        let store = InMemorySecrets::new();
+        persist_session(
+            &store,
+            &StoredSession {
+                version: 2,
+                account_id: "00000000-0000-4000-8000-000000000001".to_string(),
+                email: "before@example.com".to_string(),
+                access_token: "b".repeat(32),
+                refresh_token: "b".repeat(12),
+                expires_at: now_seconds() + 3_600,
+            },
+        )
+        .expect("an earlier session");
+        let (base, served) = stub_service(vec![(
+            200,
+            serde_json::json!({
+                "access_token": "a".repeat(32),
+                "refresh_token": "r".repeat(12),
+                "expires_in": 3_600,
+                "user": { "id": "00000000-0000-4000-8000-000000000002", "email": "person@example.com" },
+            })
+            .to_string(),
+        )]);
+        let status = verify_email_code(&base, &store, typed_code("012345"))
+            .await
+            .expect("signed in");
+        assert!(status.signed_in);
+        assert_eq!(status.email.as_deref(), Some("person@example.com"));
+        let saved = stored_session(&store).expect("the new session");
+        assert_eq!(saved.account_id, "00000000-0000-4000-8000-000000000002");
+        assert_eq!(saved.refresh_token, "r".repeat(12));
+        let (head, body) = served.join().expect("request").remove(0);
+        assert!(
+            head.starts_with("POST /auth/v1/verify HTTP/1.1\r\n"),
+            "{head}"
+        );
+        assert_eq!(
+            body,
+            serde_json::json!({ "type": "email", "email": "person@example.com", "token": "012345" })
+        );
+    }
+
+    #[tokio::test]
+    async fn a_code_that_is_not_six_digits_never_leaves_this_machine() {
+        let store = InMemorySecrets::new();
+        /* Nothing listens here, so a request would answer as a network failure. */
+        let failure = verify_email_code("http://127.0.0.1:1/", &store, typed_code("12 345")).await;
+        assert!(matches!(failure, Err(AccountFailure::InvalidInput)));
+        let failure = request_email_code("http://127.0.0.1:1/", "nobody").await;
+        assert!(matches!(failure, Err(AccountFailure::InvalidInput)));
+    }
+
+    #[tokio::test]
+    async fn every_refusal_of_the_two_email_steps_has_its_own_closed_kind() {
+        let refusal = |status: u16, code: &str, msg: &str| {
+            (
+                status,
+                serde_json::json!({ "code": status, "error_code": code, "msg": msg }).to_string(),
+            )
+        };
+        let too_soon = "For security purposes, you can only request this after 42 seconds.";
+        let request = [
+            (
+                refusal(429, "over_email_send_rate_limit", too_soon),
+                serde_json::json!({ "kind": "email_too_soon", "seconds": 42 }),
+            ),
+            (
+                refusal(
+                    429,
+                    "over_email_send_rate_limit",
+                    "For security purposes, you can only request this after 0 seconds.",
+                ),
+                serde_json::json!({ "kind": "email_too_soon", "seconds": 1 }),
+            ),
+            (
+                refusal(
+                    429,
+                    "over_email_send_rate_limit",
+                    "email rate limit exceeded",
+                ),
+                serde_json::json!({ "kind": "email_not_sent" }),
+            ),
+            (
+                refusal(429, "over_request_rate_limit", "Request rate limit reached"),
+                serde_json::json!({ "kind": "too_many_tries" }),
+            ),
+            (
+                refusal(500, "unexpected_failure", "Error sending magic link email"),
+                serde_json::json!({ "kind": "email_not_sent" }),
+            ),
+            (
+                refusal(
+                    400,
+                    "email_address_not_authorized",
+                    "Email address cannot be used",
+                ),
+                serde_json::json!({ "kind": "email_not_sent" }),
+            ),
+            (
+                (502, "<html>bad gateway</html>".to_string()),
+                serde_json::json!({ "kind": "email_not_sent" }),
+            ),
+            (
+                refusal(422, "email_provider_disabled", "Email logins are disabled"),
+                serde_json::json!({ "kind": "email_disabled" }),
+            ),
+            (
+                refusal(422, "otp_disabled", "Signups not allowed for otp"),
+                serde_json::json!({ "kind": "email_disabled" }),
+            ),
+            (
+                refusal(
+                    422,
+                    "signup_disabled",
+                    "Signups not allowed for this instance",
+                ),
+                serde_json::json!({ "kind": "signup_disabled" }),
+            ),
+            (
+                refusal(
+                    400,
+                    "email_address_invalid",
+                    "Email address person@example.com is invalid",
+                ),
+                serde_json::json!({ "kind": "invalid_input" }),
+            ),
+            (
+                refusal(400, "validation_failed", "Unable to validate email address"),
+                serde_json::json!({ "kind": "invalid_input" }),
+            ),
+        ];
+        let (answers, kinds): (Vec<_>, Vec<_>) = request.into_iter().unzip();
+        let (base, served) = stub_service(answers);
+        for kind in kinds {
+            let failure = request_email_code(&base, "person@example.com")
+                .await
+                .expect_err("refused");
+            assert_eq!(serde_json::to_value(failure).expect("failure"), kind);
+        }
+        served.join().expect("requests");
+
+        let store = InMemorySecrets::new();
+        let verify = [
+            (
+                refusal(403, "otp_expired", "Token has expired or is invalid"),
+                serde_json::json!({ "kind": "code_refused" }),
+            ),
+            (
+                refusal(429, "over_request_rate_limit", "Request rate limit reached"),
+                serde_json::json!({ "kind": "too_many_tries" }),
+            ),
+            (
+                (429, "slow down".to_string()),
+                serde_json::json!({ "kind": "too_many_tries" }),
+            ),
+            (
+                refusal(403, "user_banned", "User is banned"),
+                serde_json::json!({ "kind": "user_banned" }),
+            ),
+            (
+                refusal(500, "unexpected_failure", "Database error finding user"),
+                serde_json::json!({ "kind": "authentication", "error_code": "unexpected_failure" }),
+            ),
+            (
+                (200, "{}".to_string()),
+                serde_json::json!({ "kind": "authentication" }),
+            ),
+        ];
+        let (answers, kinds): (Vec<_>, Vec<_>) = verify.into_iter().unzip();
+        let (base, served) = stub_service(answers);
+        for kind in kinds {
+            let failure = verify_email_code(&base, &store, typed_code("012345"))
+                .await
+                .expect_err("refused");
+            assert_eq!(serde_json::to_value(failure).expect("failure"), kind);
+        }
+        served.join().expect("requests");
+        assert_eq!(store.stored_count(), 0);
+
+        for failure in [
+            request_email_code("http://127.0.0.1:1/", "person@example.com")
+                .await
+                .expect_err("nobody listens"),
+            verify_email_code("http://127.0.0.1:1/", &store, typed_code("012345"))
+                .await
+                .expect_err("nobody listens"),
+        ] {
+            assert!(matches!(failure, AccountFailure::Network));
+        }
+
+        /* The log names the step and the code of the refusal, never who asked,
+        what they typed or what the service said. */
+        let log = auth_diagnostics();
+        assert_eq!(log.lines().count(), 20);
+        for expected in [
+            "\"stage\":\"request\"",
+            "\"stage\":\"exchange\"",
+            "over_email_send_rate_limit",
+            "otp_expired",
+        ] {
+            assert!(log.contains(expected), "{expected}");
+        }
+        for private in [
+            "person",
+            "example.com",
+            "012345",
+            "seconds",
+            "42 ",
+            "Token",
+            "html",
+        ] {
+            assert!(!log.contains(private), "{private} reached the log");
+        }
     }
 
     #[test]
@@ -3310,15 +3788,6 @@ mod tests {
         assert!(status.signed_in);
         assert!(!status.backend_reachable);
         assert_eq!(status.email.as_deref(), Some("person@example.com"));
-    }
-
-    #[test]
-    fn pending_email_confirmation_has_a_closed_failure_kind() {
-        assert_eq!(
-            serde_json::to_value(AccountFailure::EmailConfirmationRequired)
-                .expect("email confirmation failure"),
-            serde_json::json!({ "kind": "email_confirmation_required" })
-        );
     }
 
     /// Microsoft travels as `azure` and asks for the one scope it needs.

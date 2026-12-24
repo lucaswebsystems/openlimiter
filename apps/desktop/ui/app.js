@@ -46,23 +46,20 @@ import {
 } from "./pairing.js";
 /* Every sentence the sign in can say, in a module that imports nothing. */
 import {
-  CREATING_ACCOUNT,
   REOPEN_AFTER_MILLISECONDS,
   REOPEN_FAILED,
   SIGNED_IN_DWELL_MILLISECONDS,
-  SIGNING_IN,
   openingSentence,
   signInFailureSentence,
-  signInFailureTone,
   signedInSentence,
 } from "./sign-in-states.js";
+import { initEmailCode } from "./email-code.js";
 /* Every word the Rust process hears from this file goes through the backend
    adapter, so a build without a given command degrades to an honest absence
    instead of a module level crash, and a static serve of these files renders
    the screen with every tool's step rather than nothing at all. */
 import {
   BACKEND_ABSENT,
-  accountEmail,
   accountLogout,
   accountOauth,
   accountOauthReopen,
@@ -140,12 +137,6 @@ const elements = {
   signInReopen: document.getElementById("account-oauth-reopen"),
   signInSuccess: document.querySelector("#sign-in-body .sign-in-success"),
   signInSuccessText: document.getElementById("sign-in-success-text"),
-  signInToggle: document.getElementById("account-email-toggle"),
-  signInEmail: document.getElementById("account-email"),
-  signInPassword: document.getElementById("account-password"),
-  signInForm: document.getElementById("account-email-form"),
-  signInSubmit: document.getElementById("account-email-sign-in"),
-  signInCreate: document.getElementById("account-email-create"),
   signInGoogle: document.getElementById("account-google"),
   signInGithub: document.getElementById("account-github"),
   signInMicrosoft: document.getElementById("account-microsoft"),
@@ -234,31 +225,34 @@ function applyAccountState(status) {
  * One sign in body, in the sheet.
  *
  * The body, the three provider buttons with their marks, the rule, the email
- * form behind its quiet link and the status line, is one set of nodes, and
- * the sheet owns it: the account menu, the phone popover and the offer under
- * the first bar all open the sheet, so there is exactly one password field in
- * the document and one place for a sign in bug to live.
+ * steps behind their quiet link (email-code.js) and the status line, is one
+ * set of nodes, and the sheet owns it: the account menu, the phone popover
+ * and the offer under the first bar all open the sheet, so there is exactly
+ * one code field in the document and one place for a sign in bug to live.
  *
  * Every state the body can be in is drawn rather than printed: a browser tab
- * opening, the service refusing a provider it has not switched on, a session
- * arriving, an account waiting on its confirmation email. The sentences come
- * from sign-in-states.js; this file only decides when each one is shown.
+ * opening, the service refusing a provider it has not switched on, a code on
+ * its way, a session arriving. The sentences come from sign-in-states.js;
+ * this file only decides when each one is shown.
  */
 function signInControls() {
   return [
     elements.signInGithub,
     elements.signInGoogle,
     elements.signInMicrosoft,
-    elements.signInToggle,
-    elements.signInEmail,
-    elements.signInPassword,
-    elements.signInSubmit,
-    elements.signInCreate,
   ].filter((control) => control !== null);
 }
 
+const emailCode = initEmailCode({
+  run: runSignIn,
+  say: (tone, text) => setSignInStatus(tone, text, "email"),
+});
+
 /** Whether a sign in is in flight. One at a time, whichever button started it. */
 let signInBusy = false;
+
+/** Counts the attempts, so a late answer never ends a later one. */
+let signInAttempt = 0;
 
 /** The control that started the attempt in flight. It carries the spinner. */
 let signInPressed = null;
@@ -267,8 +261,8 @@ let signInPressed = null;
 let signInReopenTimer = null;
 
 /* Two status rows, one under the provider buttons and one under the email
-   form, so an answer lands right under the control that asked for it. A
-   provider's refusal never opens the form and never lands inside it. */
+   steps, so an answer lands right under the control that asked for it. A
+   provider's refusal never opens the form and never lands under it. */
 function statusRegion(slot) {
   return slot === "email"
     ? { row: elements.signInEmailStatus, text: elements.signInEmailStatusText }
@@ -292,6 +286,8 @@ function setSignInStatus(tone, text, slot = "provider") {
   if (region.row === null) return;
   region.row.dataset.tone = tone;
   if (region.text !== null) region.text.textContent = text;
+  /* In the smallest window the row can be under the fold of the sheet. */
+  region.row.scrollIntoView?.({ block: "nearest" });
 }
 
 /* While an attempt is in flight the pressed control keeps its fill and shows
@@ -304,6 +300,7 @@ function setSignInBusy(busy, pressed = null) {
   signInPressed?.setAttribute("data-working", "true");
   elements.signInBody?.setAttribute("aria-busy", busy ? "true" : "false");
   for (const control of signInControls()) control.disabled = busy;
+  emailCode.busy(busy);
 }
 
 function offerReopen(show) {
@@ -314,19 +311,6 @@ function stopReopenTimer() {
   if (signInReopenTimer !== null) window.clearTimeout(signInReopenTimer);
   signInReopenTimer = null;
   offerReopen(false);
-}
-
-/* The email form is the quieter path. It waits behind its link and takes the
-   link's place when asked for, so the two never sit on screen together. It
-   opens from that link and from nowhere else: a failure elsewhere in the
-   body says its sentence where it is and leaves the form alone. */
-function showEmailForm(open) {
-  if (elements.signInForm !== null) elements.signInForm.hidden = !open;
-  if (elements.signInToggle !== null) {
-    elements.signInToggle.hidden = open;
-    elements.signInToggle.setAttribute("aria-expanded", open ? "true" : "false");
-  }
-  if (open) elements.signInEmail?.focus();
 }
 
 /* The arrival. The body gives way to one check and the address, with nothing
@@ -342,17 +326,14 @@ function showSignedIn(sentence) {
   if (elements.signInStatusText !== null) elements.signInStatusText.textContent = sentence;
 }
 
-/** The body at rest: nothing said, the form put away, every control live. */
+/** The body at rest: nothing said, nothing typed, every control live. */
 function resetSignInBody() {
   stopReopenTimer();
   setSignInBusy(false);
   setSignInStatus(null, "");
-  showEmailForm(false);
+  emailCode.rest();
   if (elements.signInBody !== null) delete elements.signInBody.dataset.state;
   if (elements.signInSuccess !== null) elements.signInSuccess.hidden = true;
-  if (elements.signInPassword instanceof HTMLInputElement) {
-    elements.signInPassword.value = "";
-  }
 }
 
 /** Where focus was when the sheet opened, so closing can put it back. */
@@ -369,7 +350,7 @@ function openSignIn() {
   signInOpener = document.activeElement;
   resetSignInBody();
   if (!elements.signIn.open) elements.signIn.showModal();
-  elements.signInGithub?.focus();
+  if (!emailCode.focus()) elements.signInGithub?.focus();
 }
 
 function closeSignIn() {
@@ -416,7 +397,7 @@ elements.signIn?.addEventListener("close", () => {
  * Run one sign in to its drawn end.
  *
  * `provider` is the OAuth provider the attempt is about, or null for the
- * email form, and it is what lets a refusal be worded for the button that
+ * email steps, and it is what lets a refusal be worded for the button that
  * was pressed. A success has its moment on screen before the body is put
  * away, and only then is the arrival announced to the window, so first run
  * finishes on a drawn state rather than on a dialog that vanished mid
@@ -425,6 +406,7 @@ elements.signIn?.addEventListener("close", () => {
 async function runSignIn(action, provider, working, pressed) {
   if (signInBusy) return { ok: false, kind: "oauth_busy", displayed: false };
   const slot = provider === null ? "email" : "provider";
+  const attempt = ++signInAttempt;
   setSignInBusy(true, pressed);
   setSignInStatus("working", working, slot);
   if (provider !== null) {
@@ -437,13 +419,22 @@ async function runSignIn(action, provider, working, pressed) {
   }
   const result = await action();
   stopReopenTimer();
+  /* The email went out: a step done, and nobody signed in yet. */
+  const emailed = result.ok && result.value === null;
   if (!result.ok || result.value?.signedIn !== true) {
+    /* The sheet was put away, opened again and is busy with something newer. */
+    if (signInBusy && attempt !== signInAttempt) return { ...result, displayed: false };
     setSignInBusy(false);
-    setSignInStatus(signInFailureTone(result), signInFailureSentence(result, provider), slot);
+    if (emailed) {
+      setSignInStatus(null, "");
+      return result;
+    }
+    setSignInStatus("error", signInFailureSentence(result, provider), slot);
     /* `displayed` tells a caller that drew its own button that the refusal is
        already on screen, so the same sentence does not land twice. */
     return { ...result, ok: false, displayed: true };
   }
+  emailCode.forget();
   applyAccountState(result.value);
   void refreshEntitlement();
   syncConfigured();
@@ -468,13 +459,6 @@ function continueWith(provider) {
   return runSignIn(() => accountOauth(provider), provider, openingSentence(provider), control);
 }
 
-function emailInput() {
-  return {
-    email: elements.signInEmail?.value ?? "",
-    password: elements.signInPassword?.value ?? "",
-  };
-}
-
 elements.signInClose?.addEventListener("click", closeSignIn);
 elements.menuSignInButton?.addEventListener("click", openSignIn);
 /* The plan card repaints, so the button is reached by delegation. */
@@ -496,39 +480,12 @@ elements.signIn?.addEventListener("click", (event) => {
   if (event.target === elements.signIn) closeSignIn();
 });
 
-elements.signInToggle?.addEventListener("click", () => showEmailForm(true));
-
 /* The link again, for a tab that was closed or lost. The attempt in flight
    keeps waiting either way; only the browser is asked to open once more. */
 elements.signInReopen?.addEventListener("click", () => {
   void accountOauthReopen().then((result) => {
     if (!result.ok) setSignInStatus("error", REOPEN_FAILED);
   });
-});
-
-elements.signInForm?.addEventListener("submit", (event) => {
-  event.preventDefault();
-  void runSignIn(
-    () => accountEmail({ ...emailInput(), create: false }),
-    null,
-    SIGNING_IN,
-    elements.signInSubmit,
-  );
-});
-
-elements.signInCreate?.addEventListener("click", () => {
-  /* Create account is not the form's submit, so the form's own checks are
-     asked for by hand: the same address and password rules, the same
-     browser messages, before anything is sent. */
-  if (elements.signInForm instanceof HTMLFormElement && !elements.signInForm.reportValidity()) {
-    return;
-  }
-  void runSignIn(
-    () => accountEmail({ ...emailInput(), create: true }),
-    null,
-    CREATING_ACCOUNT,
-    elements.signInCreate,
-  );
 });
 
 elements.signInGithub?.addEventListener("click", () => void continueWith("github"));

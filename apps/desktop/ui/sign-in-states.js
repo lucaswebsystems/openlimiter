@@ -4,8 +4,8 @@
  * The sheet and the first run card draw one body, and that body has to have
  * a drawn shape and a sentence for every state a sign in can reach: the
  * moment a browser tab is opening, the answer that a provider is switched off
- * on the service, the session arriving, the account waiting on a confirmation
- * email. A bare "error" where a sentence should be is how a person ends up
+ * on the service, the emailed code on its way, wrong or run out, the session
+ * arriving. A bare "error" where a sentence should be is how a person ends up
  * staring at a dialog wondering whether to press the button again.
  *
  * This module imports nothing. That is what lets the whole vocabulary be
@@ -61,8 +61,22 @@ export function openingSentence(provider) {
   return "Opening " + providerName(provider) + " in your browser.";
 }
 
-export const SIGNING_IN = "Signing in.";
-export const CREATING_ACCOUNT = "Creating your account.";
+export const SENDING_EMAIL = "Sending the email.";
+export const CHECKING_CODE = "Checking the code.";
+export const CODE_INCOMPLETE = "Type all six digits from the email.";
+export const NEW_CODE_SENT = "A new code is on its way. Only the newest one works.";
+
+/** Names the address, so a typing mistake in it is seen before the wait. */
+export function codeSentSentence(email) {
+  return "Type the code we sent to " + email + ".";
+}
+
+export const CODE_LENGTH = 6;
+
+/** The digits of a typed or pasted code, full width ones from a Japanese keyboard included. */
+export function codeDigits(typed) {
+  return typed.normalize("NFKC").replace(/\D/gu, "");
+}
 
 /** The session arrived. Names the address when the service returned one. */
 export function signedInSentence(email) {
@@ -121,7 +135,7 @@ export function signInFailureSentence(result, provider) {
       return "New sign ups are closed right now.";
     case "authentication": {
       const sentence = provider === undefined || provider === null
-        ? "That email and password were not accepted."
+        ? "That sign in was not accepted. Try again."
         : "That " + providerName(provider) + " sign in was not accepted. Try again.";
       const errorCode = result?.errorCode;
       return typeof errorCode === "string" && errorCode !== ""
@@ -129,9 +143,17 @@ export function signInFailureSentence(result, provider) {
         : sentence;
     }
     case "invalid_input":
-      return "Enter a valid email address and a password of at least 8 characters.";
-    case "email_confirmation_required":
-      return "Check your email to confirm the account, then sign in.";
+      return "Enter a valid email address.";
+    case "email_disabled":
+      return "Email sign in is not switched on yet. Use GitHub, Google or Microsoft.";
+    case "email_not_sent":
+      return "The sign in email could not be sent right now. Continue with GitHub or Google instead.";
+    case "email_too_soon":
+      return "You can send a new code in " + result.seconds + (result.seconds === 1 ? " second." : " seconds.");
+    case "code_refused":
+      return "This code is wrong or has expired. Check the newest email or send a new code.";
+    case "too_many_tries":
+      return "Too many tries. Wait a little, then try again.";
     case "network":
       return "The sign in service could not be reached. Check your connection and try again.";
     case "unconfigured":
@@ -141,15 +163,4 @@ export function signInFailureSentence(result, provider) {
       return typeof message === "string" && message !== "" ? message : FALLBACK_SENTENCE;
     }
   }
-}
-
-/**
- * Which shape a failed result is drawn in.
- *
- * A created account waiting on its confirmation email is not an error: the
- * request did exactly what it should and the next step is in an inbox. It is
- * drawn as a sent state, in the accent, and everything else that fails is red.
- */
-export function signInFailureTone(result) {
-  return kindOf(result) === "email_confirmation_required" ? "sent" : "error";
 }

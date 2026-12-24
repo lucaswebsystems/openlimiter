@@ -268,7 +268,7 @@
       "title": "La cuenta",
       "body": "La cuenta solo hace falta para las partes alojadas: sincronizar tu cuota entre tus dispositivos y Pro. El inicio de sesión funciona sobre Supabase, que aloja la base de datos y la autenticación del servicio.",
       "bullets": {
-        "identity": "Puedes entrar con GitHub, con Google, con Microsoft o con un enlace mágico enviado a tu correo. La elección es tuya y luego puedes vincular otra.",
+        "identity": "Puedes entrar con GitHub, con Google, con Microsoft o por correo, con un código de seis dígitos o un enlace. La elección es tuya y luego puedes vincular otra.",
         "stored": "La cuenta guarda tu dirección de correo, el identificador que devuelve el proveedor de inicio de sesión, la hora en que creaste la cuenta y la hora de tu último acceso.",
         "password": "No hay contraseña, así que no hay contraseña que filtrar. GitHub y Google tampoco entregan tu contraseña, solo la confirmación de que eres tú.",
         "devices": "Cada dispositivo en el que inicias sesión recibe una etiqueta, una fecha de creación y una fecha de último uso, para que veas la lista y revoques cualquiera de ellos. En el caso de un terminal, la etiqueta es el nombre de su equipo, que se envía cuando inicias sesión ahí."
@@ -358,7 +358,7 @@
         },
         "resend": {
           "who": "Resend",
-          "what": "La entrega de las alertas por correo y de los enlaces de inicio de sesión. Ve tu dirección de correo y el texto genérico del mensaje."
+          "what": "La entrega de las alertas por correo y de los códigos y enlaces de inicio de sesión. Ve tu dirección de correo y el texto genérico del mensaje."
         },
         "github": {
           "who": "GitHub",
@@ -2317,7 +2317,7 @@
         "key": "Clave protegida",
         "manual": "Introducir uso"
       },
-      "desktop": "Solo en el ordenador",
+      "desktop": "Solo en la computadora",
       "missing": "No se encontró",
       "connect": "Conectar",
       "scan": "Volver a buscar"
@@ -2627,7 +2627,7 @@
     },
     "phone": {
       "button": "Abrir en tu teléfono",
-      "line": "Escanea para iniciar sesión gratis. Con Pro, genera un código de vinculación en tu ordenador.",
+      "line": "Escanea para iniciar sesión gratis. Con Pro, genera un código de vinculación en tu computadora.",
       "download": "Descargar la aplicación de escritorio",
       "qrAlt": "Código QR que lleva a la aplicación web de OpenLimiter"
     },
@@ -2671,7 +2671,7 @@
       "defaultLabel": "Este teléfono",
       "bars": {
         "title": "Tu cuota",
-        "empty": "Aún no hay lecturas. Abre OpenLimiter en tu ordenador y conecta una herramienta."
+        "empty": "Aún no hay lecturas. Abre OpenLimiter en tu computadora y conecta una herramienta."
       },
       "reading": {
         "title": "Leyendo tu cuota",
@@ -2683,7 +2683,7 @@
       },
       "revoked": {
         "title": "Este teléfono fue desemparejado",
-        "body": "Abre OpenLimiter en tu ordenador, genera un nuevo código de vinculación y escanéalo con este teléfono."
+        "body": "Abre OpenLimiter en tu computadora, genera un nuevo código de vinculación y escanéalo con este teléfono."
       },
       "offline": {
         "title": "El servicio no respondió",
@@ -2697,7 +2697,7 @@
         },
         "noCode": {
           "title": "Vincula este teléfono con Pro",
-          "body": "Abre OpenLimiter en tu ordenador. En la opción de vincular el teléfono, elige mostrar el código."
+          "body": "Abre OpenLimiter en tu computadora. En la opción de vincular el teléfono, elige mostrar el código."
         },
         "waiting": {
           "title": "Esperando aprobación",
@@ -2737,7 +2737,7 @@
     },
     "desktopSignedIn": {
       "title": "Has iniciado sesión",
-      "body": "OpenLimiter en tu ordenador ya ha iniciado sesión en tu cuenta. Puedes cerrar esta pestaña y volver a la aplicación."
+      "body": "OpenLimiter en tu computadora ya ha iniciado sesión en tu cuenta. Puedes cerrar esta pestaña y volver a la aplicación."
     },
     "cliPage": {
       "title": "Iniciar sesión en una terminal",
