@@ -2,12 +2,9 @@
 
 import Link from "next/link";
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import {
-  buildProviderAccountRows,
-  parseQuotaText,
-  PROVIDER_CODES,
-  type Snapshot,
-} from "./engine";
+import { PROVIDER_CODES, type Snapshot } from "./engine/generated/core";
+import { buildProviderAccountRows } from "./engine/generated/ui/provider-row";
+import { normalizeReadings } from "./engine/readings";
 import { HeaderStrip, Panel, ProviderRows, SkeletonRows, observationAgeMinutes } from "./pieces";
 import { claudeMeterOverride, meterName, type ClaudeMeterCopy } from "./language";
 import { ThemeToggle } from "@/components/theme-toggle";
@@ -106,8 +103,7 @@ export function DeviceView({ lockup }: { lockup: ReactNode }) {
       }
       const rows = meterRowsOf(response.body);
       const raw = rows.map(snapshotFromMeterRow).filter((row) => row !== null);
-      const parsed = parseQuotaText(JSON.stringify(raw), new Date().toISOString());
-      setSnapshots(parsed.ok ? parsed.snapshots : []);
+      setSnapshots(normalizeReadings(raw).snapshots);
       setMoney(amountRows(rows, ENGINE_PROVIDERS));
       setNow(new Date().toISOString());
       setState("ready");

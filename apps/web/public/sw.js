@@ -37,7 +37,13 @@ const VERSION = "openlimiter-app-private-v1-" + BUILD.replace(/[^a-z0-9]/giu, ""
 const HUB_SHELL = "/app";
 const PAIR_SHELL = "/app/pair";
 const SHELLS = [HUB_SHELL, PAIR_SHELL];
+const BRAND_ASSETS = [
+  "/brand/openlimiter-lockup-light.svg",
+  "/brand/openlimiter-lockup-dark.svg",
+  "/brand/openlimiter-mark.svg",
+];
 const CORE_ASSETS = [
+  ...BRAND_ASSETS,
   "/pair.webmanifest",
   "/icons/openlimiter-192.png",
   "/icons/openlimiter-512.png",
@@ -125,6 +131,10 @@ self.addEventListener("fetch", (event) => {
   /* Anything on another origin, or anywhere else on this one, is left alone.
      Not calling respondWith is what hands the request back to the browser. */
   if (url.origin !== self.location.origin) return;
+  if (request.mode !== "navigate" && !url.search && BRAND_ASSETS.includes(url.pathname)) {
+    event.respondWith(caches.match(request).then((cached) => cached ?? fetch(request, { credentials: "omit" })));
+    return;
+  }
   if (!ownsPath(url.pathname)) return;
 
   if (request.mode === "navigate") {

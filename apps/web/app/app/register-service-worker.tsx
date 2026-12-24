@@ -49,7 +49,22 @@ export function RegisterServiceWorker() {
       const hadController = navigator.serviceWorker.controller !== null;
       let reloading = false;
       const update = (): void => {
-        if (!hadController || reloading || reloadedRecently()) return;
+        if (!hadController) {
+          /* The selected view may have loaded before this worker took control.
+             Let its static asset handler cache those chunks for offline use. */
+          if (location.pathname !== "/app") return;
+          const seen = new Set([...document.scripts].map((script) => script.src));
+          for (const entry of performance.getEntriesByType("resource")) {
+            if (seen.has(entry.name)) continue;
+            const url = new URL(entry.name);
+            if (url.origin === location.origin && !url.search && /^\/_next\/static\/chunks\/[\w.-]+\.js$/u.test(url.pathname)) {
+              seen.add(entry.name);
+              void fetch(url.pathname, { credentials: "omit" }).catch(() => {});
+            }
+          }
+          return;
+        }
+        if (reloading || reloadedRecently()) return;
         reloading = true;
         window.location.reload();
       };

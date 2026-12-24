@@ -1,10 +1,5 @@
-/* The canonical lockup is an embedded SVG data URI, not a network image. */
+/* Both themes reuse the same public artwork across pages. */
 /* eslint-disable @next/next/no-img-element */
-import {
-  BRAND_LOCKUP_DARK_DATA_URI,
-  BRAND_LOCKUP_LIGHT_DATA_URI,
-  BRAND_MARK_DATA_URI,
-} from "@/lib/brand.generated";
 
 function heightClasses(classes: string) {
   return classes
@@ -13,10 +8,6 @@ function heightClasses(classes: string) {
     .join(" ");
 }
 
-/**
- * The square mark. Its URI is generated from the frozen live lockup, so this
- * component contains no copy of the artwork.
- */
 export function BrandMark({
   className = "h-6 w-6 text-brand",
 }: {
@@ -24,7 +15,7 @@ export function BrandMark({
   draw?: boolean;
   variant?: "full" | "small";
 }) {
-  return <img src={BRAND_MARK_DATA_URI} className={className} alt="" aria-hidden="true" />;
+  return <img src="/brand/openlimiter-mark.svg" className={className} alt="" aria-hidden="true" />;
 }
 
 /**
@@ -42,8 +33,8 @@ export function BrandLockup({
   const size = heightClasses(markClassName);
   return (
     <span className={`brand-lockup relative inline-grid flex-none ${size}`} role="img" aria-label="OpenLimiter">
-      <img className="brand-lockup-image brand-lockup-light h-full w-auto" src={BRAND_LOCKUP_LIGHT_DATA_URI} alt="" />
-      <img className="brand-lockup-image brand-lockup-dark h-full w-auto" src={BRAND_LOCKUP_DARK_DATA_URI} alt="" />
+      <img className="brand-lockup-image brand-lockup-light h-full w-auto" src="/brand/openlimiter-lockup-light.svg" alt="" />
+      <img className="brand-lockup-image brand-lockup-dark h-full w-auto" src="/brand/openlimiter-lockup-dark.svg" alt="" />
     </span>
   );
 }

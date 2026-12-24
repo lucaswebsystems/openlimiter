@@ -6,7 +6,7 @@ import {
   providerMeterVisible,
   type ProviderCode,
   type Snapshot,
-} from "./engine";
+} from "./engine/generated/core";
 import type { SyncedProviderUsage } from "@/lib/synced-usage";
 
 const CONNECTOR_PROVIDERS: Readonly<Record<string, ProviderCode | undefined>> = {

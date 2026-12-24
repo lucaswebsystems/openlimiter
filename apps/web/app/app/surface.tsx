@@ -1,15 +1,16 @@
 "use client";
 
-import { useEffect, useState, type ReactNode } from "react";
+import { lazy, Suspense, useEffect, useState, type ReactNode } from "react";
 import Link from "next/link";
 import { useTranslations } from "next-intl";
-import { Dashboard } from "./dashboard";
-import { DeviceView } from "./device-view";
-import { SkeletonRows } from "./pieces";
+import { SkeletonRows } from "./skeleton-rows";
 import { deviceSessionUsable, readDeviceSession } from "@/lib/device-session";
 import { readPhonePairMeta } from "@/lib/phone-session";
 import { PhoneTabs } from "./pair/phone-tabs";
-import { authStorageKey } from "@/lib/account-client";
+import { authStorageKey } from "@/lib/account-storage";
+
+const Dashboard = lazy(() => import("./dashboard").then(({ Dashboard }) => ({ default: Dashboard })));
+const DeviceView = lazy(() => import("./device-view").then(({ DeviceView }) => ({ default: DeviceView })));
 
 /**
  * Which product /app is, decided once, in the browser.
@@ -50,18 +51,13 @@ export function AppSurface({ lockup }: { lockup: ReactNode }) {
     document.documentElement.setAttribute(READY_ATTR, "1");
   }, []);
 
-  if (surface === "unknown") {
-    return (
-      <div className="ol-dashboard">
-        <SkeletonRows />
-      </div>
-    );
-  }
+  const loading = <div className="ol-dashboard"><SkeletonRows /></div>;
+  if (surface === "unknown") return loading;
 
   const product = surface === "device" ? <DeviceView lockup={lockup} /> : <Dashboard lockup={lockup} />;
 
   return (
-    <>
+    <Suspense fallback={loading}>
       {product}
       {phonePairingHint && (
         <p className="ol-phone-pair-hint">
@@ -69,6 +65,6 @@ export function AppSurface({ lockup }: { lockup: ReactNode }) {
         </p>
       )}
       {pairedPhone && <PhoneTabs active="pro" />}
-    </>
+    </Suspense>
   );
 }

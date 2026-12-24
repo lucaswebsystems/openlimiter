@@ -1,5 +1,4 @@
 import { getTranslations } from "next-intl/server";
-import type { FaqItem } from "@/components/faq";
 import type { Locale } from "@/i18n/locales";
 import { localePath } from "@/i18n/routing";
 import type { Post } from "./blog";
@@ -74,7 +73,7 @@ const SCHEMA = "https://schema.org";
  */
 export const ORGANIZATION_ID = `${SITE_URL}/#organization`;
 
-function homeUrl(locale: Locale): string {
+export function homeUrl(locale: Locale): string {
   return `${SITE_URL}${localePath(locale, "/") === "/" ? "" : localePath(locale, "/")}`;
 }
 
@@ -221,30 +220,6 @@ export async function softwareApplicationSchema(locale: Locale): Promise<JsonLdN
     author: authorNode(),
     publisher: { "@id": ORGANIZATION_ID },
     sameAs: [REPO_URL],
-  };
-}
-
-/**
- * The home page questions, from the same array the page renders.
- *
- * The argument is the rendered list rather than an import of it, so this
- * function cannot be handed a different set of answers than the ones on screen
- * without the caller doing it deliberately.
- */
-export function faqPageSchema(items: readonly FaqItem[], locale: Locale): JsonLdNode {
-  return {
-    "@context": SCHEMA,
-    "@type": "FAQPage",
-    "@id": `${homeUrl(locale)}/#faq`,
-    inLanguage: locale,
-    mainEntity: items.map((item) => ({
-      "@type": "Question",
-      name: item.question,
-      acceptedAnswer: {
-        "@type": "Answer",
-        text: item.answer,
-      },
-    })),
   };
 }
 

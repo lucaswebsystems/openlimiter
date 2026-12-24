@@ -1,7 +1,7 @@
 import { REPO_NAME, REPO_OWNER } from "./site";
 
 /**
- * The live star count, read from the GitHub API when the page is rendered.
+ * The live star count, read only by the dedicated route.
  *
  * There is exactly one honest failure mode here and it is silence. If the
  * request times out, the repository is private, the rate limit is spent, or the
@@ -36,11 +36,11 @@ export async function fetchStarCount(): Promise<number | null> {
     if (typeof body !== "object" || body === null) return null;
 
     const count = (body as { stargazers_count?: unknown }).stargazers_count;
-    if (typeof count !== "number" || !Number.isFinite(count) || count < 0) {
+    if (typeof count !== "number" || !Number.isSafeInteger(count) || count < 0) {
       return null;
     }
 
-    return Math.trunc(count);
+    return count;
   } catch {
     /* Offline builds, private repositories and spent rate limits all land
        here. The chip simply carries no number. */

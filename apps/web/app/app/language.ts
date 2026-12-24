@@ -3,15 +3,15 @@ import {
   type Advice,
   type ProviderMeterLabelKey,
   type ConnectionState,
-  type MeterView,
   type ProviderCode,
   type SnapshotSourceKind,
   type SnapshotState,
   PROVIDER_CODES,
-  providerMeterLabel,
-  sharedProviderMeterLabel,
-  sharedProviderMeterRank,
-} from "./engine";
+  providerMeterLabel as sharedProviderMeterLabel,
+  providerMeterRank as sharedProviderMeterRank,
+} from "./engine/generated/core";
+import { providerMeterLabel } from "./engine/generated/ui/provider-row";
+import type { MeterView } from "./engine";
 
 export type ProviderMeterCopy = Partial<Record<ProviderMeterLabelKey, string>>;
 export type ClaudeMeterCopy = ProviderMeterCopy;
