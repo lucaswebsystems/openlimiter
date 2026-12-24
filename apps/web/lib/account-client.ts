@@ -1,7 +1,7 @@
 import { createClient, type Session, type SupabaseClient } from "@supabase/supabase-js";
 import { SUPABASE_ANON_KEY, SUPABASE_URL } from "@/lib/pro";
 import { releasePhonePush } from "./pro-notifications";
-import { endPhoneSession } from "./phone-session";
+import { endPhoneSession } from "./phone-marker";
 import { accountCallback, authStorageKey, KEEP_SIGNED_IN_KEY, localStore, rejectedSignInLinks, type SessionStore } from "./account-storage";
 import { cliReturnPath } from "./cli-login";
 

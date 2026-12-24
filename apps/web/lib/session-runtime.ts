@@ -1,6 +1,6 @@
 import type { AuthChangeEvent, Session, SupabaseClient } from "@supabase/supabase-js";
 import { applyKeepSignedIn, clearPrivateSessionState, createAccountClient, pendingAccountCleanup, resumeAccountClient, stopAccountClient, writeKeepSignedIn } from "./account-client";
-import { endPhoneSession } from "./phone-session";
+import { endPhoneSession } from "./phone-marker";
 import { createSessionRuntime, type SessionRuntime } from "./session-poll";
 import { listCloudKeys, type CloudMeterKey } from "./cloud-meter";
 import { clearIntent, pendingIntent } from "./pending-intent";
