@@ -210,14 +210,13 @@ pub struct Projection {
 
 pub type ActiveAccounts = BTreeMap<String, BTreeSet<String>>;
 
-/// A saved login can have several records. An active sibling still owns the
-/// account, regardless of which record was paused first.
+/// Only the person's own pause overrides a working sibling or detection.
 pub(crate) fn saved_policy(
     records: &[crate::connections::ConnectionRecord],
     secrets: &dyn crate::credentials::SecretStore,
     active: &mut ActiveAccounts,
 ) -> crate::native_snapshot::SavedAliases {
-    let mut connected = ActiveAccounts::new();
+    let mut paused = ActiveAccounts::new();
     let mut aliases = BTreeMap::new();
     for record in records {
         let code = record.provider_id.code();
@@ -225,9 +224,11 @@ pub(crate) fn saved_policy(
         let account = identity.account_id();
         let accounts = active.entry(code.into()).or_default();
         if record.is_active() {
-            connected.entry(code.into()).or_default().insert(account.into());
+            accounts.insert(account.into());
         } else if record.pause_reason == Some(crate::connections::PauseReason::PausedByUser) {
-            accounts.remove(account);
+            let blocked = paused.entry(code.into()).or_default();
+            blocked.insert(record.id.clone());
+            blocked.insert(account.into());
         }
         // Older desktops can still write the record id. Translate it only
         // while the matching record exists, never authorize it as a login.
@@ -235,8 +236,8 @@ pub(crate) fn saved_policy(
             aliases.insert(record.id.clone(), identity);
         }
     }
-    for (code, accounts) in connected {
-        active.entry(code).or_default().extend(accounts);
+    for (code, blocked) in paused {
+        active.entry(code).or_default().retain(|id| !blocked.contains(id));
     }
     aliases
 }
@@ -380,7 +381,7 @@ pub fn for_app<R: tauri::Runtime>(
         app.try_state::<crate::connections::ConnectionsStore>(),
         app.try_state::<WindowSecrets>(),
     ) {
-        let records = store.list().map_err(|_| "cache_unreadable")?;
+        let records = store.list_resolved(&*secrets).map_err(|_| "cache_unreadable")?;
         saved_policy(&records, &*secrets, &mut active)
     } else {
         BTreeMap::new()

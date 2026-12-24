@@ -2,7 +2,10 @@ import { mkdir, mkdtemp, readFile, realpath, rm, symlink, writeFile } from "node
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { CACHE_FILE_NAME, CACHE_LOCK_NAME, PROVIDER_CODES, mergeSnapshotCache, opaqueAccountId, writeSnapshotCache, type Snapshot } from "@openlimiter/core";
+import {
+  AUTHORITATIVE_CACHE_FILE_NAME, CACHE_FILE_NAME, CACHE_LOCK_NAME, PROVIDER_CODES,
+  mergeSnapshotCache, opaqueAccountId, pruneSnapshotCache, readSnapshotCache, writeSnapshotCache, type Snapshot
+} from "@openlimiter/core";
 import { runCli } from "../src/cli.js";
 import { readSession, writeSession } from "../src/session.js";
 import type { HubReply, HubRequest, HubTransport } from "../src/hub.js";
@@ -716,7 +719,7 @@ describe("sync consent", () => {
     expect(envelope.api_spend_samples).toEqual([]);
   });
 
-  it("keeps the readings of a connected account the scan cannot name", async () => {
+  it("an unresolved connection vouches only for its own record", async () => {
     const { options, directory } = await desktopOn();
     await writeFile(path.join(directory, "detection-policy.json"), JSON.stringify({
       scanned_at: Date.parse(NOW), accounts: { ...detected, GROK: [] }
@@ -727,27 +730,198 @@ describe("sync consent", () => {
     await writeFile(path.join(directory, "connections.json"), JSON.stringify({ version: 4, connections: [
       { id: "grok-connection", provider_id: "grok", pause_reason: null }
     ] }));
-    expect((await runSync({ ...options, snapshots: [row], transport })).kind).toBe("accepted");
-    expect(JSON.parse(sent[0]!.body).usage_samples).toEqual([expect.objectContaining({ account_id: "grok-opaque" })]);
+    expect((await runSync({ ...options, snapshots: [row], transport })).kind).toBe("nothing_to_sync");
+    const snapshots = [row, { ...row, accountId: "grok-connection" }];
+    expect((await runSync({ ...options, snapshots, transport })).kind).toBe("accepted");
+    expect(JSON.parse(sent[0]!.body).usage_samples).toEqual([expect.objectContaining({ account_id: "grok-connection" })]);
   });
 
-  it("matches a Codex connection by its own id and by its login", async () => {
-    const { options, directory } = await desktopOn();
+  it.each(["sibling", "scan", "local", "none"])("a plan pause needs a witness for upload, with %s", async witness => {
+    const { directory, options } = await desktopOn();
+    const login = opaqueAccountId("GROK", "fixture");
+    const record = { provider_id: "grok", resolved_account_id: login };
+    await writeFile(path.join(directory, "connections.json"), JSON.stringify({ version: 4, connections: [
+      { ...record, id: "paused", pause_reason: "paused_by_plan" },
+      ...(witness === "sibling" ? [{ ...record, id: "active" }] : [])
+    ] }));
+    if (witness === "scan" || witness === "local") {
+      await writeFile(path.join(directory, "detection-policy.json"), JSON.stringify({
+        scanned_at: Date.parse(NOW) - 60_000, accounts: { ...detected, GROK: witness === "scan" ? [login] : [] }
+      }));
+    }
+    const row = usageSnapshot({ provider: "GROK", accountId: witness === "local" ? login : "paused" });
+    const snapshots = [witness === "local" ? usageSnapshot({ ...row, writer: "cli",
+      provenance: { sourceKind: "remote_api", observedVia: "remote_http" } }) : row];
+    if (witness === "sibling") {
+      await writeSnapshotCache(snapshots, directory);
+      const cached = await readSnapshotCache(directory);
+      expect(cached.ok && cached.snapshots.map(item => item.accountId)).toEqual([login]);
+    }
+    const { transport, sent } = recordingTransport(() => accepted(1));
+    const result = await runSync({ ...options, snapshots, transport });
+    expect(result.kind).toBe(witness === "none" ? "nothing_to_sync" : "accepted");
+    if (witness === "none") expect(sent).toHaveLength(0);
+    else expect(JSON.parse(sent[0]!.body).usage_samples).toEqual([expect.objectContaining({ account_id: login })]);
+  });
+
+  it("a Grok pause covers the record, detection and a later terminal read", async () => {
+    const { options, directory, sent } = await desktopOn();
+    const login = opaqueAccountId("GROK", "fixture");
     await writeFile(path.join(directory, "detection-policy.json"), JSON.stringify({
-      scanned_at: Date.parse(NOW), accounts: { ...detected, CODEX: [] }
+      scanned_at: Date.parse(NOW) - 60_000, accounts: { ...detected, GROK: [login] }
+    }));
+    const snapshots = [usageSnapshot({ provider: "GROK", accountId: "saved" }),
+      usageSnapshot({ provider: "GROK", accountId: login, writer: "cli",
+        provenance: { sourceKind: "remote_api", observedVia: "remote_http" } })];
+    await writeFile(path.join(directory, "connections.json"), JSON.stringify({ version: 4, connections: [
+      { id: "saved", provider_id: "grok", resolved_account_id: login, pause_reason: "paused_by_user" }
+    ] }));
+    expect((await runSync({ ...options, snapshots })).kind).toBe("nothing_to_sync");
+    expect(sent).toHaveLength(0);
+    await writeSnapshotCache(snapshots, directory);
+    const cached = await readSnapshotCache(directory);
+    expect(cached.ok && cached.snapshots).toEqual([]);
+    await rm(path.join(directory, "connections.json"));
+    await runSync({ ...options, snapshots: [usageSnapshot({ provider: "GROK", accountId: login })] });
+    expect(JSON.parse(sent[0]!.body).usage_samples).toEqual([expect.objectContaining({ account_id: login })]);
+  });
+
+  it.each([null, "paused_by_user"])("never infers a login from a missing scan or another provider with pause %s", async pause_reason => {
+    const { options, directory } = await desktopOn();
+    await writeFile(path.join(directory, "connections.json"), JSON.stringify({ version: 3, connections: [
+      { id: "saved", provider_id: "grok", pause_reason }
+    ] }));
+    const snapshots = [usageSnapshot({ provider: "GROK", accountId: "unrelated" }), usageSnapshot({ accountId: "saved" })];
+    const { transport, sent } = recordingTransport(() => accepted(1));
+    expect((await runSync({ ...options, snapshots, transport })).kind).toBe("accepted");
+    expect(JSON.parse(sent[0]!.body).usage_samples).toEqual([expect.objectContaining({ provider: "CLAUDE", account_id: "saved" })]);
+  });
+
+  it("resolves both sides of a drift suppression before the terminal reads the cache", async () => {
+    const { directory } = await desktopOn();
+    const login = opaqueAccountId("CODEX", "workspace");
+    await writeFile(path.join(directory, "connections.json"), JSON.stringify({ version: 4, connections: [
+      { id: "saved", provider_id: "codex", codex_account_id: "workspace" }
+    ] }));
+    for (const [accountId, hidden] of [["saved", login], [login, "saved"]] as const) {
+      await writeFile(path.join(directory, CACHE_FILE_NAME), JSON.stringify({ version: 3,
+        snapshots: [usageSnapshot({ provider: "CODEX", accountId })],
+        suppressions: [{ provider: "CODEX", accountId: hidden, reason: "drift", suppressedAt: NOW }]
+      }));
+      const result = await readSnapshotCache(directory);
+      expect(result.ok && result.snapshots).toEqual([]);
+    }
+  });
+
+  it("uploads the newest Codex reading per login and window under the resolved id", async () => {
+    const { options, directory } = await desktopOn();
+    const other = opaqueAccountId("CODEX", "workspace-2");
+    await writeFile(path.join(directory, "detection-policy.json"), JSON.stringify({
+      scanned_at: Date.parse(NOW), accounts: { ...detected, CODEX: [other] }
     }));
     const login = opaqueAccountId("CODEX", "workspace-1");
-    const snapshots = ["codex-connection", login, "former"].map((accountId) => usageSnapshot({ provider: "CODEX", accountId }));
+    const row = usageSnapshot({ provider: "CODEX", accountId: "codex-connection", value: 15 });
+    const snapshots = [row, { ...row, accountId: login, value: 82, observedAt: "2026-09-07T11:59:00.000Z" },
+      { ...row, accountId: login, meter: "SEVEN_DAY" }, { ...row, accountId: "former" }];
     const connect = (pause_reason: string | null) => writeFile(path.join(directory, "connections.json"), JSON.stringify({
       version: 4, connections: [{ id: "codex-connection", provider_id: "codex", codex_account_id: "workspace-1", pause_reason }]
     }));
     const { transport, sent } = recordingTransport(() => accepted(1));
     await connect(null);
-    await runSync({ ...options, snapshots, transport });
-    expect(JSON.parse(sent[0]!.body).usage_samples.map((row: { account_id: string }) => row.account_id).sort())
-      .toEqual(["codex-connection", login].sort());
+    await runSync({ ...options, snapshots: [...snapshots, { ...row, accountId: other }], transport });
+    const samples = JSON.parse(sent[0]!.body).usage_samples;
+    expect(samples).toHaveLength(3);
+    expect(samples).toEqual(expect.arrayContaining([
+      expect.objectContaining({ account_id: login, meter: "FIVE_HOUR", usage_percent: 15 }),
+      expect.objectContaining({ account_id: login, meter: "SEVEN_DAY" }),
+      expect.objectContaining({ account_id: other, meter: "FIVE_HOUR" })
+    ]));
     await connect("paused_by_user");
     expect((await runSync({ ...options, snapshots, transport })).kind).toBe("nothing_to_sync");
+  });
+
+  it("withdraws removed rows from reads and retries before the next cache write", async () => {
+    const { directory, options, sent } = await desktopOn();
+    const login = opaqueAccountId("GROK", "fixture");
+    const snapshots = ["saved", login].map(accountId => usageSnapshot({ provider: "GROK", accountId }));
+    await writeSnapshotCache([...snapshots, usageSnapshot()], directory);
+    const at = Date.parse(snapshots[0]!.observedAt);
+    await writeFile(path.join(directory, "removed-accounts.json"), JSON.stringify({ GROK: { saved: at, [login]: at } }));
+    expect((await runSync({ ...options, snapshots })).kind).toBe("nothing_to_sync");
+    expect(sent).toHaveLength(0);
+    const visible = await readSnapshotCache(directory);
+    expect(visible.ok && visible.snapshots.map(row => row.provider)).toEqual(["CLAUDE"]);
+    await mergeSnapshotCache([usageSnapshot()], directory, Date.parse(NOW));
+    expect(JSON.parse(await readFile(path.join(directory, CACHE_FILE_NAME), "utf8")).snapshots)
+      .toEqual([expect.objectContaining({ provider: "CLAUDE" })]);
+    const poll = path.join(directory, AUTHORITATIVE_CACHE_FILE_NAME);
+    await writeFile(poll, JSON.stringify({ version: 3, snapshots }));
+    await pruneSnapshotCache(directory, Date.parse(NOW));
+    expect(JSON.parse(await readFile(poll, "utf8")).snapshots).toEqual([]);
+    const fresh = { ...snapshots[1]!, observedAt: new Date(at + 1).toISOString() };
+    const merged = await mergeSnapshotCache([...snapshots, fresh], directory, Date.parse(NOW));
+    expect(merged.merged.filter(row => row.provider === "GROK")).toEqual([fresh]);
+    const after = await readSnapshotCache(directory);
+    expect(after.ok && after.snapshots.filter(row => row.provider === "GROK")).toEqual([fresh]);
+    const { transport, sent: uploads } = recordingTransport(() => accepted(1));
+    const invalid = { ...fresh, observedAt: "invalid" };
+    expect((await runSync({ ...options, snapshots: [invalid], transport })).kind).toBe("nothing_to_sync");
+    await runSync({ ...options, snapshots: [...snapshots, fresh], transport });
+    expect(JSON.parse(uploads[0]!.body).usage_samples).toEqual([
+      expect.objectContaining({ account_id: login, observed_at: fresh.observedAt })
+    ]);
+  });
+
+  it.each(["broken", "future", "unreadable"])("draws cached rows but refuses uploads with %s connections", async kind => {
+    const { options, directory, sent } = await desktopOn();
+    const target = path.join(directory, "connections.json");
+    if (kind === "unreadable") await mkdir(target);
+    else await writeFile(target, kind === "future" ? '{"version":99,"connections":[]}' : "{");
+    expect((await runSync(options)).kind).toBe("providers_unreadable");
+    expect(sent).toHaveLength(0);
+    const cached = await readSnapshotCache(directory);
+    expect(cached.ok && cached.snapshots).toEqual(options.snapshots);
+    const update = usageSnapshot({ value: 12, observedAt: NOW });
+    expect((await mergeSnapshotCache([update], directory, Date.parse(NOW))).merged).toEqual([update]);
+    await writeFile(path.join(directory, "removed-accounts.json"), JSON.stringify({CLAUDE: {"claude-personal": Date.parse(NOW)}}));
+    expect(await readSnapshotCache(directory)).toMatchObject({ ok: true, snapshots: [] });
+    expect((await mergeSnapshotCache([update], directory, Date.parse(NOW))).merged).toEqual([]);
+  });
+
+  it.each(["{", '{"GROK":[false]}', '{"GROK":{"login":-1}}'])("ignores malformed removals %s", async text => {
+    const { directory, options } = await desktopOn();
+    await writeFile(path.join(directory, "removed-accounts.json"), text);
+    const { transport } = recordingTransport(() => accepted(1));
+    expect((await runSync({ ...options, transport })).kind).toBe("accepted");
+    expect(await readSnapshotCache(directory)).toMatchObject({ ok: true, snapshots: options.snapshots });
+    await writeSnapshotCache([usageSnapshot({ value: 12 })], directory);
+    expect(await readSnapshotCache(directory)).toMatchObject({ snapshots: [{ value: 12 }] });
+  });
+
+  it("refuses a write while removals cannot be opened and recovers on retry", async () => {
+    const { directory, options } = await desktopOn();
+    const file = path.join(directory, "removed-accounts.json");
+    await mkdir(file);
+    expect((await runSync(options)).kind).toBe("providers_unreadable");
+    await expect(writeSnapshotCache([], directory)).rejects.toThrow("Unreadable account removals");
+    await rm(file, { recursive: true });
+    expect(await readSnapshotCache(directory)).toMatchObject({ snapshots: options.snapshots });
+    await writeSnapshotCache([], directory);
+  });
+
+  it("skips the prune lock until a row or removal entry would go", async () => {
+    const { directory } = await desktopOn();
+    const file = path.join(directory, "removed-accounts.json");
+    const now = Date.parse(NOW);
+    const recent = { CLAUDE: { "claude-personal": now - 60_000 } };
+    await writeFile(file, JSON.stringify(recent));
+    flushed.mockClear();
+    expect(await pruneSnapshotCache(directory, now)).toBe(0);
+    expect(flushed).not.toHaveBeenCalled();
+    await writeFile(file, JSON.stringify({ ...recent, GROK: { former: now - 7 * 86_400_000 - 1 } }));
+    await pruneSnapshotCache(directory, now);
+    expect(JSON.parse(await readFile(file, "utf8"))).toEqual(recent);
+    expect(await readSnapshotCache(directory)).toMatchObject({ snapshots: [{ provider: "CLAUDE" }] });
   });
 
   it("never treats a broken provider list as unrestricted", async () => {
@@ -764,6 +938,7 @@ describe("sync consent", () => {
   it.each([
     ["provider-switches.json", [false]],
     ["connections.json", { version: 4, connections: [{ provider_id: "other", id: 1 }] }],
+    ["connections.json", { version: 4, connections: [{ provider_id: "grok", id: "saved", resolved_account_id: "wrong" }] }],
     ["detection-policy.json", { scanned_at: 0, accounts: { ...detected, CLAUDE: "wrong" } }]
   ] as const)("blocks malformed settings in %s", async (file, contents) => {
     const { options, directory, sent } = await desktopOn();

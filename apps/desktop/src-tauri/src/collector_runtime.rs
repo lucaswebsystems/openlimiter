@@ -682,6 +682,7 @@ mod tests {
             credential_kind,
             account_alias: id.to_string(),
             codex_account_id: codex_account_id.map(str::to_string),
+            resolved_account_id: None,
             masked_label: MASK_DOTS.to_string(),
             created_at,
             base_seconds: reader_id.base_seconds(),

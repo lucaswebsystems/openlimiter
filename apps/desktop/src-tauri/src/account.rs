@@ -1382,7 +1382,7 @@ fn usage_samples_from_cache(
             window.to_string(),
         );
         match selected.get(&key) {
-            Some(current) if current.usage_percent >= sample.usage_percent => {}
+            Some(current) if instant(&current.observed_at) >= instant(&sample.observed_at) => {}
             _ => {
                 selected.insert(key, sample);
             }
@@ -2715,6 +2715,22 @@ mod tests {
     }
 
     #[test]
+    fn sync_selects_the_latest_observation_even_when_usage_decreased() {
+        let now = time::OffsetDateTime::now_utc();
+        let mut row = serde_json::json!({
+            "provider": "CODEX", "meter": "FIVE_HOUR", "accountId": "login",
+            "unit": "PERCENT", "value": 88, "observedAt": "2026-09-07T11:58:00.000Z"
+        });
+        let older = row.clone();
+        row["value"] = 9.into();
+        row["observedAt"] = "2026-09-07T11:59:00.000Z".into();
+        let samples = usage_samples_from_cache(&serde_json::json!({"snapshots":[row, older]}),
+            &HashSet::from(["CODEX".to_owned()]), "2026-09-07T12:00:00.000Z", now).unwrap();
+        assert_eq!(samples.len(), 1);
+        assert_eq!(samples[0].usage_percent, Some(9.0));
+    }
+
+    #[test]
     fn sync_consent_uploads_legacy_and_current_readings_under_one_resolved_id() {
         use crate::connections::{ConnectionRecord, ConnectionsStore};
         let store = InMemorySecrets::new();
@@ -2766,6 +2782,22 @@ mod tests {
         std::fs::write(&cache, document.to_string()).unwrap();
         connections.set_user_paused("grok-connection", true, true).unwrap();
         assert!(uploaded_usage_accounts(&store).is_empty(), "a paused account was uploaded");
+
+        let mut sibling = connections.set_user_paused("grok-connection", false, true).unwrap();
+        sibling.id = "keeper".into();
+        connections.insert(sibling).unwrap();
+        let records = connections.apply_plan(false, &["keeper".into()]).unwrap();
+        assert_eq!(records[0].pause_reason, Some(crate::connections::PauseReason::PausedByPlan));
+        let mut active = Default::default();
+        let aliases = crate::data_rules::saved_policy(&records, &store, &mut active);
+        let rows = crate::native_snapshot::surface_snapshots(Some(&document.to_string()), &aliases).unwrap();
+        let shown = crate::data_rules::project(rows, crate::connections::now_epoch_ms() as i64, &active, &Default::default());
+        assert_eq!(shown.snapshots.len(), 1, "the plan pause hid the active sibling");
+        assert_eq!(uploaded_usage_accounts(&store), [account.clone()]);
+        connections.remove("keeper").unwrap();
+        assert!(uploaded_usage_accounts(&store).is_empty(), "the plan pause had no witness");
+        crate::data_rules::saved_policy(&connections.list().unwrap(), &store, &mut active);
+        assert!(active["GROK"].contains(&account), "the plan pause erased detection");
     }
 
     #[test]

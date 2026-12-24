@@ -5,8 +5,6 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
 use crate::cache_write::{CacheWriteError, CacheWriter};
-use crate::fsx;
-use crate::state::AUTHORITATIVE_CACHE_FILE_NAME;
 pub use crate::native_time::{
     epoch_ms_from_rfc3339, future_epoch_seconds, future_rfc3339, iso_from_epoch_ms,
 };
@@ -938,82 +936,21 @@ fn commit_report(
     Err(CacheWriteError::Busy)
 }
 
-/// Remove one stored connection's readings without touching drift suppressions
-/// or any other cache row. The account id is the connection identity stamped by
-/// the collector, so two accounts for one provider remain independent here.
+/// Purge a single identity, including rows this build cannot interpret.
 pub fn purge_connection_rows(
     writer: &CacheWriter,
     provider: &str,
     account_id: &str,
 ) -> Result<usize, CacheWriteError> {
-    for round in 0..2 {
-        let (begun, opaque_removed) = writer.begin_retaining(|row| {
-            row["provider"] != provider || row["accountId"] != account_id
-        })?;
-        let mut document: Value = match begun.text.as_deref() {
-            None => serde_json::json!({"version": 3, "snapshots": []}),
-            Some(text) => match serde_json::from_str(text) {
-                Ok(document) => document,
-                Err(_) => {
-                    writer.abort(begun.generation);
-                    return Err(CacheWriteError::NotJson);
-                }
-            }
-        };
-        if document
-            .get("version")
-            .is_some_and(|version| !matches!(version.as_u64(), Some(1 | 2 | 3)))
-        {
-            writer.abort(begun.generation);
-            return Err(CacheWriteError::NotJson);
-        }
-        let Some(rows) = document.get_mut("snapshots").and_then(Value::as_array_mut) else {
-            writer.abort(begun.generation);
-            return Err(CacheWriteError::NotJson);
-        };
-        let keep = |row: &Value| row["provider"] != provider || row["accountId"] != account_id;
-        let before = rows.len();
-        rows.retain(keep);
-        let removed = before - rows.len() + opaque_removed;
-        let mut authoritative = writer
-            .directory()
-            .ok()
-            .and_then(|directory| fsx::bounded_read(&directory.join(AUTHORITATIVE_CACHE_FILE_NAME)))
-            .and_then(|raw| serde_json::from_str::<Value>(&raw).ok())
-            .unwrap_or_default();
-        let authoritative_removed = authoritative.get_mut("snapshots").and_then(Value::as_array_mut)
-            .map_or(0, |rows| {
-                let before = rows.len();
-                rows.retain(keep);
-                before - rows.len()
-            });
-        if removed == 0 && authoritative_removed == 0 {
-            writer.abort(begun.generation);
-            return Ok(0);
-        }
-        let text = match serde_json::to_string(&document) {
-            Ok(text) => text,
-            Err(_) => {
-                writer.abort(begun.generation);
-                return Err(CacheWriteError::Io);
-            }
-        };
-        let result = if authoritative_removed == 0 {
-            writer.commit(&text, begun.generation)
-        } else {
-            writer.commit_with_authoritative_replacement(&text, &authoritative, begun.generation)
-        };
-        match result {
-            Ok(()) => return Ok(removed + authoritative_removed),
-            Err(CacheWriteError::Busy | CacheWriteError::StaleGeneration) if round == 0 => {}
-            Err(error) => return Err(error),
-        }
-    }
-    Err(CacheWriteError::Busy)
+    writer.purge(|row| row["provider"] == provider && row["accountId"] == account_id)
 }
 
 pub fn prune_cache(writer: &CacheWriter, now: u64, aliases: &SavedAliases) -> Result<usize, CacheWriteError> {
-    CacheWriter::retry_stale(|| prune_cache_once(writer, now, aliases))
+    let removed = crate::cache_write::removed_accounts(writer.directory()?)?;
+    let purged = if removed.is_empty() { 0 } else {
+        writer.purge(|row| !crate::cache_write::keep_row(&removed, row))?
+    };
+    CacheWriter::retry_stale(|| prune_cache_once(writer, now, aliases)).map(|count| count + purged)
 }
 
 fn prune_cache_once(writer: &CacheWriter, now: u64, aliases: &SavedAliases) -> Result<usize, CacheWriteError> {
