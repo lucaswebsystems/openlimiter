@@ -27,6 +27,7 @@ import {
   pairingStatus,
 } from "./backend.js";
 import {
+  PHONE_ACCESS,
   SETTLED_COPY,
   claimHeadline,
   countdownText,
@@ -47,6 +48,10 @@ const state = {
   message: null,
   signedIn: false,
   onSignIn: null,
+  startAfterSignIn: false,
+  signInOnly: false,
+  starting: null,
+  expiresAt: 0,
 };
 
 function element(tag, className, text) {
@@ -72,19 +77,34 @@ function stopPolling() {
 
 /* ------------------------------------------------------------------ states */
 
+function phoneAccess(panel, showQr = false) {
+  if (showQr) {
+    const figure = element("div", "pair-symbol");
+    figure.append(qrElement("https://openlimiter.com/app", PHONE_ACCESS.signIn));
+    panel.append(figure);
+  }
+  panel.append(element("p", "note tight", PHONE_ACCESS.signIn), element("p", "note tight", PHONE_ACCESS.pro));
+}
+
+function resumeAfterSignIn() {
+  if (!state.startAfterSignIn) return;
+  state.startAfterSignIn = false;
+  if (!state.signedIn) return;
+  // The account sheet closed the popover. Reopen through its usual focus handler.
+  if (document.getElementById("phone-popover")?.hidden) document.getElementById("phone-button")?.click();
+  void begin();
+}
+
 function signedOutState(panel) {
   panel.append(element("strong", null, "Sign in to pair your phone"));
-  panel.append(
-    element(
-      "p",
-      "note tight",
-      "Pairing hands your phone a read only view of the meters this window already draws. It needs an account so the phone knows whose meters to show.",
-    ),
-  );
+  phoneAccess(panel);
   const actions = element("div", "button-row");
   const signIn = button("phone-sign-in", "Sign in", "primary");
   signIn.addEventListener("click", () => {
-    state.onSignIn?.();
+    if (!state.onSignIn) return;
+    state.startAfterSignIn = true;
+    state.onSignIn();
+    document.getElementById("sign-in")?.addEventListener("close", resumeAfterSignIn, { once: true });
   });
   actions.append(signIn);
   panel.append(actions);
@@ -92,15 +112,11 @@ function signedOutState(panel) {
 
 function idleState(panel) {
   panel.append(element("strong", null, "Your phone"));
-  panel.append(
-    element(
-      "p",
-      "note tight",
-      "Show a code, scan it with the phone camera, then approve the phone here. The code lasts two minutes and works once.",
-    ),
-  );
+  if (!state.starting) phoneAccess(panel, true);
+  if (state.signInOnly) return;
   const actions = element("div", "button-row");
   const start = button("phone-start", "Show a code", "primary");
+  start.disabled = state.starting !== null;
   start.addEventListener("click", () => void begin());
   actions.append(start);
   panel.append(actions);
@@ -131,6 +147,7 @@ function pendingState(panel, session) {
 
 function claimedState(panel, session) {
   panel.append(element("strong", null, claimHeadline(session.deviceName)));
+  panel.append(element("p", "pair-code mono tracked", session.code));
   if (session.devicePlatform !== null && session.devicePlatform !== undefined) {
     panel.append(element("p", "note tight", "Platform: " + session.devicePlatform));
   }
@@ -234,32 +251,52 @@ function adopt(session) {
   state.session = session;
   state.message = null;
   if (isSettled(session.phase)) stopPolling();
+  else state.expiresAt = Date.now() + session.secondsRemaining * 1000;
   renderPairing();
 }
 
 async function poll() {
-  const result = await pairingStatus();
-  if (!result.ok) {
-    stopPolling();
-    state.message = pairingFailureSentence(result);
-    renderPairing();
+  const session = state.session;
+  if (Date.now() >= state.expiresAt) {
+    adopt({ ...session, phase: "expired", secondsRemaining: 0 });
     return;
   }
-  adopt(result.value);
+  const result = await pairingStatus();
+  if (state.session !== session || state.timer === null) return;
+  if (!result.ok) {
+    // Keep counting from the last server deadline while the service is unreachable.
+    const secondsRemaining = Math.max(0, Math.ceil((state.expiresAt - Date.now()) / 1000));
+    if (secondsRemaining === 0) adopt({ ...session, phase: "expired", secondsRemaining });
+    else {
+      state.session = { ...session, secondsRemaining };
+      renderPairing();
+    }
+    return;
+  }
+  adopt({ ...result.value, code: result.value.code ?? session.code });
 }
 
 async function begin() {
+  if (state.starting) return;
   stopPolling();
   state.message = null;
   state.session = null;
-  const result = await pairingStart();
+  const request = pairingStart();
+  state.starting = request;
+  renderPairing();
+  const result = await request;
+  if (state.starting !== request) return;
+  state.starting = null;
   if (!result.ok) {
-    state.message = pairingFailureSentence(result);
+    state.signInOnly = result.kind === "entitlement_required";
+    if (!state.signInOnly) state.message = pairingFailureSentence(result);
     renderPairing();
     return;
   }
   adopt(result.value);
-  state.timer = window.setInterval(() => void poll(), POLL_INTERVAL);
+  if (!isSettled(result.value.phase) && !document.getElementById("phone-popover")?.hidden) {
+    state.timer = window.setInterval(() => void poll(), POLL_INTERVAL);
+  }
 }
 
 async function end() {
@@ -354,18 +391,22 @@ export function setPairingAccountState(signedIn) {
   state.signedIn = signedIn === true;
   if (!state.signedIn) {
     stopPolling();
+    state.starting = null;
     state.session = null;
     state.message = null;
+    state.signInOnly = false;
   }
   if (changed) {
     renderPairing();
     void renderDevices();
+    if (state.signedIn && !document.getElementById("sign-in")?.open) resumeAfterSignIn();
   }
 }
 
 /** Closing the panel stops the poll. A hidden panel never asks anything. */
 export function pairingPanelClosed() {
   stopPolling();
+  state.signInOnly = false;
 }
 
 /** Opening it resumes one, unless the pairing already finished. */

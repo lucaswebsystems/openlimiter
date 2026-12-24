@@ -958,13 +958,14 @@
       "linux": "DebianまたはUbuntuはdeb、FedoraまたはopenSUSEはrpm、ポータブルな導入にはAppImageを選びます。"
     },
     "phone": {
-      "iphoneGuide": "ペアリング済みのWebアプリをSafariで開き、共有をタップしてホーム画面に追加を選びます。",
-      "androidGuide": "ペアリング済みのWebアプリをChromeで開き、メニューからアプリをインストールまたはホーム画面に追加を選びます。",
-      "openApp": "Webアプリを開く",
+      "iphoneGuide": "Safari で「共有」をタップし、「ホーム画面に追加」を選びます。",
+      "androidGuide": "Chrome のメニューで「アプリをインストール」か「ホーム画面に追加」を選びます。",
+      "openApp": "無料でログイン",
       "title": "スマートフォンで",
-      "lead": "デスクトップからスマートフォンをペアリングし、その後Webアプリをホーム画面にインストールします。ネイティブのiOSやAndroidアプリケーションは作られていません。",
+      "lead": "どのプランでも無料でログインできます。Pro ならパソコンのコードも使えます。",
       "qrAlt": "{url}へのリンクを含むQRコード",
-      "scan": "デスクトップに表示されたコードをスマートフォンのカメラでスキャンしてください。Webアプリが開くので、そこからホーム画面にインストールできます。"
+      "scan": "スマートフォンのカメラをここに向けてログインします。",
+      "useCode": "パソコンのコードを使う（Pro）"
     },
     "notBuilt": {
       "title": "まだ作られていません",
@@ -2312,7 +2313,7 @@
     "trial": {
       "start": "Proを30日間無料で始める",
       "header": {
-        "signIn": "サインインしてProの30日間無料トライアルを開始",
+        "signIn": "ログインは無料です。Pro も30日間お試しいただけます。",
         "start": "Proを試す",
         "working": "開始中",
         "complete": "Pro有効",
@@ -2398,11 +2399,11 @@
     },
     "phone": {
       "button": "スマートフォンで開く",
-      "line": "スキャンするとスマートフォンで OpenLimiter が開き、サインインできます。サインインせずにペア設定するには、デスクトップアプリで「Pair your phone」を選んでください。",
+      "line": "スキャンして無料でログインできます。Pro ではパソコンの「Pair your phone」でペアリング用コードを表示できます。",
       "download": "デスクトップアプリを入手",
       "qrAlt": "OpenLimiter のウェブアプリにつながる QR コード"
     },
-    "phonePairHint": "デスクトップアプリとペアリングして、ログインせずに使用量バーを表示",
+    "phonePairHint": "コードをスキャンまたは入力（Pro）",
     "phoneInstall": {
       "add": "ホーム画面に追加",
       "androidMenu": "⋮ をタップして、ホーム画面に追加を選択",
@@ -2466,8 +2467,8 @@
           "body": "少々お待ちください。まだ何も送信されていません。"
         },
         "noCode": {
-          "title": "このスマートフォンはデスクトップアプリからペア設定します",
-          "body": "デスクトップアプリが2分間有効なペア設定コードを生成します。コンピューターでOpenLimiterを開き、「Pair your phone」を選んで表示されたコードをスキャンしてください。"
+          "title": "Pro でこのスマートフォンをペアリング",
+          "body": "パソコンで OpenLimiter を開き、「Pair your phone」、「Show a code」の順に選びます。"
         },
         "waiting": {
           "title": "承認を待っています",
@@ -2494,7 +2495,11 @@
         "pair": "ペア設定"
       },
       "pairedAs": "{label} としてペア設定済み",
-      "openDashboard": "ダッシュボードを開く"
+      "openDashboard": "代わりに無料でログイン",
+      "lastAsked": "最終確認 {time}",
+      "refreshing": "更新中…",
+      "justNow": "たった今",
+      "oneMinute": "1分前に観測"
     },
     "cli": {
       "terminalTitle": "ターミナル",

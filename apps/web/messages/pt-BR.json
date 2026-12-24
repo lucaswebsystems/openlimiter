@@ -958,13 +958,14 @@
       "linux": "Escolha deb para Debian ou Ubuntu, rpm para Fedora ou openSUSE, ou AppImage para uma instalação portátil."
     },
     "phone": {
-      "iphoneGuide": "Abra o web app pareado no Safari, toque em Compartilhar e escolha Adicionar à Tela de Início.",
-      "androidGuide": "Abra o web app pareado no Chrome, abra o menu e escolha Instalar aplicativo ou Adicionar à tela inicial.",
-      "openApp": "Abrir o web app",
+      "iphoneGuide": "No Safari, toque em Compartilhar e depois em Adicionar à Tela de Início.",
+      "androidGuide": "No Chrome, abra o menu e toque em Instalar aplicativo ou Adicionar à tela inicial.",
+      "openApp": "Entrar grátis",
       "title": "No seu celular",
-      "lead": "Pareie seu celular pelo desktop e depois instale o web app na tela de início. Nenhum aplicativo nativo para iOS ou Android foi construído.",
+      "lead": "Entre grátis em qualquer plano ou use um código do aplicativo para computador com o Pro.",
       "qrAlt": "Código QR apontando para {url}",
-      "scan": "Escaneie com seu celular o código mostrado pelo desktop. O web app abre, e você o instala na tela de início a partir dali."
+      "scan": "Aponte a câmera do celular para cá para entrar.",
+      "useCode": "Usar um código do computador (Pro)"
     },
     "notBuilt": {
       "title": "Ainda não construído",
@@ -2312,7 +2313,7 @@
     "trial": {
       "start": "Começar o Pro grátis por 30 dias",
       "header": {
-        "signIn": "Entre para começar seu teste gratuito do Pro por 30 dias",
+        "signIn": "Entre grátis. Se quiser, teste o Pro por 30 dias.",
         "start": "Testar Pro",
         "working": "Iniciando",
         "complete": "Pro ativo",
@@ -2398,11 +2399,11 @@
     },
     "phone": {
       "button": "Abrir no seu celular",
-      "line": "Escaneie para abrir o OpenLimiter no celular e entrar na sua conta. Para parear sem entrar, escolha Pair your phone no aplicativo de desktop.",
+      "line": "Escaneie para entrar grátis. Com o Pro, escolha Pair your phone no computador para gerar um código.",
       "download": "Baixar o aplicativo de desktop",
       "qrAlt": "Código QR que leva ao aplicativo web do OpenLimiter"
     },
-    "phonePairHint": "Pareie com o aplicativo para desktop e veja suas barras sem entrar na conta",
+    "phonePairHint": "Escanear ou digitar um código (Pro)",
     "phoneInstall": {
       "add": "Adicionar à tela de início",
       "androidMenu": "Toque em ⋮ e depois em Adicionar à tela inicial",
@@ -2466,8 +2467,8 @@
           "body": "Um momento. Nada foi enviado ainda."
         },
         "noCode": {
-          "title": "Pareie este celular pelo aplicativo de desktop",
-          "body": "O aplicativo de desktop gera um código de pareamento que dura dois minutos. Abra o OpenLimiter no computador, escolha Pair your phone e escaneie o código exibido."
+          "title": "Pareie este celular com o Pro",
+          "body": "No computador, abra o OpenLimiter. Escolha Pair your phone e depois Show a code."
         },
         "waiting": {
           "title": "Aguardando aprovação",
@@ -2494,7 +2495,11 @@
         "pair": "Parear"
       },
       "pairedAs": "Pareado como {label}",
-      "openDashboard": "Abrir o painel"
+      "openDashboard": "Prefiro entrar grátis",
+      "lastAsked": "Última consulta às {time}",
+      "refreshing": "Atualizando…",
+      "justNow": "Agora mesmo",
+      "oneMinute": "Observado há 1 minuto"
     },
     "cli": {
       "terminalTitle": "Terminal",

@@ -6,6 +6,7 @@ import { Button } from "./pieces";
 import { encodeQr, type QrMatrix } from "@/lib/qr";
 import { SITE_URL } from "@/lib/site";
 import { SiteLink } from "@/components/site-link";
+import { QrSvg } from "@/components/qr-svg";
 
 /**
  * The hub header's "Open on your phone" button, and the small panel under it.
@@ -25,9 +26,6 @@ import { SiteLink } from "@/components/site-link";
 /** The address the hub can safely encode without a live desktop code. */
 const PHONE_APP_URL = `${SITE_URL}/app`;
 
-/** Modules of light margin around the symbol. Four is the published minimum. */
-const QUIET_ZONE = 4;
-
 function PhoneGlyph() {
   return (
     <svg
@@ -44,37 +42,6 @@ function PhoneGlyph() {
       <rect x="7" y="2.5" width="10" height="19" rx="2.5" />
       <path d="M10.5 5h3" />
       <path d="M12 18.5h.01" />
-    </svg>
-  );
-}
-
-/**
- * The matrix as SVG: one path of dark modules on a light field.
- *
- * A scanner needs dark modules on light, whichever theme the page around it is
- * in, so the field is a literal white and the modules a literal black rather
- * than a theme token. This is generated artwork, like the icons under
- * public/, not a themed surface. The whole symbol is one path of unit
- * squares, which keeps the markup a single element at any version.
- */
-function QrSvg({ matrix, label }: { matrix: QrMatrix; label: string }) {
-  const parts: string[] = [];
-  matrix.modules.forEach((line, row) => {
-    line.forEach((dark, column) => {
-      if (dark) parts.push(`M${column + QUIET_ZONE} ${row + QUIET_ZONE}h1v1h-1z`);
-    });
-  });
-  const span = matrix.size + QUIET_ZONE * 2;
-  return (
-    <svg
-      viewBox={`0 0 ${span} ${span}`}
-      role="img"
-      aria-label={label}
-      shapeRendering="crispEdges"
-      className="block h-auto w-full"
-    >
-      <rect x="0" y="0" width={span} height={span} fill="#ffffff" />
-      <path d={parts.join("")} fill="#000000" />
     </svg>
   );
 }

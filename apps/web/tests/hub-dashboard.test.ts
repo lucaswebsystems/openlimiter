@@ -227,6 +227,18 @@ function press(node: Element | null): void {
 }
 
 describe("which view a session lands on", () => {
+  it("keeps the trial note apart and offers Pro pairing inside the sign in card", async () => {
+    currentSession = null;
+    const view = await open();
+    const gate = view.container.querySelector(".ol-account-gate")!;
+    const card = gate.querySelector(".bg-surface")!;
+    const link = card.querySelector('a[href="/app/pair"]')!;
+    expect(link.textContent).toMatch(/code.*Pro/iu);
+    expect(card.querySelector("button")!.compareDocumentPosition(link) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(gate.querySelector(".ol-header-trial-note")?.classList.contains("mb-4")).toBe(true);
+    expect(gate.querySelector(".ol-header-trial-note")?.textContent).toMatch(/sign in for free/iu);
+  });
+
   it("closes the phone dialog before reopening the account menu", async () => {
     currentSession = signedIn({ [ONBOARDED_METADATA_KEY]: true });
     const view = await open();

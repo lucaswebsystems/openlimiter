@@ -1,13 +1,10 @@
 "use client";
 
 import { lazy, Suspense, useEffect, useState, type ReactNode } from "react";
-import Link from "next/link";
-import { useTranslations } from "next-intl";
 import { SkeletonRows } from "./skeleton-rows";
 import { deviceSessionUsable, readDeviceSession } from "@/lib/device-session";
 import { readPhonePairMeta } from "@/lib/phone-session";
 import { PhoneTabs } from "./pair/phone-tabs";
-import { authStorageKey } from "@/lib/account-storage";
 
 const Dashboard = lazy(() => import("./dashboard").then(({ Dashboard }) => ({ default: Dashboard })));
 const DeviceView = lazy(() => import("./device-view").then(({ DeviceView }) => ({ default: DeviceView })));
@@ -36,18 +33,10 @@ type Surface = "unknown" | "device" | "account";
 export function AppSurface({ lockup }: { lockup: ReactNode }) {
   const [surface, setSurface] = useState<Surface>("unknown");
   const [pairedPhone, setPairedPhone] = useState(false);
-  const [phonePairingHint, setPhonePairingHint] = useState(false);
-  const t = useTranslations("hub");
 
   useEffect(() => {
     setSurface(deviceSessionUsable(readDeviceSession()) ? "device" : "account");
-    const paired = readPhonePairMeta() !== null;
-    setPairedPhone(paired);
-    const key = authStorageKey();
-    let signedIn = false;
-    try { signedIn = key !== null && (localStorage.getItem(key) !== null || sessionStorage.getItem(key) !== null); }
-    catch { /* A refused store behaves like a signed out browser. */ }
-    setPhonePairingHint(!paired && !signedIn && /Mobi|Android|iPhone|iPad/iu.test(navigator.userAgent));
+    setPairedPhone(readPhonePairMeta() !== null);
     document.documentElement.setAttribute(READY_ATTR, "1");
   }, []);
 
@@ -59,11 +48,6 @@ export function AppSurface({ lockup }: { lockup: ReactNode }) {
   return (
     <Suspense fallback={loading}>
       {product}
-      {phonePairingHint && (
-        <p className="ol-phone-pair-hint">
-          <Link href="/app/pair" className="focus-ring">{t("phonePairHint")}</Link>
-        </p>
-      )}
       {pairedPhone && <PhoneTabs active="pro" />}
     </Suspense>
   );

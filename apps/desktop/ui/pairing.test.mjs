@@ -172,30 +172,150 @@ test("no copy in the pairing surface carries a dash of any kind", () => {
   }
 });
 
-test("the code is printed as text under the QR, for typing into the installed phone app", async () => {
+const pending = {
+  phase: "pending",
+  code: "ABCD2345",
+  url: "https://openlimiter.com/app/pair#code=ABCD2345",
+  secondsRemaining: 120,
+};
+const core = {};
+const flush = () => new Promise((resolve) => setImmediate(resolve));
+
+async function phonePanel(invoke, signedIn = true) {
   const { fakeDocument } = await import("./test-dom.mjs");
-  const doc = fakeDocument(["phone-panel-body", "devices-mount"]);
+  const doc = fakeDocument(["phone-panel-body", "phone-button", "phone-popover", "sign-in"]);
   doc.createElementNS = (_namespace, tag) => doc.createElement(tag);
-  const session = {
-    phase: "pending",
-    code: "ABCD2345",
-    url: "https://openlimiter.com/app/pair#code=ABCD2345",
-    secondsRemaining: 120,
-  };
+  const panel = doc.byId["phone-panel-body"];
+  const dialog = doc.byId["sign-in"];
+  const popover = doc.byId["phone-popover"];
+  let poll;
+  core.invoke = invoke;
   globalThis.document = doc;
   globalThis.window = {
-    __TAURI__: {
-      core: { invoke: async (command) => (command === "pairing_start" ? session : { devices: [] }) },
-    },
-    setInterval: () => 1,
-    clearInterval: () => undefined,
+    __TAURI__: { core },
+    setInterval: (callback) => { poll = callback; return 1; },
+    clearInterval: () => { poll = undefined; },
   };
-  const { initPairing, setPairingAccountState } = await import("./dist/pairing.js");
-  initPairing();
-  setPairingAccountState(true);
-  const panel = doc.byId["phone-panel-body"];
-  await panel.all((node) => node.id === "phone-start")[0].fire("click");
-  await new Promise((resolve) => setImmediate(resolve));
+  const ui = await import("./dist/pairing.js");
+  ui.setPairingAccountState(false);
+  doc.byId["phone-button"].click = () => {
+    popover.hidden = !popover.hidden;
+    if (!popover.hidden) ui.pairingPanelOpened();
+  };
+  ui.initPairing({ onSignIn() {
+    popover.hidden = true;
+    ui.pairingPanelClosed();
+    dialog.open = true;
+  } });
+  ui.setPairingAccountState(signedIn);
+  return {
+    panel, popover, account: ui.setPairingAccountState,
+    async closeDialog() { dialog.open = false; await dialog.fire("close"); await flush(); },
+    async press(id) { await panel.querySelector("#" + id).fire("click"); await flush(); },
+    async tick() { poll?.(); await flush(); },
+  };
+}
+
+test("the phone sign in reopens the panel and starts just one code", async () => {
+  const calls = [];
+  const view = await phonePanel(async (command) => { calls.push(command); return pending; }, false);
+  await view.press("phone-sign-in");
+  view.account(true);
+  view.account(true);
+  await view.closeDialog();
+  view.account(true);
+  assert.deepEqual(calls, ["pairing_start"]);
+  assert.equal(view.popover.hidden, false);
+  assert.equal(view.panel.querySelector(".pair-code")?.textContent, pending.code);
+});
+
+test("a normal sign in or a dismissed phone sign in never starts a code", async () => {
+  const calls = [];
+  const view = await phonePanel(async (command) => { calls.push(command); return pending; }, false);
+  view.account(true);
+  view.account(false);
+  await view.press("phone-sign-in");
+  await view.closeDialog();
+  view.account(true);
+  await flush();
+  assert.deepEqual(calls, []);
+  assert.equal(view.popover.hidden, true);
+});
+
+test("a late start cannot show the last account's code to the next account", async () => {
+  let finish;
+  const view = await phonePanel(() => new Promise((resolve) => { finish = resolve; }));
+  await view.press("phone-start");
+  view.account(false);
+  view.account(true);
+  finish(pending);
+  await flush();
+  assert.equal(view.panel.querySelector(".pair-code"), null, "the old code was shown");
+  assert.ok(!view.panel.querySelector("#phone-start").disabled);
+});
+
+test("a claim keeps the same eight characters beside Approve", async () => {
+  const view = await phonePanel(async (command) => command === "pairing_start"
+    ? pending : { phase: "claimed", deviceName: "Phone", secondsRemaining: 60 });
+  await view.press("phone-start");
+  await view.tick();
+  assert.ok(view.panel.querySelector("#phone-approve"));
+  assert.equal(view.panel.querySelector(".pair-code")?.textContent, pending.code);
+});
+
+test("Free gets a scannable sign in for the same account", async (t) => {
+  t.mock.getter(navigator, "language", () => "en");
+  const view = await phonePanel(async () => { throw { kind: "entitlement_required" }; });
+  assert.ok(view.panel.querySelector("svg"), "sign in should not require asking for a Pro code");
+  await view.press("phone-start");
+  const { qrElement } = await import("./dist/qr.js");
+  const qr = view.panel.querySelector("svg");
+  assert.ok(qr, "missing phone sign in QR");
+  assert.equal(qr.querySelector("path").getAttribute("d"),
+    qrElement("https://openlimiter.com/app").querySelector("path").getAttribute("d"));
+  assert.match(view.panel.textContent, /sign in.*same account/iu);
+  assert.match(view.panel.textContent, /code.*Pro/iu);
+});
+
+test("a lost poll keeps asking and a later claim can still be approved", async () => {
+  let polls = 0;
+  const view = await phonePanel(async (command) => {
+    if (command === "pairing_start") return pending;
+    if (++polls === 1) throw { kind: "network" };
+    return { ...pending, phase: "claimed" };
+  });
+  await view.press("phone-start");
+  await view.tick();
+  assert.equal(view.panel.querySelector(".pair-code")?.textContent, pending.code);
+  await view.tick();
+  assert.equal(polls, 2);
+  assert.ok(view.panel.querySelector("#phone-approve"));
+});
+
+test("lost polls cannot keep the code alive past its deadline", async (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: 1000 });
+  let polls = 0;
+  const view = await phonePanel(async (command) => {
+    if (command === "pairing_start") return { ...pending, secondsRemaining: 4 };
+    polls++;
+    throw { kind: "network" };
+  });
+  await view.press("phone-start");
+  t.mock.timers.tick(2000);
+  await view.tick();
+  t.mock.timers.tick(2000);
+  await view.tick();
+  assert.ok(view.panel.textContent.includes(SETTLED_COPY.expired.title));
+  assert.equal(polls, 1, "the expired code must not be polled");
+  const count = polls;
+  await view.tick();
+  assert.equal(polls, count);
+});
+
+test("the code is printed as text under the QR, for typing into the installed phone app", async () => {
+  const view = await phonePanel(async () => pending);
+  const { panel } = view;
+  await view.press("phone-start");
 
   const symbol = panel.children.findIndex((node) => node.className === "pair-symbol");
   assert.notEqual(symbol, -1, "the QR is drawn");

@@ -953,12 +953,13 @@
     },
     "phone": {
       "title": "On your phone",
-      "lead": "Pair your phone from the desktop, then install the web app to your home screen. No native iOS or Android application is built.",
+      "lead": "Sign in for free on any plan, or use a code from the desktop app with Pro.",
       "qrAlt": "QR code linking to {url}",
-      "scan": "Scan the code shown by the desktop with your phone's camera. The web app opens, and you install it to the home screen from there.",
-      "iphoneGuide": "Open the paired web app in Safari, tap Share, then choose Add to Home Screen.",
-      "androidGuide": "Open the paired web app in Chrome, open the menu, then choose Install app or Add to Home screen.",
-      "openApp": "Open the web app"
+      "scan": "Point your phone’s camera here to sign in.",
+      "iphoneGuide": "In Safari, tap Share, then Add to Home Screen.",
+      "androidGuide": "In Chrome, open the menu and tap Install app or Add to Home screen.",
+      "openApp": "Sign in for free",
+      "useCode": "Use a desktop code (Pro)"
     },
     "packages": {
       "title": "Other desktop packages",
@@ -2312,7 +2313,7 @@
     "trial": {
       "start": "Start your free 30 day Pro trial",
       "header": {
-        "signIn": "Sign in to start your free 30 day Pro trial",
+        "signIn": "Sign in for free. Try Pro for 30 days if you like.",
         "start": "Try Pro",
         "working": "Starting",
         "complete": "Pro is on",
@@ -2398,11 +2399,11 @@
     },
     "phone": {
       "button": "Open on your phone",
-      "line": "Scan to open OpenLimiter on your phone and sign in. To pair without signing in, choose Pair your phone in the desktop app.",
+      "line": "Scan to sign in for free. With Pro, choose Pair your phone in the desktop app to get a pairing code.",
       "download": "Get the desktop app",
       "qrAlt": "QR code linking to the OpenLimiter web app"
     },
-    "phonePairHint": "Pair with the desktop app to see your bars without signing in",
+    "phonePairHint": "Scan or enter a code (Pro)",
     "phoneInstall": {
       "add": "Add to home screen",
       "androidMenu": "Tap ⋮ then Add to home screen",
@@ -2466,8 +2467,8 @@
           "body": "One moment. Nothing has been sent anywhere yet."
         },
         "noCode": {
-          "title": "Pair this phone from the desktop app",
-          "body": "The desktop application generates a pairing code that lives for two minutes. Open OpenLimiter on your computer, choose Pair your phone, and scan the code it shows."
+          "title": "Pair this phone with Pro",
+          "body": "On your computer, open OpenLimiter. Choose Pair your phone, then Show a code."
         },
         "waiting": {
           "title": "Waiting for approval",
@@ -2494,7 +2495,11 @@
         "pair": "Pair"
       },
       "pairedAs": "Paired as {label}",
-      "openDashboard": "Open the dashboard"
+      "openDashboard": "Sign in for free instead",
+      "lastAsked": "Last check at {time}",
+      "refreshing": "Refreshing…",
+      "justNow": "Just now",
+      "oneMinute": "Observed 1 minute ago"
     },
     "cli": {
       "terminalTitle": "Terminal",

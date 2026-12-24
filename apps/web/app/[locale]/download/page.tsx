@@ -11,7 +11,9 @@ import { formatReleaseDate } from "@/lib/changelog";
 import { PANEL_IMAGE, pageMetadata } from "@/lib/metadata";
 import { softwareApplicationSchema } from "@/lib/jsonld";
 import { downloadAssetHref } from "@/lib/downloads";
-import { CURRENT_VERSION, REPO_URL, SITE_CONTENT_UPDATED } from "@/lib/site";
+import { QrSvg } from "@/components/qr-svg";
+import { encodeQr } from "@/lib/qr";
+import { CURRENT_VERSION, REPO_URL, SITE_CONTENT_UPDATED, SITE_URL } from "@/lib/site";
 
 /** A multi line command block, left aligned inside the centred column. */
 const COMMANDS =
@@ -33,6 +35,7 @@ export default async function DownloadPage({ params }: LocaleParams) {
   const locale = await pageLocale(params);
   const t = await getTranslations("download");
 
+  const phoneUrl = `${SITE_URL}/app`;
   /* The other platforms link and the release notes link point at the same
      tagged release page: one reason to visit is grabbing an asset this page
      has no button for, the other is reading what changed, and GitHub answers
@@ -118,21 +121,25 @@ export default async function DownloadPage({ params }: LocaleParams) {
         <section className="mx-auto mt-12 max-w-4xl text-center" aria-labelledby="phone-install">
           <h2 id="phone-install" className="heading-face text-xl text-heading">{t("phone.title")}</h2>
           <p className="mx-auto mt-3 max-w-2xl text-soft">{t("phone.lead")}</p>
+          <figure className="mt-6 hidden md:block">
+            <div className="mx-auto w-40 overflow-hidden rounded-lg">
+              <QrSvg matrix={encodeQr(phoneUrl)} label={t("phone.qrAlt", { url: phoneUrl })} />
+            </div>
+            <figcaption className="mt-2 text-sm text-muted">{t("phone.scan")}</figcaption>
+          </figure>
           <div className="mx-auto mt-6 grid max-w-3xl grid-cols-1 items-stretch gap-4 sm:grid-cols-2">
-            <article id="iphone" className="flex h-full flex-col items-center rounded-xl border border-hairline bg-surface p-6 text-center">
-              <h3 className="heading-face text-lg font-semibold text-heading">{t("targets.iphone.name")}</h3>
-              <p className="mt-3 flex-1 text-sm leading-relaxed text-muted">{t("phone.iphoneGuide")}</p>
-              <Link className="focus-ring mt-5 inline-flex min-h-11 items-center justify-center rounded-xl bg-primary px-4 py-2.5 text-sm font-semibold text-on-primary hover:bg-primary-hover" href="/app">
-                {t("phone.openApp")}
-              </Link>
-            </article>
-            <article id="android" className="flex h-full flex-col items-center rounded-xl border border-hairline bg-surface p-6 text-center">
-              <h3 className="heading-face text-lg font-semibold text-heading">{t("targets.android.name")}</h3>
-              <p className="mt-3 flex-1 text-sm leading-relaxed text-muted">{t("phone.androidGuide")}</p>
-              <Link className="focus-ring mt-5 inline-flex min-h-11 items-center justify-center rounded-xl bg-primary px-4 py-2.5 text-sm font-semibold text-on-primary hover:bg-primary-hover" href="/app">
-                {t("phone.openApp")}
-              </Link>
-            </article>
+            {(["iphone", "android"] as const).map((phone) => (
+              <article key={phone} id={phone} className="flex h-full flex-col items-center rounded-xl border border-hairline bg-surface p-6 text-center">
+                <h3 className="heading-face text-lg font-semibold text-heading">{t(`targets.${phone}.name`)}</h3>
+                <p className="mt-3 flex-1 text-sm leading-relaxed text-muted">{t(`phone.${phone}Guide`)}</p>
+                <Link className="focus-ring mt-5 inline-flex min-h-11 items-center justify-center rounded-xl bg-primary px-4 py-2.5 text-sm font-semibold text-on-primary hover:bg-primary-hover" href="/app">
+                  {t("phone.openApp")}
+                </Link>
+                <Link className="focus-ring mt-1 inline-flex min-h-11 items-center text-sm font-medium text-muted underline decoration-hairline-strong underline-offset-4 hover:text-heading" href="/app/pair">
+                  {t("phone.useCode")}
+                </Link>
+              </article>
+            ))}
           </div>
         </section>
 
