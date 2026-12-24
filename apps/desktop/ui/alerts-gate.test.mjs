@@ -123,10 +123,11 @@ test("a completed purchase shows up when the window comes back into focus", () =
   /* One signal repaints every control gated on the entitlement. */
   assert.match(
     app,
-    /window\.addEventListener\("openlimiter:pro-changed", \(\) => \{[\s\S]*?readPlan\(\)[\s\S]*?mountPlanCap\(\)[\s\S]*?renderPro\([\s\S]*?renderSettings\(/u,
+    /window\.addEventListener\("openlimiter:pro-changed", \(\) => \{[\s\S]*?mountPlanCap\(\)[\s\S]*?renderPro\([\s\S]*?renderSettings\(/u,
   );
-  /* The tray trial offer reads the validated status. */
-  assert.match(app, /const entitled = proEntitled\(pro\);\s*trialOffered = !entitled;/u);
+  // The tray now reads the validated entitlement natively.
+  assert.doesNotMatch(app, /trialOffered/u);
+  assert.match(read("../src-tauri/src/desktop_view.rs"), /pro::pro_status\(/u);
 });
 
 test("the trial says how many days are left, from the service instant", () => {

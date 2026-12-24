@@ -6,7 +6,7 @@
  * Native code also sizes the window. Whenever its content changes size the
  * panel reports the height it needs, and native gives it that height up to
  * the whole work area, so the panel scrolls only on a screen too short for
- * it. It is told when it is shown or hidden, and polls only while it is seen.
+ * it. It is told when it is shown or hidden, and ticks only while it is seen.
  *
  * Its blocks follow the provider order every surface shares, and move by
  * their grips (reorder.js). The panel never takes focus, so it gets the
@@ -22,7 +22,7 @@ import { agentsModel, locateSentence, renderAgents, runningLabel } from "./agent
 import { bindHomeRefresh, freshestObservation } from "./home-refresh.js";
 import { homeProviders } from "./home-state.js";
 import { readConfiguredProviders, readRemovedProviders } from "./configured-providers.js";
-import { normalizeConnectionList } from "./backend.js";
+import { normalizeConnectionList, VIEW_CHANGED_EVENT } from "./backend.js";
 import { say } from "./names.js";
 import { followTheme } from "./edge-tab.js";
 
@@ -41,7 +41,6 @@ export const PANEL_SHOWN_EVENT = "edge-panel-shown";
 /** Sent by native code when it ends the panel's hold: an Escape while held,
     or the pointer away from an open menu. */
 export const PANEL_RELEASE_EVENT = "edge-panel-release";
-export const COLLECTOR_UPDATED_EVENT = "collector-updated";
 
 /**
  * The height the panel's content needs, in CSS pixels: the card's own head and
@@ -59,13 +58,11 @@ export function naturalHeight(card, scroll, content) {
 }
 
 /**
- * Keep the panel current: limits from read_cache and the manual document,
- * agents from the Rail snapshot, redrawn only when something changed so a
- * focused button survives the poll. It draws once at start, so the first open
- * already has its size, then polls only while shown. Returns the disposer.
+ * The first draw sizes the panel. Subsequent changes arrive by event.
+ * Only visible countdowns and ages need a clock.
  */
 export function startPanel(doc, tauri, { schedule = globalThis.setTimeout, cancel = globalThis.clearTimeout,
-  now = () => new Date().toISOString(), interval = 2000 } = {}) {
+  now = () => new Date().toISOString(), interval = 60_000 } = {}) {
   const invoke = tauri.core.invoke;
   const $ = (id) => doc.getElementById(id);
   const view = {
@@ -87,8 +84,8 @@ export function startPanel(doc, tauri, { schedule = globalThis.setTimeout, cance
   let reported = 0;
   // The rows last drawn, so a failed read keeps what is still fresh of them.
   let held = [];
-  // Without an event channel the panel cannot know it is hidden, so it keeps
-  // polling rather than going stale.
+  let sessions = null;
+  let sampledAt = 0;
   const listen = tauri.event?.listen;
   let shown = typeof listen !== "function";
   let unlisten = null;
@@ -129,6 +126,29 @@ export function startPanel(doc, tauri, { schedule = globalThis.setTimeout, cance
     if (!stopped) view.note.textContent = locateSentence(result);
   };
 
+  function paintAgents(at) {
+    const elapsed = Math.max(0, Math.floor((Date.parse(at) - sampledAt) / 1000));
+    const agents = agentsModel(sessions?.map(session => Number.isSafeInteger(session.elapsedSeconds)
+      ? { ...session, elapsedSeconds: session.elapsedSeconds + elapsed } : session), Date.parse(at));
+    const agentKey = JSON.stringify(agents);
+    if (agentKey !== drawnAgents) {
+      drawnAgents = agentKey;
+      renderAgents(doc, view.agentRows, agents ?? [], { locate, markFor: officialMark });
+    }
+    view.agents.hidden = !agents?.length;
+    view.runningText.textContent = runningLabel(agents);
+    view.running.toggleAttribute("data-live", Boolean(agents?.some(agent => agent.state === "waiting" || agent.state === "busy")));
+  }
+
+  function tick() {
+    if (stopped || !shown) return;
+    const at = now();
+    patchLimits(view.limits, limitsModel(held, at, order.state), { compact: true });
+    view.updated.textContent = held.length ? updatedLabel(freshestObservation(held), at) : "";
+    paintAgents(at);
+    timer = schedule(tick, interval);
+  }
+
   async function refresh() {
     if (stopped) return;
     if (pending) {
@@ -143,19 +163,13 @@ export function startPanel(doc, tauri, { schedule = globalThis.setTimeout, cance
     let read = false;
     const at = now();
     try {
-      const [cache, manual, rail, poll] = await Promise.allSettled([
-        invoke("read_cache"), invoke("read_manual"), invoke("plugin:rail|rail_snapshot", {}), invoke("claude_poll_enabled"),
+      const [cache, rail, poll] = await Promise.allSettled([
+        invoke("read_cache"), invoke("plugin:rail|rail_snapshot", {}), invoke("claude_poll_enabled"),
       ]);
-      read = cache.status === "fulfilled";
+      const projected = cache.status === "fulfilled" ? projectReadings(cache.value, at) : null;
+      read = projected !== null && !projected.cacheError;
       if (stopped) return;
-      /* A failed read (native code rejects a cache it cannot read or parse)
-         keeps what is still fresh of the rows already drawn, by the one
-         freshness policy and the Claude request switch as it stands now,
-         exactly as Home does; only nothing left to show reads as
-         unavailable. */
-      held = cache.status === "rejected"
-        ? holdReadings(held, at, poll.status === "fulfilled" && poll.value?.enabled === true)
-        : projectReadings(cache.value, manual.status === "fulfilled" ? manual.value : null, at).snapshots;
+      held = projected?.snapshots ?? holdReadings(held, at, poll.status === "fulfilled" && poll.value?.enabled === true);
       const model = limitsModel(held, at, order.state);
       // With the order's generation: a save that did not land redraws from the order on disk.
       const key = limitsKey(model) + "@" + order.generation;
@@ -168,24 +182,17 @@ export function startPanel(doc, tauri, { schedule = globalThis.setTimeout, cance
       view.limits.hidden = model.length === 0;
       view.updated.textContent = model.length ? updatedLabel(freshestObservation(held), at) : "";
       if (model.length) state(null);
-      else if (cache.status === "rejected") state(say("unavailable"));
+      else if (!read) state(say("unavailable"));
       else state(say("emptyTitle"), say("emptyPanel"));
-      const sessions = rail.status === "fulfilled" && Array.isArray(rail.value?.sessions) ? rail.value.sessions : null;
-      const agents = agentsModel(sessions, Date.parse(at));
-      const agentKey = JSON.stringify(agents);
-      if (agentKey !== drawnAgents) {
-        drawnAgents = agentKey;
-        renderAgents(doc, view.agentRows, agents ?? [], { locate, markFor: officialMark });
-      }
-      view.agents.hidden = !agents?.length;
-      view.runningText.textContent = runningLabel(agents);
-      view.running.toggleAttribute("data-live", Boolean(agents?.some((agent) => agent.state === "waiting" || agent.state === "busy")));
+      sessions = rail.status === "fulfilled" && Array.isArray(rail.value?.sessions) ? rail.value.sessions : null;
+      sampledAt = Date.parse(at);
+      paintAgents(at);
       reportHeight();
     } finally {
       pending = false;
       served.forEach((resolve) => resolve(read));
       if (!stopped && again) void refresh();
-      else if (!stopped && shown) timer = schedule(refresh, interval);
+      else if (!stopped && shown) timer = schedule(tick, interval);
     }
   }
   /* A read that starts no earlier than this, and whether it read the cache:
@@ -218,7 +225,7 @@ export function startPanel(doc, tauri, { schedule = globalThis.setTimeout, cance
   };
   // A drag or the reorder menu takes Escape first; only then is it the panel's.
   const escape = (event) => { if (event.key === "Escape" && !list.escape()) close(); };
-  // Shown: read now and keep reading. Hidden: stop until the next open.
+  // Opening also catches up after a suspended webview.
   let heard = false;
   const onShown = (event) => {
     heard = true;
@@ -237,9 +244,8 @@ export function startPanel(doc, tauri, { schedule = globalThis.setTimeout, cance
       unlisteners.push(stop);
     }).catch(() => {});
   };
-  /* Every collector pass, and the startup rescan, reads again, shown or not,
-     so a hidden panel never opens on a projection made before detection. */
-  hear(COLLECTOR_UPDATED_EVENT, () => void refresh());
+  hear(VIEW_CHANGED_EVENT, refresh);
+  hear("activity-changed", () => { if (shown) void refresh(); });
   hear(PANEL_RELEASE_EVENT, () => list.cancel());
   // An order written here, in the window or in Settings: draw it.
   const unsubscribe = order.subscribe(() => void refresh());

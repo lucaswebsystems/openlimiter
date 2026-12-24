@@ -202,7 +202,7 @@ pub struct ConnectionFlag {
     pub fix_kind: &'static str,
 }
 
-#[derive(Serialize)]
+#[derive(Clone, Default, Serialize)]
 pub struct Projection {
     pub snapshots: Vec<Snapshot>,
     pub flags: Vec<ConnectionFlag>,

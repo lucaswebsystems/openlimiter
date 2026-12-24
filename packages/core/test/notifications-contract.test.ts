@@ -11,10 +11,12 @@ function source(path: string): string {
 describe("notification product boundary", () => {
   it("keeps free local thresholds in the desktop process", () => {
     const rust = source("apps/desktop/src-tauri/src/notifications.rs");
+    const view = source("apps/desktop/src-tauri/src/desktop_view.rs");
     const app = source("apps/desktop/ui/app.js");
     expect(rust).toContain("const THRESHOLDS: [u32; 3] = [60, 80, 90]");
-    expect(rust).toContain("tauri_plugin_notification::NotificationExt");
-    expect(app).toContain("evaluateNotifications(notificationSamples)");
+    /* 3.0: a sleeping or closed window can no longer lose an alert. */
+    expect(view).toContain("notifications::evaluate(");
+    expect(app).not.toMatch(/evaluateNotifications|setTrayStatus/u);
     /* 2.0.3 owner decision: the bell and its events list left the desktop
        window, so only the threshold evaluation and the user's settings stay. */
     const settings = source("apps/desktop/ui/settings.js");

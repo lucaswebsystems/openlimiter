@@ -27,6 +27,7 @@ mod windows;
 struct RailState {
     inner: Mutex<Inner>,
     running: AtomicBool,
+    #[cfg(test)]
     snapshot_state_root: Mutex<Option<PathBuf>>,
     waker: Mutex<Option<std::sync::mpsc::SyncSender<()>>>,
 }
@@ -54,20 +55,12 @@ impl Inner {
 
 struct RailMenu<R: Runtime>(Mutex<Option<tauri::menu::MenuItem<R>>>);
 
+#[cfg(test)]
 fn read_snapshot_cache(state: &RailState) -> Result<Option<String>, String> {
     let root = state.snapshot_state_root.lock().map_err(|_| "cache_unreadable")?.clone();
     match root {
         Some(path) => crate::state::read_cache_at(&path),
-        None => {
-            #[cfg(test)]
-            {
-                Ok(None)
-            }
-            #[cfg(not(test))]
-            {
-                crate::state::read_cache_document()
-            }
-        }
+        None => Ok(None),
     }
 }
 
@@ -149,6 +142,10 @@ async fn rail_snapshot<R: Runtime>(
         let now = chrono::Utc::now().timestamp_millis();
         let sessions =
             crate::activity::display_sessions(&app).map(|records| snapshot::sessions(records, now));
+        #[cfg(not(test))]
+        let projection = crate::desktop_view::current(&app)?.projection.clone();
+        // The standalone Rail tests supply their own isolated state root.
+        #[cfg(test)]
         let projection = crate::data_rules::for_app(
             &app,
             read_snapshot_cache(&state)?.as_deref(),
@@ -367,6 +364,7 @@ pub fn init<R: Runtime>() -> TauriPlugin<R> {
                     card_height: placement::PANEL_HEIGHT,
                 }),
                 running: AtomicBool::new(false),
+                #[cfg(test)]
                 snapshot_state_root: Mutex::new(None),
                 waker: Mutex::new(None),
             });

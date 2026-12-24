@@ -2549,6 +2549,7 @@ impl DetectionStore {
         );
         let report = self.merge_inventory(next);
         self.persist_provisional_policy();
+        self.switches.changed.notify();
         *gate = Some(Instant::now());
         report
     }

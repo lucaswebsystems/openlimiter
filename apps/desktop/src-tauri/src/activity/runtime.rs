@@ -169,7 +169,12 @@ pub(super) fn publish<R: Runtime>(app: &AppHandle<R>, tick: Tick) {
         state.skipped_files.store(skipped, Ordering::Relaxed);
     }
     if let Ok(mut sessions) = state.sessions.lock() {
-        *sessions = tick.sessions;
+        if *sessions != tick.sessions {
+            *sessions = tick.sessions;
+            drop(sessions);
+            // The panel reads its sanitized snapshot only when it changes.
+            let _ = app.emit_to("rail-card", "activity-changed", ());
+        }
     }
     for transition in tick.transitions {
         super::notify::submit(app, &transition.notification);

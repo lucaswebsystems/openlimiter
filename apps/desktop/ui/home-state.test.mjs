@@ -31,7 +31,7 @@ test("Home keeps no second freshness policy and draws only through the shared pr
   const app = read("./app.js");
   const home = read("./home-state.js");
   assert.doesNotMatch(home, /REFRESH_SECONDS|expiresAt|observedAt|interval/u);
-  assert.match(app, /projectReadings\(cacheRead\.ok \? cacheRead\.value : null, manualRead\.ok \? manualRead\.value : null, now\)/u);
+  assert.match(app, /projectReadings\(cacheRead\.ok \? cacheRead\.value : null, now\)/u);
   // One list, from the inventory, drawn by the same renderer the panel uses.
   assert.match(app, /const model = inventoryModel\(\{\s*snapshots,\s*flags: inventory\.flags,/u);
   assert.match(app, /usageList\.draw\(usage\)/u);
