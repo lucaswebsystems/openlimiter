@@ -42,27 +42,42 @@ export function renderEdge(doc, snapshot) {
   tab?.setAttribute("aria-label", summary.attention ? `OpenLimiter, ${say("attentionTitle")}` : "OpenLimiter");
 }
 
-export function startEdge(doc, invoke, schedule = globalThis.setTimeout, cancel = globalThis.clearTimeout) {
+/* What can change the tab: the readings, an agent, the panel opening or closing.
+   The names are backend.js's and edge-panel.js's, kept here so this window stays small. */
+export const EDGE_EVENTS = ["desktop-view-changed", "activity-changed", "edge-panel-shown"];
+
+/** Reads when native code says something changed. The slow check only covers an event that got lost. */
+export function startEdge(doc, tauri, schedule = globalThis.setTimeout, cancel = globalThis.clearTimeout) {
   let stopped = false;
   let pending = false;
+  let again = false;
   let timer;
   async function refresh() {
-    if (stopped || pending) return;
+    if (stopped) return;
+    if (pending) { again = true; return; }
     cancel(timer);
     pending = true;
-    let interval = 1000;
+    let wait = 30_000;
     try {
-      const snapshot = await invoke("plugin:rail|rail_snapshot", {});
+      const snapshot = await tauri.core.invoke("plugin:rail|rail_snapshot", {});
       if (!stopped) renderEdge(doc, snapshot);
-      if (snapshot && snapshot.window && snapshot.window.visible === false) {
-        interval = 10000;
-      }
     } catch {
-      // Keep the last state; the next poll tries again.
+      // Keep the last state and ask again soon.
+      wait = 1_000;
     } finally {
       pending = false;
-      if (!stopped) timer = schedule(refresh, interval);
+      if (!stopped) {
+        if (again) { again = false; void refresh(); }
+        else timer = schedule(refresh, wait);
+      }
     }
+  }
+  const unlisteners = [];
+  for (const name of EDGE_EVENTS) {
+    Promise.resolve(tauri.event.listen(name, refresh)).then((stop) => {
+      if (stopped) stop();
+      else unlisteners.push(stop);
+    }).catch(() => {});
   }
   const shown = () => { if (doc.visibilityState !== "hidden") void refresh(); };
   doc.addEventListener("visibilitychange", shown);
@@ -70,6 +85,7 @@ export function startEdge(doc, invoke, schedule = globalThis.setTimeout, cancel 
   return () => {
     stopped = true;
     cancel(timer);
+    unlisteners.forEach((stop) => stop());
     doc.removeEventListener("visibilitychange", shown);
   };
 }
@@ -77,6 +93,6 @@ export function startEdge(doc, invoke, schedule = globalThis.setTimeout, cancel 
 if (typeof document !== "undefined" && document.body?.dataset.surface === "tab" && globalThis.window?.__TAURI__?.core?.invoke) {
   if (/Mac/u.test(navigator.platform)) document.documentElement.classList.add("opaque");
   const stopTheme = followTheme(document, window);
-  const stop = startEdge(document, window.__TAURI__.core.invoke);
+  const stop = startEdge(document, window.__TAURI__);
   window.addEventListener("pagehide", () => { stop(); stopTheme(); }, { once: true });
 }

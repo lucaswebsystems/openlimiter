@@ -172,8 +172,10 @@ pub(super) fn publish<R: Runtime>(app: &AppHandle<R>, tick: Tick) {
         if *sessions != tick.sessions {
             *sessions = tick.sessions;
             drop(sessions);
-            // The panel reads its sanitized snapshot only when it changes.
-            let _ = app.emit_to("rail-card", "activity-changed", ());
+            // Each window reads the agents only when they changed.
+            for window in ["main", "rail", "rail-card"] {
+                let _ = app.emit_to(window, "activity-changed", ());
+            }
         }
     }
     state.refused.pass(

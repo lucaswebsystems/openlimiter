@@ -422,11 +422,13 @@ fn tick<R: Runtime>(
     Ok(visible)
 }
 
-/// Tell the panel it was shown or hidden, only when that changed. Called on
+/// Tell the panel and its tab it was shown or hidden, only when that changed. Called on
 /// the main thread after the lock is released; it creates nothing.
 fn announce<R: Runtime>(app: &AppHandle<R>, before: Option<bool>, shown: bool) {
     if before.unwrap_or(false) != shown {
-        let _ = app.emit_to(EventTarget::webview_window("rail-card"), PANEL_SHOWN_EVENT, shown);
+        for window in ["rail", "rail-card"] {
+            let _ = app.emit_to(EventTarget::webview_window(window), PANEL_SHOWN_EVENT, shown);
+        }
     }
 }
 

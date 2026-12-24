@@ -106,9 +106,10 @@ export function locateSentence(result) {
  * The host owner calls this once for #agents-mount and calls the disposer on
  * teardown. Home shows the section only while a session exists, so there is
  * no empty card: `onCount` hears how many agents are listed after every read,
- * zero when activity is unavailable.
+ * zero when activity is unavailable. `listen` hears native code say an agent
+ * changed; the slow check moves the minutes along and covers a lost event.
  */
-export function mountAgents(host, { client = activityClient(), t = agentText, now = Date.now, interval = 1000, markFor = () => "", onCount = () => {} } = {}) {
+export function mountAgents(host, { client = activityClient(), t = agentText, now = Date.now, interval = 30_000, listen = async () => () => {}, markFor = () => "", onCount = () => {} } = {}) {
   const doc = host.ownerDocument;
   const card = node(doc, "div", "q-card q-agents");
   const list = node(doc, "div", "q-agent-list");
@@ -117,7 +118,7 @@ export function mountAgents(host, { client = activityClient(), t = agentText, no
   message.setAttribute("role", "status");
   card.append(list);
   host.replaceChildren(card, message);
-  let disposed = false, timer, busy = false, drawn = "";
+  let disposed = false, timer, busy = false, again = false, drawn = "", unlisten = () => {};
   const locate = async (sessionId) => {
     try {
       const result = await client.locate(sessionId);
@@ -126,7 +127,9 @@ export function mountAgents(host, { client = activityClient(), t = agentText, no
   };
 
   async function refresh() {
-    if (disposed || busy) return;
+    if (disposed) return;
+    if (busy) { again = true; return; }
+    clearTimeout(timer);
     busy = true;
     try {
       const records = await client.sessions();
@@ -148,9 +151,11 @@ export function mountAgents(host, { client = activityClient(), t = agentText, no
       }
     } finally {
       busy = false;
-      if (!disposed) timer = setTimeout(refresh, interval);
+      if (!disposed) timer = setTimeout(refresh, again ? 0 : interval);
+      again = false;
     }
   }
+  listen("activity-changed", refresh).then((stop) => { if (disposed) stop(); else unlisten = stop; }, () => {});
   void refresh();
-  return () => { disposed = true; clearTimeout(timer); host.replaceChildren(); };
+  return () => { disposed = true; clearTimeout(timer); unlisten(); host.replaceChildren(); };
 }

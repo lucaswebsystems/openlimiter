@@ -95,6 +95,25 @@ test("mount renders safely, locates only on click, reports its count and carries
   assert.equal(root.children.length, 0);
 });
 
+test("the list reads when an agent changed, once more for a change during a read, and lets go at the end", async () => {
+  const doc = fakeDocument(); const root = doc.createElement("div"); const counts = [];
+  let changed, gone = 0, reads = 0, answer = [];
+  const dispose = mountAgents(root, { now, onCount: (count) => counts.push(count),
+    listen: async (name, handler) => { assert.equal(name, "activity-changed"); changed = handler; return () => { gone += 1; }; },
+    client: { sessions: async () => { reads += 1; return answer; } } });
+  try {
+    changed();
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    assert.equal(reads, 2);
+    answer = [record];
+    await changed();
+    assert.deepEqual(counts, [0, 0, 1]);
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    assert.equal(reads, 3, "nothing asks while nothing changes");
+  } finally { dispose(); }
+  assert.equal(gone, 1);
+});
+
 test("no session and no activity both read as nothing to show, and late reads cannot remount", async () => {
   for (const sessions of [async () => [], async () => { throw Error(); }]) {
     const doc = fakeDocument(); const root = doc.createElement("div"); const counts = [];
@@ -127,6 +146,7 @@ test("desktop shell mounts the Agents component in a section shown only while se
   let dispose;
   let answer = [record];
   runInNewContext(wiring[0], {
+    listen: async () => () => {},
     elements: { agentsMount: host, agentsSection: section },
     officialMark: () => "",
     mountAgents: (target, options) => mountAgents(target, { ...options, now, interval: 5, client: { sessions: async () => answer } }),

@@ -1020,6 +1020,7 @@ const flow = initConnections({
 
 /* The agents section exists only while a session does. */
 const disposeAgents = mountAgents(elements.agentsMount, {
+  listen,
   markFor: officialMark,
   onCount: (count) => { elements.agentsSection.hidden = count === 0; },
 });

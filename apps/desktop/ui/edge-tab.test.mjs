@@ -1,7 +1,9 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { edgeSummary, followTheme, renderEdge, startEdge } from "./edge-tab.js";
+import { EDGE_EVENTS, edgeSummary, followTheme, renderEdge, startEdge } from "./edge-tab.js";
+import { VIEW_CHANGED_EVENT } from "./dist/backend.js";
+import { PANEL_SHOWN_EVENT } from "./dist/edge-panel.js";
 import { renderSettings, wireRailVisibility, RAIL_SETTINGS_COPY } from "./settings.js";
 
 const read = file => readFileSync(new URL(file, import.meta.url), "utf8");
@@ -62,6 +64,8 @@ test("the pill shows for a limit at 80 percent or an agent waiting, and never an
   assert.equal(tab.attributes["aria-label"], "OpenLimiter");
 });
 
+const bridge = (invoke) => ({ core: { invoke }, event: { listen: async () => () => {} } });
+
 test("snapshot requests serialize and teardown prevents late rendering", async () => {
   const { doc, nodes, handlers } = fixture();
   const calls = [];
@@ -71,10 +75,13 @@ test("snapshot requests serialize and teardown prevents late rendering", async (
     calls.push([command, args]);
     return new Promise(done => { resolve = done; });
   };
-  const stop = startEdge(doc, invoke, callback => { scheduled.push(callback); return scheduled.length; }, () => {});
+  const stop = startEdge(doc, bridge(invoke), callback => { scheduled.push(callback); return scheduled.length; }, () => {});
   handlers.visibilitychange();
   handlers.visibilitychange();
   assert.equal(calls.length, 1);
+  resolve({ accounts: [], sessions: [] });
+  await flush();
+  assert.equal(calls.length, 2, "a change during a read is read once more");
   resolve({ accounts: [], sessions: [] });
   await flush();
   assert.equal(scheduled.length, 1);
@@ -91,15 +98,40 @@ test("snapshot failure keeps the last state and recovers", async () => {
   const { doc, nodes } = fixture();
   let retry;
   let calls = 0;
-  const stop = startEdge(doc, async () => {
+  const waits = [];
+  const stop = startEdge(doc, bridge(async () => {
     if (++calls === 1) throw Error("fixture failure");
     return { sessions: [{ state: "waiting" }] };
-  }, next => { retry = next; }, () => {});
+  }), (next, wait) => { retry = next; waits.push(wait); }, () => {});
   await flush();
   assert.equal(nodes.attention.hidden, undefined);
   await retry();
   assert.equal(nodes.attention.hidden, false);
+  assert.deepEqual(waits, [1_000, 30_000], "soon after a failure, otherwise twice a minute");
   stop();
+});
+
+test("the tab reads when something changed and lets go of every event", async () => {
+  const { doc, nodes } = fixture();
+  const heard = {};
+  const gone = [];
+  let sessions = [];
+  let reads = 0;
+  const stop = startEdge(doc, {
+    core: { invoke: async () => { reads += 1; return { sessions }; } },
+    event: { listen: async (name, handler) => { heard[name] = handler; return () => gone.push(name); } },
+  }, () => 1, () => {});
+  await flush();
+  assert.equal(reads, 1);
+  sessions = [{ state: "waiting" }];
+  await heard["activity-changed"]();
+  assert.equal(nodes.attention.hidden, false);
+  assert.equal(reads, 2);
+  stop();
+  assert.deepEqual(gone, EDGE_EVENTS);
+  assert.ok(EDGE_EVENTS.includes(VIEW_CHANGED_EVENT) && EDGE_EVENTS.includes(PANEL_SHOWN_EVENT));
+  const { permissions, windows } = JSON.parse(readFileSync(new URL("../src-tauri/capabilities/rail.json", import.meta.url), "utf8"));
+  assert.ok(windows.includes("rail") && permissions.includes("core:event:allow-listen"), "the tab may listen");
 });
 
 test("a saved theme wins, otherwise the system scheme", () => {
