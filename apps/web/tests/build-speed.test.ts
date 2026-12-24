@@ -55,8 +55,13 @@ it("uses one copy of the engine registry for the app and phone", () => {
     expect(source).not.toContain("provider-specs.generated.json");
   }
   expect(readFileSync("app/app/dashboard.tsx", "utf8")).toMatch(/lazy\(.*import\("\.\/connect"\).*ProviderDirectory/u);
-  expect(JSON.parse(readFileSync("app/app/engine/generated/provider-specs.json", "utf8")))
-    .toEqual(JSON.parse(readFileSync("lib/provider-specs.generated.json", "utf8")));
+  // The copy the browser downloads has every tool, and only the fields the pages read.
+  const providers = (file: string) => JSON.parse(readFileSync(file, "utf8")).providers as Record<string, unknown>[];
+  const sent = providers("app/app/engine/generated/provider-specs.json");
+  const full = providers("lib/provider-specs.generated.json");
+  expect(sent.map(({ id, displayName, directory }) => [id, displayName, directory]))
+    .toEqual(full.map(({ id, displayName, directory }) => [id, displayName, directory]));
+  expect(JSON.stringify(sent).length).toBeLessThan(JSON.stringify(full).length / 4);
 });
 
 const files = vi.hoisted(() => new Map<string, string>());

@@ -1148,7 +1148,7 @@ try {
       const actions = box(".first-run-empty-actions button");
       return note.left === box("#first-run-intro").left && actions.left === note.left && actions.top > note.bottom;
     }), "first run status and actions should align with the intro");
-    assert.equal(await page.locator(".first-run-row .first-run-mark").count(), 8);
+    assert.equal(await page.locator(".first-run-row .first-run-mark").count(), 14);
     const exit = page.locator("#first-run-continue");
     const box = await exit.boundingBox();
     assert.ok(box && box.y >= 0 && box.y + box.height <= 481, "Show my bars left the short window");

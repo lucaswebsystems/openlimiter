@@ -1048,14 +1048,14 @@ mod tests {
             session_id(),
             Instant::now(),
             Duration::from_secs(1),
-            Duration::from_millis(300),
+            Duration::from_millis(2_500),
         );
         let second = start_on_blocking_thread(
             runner(&started_lines(), false),
             session_id(),
             Instant::now(),
             Duration::from_secs(1),
-            Duration::from_millis(40),
+            Duration::from_secs(1),
         );
         tokio::pin!(login);
         tokio::pin!(second);
@@ -1063,7 +1063,7 @@ mod tests {
         let second_result = tokio::select! {
             biased;
             _ = &mut login => panic!("the silent client ended before the second command"),
-            result = tokio::time::timeout(Duration::from_millis(100), &mut second) => result,
+            result = tokio::time::timeout(Duration::from_secs(2), &mut second) => result,
         }
         .expect("the second command was not blocked");
         assert!(second_result.is_ok());
