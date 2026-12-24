@@ -2468,6 +2468,10 @@ pub struct DetectionStore {
     provisional_policy: Option<ProvisionalPolicy>,
 }
 
+/// What the window listens to. It lives here because this file is also
+/// compiled without the collector.
+pub const COLLECTOR_UPDATED_EVENT: &str = "collector-updated";
+
 // A new login can leave the published meters unchanged. Tell the window
 // when detection changes so it can request the first reading immediately.
 fn rescan_and_notify<R: tauri::Runtime>(app: &tauri::AppHandle<R>, minimum: Duration) {
@@ -2475,7 +2479,7 @@ fn rescan_and_notify<R: tauri::Runtime>(app: &tauri::AppHandle<R>, minimum: Dura
     let store = app.state::<DetectionStore>();
     let previous = store.report();
     if store.rescan_due(false, minimum).providers != previous.providers {
-        let _ = app.emit(crate::collector_runtime::COLLECTOR_UPDATED_EVENT, ());
+        let _ = app.emit(COLLECTOR_UPDATED_EVENT, ());
     }
 }
 
@@ -3173,7 +3177,7 @@ pub(crate) mod tests {
             .build(tauri::generate_context!(test = true))
             .unwrap();
         let (sender, receiver) = std::sync::mpsc::channel();
-        app.listen(crate::collector_runtime::COLLECTOR_UPDATED_EVENT, move |event| {
+        app.listen(COLLECTOR_UPDATED_EVENT, move |event| {
             sender.send(event.payload().to_owned()).unwrap();
         });
         write(
