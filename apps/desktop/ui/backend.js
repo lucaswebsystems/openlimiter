@@ -234,11 +234,6 @@ export async function followView(repaint, subscribe = listen) {
   await repaint();
 }
 
-/** Where the cache is looked for, so the window can say so plainly. */
-export async function stateDirectory() {
-  return call("state_directory");
-}
-
 /** The provider order, { mode, providers, revision } (provider_order.rs). */
 export async function providerOrder() {
   return call("provider_order");
@@ -364,11 +359,6 @@ export async function refreshProvider({ connectionId }) {
 
 export async function refreshHome(providers) {
   return call("refresh_home", { providers: providers.map((provider) => provider.toLowerCase()) });
-}
-
-/** The native collector heartbeat and its last closed failure, if any. */
-export async function collectorStatus() {
-  return call("collector_status");
 }
 
 /** Remove the connection and its stored credential. */
@@ -510,11 +500,6 @@ export async function proService(action, payload = {}) {
     return refusedInput("pro_service");
   }
   return call("pro_service", { input: { action, payload } });
-}
-
-/** Send the current bounded snapshot and update coding agent context. */
-export async function proSyncHosted() {
-  return call("pro_sync_hosted");
 }
 
 /** Remove the Pro session, trust anchor, token, and hosted context. */
@@ -690,11 +675,6 @@ export async function accountLogout() {
   return call("account_logout");
 }
 
-/** Upload the current bounded percentages when the free sync switch is on. */
-export async function accountSyncSnapshot() {
-  return call("account_sync_snapshot");
-}
-
 /** Persist explicit provider consent before uploading the filtered snapshot set. */
 export async function accountSyncConfiguredSnapshot(providers) {
   return call("account_sync_configured_snapshot", {
@@ -724,13 +704,6 @@ export async function apiSpendRemoveSource(sourceId, deleteSamples = false) {
   });
 }
 
-/** Set or clear the exact decimal local budget used for display. */
-export async function apiSpendSetBudget(sourceId, budgetUsd) {
-  return call("api_spend_set_budget", {
-    input: { sourceId, budgetUsd },
-  });
-}
-
 /** Read the persisted local threshold, quiet hours, and snooze preferences. */
 export async function notificationSettings() {
   return call("notification_settings");
@@ -739,11 +712,6 @@ export async function notificationSettings() {
 /** Replace local notification preferences through the versioned Rust state. */
 export async function setNotificationSettings(settings) {
   return call("set_notification_settings", { settings });
-}
-
-/** Recent local transition events for the bell. */
-export async function notificationEvents() {
-  return call("notification_events");
 }
 
 /** Check the signed release channel without installing anything. */
@@ -926,19 +894,5 @@ export function normalizeCollectionOutcome(value) {
     reason,
     status,
     message: status === null ? base : base + " Provider status: " + String(status) + ".",
-  };
-}
-
-/** Collector status survives a renderer reload because Rust owns it. */
-export function normalizeCollectorStatus(value) {
-  if (value === null || typeof value !== "object") {
-    return { ticks: 0, lastPassAt: null, lastFailure: "internal" };
-  }
-  const ticks = numberOf(value.ticks);
-  const lastFailure = value.last_failure ?? value.lastFailure ?? null;
-  return {
-    ticks: ticks === null ? 0 : ticks,
-    lastPassAt: instantOf(value.last_pass_at ?? value.lastPassAt),
-    lastFailure: typeof lastFailure === "string" ? lastFailure : null,
   };
 }
