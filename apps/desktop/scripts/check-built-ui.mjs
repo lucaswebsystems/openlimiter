@@ -165,7 +165,7 @@ function installCaptureStub({ providers = 0 } = {}) {
         if (desk.unscanned) return { version: 1, scanned_at: "", providers: [] };
         return { providers: desk.detected ?? [] };
       }
-      if (name === "codex_device_login_start") return { sessionId: "capture-session", userCode: "ABCD-1234", verificationUrl: "https://auth.openai.com/device", expiresInSeconds: 150 };
+      if (name === "codex_device_login_start") return { sessionId: "capture-session", userCode: "ABCD-1234", verificationUrl: "https://auth.openai.com/codex/device", expiresInSeconds: 150 };
       if (name === "codex_device_login_status") return { kind: "pending" };
       if (name === "codex_device_login_cancel") return null;
       if (["list_connections", "disabled_providers", "notification_events"].includes(name)) return [];

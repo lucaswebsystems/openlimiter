@@ -67,7 +67,7 @@ test("one click opens the web trial flow without invoking the native start actio
   },
   },
   () => {},
-  (url) => { opened.push(url); return {}; },
+  async (url) => { opened.push(url); return { ok: true }; },
   );
  await controller.refresh();
  await controller.start();
@@ -85,7 +85,7 @@ test("a blocked browser leaves the offer available with a retry message", async 
   proService: async () => plan(null),
   },
   () => {},
-  () => null,
+  async () => ({ ok: false }),
   );
  await controller.refresh();
  await controller.start();

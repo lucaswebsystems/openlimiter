@@ -2,7 +2,8 @@ import { createClient, type Session, type SupabaseClient } from "@supabase/supab
 import { SUPABASE_ANON_KEY, SUPABASE_URL } from "@/lib/pro";
 import { releasePhonePush } from "./pro-notifications";
 import { endPhoneSession } from "./phone-session";
-import { authStorageKey, KEEP_SIGNED_IN_KEY, localStore, type SessionStore } from "./account-storage";
+import { accountCallback, authStorageKey, KEEP_SIGNED_IN_KEY, localStore, rejectedSignInLinks, type SessionStore } from "./account-storage";
+import { cliReturnPath } from "./cli-login";
 
 export {
   authStorageKey, KEEP_SIGNED_IN_KEY, KEEP_SIGNED_IN_DEFAULT, readKeepSignedIn, writeKeepSignedIn, type SessionStore,
@@ -281,10 +282,7 @@ export function clearPrivateSessionState(next: Session | null = null): void {
 /** Same origin destinations only; pairing fragments never travel to an auth server. */
 export function accountReturnDestination(href: string): string {
   const url = new URL(href);
-  if (url.pathname === "/app/cli") {
-    const code = (url.searchParams.get("code") ?? "").replace(/[\s-]/gu, "").toUpperCase();
-    return `/app/cli${/^[A-Z0-9]{8}$/u.test(code) ? `?code=${code}` : ""}`;
-  }
+  if (url.pathname === "/app/cli") return cliReturnPath(url.searchParams);
   if (url.pathname === "/app/pair") return "/app/pair";
   return url.pathname === "/app" && url.searchParams.get("trial") === "1" ? "/app?trial=1" : "/app";
 }
@@ -320,16 +318,33 @@ function accountRedirect(proposed?: string): string {
 export function createAccountClient(keep: boolean): SupabaseClient | null {
   if (SUPABASE_URL === "" || SUPABASE_ANON_KEY === "") return null;
   const storageKey = authStorageKey();
+  const callback = accountCallback();
   const client = createClient(SUPABASE_URL, SUPABASE_ANON_KEY, {
     global: { fetch: (input, init) => fetch(input, { ...init, cache: "no-store" }) },
     auth: {
       persistSession: true,
       autoRefreshToken: true,
-      detectSessionInUrl: true,
+      flowType: "pkce",
+      // A function here only gates implicit callbacks. The SDK checks PKCE separately.
+      detectSessionInUrl: callback === "pkce",
       storage: sessionStorageAdapter(keep),
       ...(storageKey === null ? {} : { storageKey }),
     },
   });
+  if (callback) {
+    // A missing verifier is silently skipped. Only a successful exchange removes the code.
+    void client.auth.initialize().then(() => {
+      if (!accountCallback()) return;
+      const url = new URL(window.location.href);
+      const answer = (key: string) => url.searchParams.get(key) ?? new URLSearchParams(url.hash.slice(1)).get(key);
+      // Pressing Cancel at the provider is no broken link and needs no explanation.
+      if (answer("error") !== "access_denied" || answer("error_code") === "otp_expired") rejectedSignInLinks.add(client);
+      url.hash = "";
+      for (const key of ["code", "sb_flow_id", "error", "error_code", "error_description"]) url.searchParams.delete(key);
+      try { window.history.replaceState(window.history.state, "", url); }
+      catch { /* Still offer another link if history is unavailable. */ }
+    });
+  }
   // Preserve the requested page even when a sign in component supplies /app.
   const oauth = client.auth.signInWithOAuth.bind(client.auth);
   client.auth.signInWithOAuth = (credentials) => {
@@ -354,6 +369,7 @@ export function createAccountClient(keep: boolean): SupabaseClient | null {
     return signOut(options);
   };
   client.auth.onAuthStateChange((event, session) => {
+    if (session) rejectedSignInLinks.delete(client);
     const departing = current;
     current = session;
     if (departing?.user.id !== session?.user.id) releasePhonePush(departing, session);
@@ -363,7 +379,7 @@ export function createAccountClient(keep: boolean): SupabaseClient | null {
       // SIGNED_IN has already replaced storage. Use the same revocation primitive
       // as auth.signOut with the retained departing token, leaving the new login intact.
       // Defer until all auth listeners have invalidated their displayed results.
-      const cleanup = Promise.resolve().then(() => client.auth.admin.signOut(departing.access_token))
+      const cleanup = Promise.resolve().then(() => client.auth.admin.signOut(departing.access_token, "local"))
         .catch(() => { /* Local cleanup is required even when revocation fails. */ })
         .then(() => {
           clearPrivateSessionState(current);

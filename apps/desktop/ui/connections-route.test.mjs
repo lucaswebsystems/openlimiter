@@ -155,7 +155,7 @@ test("Add a tool finds a login, reads once and finishes only on its new publishe
   assert.equal(panel.open, false);
 });
 
-const device = { sessionId: "one", userCode: "ABCD-1234", verificationUrl: "https://auth.openai.com/device", expiresInSeconds: 150 };
+const device = { sessionId: "one", userCode: "ABCD-1234", verificationUrl: "https://auth.openai.com/codex/device", expiresInSeconds: 150 };
 const signedOut = [{ provider_id: "codex", state: "installed_logged_out" }];
 test("device login counts down quietly and waits for publication without a second read", async () => {
   const poll = deferred();

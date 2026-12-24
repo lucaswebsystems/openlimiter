@@ -4,6 +4,7 @@ import type { SupabaseClient } from "@supabase/supabase-js";
 import { useTranslations } from "next-intl";
 import { useEffect, useId, useRef, useState, type FormEvent, type ReactNode } from "react";
 import { authRedirectUrl } from "@/lib/pro";
+import { rejectedSignInLinks } from "@/lib/account-storage";
 import {
   EMAIL_FALLBACK_PROVIDERS,
   OAUTH_PROVIDERS,
@@ -110,7 +111,8 @@ export function SignInCard({
   const emailField = useRef<HTMLInputElement>(null);
   const emailForm = useRef<HTMLFormElement>(null);
   const [state, setState] = useState<SignInState>({ kind: "idle" });
-  const [emailOpen, setEmailOpen] = useState(false);
+  const [retryLink] = useState(() => typeof client !== "function" && rejectedSignInLinks.has(client));
+  const [emailOpen, setEmailOpen] = useState(retryLink);
   const [email, setEmail] = useState("");
   const [switching, setSwitching] = useState<boolean | null>(null);
   const [switchFailed, setSwitchFailed] = useState(false);
@@ -240,6 +242,7 @@ export function SignInCard({
       {emailOpen ? (
         <form ref={emailForm} id={formId} onSubmit={sendLink} className="grid scroll-mb-8 gap-2"
           data-ol-defer-reload={email && state.kind !== "sent" ? "" : undefined}>
+          {retryLink && state.kind === "idle" && <p role="alert" className="text-sm text-heading">{t("linkFailed")}</p>}
           <label htmlFor={`${formId}-email`} className="text-sm font-medium text-heading">
             {t("emailLabel")}
           </label>
@@ -256,7 +259,7 @@ export function SignInCard({
             className={`${FIELD} min-h-control-touch`}
           />
           <Button type="submit" tone="ghost" className="min-h-control-touch w-full" disabled={busy}>
-            {t("send")}
+            {retryLink ? t("sendAgain") : t("send")}
           </Button>
         </form>
       ) : (
@@ -273,7 +276,7 @@ export function SignInCard({
         </div>
       )}
 
-      <StatusLine state={state} />
+      <StatusLine state={state} keepSignedIn={keepSignedIn} />
       {/* A link that could not be sent offers the two ways in that need no
           mail, right where the failure is read rather than back at the top. */}
       {state.kind === "error" && state.reason === "emailFailed" && (
@@ -304,7 +307,7 @@ export function SignInCard({
  * than a bare sentence: neutral while working, the accent for a link that
  * went out, red for a refusal.
  */
-function StatusLine({ state }: { state: SignInState }) {
+function StatusLine({ state, keepSignedIn }: { state: SignInState; keepSignedIn: boolean }) {
   const t = useTranslations("signIn");
   if (state.kind === "idle") {
     return <p role="status" aria-live="polite" className="sr-only" />;
@@ -317,7 +320,7 @@ function StatusLine({ state }: { state: SignInState }) {
         ? t("sending")
         : t("opening", { provider: providerName(state.via) })
       : state.kind === "sent"
-        ? t("sent", { email: state.email })
+        ? t(keepSignedIn ? "sent" : "sentTab", { email: state.email })
         : state.reason === "providerOff"
           ? t(providerOffKey(state.provider))
           : state.reason === "emailOff"

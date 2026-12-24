@@ -435,7 +435,7 @@ test("the Codex device flow finishes inside our own window", async () => {
         value: {
           sessionId: "session one",
           userCode: "ABCD1234",
-          verificationUrl: "https://auth.openai.com/device",
+          verificationUrl: "https://auth.openai.com/codex/device",
         },
       };
     },
@@ -459,7 +459,7 @@ test("the Codex device flow finishes inside our own window", async () => {
   assert.equal(outcome.sentence, "Reading Codex usage.");
   /* The code and the page are handed to the window, never to a console. */
   assert.equal(started.userCode, "ABCD1234");
-  assert.equal(started.verificationUrl, "https://auth.openai.com/device");
+  assert.equal(started.verificationUrl, "https://auth.openai.com/codex/device");
   assert.equal(seen.filter((entry) => entry.startsWith("cancel")).length, 0);
   assert.equal(polls, 3);
 });
@@ -479,7 +479,7 @@ test("the Codex device flow can be cancelled, and the backend is told", async ()
   const cancelled = [];
   let stop = false;
   const outcome = await runCodexSignIn({
-    start: async () => ({ ok: true, value: { sessionId: "session one", userCode: "A", verificationUrl: "https://auth.openai.com/device" } }),
+    start: async () => ({ ok: true, value: { sessionId: "session one", userCode: "A", verificationUrl: "https://auth.openai.com/codex/device" } }),
     poll: async () => {
       stop = true;
       return { ok: true, value: { kind: "pending" } };
@@ -503,7 +503,7 @@ test("the Codex device flow stops at three minutes", async () => {
   const cancelled = [];
   let clock = 0;
   const outcome = await runCodexSignIn({
-    start: async () => ({ ok: true, value: { sessionId: "session one", userCode: "A", verificationUrl: "https://auth.openai.com/device" } }),
+    start: async () => ({ ok: true, value: { sessionId: "session one", userCode: "A", verificationUrl: "https://auth.openai.com/codex/device" } }),
     poll: async () => {
       clock += 60_000;
       return { ok: true, value: { kind: "pending" } };
@@ -528,7 +528,7 @@ test("the Codex flow counts down from the lifetime Rust reports, not a fresh thr
   let polls = 0;
   let started = null;
   const outcome = await runCodexSignIn({
-    start: async () => ({ ok: true, value: { sessionId: "one", userCode: "A", verificationUrl: "https://auth.openai.com/device", expiresInSeconds: 150 } }),
+    start: async () => ({ ok: true, value: { sessionId: "one", userCode: "A", verificationUrl: "https://auth.openai.com/codex/device", expiresInSeconds: 150 } }),
     poll: async () => {
       polls += 1;
       clock += 50_000;
@@ -545,7 +545,7 @@ test("the Codex flow counts down from the lifetime Rust reports, not a fresh thr
   /* A start that states no lifetime keeps the three minutes it always had. */
   let fallback = null;
   await runCodexSignIn({
-    start: async () => ({ ok: true, value: { sessionId: "two", userCode: "A", verificationUrl: "https://auth.openai.com/device" } }),
+    start: async () => ({ ok: true, value: { sessionId: "two", userCode: "A", verificationUrl: "https://auth.openai.com/codex/device" } }),
     poll: async () => ({ ok: true, value: { kind: "complete" } }),
     cancel: async () => ({ ok: true }),
     onStarted: (value) => { fallback = value; },

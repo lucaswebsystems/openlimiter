@@ -60,6 +60,7 @@ vi.mock("@/lib/account-client", async (importOriginal) => {
 });
 
 const portal = messages.proPortal;
+const signOut = vi.fn(async () => ({ error: null }));
 
 const NOW = Date.now();
 const IN_TEN_DAYS = new Date(NOW + 10 * 86_400_000).toISOString();
@@ -89,7 +90,7 @@ function fakeClient(): unknown {
       onAuthStateChange: () => ({ data: { subscription: { unsubscribe: () => undefined } } }),
       stopAutoRefresh: async () => undefined,
       startAutoRefresh: async () => undefined,
-      signOut: async () => ({ error: null }),
+      signOut,
     },
     functions: {
       invoke: async (fn: string, options: { body: unknown }) => {
@@ -143,6 +144,12 @@ function press(node: Element | null): void {
     node?.dispatchEvent(new MouseEvent("click", { bubbles: true }));
   });
 }
+
+it("signs out only the current browser from the Pro page", async () => {
+  const view = await open();
+  press(byText(view.container, "button", portal.signOut));
+  expect(signOut).toHaveBeenCalledWith({ scope: "local" });
+});
 
 describe("the trial on the Pro page", () => {
   it("offers it to an account with no plan, with the promise written out", async () => {

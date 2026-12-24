@@ -1,3 +1,5 @@
+import type { SupabaseClient } from "@supabase/supabase-js";
+import { terminalCode } from "./cli-login";
 import { SUPABASE_URL } from "./pro";
 
 /** Where the answer to the switch is kept. Not a credential, not an account. */
@@ -41,10 +43,24 @@ export function authStorageKey(url: string = SUPABASE_URL): string | null {
   }
 }
 
-export function returningToAccount(): boolean {
-  if (typeof window === "undefined") return false;
+// The card can explain a failed return without retaining anything from the link.
+export const rejectedSignInLinks = new WeakSet<SupabaseClient>();
+
+export function accountCallback(): "pkce" | "invalid" | null {
+  if (typeof window === "undefined") return null;
   const { hash, search, pathname } = window.location;
-  return Boolean(hash) || (pathname !== "/app/cli" && new URLSearchParams(search).has("code"));
+  const query = new URLSearchParams(search);
+  const fragment = new URLSearchParams(hash.slice(1));
+  if (fragment.has("access_token") || fragment.has("refresh_token") ||
+      ["error", "error_code", "error_description"].some(key => fragment.has(key) || query.has(key))) return "invalid";
+  if (pathname !== "/app" && pathname !== "/app/cli") return null;
+  const codes = query.getAll("code");
+  if (!codes.length || (pathname === "/app/cli" && terminalCode(codes[0]))) return null;
+  return codes.length === 1 && codes[0] ? "pkce" : "invalid";
+}
+
+export function returningToAccount(): boolean {
+  return accountCallback() !== null;
 }
 
 // This identity can select a local display document, never authorize a request.

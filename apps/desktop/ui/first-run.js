@@ -214,14 +214,8 @@ export function codexCountdown(milliseconds) {
   return "Code expires in " + Math.floor(seconds / 60) + ":" + String(seconds % 60).padStart(2, "0");
 }
 
-/* Match the native device origin and path before displaying a link. */
-function trustedDeviceUrl(value) {
-  try {
-    const url = new URL(value);
-    return url.origin === "https://auth.openai.com" && !url.username && !url.password &&
-      (url.pathname === "/device" || url.pathname.startsWith("/device/"));
-  } catch { return false; }
-}
+/* The one page Codex sends a person to, the same as in codex_device_login.rs. */
+const CODEX_DEVICE_URL = "https://auth.openai.com/codex/device";
 
 async function cancelQuietly(cancel, sessionId) {
   try {
@@ -250,7 +244,7 @@ export async function runCodexSignIn(deps) {
 
   const value = started.value ?? {};
   const sessionId = value.sessionId;
-  if (!sessionId || !value.userCode || !trustedDeviceUrl(value.verificationUrl)) {
+  if (!sessionId || !value.userCode || value.verificationUrl !== CODEX_DEVICE_URL) {
     if (sessionId) await cancelQuietly(deps.cancel, sessionId);
     return { kind: "failed", sentence: codexSentence("untrusted_url") };
   }
