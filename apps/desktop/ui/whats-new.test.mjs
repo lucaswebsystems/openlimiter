@@ -10,6 +10,12 @@ const whatsNewForVersion = (version) => selectRelease(version, WHATS_NEW_EN);
 
 /* What each recent release says, word for word; the current version is one of them. */
 const NOTES = {
+  "2.1.15": [
+    { key: "signin", text: "Signing in from the terminal works: openlimiter login opens the approval page, and the terminal is signed in once you approve it." },
+    { key: "phone", text: "Pairing a phone works from start to finish. A dropped connection on the way no longer uses up a place for a device or leaves the phone waiting." },
+    { key: "sync", text: "Sync off means off, on the desktop and in the terminal. When the setting cannot be read, nothing is uploaded. The terminal has its own switch, openlimiter sync off." },
+    { key: "readings", text: "A reading you typed by hand keeps the date you typed it, so an old number no longer looks new." },
+  ],
   "2.1.14": [
     { key: "updates", text: "Updates are easy to see: OpenLimiter checks at start, every two hours and when you come back to it, an Update button appears in the header on every tab, the tray menu gets Install update, and one desktop notification says a new version is ready. One click installs it and restarts." },
     { key: "signin", text: "Signing in works on Windows again. A sign in session, a Google one especially, is longer than the 1,280 characters Windows lets one saved credential hold, so saving it failed with a storage error. Long values are now saved in parts, and the phone receives your bars once you sign in." },

@@ -3,6 +3,13 @@
   "versionLabel": "Version {version}",
   "dismiss": "Got it",
   "releases": {
+    "2.1.15": {
+      "heading": "Sign in anywhere, stay in control",
+      "signin": "Signing in from the terminal works: openlimiter login opens the approval page, and the terminal is signed in once you approve it.",
+      "phone": "Pairing a phone works from start to finish. A dropped connection on the way no longer uses up a place for a device or leaves the phone waiting.",
+      "sync": "Sync off means off, on the desktop and in the terminal. When the setting cannot be read, nothing is uploaded. The terminal has its own switch, openlimiter sync off.",
+      "readings": "A reading you typed by hand keeps the date you typed it, so an old number no longer looks new."
+    },
     "2.1.14": {
       "heading": "Sign in works, updates show up",
       "updates": "Updates are easy to see: OpenLimiter checks at start, every two hours and when you come back to it, an Update button appears in the header on every tab, the tray menu gets Install update, and one desktop notification says a new version is ready. One click installs it and restarts.",

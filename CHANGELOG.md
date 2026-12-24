@@ -2,6 +2,20 @@
 
 All notable project changes appear in this file.
 
+## [2.1.15]
+
+Signing in from the terminal works. openlimiter login opens the approval page, says plainly that this terminal will upload its readings, and signs in once you approve it. A sign in that the server did not confirm is reported and leaves your earlier one in place.
+
+Pairing a phone works from start to finish. The desktop shows the code, and a connection that drops on the way is picked up again by the same phone without using up a second place for a device.
+
+Sync off means off. The choice now holds on the desktop and in the terminal, down to a single tool you switched off. When the setting cannot be read, nothing is uploaded, and an upload that was still waiting is dropped. The terminal has its own switch: openlimiter sync off and openlimiter sync on. Turning sync off also signs out terminals from 2.1.14 or earlier, because they do not know this switch.
+
+A reading you typed by hand keeps the date you typed it, so an old number no longer looks new or steers advice.
+
+The saved readings look after themselves: a damaged file is repaired by the next reading, two programs saving at the same moment no longer lose each other's numbers, and an older version of OpenLimiter can no longer erase readings from tools it does not know.
+
+The phone page loads about 40 percent less code, the web app about 15 percent less, and both work offline after the first visit.
+
 ## [2.1.14]
 
 Signing in works on Windows again. A sign in session, a Google one especially, is longer than the 1,280 characters Windows lets one saved credential hold, so saving it failed with a storage error. Long values are now saved in parts, and the phone receives your bars once you sign in.

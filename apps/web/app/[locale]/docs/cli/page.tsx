@@ -43,7 +43,7 @@ openlimiter setup
 openlimiter login [--open]
 openlimiter logout
 openlimiter whoami
-openlimiter sync
+openlimiter sync [on|off]
 openlimiter init
 openlimiter snapshot [--refresh]
 openlimiter statusline [--host claude|antigravity|grok|codex|shell]
