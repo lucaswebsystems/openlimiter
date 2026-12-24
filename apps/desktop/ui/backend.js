@@ -643,9 +643,8 @@ export async function autostartFirstRunComplete() {
 /**
  * Start the Codex device login.
  *
- * The client prints a short code and an address and waits. Both are drawn
- * inside our own window, never in a console, and the login ends on its own
- * after three minutes if nobody finishes it.
+ * The window shows the code and opens the verified address on request.
+ * The client stops when the code expires, even if the window closes.
  */
 export async function codexDeviceLoginStart() {
   return call("codex_device_login_start");
@@ -827,6 +826,7 @@ export function normalizeConnection(record) {
     /* Which reader this connection uses, and therefore which parser its body
        may be handed to. Read from the record, never chosen here. */
     readerId: pick(record, ["reader_id", "readerId"]),
+    resolvedAccountId: pick(record, ["resolved_account_id", "resolvedAccountId"]),
     attemptGeneration: numberOf(
       pick(record, ["attempt_generation", "attemptGeneration"]),
     ),

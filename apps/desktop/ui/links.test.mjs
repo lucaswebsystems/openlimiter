@@ -16,7 +16,7 @@ test("every address the window can link to is one it may open", () => {
   const addresses = new Set();
   /* provider-specs.generated.js names where each rule was read, never a link. */
   for (const name of readdirSync(here).filter((file) => /\.(?:js|html)$/u.test(file) && !file.includes(".generated."))) {
-    for (const [, url] of readFileSync(new URL(name, here), "utf8").matchAll(/["'`](https:\/\/[^"'`\s]+)["'`]/gu)) addresses.add(url);
+    for (const [, url] of readFileSync(new URL(name, here), "utf8").matchAll(/["'`](https:\/\/[^"'`\s]+)["'`]/gu)) addresses.add(new URL(url).href);
   }
   assert.ok(addresses.size > 10, "the scan found the window's links");
   assert.deepEqual([...addresses].filter((url) => !allowed(url)), []);

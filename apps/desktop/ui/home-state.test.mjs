@@ -39,12 +39,13 @@ test("Home keeps no second freshness policy and draws only through the shared pr
      keeps its row there with its one action. */
   assert.match(app, /renderLimits\(document, elements\.usageRows, model, \{ grips: true, handlers: toolHandlers \}\)/u);
   assert.match(app, /renderLimits\(document, elements\.toolRows, tools, \{ handlers: toolHandlers, more: fillMore, opened: openMenus \}\)/u);
+  assert.match(app, /usageConnect\?\.addEventListener\("click".*flow\.open/u, "Usage must open the shared dialog");
   assert.doesNotMatch(app, /showConnections|connectedProviders|attentionFlags\(/u);
   // A failed read ages out what is on screen by the same policy and says why.
   assert.match(app, /heldSnapshots = holdReadings\(heldSnapshots, now, claudePoll === true\);/u);
   // The Claude request switch is read before the cache, so every row drawn is validated against it as it stands now.
   const switchRead = app.indexOf("await claudePollEnabled()");
-  assert.ok(switchRead !== -1 && switchRead < app.indexOf("collect(now), listDetectedProviders()"), "the switch is read first");
+  assert.ok(switchRead !== -1 && switchRead < app.indexOf("readCache(), listDetectedProviders()"), "the switch is read first");
   assert.match(app, /elements\.refreshStatus\.textContent = say\("cacheUnreadable"\)/u);
   assert.match(app, /elements\.usageEmpty\.hidden = cacheError !== null \|\| usage\.length !== 0/u);
   assert.doesNotMatch(app, /paintFailures\(\[\{ provider: "MANUAL"/u);
@@ -59,8 +60,24 @@ test("the one screen reads Tools, then API keys, then Agents, and no stale strip
   const usage = html.slice(html.indexOf('id="tab-panel-usage"'), html.indexOf('id="tab-panel-tools"'));
   const tools = html.slice(html.indexOf('id="tab-panel-tools"'), html.indexOf('id="tab-panel-settings"'));
   assert.ok(usage.indexOf('id="usage-rows"') < usage.indexOf('id="agents-mount"'));
-  const order = ['id="tool-rows"', 'id="add-tool"', 'id="tool-catalogue"', 'id="key-rows"'].map((id) => tools.indexOf(id));
+  const order = ['id="tool-rows"', 'id="add-tool"', 'id="key-rows"', 'id="add-key"'].map((id) => tools.indexOf(id));
+  assert.doesNotMatch(html, /id="(?:claude-card|antigravity-add|opencode-add|tool-catalogue|first-run-launch-note)"/u, "retired entry points remain");
   assert.ok(order.every((at, index) => at > 0 && (index === 0 || at > order[index - 1])), order.join());
   assert.doesNotMatch(html, /stale-strip|home-provider-card|column-label|needs-attention|connected-rows/u);
   assert.match(html, /<link rel="stylesheet" href="\.\/quiet\.css" \/>/u);
+});
+
+test("a publish during a cache read is projected at completion, and spend also fills Usage", () => {
+  const app = read("./app.js");
+  const pass = app.slice(app.indexOf("async function repaintHome()"), app.indexOf("function openTool("));
+  assert.ok(pass.indexOf("const now = new Date()") > pass.indexOf("await Promise.all("), "cache time sampled before publication");
+  assert.match(app, /elements\.usageEmpty\.hidden = [^;]+spendSection\.hidden/u, "No bars yet over API spend");
+});
+
+test("a cache failure still lets a successful scan and independent spend reading reach the window", () => {
+  const app = read("./app.js");
+  const collect = app.slice(app.indexOf("function collect("), app.indexOf("let refreshing"));
+  assert.doesNotMatch(collect, /throw /u, "an unreadable cache discarded the whole scan");
+  assert.match(collect, /holdReadings\(heldSnapshots, now, claudePoll === true\)/u);
+  assert.match(collect, /cache_invalid.*cache_unreadable/u);
 });

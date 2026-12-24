@@ -17,7 +17,11 @@
         { "url": "https://console.x.ai/*" },
         { "url": "https://platform.moonshot.ai/*" },
         { "url": "https://platform.deepseek.com/*" },
-        { "url": "https://opencode.ai/*" }
+        { "url": "https://opencode.ai/*" },
+        { "url": "https://auth.openai.com/codex/device" },
+        { "url": "https://code.claude.com/*" },
+        { "url": "https://github.com/google-gemini/*" },
+        { "url": "https://antigravity.google/*" }
       ]
     }
   ]
