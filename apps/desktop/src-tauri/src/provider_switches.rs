@@ -12,12 +12,12 @@ impl ProviderSwitches {
     pub fn at(directory: Option<PathBuf>) -> Self {
         let file = directory.map(|dir| dir.join("provider-switches.json"));
         let disabled = file.as_ref().map_or_else(BTreeSet::new, |path| {
-            if path.try_exists().is_ok_and(|exists| !exists) {
-                return BTreeSet::new();
+            match crate::fsx::bounded_read_result(path, crate::fsx::MAX_STATE_FILE_BYTES) {
+                Err(crate::fsx::ReadFailure::Missing) => BTreeSet::new(),
+                result => result.ok()
+                    .and_then(|text| serde_json::from_str(&text).ok())
+                    .unwrap_or_else(|| DetectedProviderId::ALL.into_iter().collect()),
             }
-            crate::fsx::bounded_read(path)
-                .and_then(|text| serde_json::from_str(&text).ok())
-                .unwrap_or_else(|| DetectedProviderId::ALL.into_iter().collect())
         });
         Self {
             file,
@@ -49,9 +49,13 @@ impl ProviderSwitches {
             next.insert(provider);
         }
         let path = self.file.as_ref().ok_or_else(error)?;
-        crate::fsx::ensure_private_dir(path.parent().ok_or_else(error)?).map_err(|_| error())?;
         let text = serde_json::to_string(&next).map_err(|_| error())?;
-        crate::fsx::atomic_write(path, &text).map_err(|_| error())?;
+        crate::cli_config::with_lock(path.parent().ok_or_else(error)?, |held| {
+            if !held.owned() {
+                return Err(error());
+            }
+            crate::fsx::atomic_write(path, &text).map_err(|_| error())
+        }).map_err(|_| error())??;
         *held = next;
         Ok(())
     }

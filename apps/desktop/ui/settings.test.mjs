@@ -12,6 +12,27 @@ const tokens = readFileSync(new URL("../../../packages/ui/src/tokens.css", impor
 const webUi = readFileSync(new URL("../../web/components/ui.tsx", import.meta.url), "utf8");
 const hero = readFileSync(new URL("../../web/components/hero.tsx", import.meta.url), "utf8");
 
+test("unreadable sync offers an explicit off choice beside the switch in five languages", () => {
+  const input = {};
+  const label = {};
+  const keepOff = {};
+  const sentences = new Set();
+  for (const locale of ["en", "pt-BR", "es", "de", "ja"]) {
+    settingsModule.paintSyncChoice(input, label, keepOff, { syncUnreadable: true, syncEnabled: false }, locale);
+    assert.equal(input.checked, false);
+    assert.equal(keepOff.hidden, false);
+    assert.ok(keepOff.textContent.length > 0);
+    sentences.add(label.textContent);
+  }
+  assert.equal(sentences.size, 5);
+  for (const syncEnabled of [true, false]) {
+    settingsModule.paintSyncChoice(input, label, keepOff, { syncEnabled }, "en");
+    assert.equal(input.checked, syncEnabled);
+    assert.equal(keepOff.hidden, true);
+    assert.equal(label.textContent, "Sync usage percentages");
+  }
+});
+
 test("Settings mounts its account hooks; terminal captions are free and Ember is the one Pro preset", () => {
   for (const id of ["menu-account-email", "menu-signed-in", "devices-mount", "pro-mount", "plan-cap-mount", "menu-logout"]) assert.match(html, new RegExp(`id=\"${id}\"`, "u"));
   for (const entitled of [false, true]) {

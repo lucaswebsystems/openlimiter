@@ -126,7 +126,7 @@ pub(crate) const fn detected_provider(provider_id: ProviderId) -> DetectedProvid
 
 pub(crate) fn resolve_connection(
     record: &ConnectionRecord,
-    secrets: &impl SecretStore,
+    secrets: &(impl SecretStore + ?Sized),
 ) -> PollIdentity {
     let account_id = if record.provider_id == ProviderId::Openrouter {
         /* OpenRouter keys do not expose a stable provider account identity.
