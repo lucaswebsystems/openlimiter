@@ -47,6 +47,7 @@ import {
   uninstallHost,
   validateToml,
   windowsShortPath,
+  ANTIGRAVITY_CANNOT_RUN,
   type TerminalHostContext
 } from "../src/terminal.js";
 import { CONFIG_FILE_NAME, runCli } from "../src/index.js";
@@ -372,19 +373,22 @@ describe("terminal host installers", () => {
     expect(await hostStatus("antigravity", ctx)).toBe(STATUS_WIRED);
   });
 
-  it("keeps the quoted Antigravity command and warns when the short name cmd gives back is still unsafe", async () => {
+  it("refuses Antigravity and writes no settings when the short name cmd gives back is still unsafe", async () => {
     // No 8.3 names on the volume, or a short name that keeps a cmd special character.
     for (const [name, shortName] of [["John Smith", "John Smith"], ["Tom & Jerry", "TOM&JE~1"]] as const) {
-      const home = path.join(await temporaryDirectory("openlimiter-terminal-"), name);
-      await mkdir(home);
-      const ctx = { ...await context(home), windowsShortPath: async (longPath: string) => longPath.replace(name, shortName) };
-      expect(await installHost("antigravity", ctx)).toEqual({
-        ok: true,
-        message: "Wired Antigravity CLI status line.\nAntigravity cannot run a status line from a path with spaces on this volume."
-      });
-      const command = await antigravityCommand(home);
-      expect(command).toContain(` -File "${path.join(home, ".openlimiter", "terminal-launchers")}`);
-      expect(command).toMatch(/openlimiter\.ps1" statusline --host antigravity$/);
+      for (const original of [null, JSON.stringify({ theme: "dark", statusLine: { type: "command", command: "their-own-line" } })]) {
+        const home = path.join(await temporaryDirectory("openlimiter-terminal-"), name);
+        const settingsFile = path.join(home, ".gemini", "antigravity-cli", "settings.json");
+        await mkdir(original === null ? home : path.dirname(settingsFile), { recursive: true });
+        if (original !== null) await writeFile(settingsFile, original);
+        const ctx = { ...await context(home), windowsShortPath: async (longPath: string) => longPath.replace(name, shortName) };
+        expect(await installHost("antigravity", ctx)).toEqual({ ok: false, message: ANTIGRAVITY_CANNOT_RUN });
+        if (original === null) await expect(stat(path.join(home, ".gemini"))).rejects.toMatchObject({ code: "ENOENT" });
+        else {
+          expect(await readFile(settingsFile, "utf8")).toBe(original);
+          expect(await readdir(path.dirname(settingsFile))).toEqual(["settings.json"]);
+        }
+      }
     }
   });
 
@@ -396,7 +400,11 @@ describe("terminal host installers", () => {
     await writeFile(settingsFile, original, "utf8");
     const base = await context(home);
 
-    await installHost("antigravity", { ...base, windowsShortPath: async (longPath) => longPath });
+    // The quoted command an earlier release left here, with the backup that restores the original.
+    const launcher = await fallbackLauncherCommand(await installLauncher(path.join(home, ".openlimiter")), "cmd", "their-own-line");
+    const installed = JSON.stringify({ theme: "dark", statusLine: { type: "command", command: `${launcher} statusline --host antigravity` }, "openlimiter managed": true }, null, 2) + "\n";
+    await writeFile(settingsFile, installed);
+    await writeFile(`${settingsFile}.openlimiter-backup.json`, JSON.stringify({ version: 1, original, installed }));
     expect(await antigravityCommand(home)).toContain('"');
     expect(await hostStatus("antigravity", base)).toBe(STATUS_WIRED);
 
@@ -778,20 +786,27 @@ describe("openlimiter terminal (CLI dispatch)", () => {
     }
   });
 
-  it("--yes prints Antigravity's warning under its wired line", async () => {
+  it.each([["terminal", "install", "antigravity"], ["terminal", "--yes"], ["setup"]])("says Antigravity cannot run from this path in %s %s", async (...command) => {
     // Every short name of this home keeps its &, so cmd can never run Antigravity's command from it.
     const home = path.join(await temporaryDirectory("openlimiter-terminal-"), "Tom & Jerry");
-    await mkdir(home);
-    const result = await runCli(["terminal", "--yes"], {
+    const settingsFile = path.join(home, ".gemini", "antigravity-cli", "settings.json");
+    await mkdir(path.dirname(settingsFile), { recursive: true });
+    // What an earlier release left: a quoted command Antigravity cannot run.
+    const before = JSON.stringify({ statusLine: { type: "command", command: '"C:\\x y\\openlimiter.ps1" statusline --host antigravity' } });
+    if (command[0] === "setup") await writeFile(settingsFile, before);
+    const result = await runCli(command.filter(Boolean), {
       homeDirectory: home,
       platform: "win32",
-      environment: { SHELL: "powershell.exe" },
+      environment: { SHELL: "powershell.exe", PATH: "", Path: "" },
       windowsCredentialRunner: async () => ({ ok: true as const, stdout: path.join(home, "profile.ps1") })
     });
-    expect(result.exitCode).toBe(0);
-    expect(result.stdout).toContain(
-      "antigravity: Wired Antigravity CLI status line.\nAntigravity cannot run a status line from a path with spaces on this volume."
-    );
+    expect(result.stdout + result.stderr).toContain(ANTIGRAVITY_CANNOT_RUN);
+    expect(result.stdout + result.stderr).not.toContain("Wired Antigravity");
+    if (command[0] === "setup") expect(await readFile(settingsFile, "utf8")).toBe(before);
+    else {
+      expect(result.exitCode).toBe(1);
+      await expect(stat(settingsFile)).rejects.toMatchObject({ code: "ENOENT" });
+    }
   });
 
   it("--host wires exactly the one host it names", async () => {

@@ -315,6 +315,15 @@ describe("apiSpendSamplesFromSnapshots", () => {
     expect(rows[0]?.period_complete).toBe(false);
   });
 
+  it("skips the observation the baseline was taken from, and any older one", async () => {
+    const directory = await temporaryDirectory("openlimiter-openrouter-");
+    await apiSpendSamplesFromSnapshots([lifetimeSpendSnapshot(5)], NOW, directory);
+    // The next sync still finds the same reading in the cache: its period would have no length.
+    expect(await apiSpendSamplesFromSnapshots([lifetimeSpendSnapshot(5)], NOW, directory)).toEqual([]);
+    const older = new Date(Date.parse(NOW) - 60_000).toISOString();
+    expect(await apiSpendSamplesFromSnapshots([lifetimeSpendSnapshot(5, older)], NOW, directory)).toEqual([]);
+  });
+
   it("resets the baseline at a UTC month rollover and after a lifetime reset", async () => {
     const directory = await temporaryDirectory("openlimiter-openrouter-");
     await apiSpendSamplesFromSnapshots([lifetimeSpendSnapshot(5)], NOW, directory);
@@ -378,6 +387,20 @@ describe("sync consent", () => {
     expect(result.exitCode).toBe(0);
     expect(sent).toHaveLength(2);
     expect(JSON.parse(sent[1]!.body).observed_at).toBe(later);
+  });
+
+  it.each([
+    [{}, "Synced: accepted, tier pro, rows 1."],
+    [{ usage_rows: 1, api_spend_rows: 0, skipped: {} }, "Synced: accepted, tier pro, rows 1."],
+    [{ usage_rows: 0, api_spend_rows: 0, skipped: { consent_required: 1 } },
+      "Synced: 0 of 1 rows stored, tier pro. Not stored: consent required (1)."],
+    [{ usage_rows: 0, api_spend_rows: 0 }, "Synced: 0 of 1 rows stored, tier pro. Not stored: already up to date (1)."]
+  ])("sync says what the server really stored: %j", async (counts, sentence) => {
+    const { cli } = await signedIn("2026-09-07T15:00:00.000Z");
+    const { transport } = recordingTransport(() => ({
+      status: 200, body: JSON.stringify({ accepted: true, sequence: 1, tier: "pro", ...counts })
+    }));
+    expect(await runCli(["sync"], { ...cli, hubTransport: transport })).toMatchObject({ exitCode: 0, stdout: sentence });
   });
 
   it.each(["detection-policy.json", "connections.json", "autostart.json"])("waits for a desktop choice before refresh or renewal with %s", async (marker) => {
@@ -975,11 +998,29 @@ describe("runSync", () => {
       deviceId: DEVICE_ID,
       snapshots: [usageSnapshot()]
     });
-    expect(result).toEqual({ kind: "accepted", rows: 1, tier: "pro" });
+    expect(result).toEqual({ kind: "accepted", sent: 1, rows: 1, tier: "pro" });
     const envelope = JSON.parse(sent[0]?.body ?? "{}") as { previous_sequence: number; sequence: number };
     expect(envelope.previous_sequence).toBe(0);
     expect(envelope.sequence).toBe(1);
     expect((await readCursor(directory))["sequence"]).toBe(1);
+  });
+
+  it.each([
+    ["an old server that counts nothing", {}, { rows: 1 }],
+    ["everything kept", { usage_rows: 1, api_spend_rows: 0 }, { rows: 1 }],
+    ["a spending row left out", { usage_rows: 1, api_spend_rows: 0, skipped: { source_not_enabled: 1 } },
+      { rows: 1, skipped: { source_not_enabled: 1 } }],
+    ["reasons without counts", { skipped: { api_spend_disabled: 1 } }, { rows: 0, skipped: { api_spend_disabled: 1 } }],
+    ["counts and reasons it cannot read", { usage_rows: "1", api_spend_rows: -1, skipped: { "x\u001b[31m": 1, duplicate_spend: 0, late: "2" } }, { rows: 1 }]
+  ] as const)("reports what the server stored: %s", async (_name, answer, expected) => {
+    const { transport } = recordingTransport(() => ({
+      status: 200, body: JSON.stringify({ accepted: true, sequence: 1, tier: "pro", ...answer })
+    }));
+    const result = await runSync({
+      directory: await temporaryDirectory("openlimiter-sync-"), environment: CONFIGURED, transport,
+      now: NOW, token: TOKEN, deviceId: DEVICE_ID, snapshots: [usageSnapshot()]
+    });
+    expect(result).toEqual({ kind: "accepted", tier: "pro", sent: 1, ...expected });
   });
 
   it.each([0, 1.5, Number.MAX_SAFE_INTEGER + 1, "1"])(
@@ -1108,7 +1149,7 @@ describe("runSync", () => {
       deviceId: DEVICE_ID,
       snapshots: [usageSnapshot()]
     });
-    expect(result).toEqual({ kind: "accepted", rows: 1, tier: "free" });
+    expect(result).toEqual({ kind: "accepted", sent: 1, rows: 1, tier: "free" });
     expect(sent).toHaveLength(2);
     const retried = JSON.parse(sent[1]?.body ?? "{}") as { previous_sequence: number };
     expect(retried.previous_sequence).toBe(5);

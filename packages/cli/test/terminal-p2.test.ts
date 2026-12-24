@@ -599,6 +599,19 @@ describe("P2 shell profiles", () => {
     expect(skipped.message).toContain("fish");
     await expect(readFile(path.join(home, ".openlimiter", "shell-snippet.txt"), "utf8")).resolves.toContain("statusline");
   });
+  it("11 prints the manual snippet when it could not be saved", async () => {
+    const home = await scratch();
+    // A file stands where the state directory belongs, so nothing can be saved below it.
+    const stateDirectory = path.join(home, "state");
+    await writeFile(stateDirectory, "occupied");
+    const ctx = { ...context(home, { SHELL: "/bin/fish" }), platform: "linux" as const, stateDirectory };
+    const skipped = await installHost("shell", ctx);
+    expect(skipped).toEqual({
+      ok: true,
+      message: "Skipped fish shell. The manual snippet could not be saved, so here it is:\nopenlimiter statusline --host shell"
+    });
+    expect(await readFile(stateDirectory, "utf8")).toBe("occupied");
+  });
   it("11 resolves the actual Windows shell through npm ancestors instead of COMSPEC", async () => {
     const home = await scratch(), file = path.join(home, "PowerShell", "profile.ps1");
     const calls: string[] = [];

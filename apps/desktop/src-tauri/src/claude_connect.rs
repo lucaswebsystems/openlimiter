@@ -244,15 +244,20 @@ impl CliRuntime for SystemCliRuntime {
             let Some(text) = path.to_str() else {
                 return false;
             };
+            // No Windows file name holds one of these.
             if text.chars().any(|character| {
-                character.is_control()
-                    || matches!(character, '"' | '%' | '&' | '|' | '<' | '>' | '^')
+                character.is_control() || matches!(character, '"' | '|' | '<' | '>')
             }) {
                 return false;
             }
             let mut command = Command::new(crate::windows_system_tool::tool(&["cmd.exe"]));
-            command.arg("/d").arg("/s").arg("/c");
-            push_interpreter_line(&mut command, format!("\"{text}\" statusline --probe"));
+            // `/s` removes the outer pair of quotes, so the path keeps its own
+            // and `& ^ ( )` inside it stay text. Quotes do not protect a
+            // percent sign: the empty `%cd:~,%` after it leaves no variable
+            // name to expand. The CLI's own runner quotes the same way.
+            command.args(["/d", "/e:on", "/v:off", "/s", "/c"]);
+            let text = text.replace('%', "%%cd:~,%");
+            push_interpreter_line(&mut command, format!("\"\"{text}\" statusline --probe\""));
             command
         } else {
             let mut command = Command::new(path);
@@ -300,10 +305,21 @@ struct SettingsRead {
     present: bool,
 }
 
-fn settings_in_home(home: &Path) -> Result<SettingsRead, ClaudeConnectError> {
-    let directory = home.join(".claude");
+/// The folder Claude Code reads its settings from, decided the way the CLI
+/// decides it: an absolute, nonempty `CLAUDE_CONFIG_DIR` with its links
+/// followed, else `.claude` under the home.
+fn claude_directory(configured: Option<PathBuf>, home: Option<PathBuf>) -> Option<PathBuf> {
+    match configured {
+        Some(folder) => folder
+            .is_absolute()
+            .then(|| std::fs::canonicalize(&folder).unwrap_or(folder)),
+        None => home.map(|home| home.join(".claude")),
+    }
+}
+
+fn settings_in(directory: &Path) -> Result<SettingsRead, ClaudeConnectError> {
     let file = directory.join("settings.json");
-    fsx::reject_symlink(&directory).map_err(|_| ClaudeConnectError::SettingsUnreadable)?;
+    fsx::reject_symlink(directory).map_err(|_| ClaudeConnectError::SettingsUnreadable)?;
     match std::fs::symlink_metadata(&file) {
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(SettingsRead {
             #[cfg(test)]
@@ -546,7 +562,7 @@ struct PreparedPreflight {
 }
 
 fn prepare_preflight(
-    home: Option<&Path>,
+    claude: Option<&Path>,
     configured: Option<&str>,
     runtime: &impl CliRuntime,
     wrapper_feature_enabled: bool,
@@ -559,7 +575,7 @@ fn prepare_preflight(
         Path::new("/openlimiter-missing")
     };
     let analysis_path = cli_path.as_deref().unwrap_or(fallback_path);
-    let settings = home.and_then(|home| settings_in_home(home).ok());
+    let settings = claude.and_then(|directory| settings_in(directory).ok());
     let settings_present = settings.as_ref().is_some_and(|value| value.present);
     let analysis = settings
         .as_ref()
@@ -613,9 +629,12 @@ fn prepare_preflight(
 }
 
 pub fn preflight(input: ClaudeConnectInput) -> ClaudePreflightVerdict {
-    let home = crate::state::home();
+    let claude = claude_directory(
+        crate::state::non_empty("CLAUDE_CONFIG_DIR"),
+        crate::state::home(),
+    );
     prepare_preflight(
-        home.as_deref(),
+        claude.as_deref(),
         input.configured_cli_path.as_deref(),
         &SystemCliRuntime,
         statusline_wrapper_enabled(),
@@ -1235,7 +1254,7 @@ fn apply_with_runtime(
     wrapper_feature_enabled: bool,
 ) -> Result<ClaudeApplyOutcome, ClaudeConnectError> {
     let prepared = prepare_preflight(
-        Some(home),
+        Some(&home.join(".claude")),
         input.configured_cli_path.as_deref(),
         runtime,
         wrapper_feature_enabled,
@@ -1326,7 +1345,7 @@ fn disconnect_in(
     let Some(state) = read_connection_state(state_directory)? else {
         return Ok(ClaudeDisconnectOutcome::NothingToRemove);
     };
-    let settings = settings_in_home(home)?;
+    let settings = settings_in(&home.join(".claude"))?;
     cleanup_stale_temporaries(&settings.file)?;
     let current_digest = digest_text(&settings.text);
     let before = if current_digest == state.after_digest || state.wrapped_status_line {
@@ -1488,6 +1507,38 @@ mod tests {
         );
     }
 
+    /// The real interpreter and a real `.cmd`: the tool runs, it receives
+    /// exactly the probe's two words, and no part of its path is read as a
+    /// second command or a variable.
+    #[test]
+    #[cfg(windows)]
+    fn the_probe_runs_a_tool_whose_path_holds_every_character_cmd_reads() {
+        for folder in [
+            "with spaces",
+            "a&b",
+            "a b & c",
+            "%PATH%",
+            "100% real",
+            "^caret^",
+            "!PATH!",
+            "(x) 'y'",
+            "é ü 日本",
+            "a b & c %PATH% 100% ^d !e! (f) é 日本 'g'",
+        ] {
+            let dir = TempDir::new();
+            let bin = dir.path().join(folder);
+            std::fs::create_dir_all(&bin).expect("directory");
+            let file = bin.join("openlimiter.cmd");
+            std::fs::write(&file, "@echo %*> \"%~dp0arguments.txt\"\r\n@exit /b 0\r\n").expect("tool");
+            assert!(SystemCliRuntime.probe(&file), "the probe refused a tool in {folder}");
+            let received = std::fs::read_to_string(bin.join("arguments.txt")).expect("the tool ran");
+            assert_eq!(received.trim_end(), "statusline --probe", "{folder}");
+            assert_eq!(std::fs::read_dir(&bin).expect("listing").count(), 2, "{folder}");
+            std::fs::write(&file, "@exit /b 3\r\n").expect("tool");
+            assert!(!SystemCliRuntime.probe(&file), "a failing tool passed in {folder}");
+        }
+    }
+
     #[test]
     #[cfg(windows)]
     fn path_search_never_selects_a_tool_from_the_current_directory() {
@@ -1531,6 +1582,28 @@ mod tests {
     }
 
     #[test]
+    fn preflight_reads_the_profile_claude_code_is_told_to_use() {
+        let dir = TempDir::new();
+        let home = dir.path().join("home");
+        let work = dir.path().join("work profile");
+        std::fs::create_dir_all(&work).expect("directory");
+        std::fs::write(
+            work.join("settings.json"),
+            r#"{"statusLine":{"type":"command","command":"other meter"}}"#,
+        )
+        .expect("settings");
+        let runtime = FakeRuntime::working(absolute_cli(&dir));
+        let foreign = |configured: Option<PathBuf>| {
+            let claude = claude_directory(configured, Some(home.clone()));
+            prepare_preflight(claude.as_deref(), None, &runtime, false).verdict.foreign_status_line
+        };
+        assert!(foreign(Some(work.clone())));
+        assert!(!foreign(None));
+        assert_eq!(claude_directory(None, Some(home.clone())), Some(home.join(".claude")));
+        assert_eq!(claude_directory(Some(PathBuf::from("relative")), Some(home)), None);
+    }
+
+    #[test]
     fn preflight_refuses_a_foreign_status_line() {
         let dir = TempDir::new();
         write_settings(
@@ -1538,7 +1611,7 @@ mod tests {
             r#"{"statusLine":{"type":"command","command":"other meter"}}"#,
         );
         let runtime = FakeRuntime::working(absolute_cli(&dir));
-        let verdict = prepare_preflight(Some(dir.path()), None, &runtime, false).verdict;
+        let verdict = prepare_preflight(Some(&dir.path().join(".claude")), None, &runtime, false).verdict;
         assert_eq!(verdict.kind, ClaudePreflightKind::GuidedManual);
         assert!(verdict.cli_found);
         assert!(verdict.cli_working);
@@ -1555,7 +1628,7 @@ mod tests {
             r#"{"statusLine":{"type":"command","command":"other meter"}}"#,
         );
         let runtime = FakeRuntime::working(absolute_cli(&dir));
-        let verdict = prepare_preflight(Some(dir.path()), None, &runtime, true).verdict;
+        let verdict = prepare_preflight(Some(&dir.path().join(".claude")), None, &runtime, true).verdict;
         assert_eq!(verdict.kind, ClaudePreflightKind::WrappableStatusLine);
         assert!(verdict.foreign_status_line);
         assert!(!verdict.foreign_user_prompt_submit_hooks);
@@ -1572,7 +1645,7 @@ mod tests {
             ),
         );
         let runtime = FakeRuntime::working(absolute_cli(&dir));
-        let verdict = prepare_preflight(Some(dir.path()), None, &runtime, true).verdict;
+        let verdict = prepare_preflight(Some(&dir.path().join(".claude")), None, &runtime, true).verdict;
         assert_eq!(verdict.kind, ClaudePreflightKind::GuidedManual);
         assert!(verdict.foreign_status_line);
         assert!(verdict.foreign_user_prompt_submit_hooks);
@@ -1583,7 +1656,7 @@ mod tests {
         let dir = TempDir::new();
         write_settings(&dir, r#"{"statusLine":{"type":"command","command":42}}"#);
         let runtime = FakeRuntime::working(absolute_cli(&dir));
-        let verdict = prepare_preflight(Some(dir.path()), None, &runtime, true).verdict;
+        let verdict = prepare_preflight(Some(&dir.path().join(".claude")), None, &runtime, true).verdict;
         assert_eq!(verdict.kind, ClaudePreflightKind::GuidedManual);
         assert!(verdict.foreign_status_line);
     }
@@ -1602,7 +1675,7 @@ mod tests {
         .expect("settings");
         write_settings(&dir, &settings);
         let runtime = FakeRuntime::working(cli);
-        let verdict = prepare_preflight(Some(dir.path()), None, &runtime, true).verdict;
+        let verdict = prepare_preflight(Some(&dir.path().join(".claude")), None, &runtime, true).verdict;
         assert_eq!(verdict.kind, ClaudePreflightKind::GuidedManual);
         assert!(verdict.foreign_status_line);
     }
@@ -1615,7 +1688,7 @@ mod tests {
             r#"{"hooks":{"UserPromptSubmit":[{"hooks":[{"type":"command","command":"other hook"}]}]}}"#,
         );
         let runtime = FakeRuntime::working(absolute_cli(&dir));
-        let verdict = prepare_preflight(Some(dir.path()), None, &runtime, false).verdict;
+        let verdict = prepare_preflight(Some(&dir.path().join(".claude")), None, &runtime, false).verdict;
         assert_eq!(verdict.kind, ClaudePreflightKind::GuidedManual);
         assert!(!verdict.foreign_status_line);
         assert!(verdict.foreign_user_prompt_submit_hooks);
@@ -1630,7 +1703,7 @@ mod tests {
             works: false,
             terminal_runtime: false,
         };
-        let verdict = prepare_preflight(Some(dir.path()), None, &runtime, false).verdict;
+        let verdict = prepare_preflight(Some(&dir.path().join(".claude")), None, &runtime, false).verdict;
         assert_eq!(verdict.kind, ClaudePreflightKind::CliMissing);
         assert!(!verdict.cli_found);
         assert!(!verdict.cli_working);
@@ -1651,7 +1724,7 @@ mod tests {
                 works: false,
                 terminal_runtime: true,
             };
-            let verdict = prepare_preflight(Some(dir.path()), None, &runtime, false).verdict;
+            let verdict = prepare_preflight(Some(&dir.path().join(".claude")), None, &runtime, false).verdict;
             assert_eq!(verdict.kind, ClaudePreflightKind::Ready);
         }
     }
@@ -1680,7 +1753,7 @@ mod tests {
                 "statusLine": { "type": "command", "command": command, "padding": 0 }
             });
             write_settings(&dir, &settings.to_string());
-            let verdict = prepare_preflight(Some(dir.path()), None, &runtime, false).verdict;
+            let verdict = prepare_preflight(Some(&dir.path().join(".claude")), None, &runtime, false).verdict;
             assert_eq!(verdict.foreign_status_line, foreign, "{command}");
         }
     }
@@ -1932,7 +2005,7 @@ mod tests {
             &format!(r#"{{"unrelatedSecret":"{SETTINGS_CANARY}"}}"#),
         );
         let runtime = FakeRuntime::working(absolute_cli(&dir));
-        let prepared = prepare_preflight(Some(dir.path()), None, &runtime, false);
+        let prepared = prepare_preflight(Some(&dir.path().join(".claude")), None, &runtime, false);
         let payload = serde_json::to_string(&prepared.verdict).expect("wire");
         let outcomes = format!(
             "{:?}{:?}{:?}",

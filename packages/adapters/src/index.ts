@@ -3,6 +3,7 @@ export * from "./agent-context-cache.js";
 export * from "./hosted-context.js";
 export * from "./hosted-trust.js";
 export {
+  agentProfileRoot,
   changeAgentHook,
   detectAgentInstallation,
   detectAgentVersion,

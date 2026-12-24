@@ -1713,7 +1713,8 @@ async function hooksCommand(
   }
   if (action === "status") {
     const status = await readAgentHookStatus(agent, {
-      homeDirectory: dependencies.homeDirectory
+      homeDirectory: dependencies.homeDirectory,
+      environment: dependencies.environment
     });
     const hasKnownInstallation = Object.prototype.hasOwnProperty.call(
       dependencies.detectedAgentInstallations,
@@ -1734,6 +1735,8 @@ async function hooksCommand(
       "agent=" + agent,
       "installed=" + (status.installed ? "yes" : "no"),
       "config=" + location,
+      ...(status.earlierPath === undefined ? []
+        : [`warning=an earlier install is still in ${status.earlierPath}, openlimiter hooks uninstall ${agent} removes it`]),
       ...(compatibility === "newer" && gate.minimumTestedVersion !== null
         ? [
             "warning=detected version " + installation!.version +
@@ -1748,6 +1751,7 @@ async function hooksCommand(
     "action=" + result.action,
     "changed=" + (result.changed ? "yes" : "no"),
     "config=" + (result.configPath ?? "NONE"),
+    ...(result.earlierPath === undefined ? [] : ["earlier=" + result.earlierPath]),
     "backup=" + (result.backupPath ?? "NONE"),
     "version=" + (result.version ?? "NONE")
   ].join("\n");
@@ -1796,7 +1800,7 @@ async function checkInstalledHooks(dependencies: CliDependencies, repair: boolea
   for (const agent of Object.keys(AGENT_COMPATIBILITY) as AgentId[]) {
     const gate = AGENT_COMPATIBILITY[agent].launchState;
     if (gate !== "included" && !(gate === "experimental" && environment["OPENLIMITER_EXPERIMENTAL_OPENCODE"] === "1")) continue;
-    const status = await readAgentHookStatus(agent, { homeDirectory, launcher });
+    const status = await readAgentHookStatus(agent, { homeDirectory, environment, launcher });
     if (!status.installed) continue;
     if (repair) {
       try {
@@ -2262,7 +2266,7 @@ async function logoutCommand(dependencies: CliDependencies): Promise<CliResult> 
       clearTimeout(timer);
     }
   }
-  return succeed("Signed out here. Remove this terminal under Devices in your account: https://openlimiter.com/app");
+  return succeed("Signed out here. Remove this terminal under Devices: https://openlimiter.com/pro");
 }
 
 /** Print who is signed in, or say plainly that nobody is. */
@@ -2350,9 +2354,16 @@ async function syncCommandLocked(dependencies: CliDependencies, owned: () => Pro
     sessionOwned: () => sessionMatches(directory, active, owned)
   });
   if (result.kind === "accepted") {
-    return succeed(
-      "Synced: accepted, tier " + (result.tier ?? "free") + ", rows " + String(result.rows) + "."
-    );
+    const tier = "tier " + (result.tier ?? "free");
+    const skipped = Object.entries(result.skipped ?? {});
+    if (result.rows >= result.sent && skipped.length === 0) {
+      return succeed("Synced: accepted, " + tier + ", rows " + String(result.rows) + ".");
+    }
+    // The server gives no reason for a reading that is no newer than the one it holds.
+    const held = result.sent - result.rows - skipped.reduce((sum, [, count]) => sum + count, 0);
+    if (held > 0) skipped.unshift(["already_up_to_date", held]);
+    return succeed("Synced: " + String(result.rows) + " of " + String(result.sent) + " rows stored, " + tier +
+      ". Not stored: " + skipped.map(([reason, count]) => reason.replaceAll("_", " ") + " (" + String(count) + ")").join(", ") + ".");
   }
   if (result.kind === "off") return succeed(SYNC_OFF);
   if (result.kind === "unreadable") return fail(EXIT_FAILURE, SYNC_UNREADABLE);
@@ -2526,7 +2537,7 @@ async function setupSignIn(dependencies: CliDependencies, refreshed: boolean): P
   dependencies.emit(login.stdout.split(NEWLINE)[0]!);
   const sync = await syncCommand(dependencies);
   if (sync.exitCode === EXIT_OK) {
-    dependencies.emit(sync.stdout.startsWith("Synced") ? "Synced your bars." : sync.stdout);
+    dependencies.emit(sync.stdout.startsWith("Synced: accepted") ? "Synced your bars." : sync.stdout);
   } else {
     dependencies.emit([SYNC_UNKNOWN, SYNC_UNREADABLE, PROVIDERS_UNREADABLE].includes(sync.stderr)
       ? sync.stderr : "Could not sync your bars. Run openlimiter sync to try again.");
@@ -2641,7 +2652,7 @@ async function setupLines(
   dependencies: CliDependencies, context: TerminalHostContext,
   active: Set<StatuslineHost>, choices: StatuslineHost[], foreign: Set<StatuslineHost>
 ): Promise<void> {
-  const { installHost, repairAntigravityCommand } = await import("./terminal.js");
+  const { ANTIGRAVITY_CANNOT_RUN, installHost, repairAntigravityCommand } = await import("./terminal.js");
   const { installLauncher, launcherDirectory } = await import("./terminal-launcher.js");
   if (dependencies.interruptSignal?.aborted) return;
   for (const warning of await checkInstalledHooks(dependencies, true)) dependencies.emit(warning);
@@ -2658,12 +2669,10 @@ async function setupLines(
     if (!result) continue;
     if (!result.ok) {
       active.delete(host);
-      dependencies.emit(`Could not update ${hostName(host)}. Run openlimiter terminal install ${host} for details.`);
+      dependencies.emit(result.message === ANTIGRAVITY_CANNOT_RUN ? result.message
+        : `Could not update ${hostName(host)}. Run openlimiter terminal install ${host} for details.`);
     } else if (result.message.startsWith("Skipped ")) {
       dependencies.emit(result.message);
-    } else if (result.message.includes("Antigravity cannot run")) {
-      dependencies.emit("Antigravity cannot run a status line from a path with spaces on this volume.");
-      active.delete(host);
     } else {
       active.add(host);
       if (update && host === "antigravity") dependencies.emit("Updated the Antigravity status line.");
@@ -2863,6 +2872,8 @@ export async function runCli(
   };
   const command = argumentsList[0] ?? "setup";
   try {
+    // The desktop asks only whether this program runs: answer, and read, write or start nothing.
+    if (command === "statusline" && argumentsList.includes("--probe")) return succeed(packageJson.version);
     if (command === "setup") dependencies.emit("Looking for your AI tools");
     // Only quota commands and the detached refresh maintain the cache.
     if (["setup", "sync", "snapshot", "config", "hooks", "terminal", "status",

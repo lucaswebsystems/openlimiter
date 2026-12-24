@@ -255,9 +255,7 @@ describe("openlimiter logout and whoami", () => {
       });
       expect(await readSession(stateDirectory)).toBeNull();
       expect(result.exitCode).toBe(0);
-      expect(result.stdout).toContain("Signed out here.");
-      expect(result.stdout).toContain("Remove this terminal");
-      expect(result.stdout).toContain("https://openlimiter.com/app");
+      expect(result.stdout).toBe("Signed out here. Remove this terminal under Devices: https://openlimiter.com/pro");
       expect(JSON.stringify(result)).not.toContain(session().refreshCredential);
       if (ending === "slow server") expect(signal?.aborted).toBe(true);
     }, 4500
@@ -277,8 +275,7 @@ describe("openlimiter logout and whoami", () => {
     const result = await runCli(["logout"], {
       stateDirectory, environment: { OPENLIMITER_SUPABASE_ANON_KEY: "off" }
     });
-    expect(result.stdout).toContain("Signed out here.");
-    expect(result.stdout).toContain("https://openlimiter.com/app");
+    expect(result.stdout).toBe("Signed out here. Remove this terminal under Devices: https://openlimiter.com/pro");
     expect(await readSession(stateDirectory)).toBeNull();
   });
 
