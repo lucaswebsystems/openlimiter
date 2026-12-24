@@ -38,7 +38,7 @@ afterEach(async () => {
   vi.useRealTimers();
 });
 
-it.each([true, false].flatMap((keep) => ["logout", "switch"].flatMap((action) =>
+it.each([true, false].flatMap((keep) => ["logout", "switch", "code"].flatMap((action) =>
   ["success", "server failure", "network failure"].map((outcome) => ({ keep, action, outcome })),
 )))("revokes once before erasing private storage: $action, $outcome, keep=$keep", async ({ keep, action, outcome }) => {
   const key = authStorageKey()!;
@@ -71,7 +71,7 @@ it.each([true, false].flatMap((keep) => ["logout", "switch"].flatMap((action) =>
             { status: outcome === "success" ? 204 : 503 }));
       });
     }
-    if (url.includes("/auth/v1/token")) return new Response(JSON.stringify(next));
+    if (url.includes("/auth/v1/token") || url.includes("/auth/v1/verify")) return new Response(JSON.stringify(next));
     if (url === "/app/pair/api/read") return new Promise<Response>((resolve) => { finishPhone = resolve; });
     if (url === "/app/pair/api/session") return new Response("{}");
     throw new Error(`Unexpected synthetic request: ${url}`);
@@ -90,6 +90,7 @@ it.each([true, false].flatMap((keep) => ["logout", "switch"].flatMap((action) =>
   const pendingPhone = requestPhoneRead();
   let logout: Promise<void> | undefined;
   if (action === "logout") logout = runtime.logout();
+  else if (action === "code") await client.auth.verifyOtp({ email: "next@example.invalid", token: "123456", type: "email" });
   else await client.auth.signInWithPassword({ email: "next@example.invalid", password: "synthetic-password" });
   await drain();
   expect(revocations).toBe(1);
@@ -108,7 +109,7 @@ it.each([true, false].flatMap((keep) => ["logout", "switch"].flatMap((action) =>
   await logout;
   await drain();
   for (const store of [localStorage, sessionStorage]) {
-    expect(store.getItem(key)).toBe(action === "switch" && store === selected ? JSON.stringify(next) : null);
+    expect(store.getItem(key)).toBe(action !== "logout" && store === selected ? JSON.stringify(next) : null);
     expect(store.getItem(`${key}-code-verifier`)).toBeNull();
     expect(store.getItem("openlimiter-app-live")).toBeNull();
     expect(store.getItem("openlimiter-private-key")).toBeNull();

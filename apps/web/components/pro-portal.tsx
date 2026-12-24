@@ -3,6 +3,7 @@
 import type { Session, SupabaseClient } from "@supabase/supabase-js";
 import { useTranslations } from "next-intl";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import type { Locale } from "@/i18n/locales";
 import {
   applyKeepSignedIn,
   createAccountClient,
@@ -18,6 +19,7 @@ import {
   proCanManageBilling,
   proCanUpgrade,
   proCheckoutOutcome,
+  proChosenPlan,
   proConfigurationReady,
   proTrialDaysLeft,
   readProAccount,
@@ -88,7 +90,7 @@ export function ProPortal({
   locale,
   features,
 }: {
-  locale: string;
+  locale: Locale;
   /** What Pro adds, as a phrase from the one list (lib/pro-feature-list.ts). */
   features: string;
 }) {
@@ -111,6 +113,8 @@ export function ProPortal({
   const [revoking, setRevoking] = useState<string | null>(null);
   const [revokeFailed, setRevokeFailed] = useState<{ key: "revokeKept" | "revokeUnknown"; device: string } | null>(null);
   const [checkout, setCheckout] = useState<ProCheckoutOutcome>(null);
+  /* Chosen by the address or by a press, and carried through a sign in that leaves this page. */
+  const [plan, setPlan] = useState(() => (typeof window === "undefined" ? null : proChosenPlan(window.location.search)));
   const accountRequest = useRef(0);
   /** The live auth listener, so a client being replaced takes its own with it. */
   const authListener = useRef<{ unsubscribe: () => void } | null>(null);
@@ -134,12 +138,13 @@ export function ProPortal({
 
   /** Listen to one client, and be able to attach again after a failed move. */
   const attachAuthListener = useCallback((client: SupabaseClient) => {
-    const { data } = client.auth.onAuthStateChange((_event, next) => {
+    const { data } = client.auth.onAuthStateChange((event, next) => {
       accountRequest.current += 1;
       setAccount(null);
       setAccountState("loading");
       setSession(next);
-      if (next === null) clearIntent();
+      /* Opening this page signed out ends nothing: a link asked for here may still be on its way. */
+      if (event === "SIGNED_OUT") clearIntent();
     });
     authListener.current = data.subscription;
   }, []);
@@ -229,7 +234,8 @@ export function ProPortal({
 
   async function upgrade(interval: ProBillingInterval) {
     if (supabase === null) return;
-    setAction(interval === "month" ? "month" : "year");
+    setPlan(interval);
+    setAction(interval);
     setActionFailed(false);
     const result = await startProCheckout(supabase, interval);
     if (result.ok) {
@@ -298,6 +304,7 @@ export function ProPortal({
           heading="h2"
           keepSignedIn={keepSignedIn}
           onKeepSignedInChange={changeKeepSignedIn}
+          returnTo={{ kind: "return", path: plan === null ? "/pro" : `/pro?plan=${plan}`, locale }}
         />
       </div>
     );
@@ -401,12 +408,14 @@ export function ProPortal({
           <h2 className="text-lg font-medium text-heading">{t("upgrade.title")}</h2>
           <p className="mt-2 text-sm leading-relaxed text-muted">{t("upgrade.body")}</p>
           <div className="mt-5 flex flex-wrap gap-3">
-            <Button tone="primary" disabled={action !== "none"} onClick={() => void upgrade("month")}>
+            <Button tone={plan === "year" ? "ghost" : "primary"} aria-current={plan === "month" || undefined}
+              disabled={action !== "none"} onClick={() => void upgrade("month")}>
               {action === "month"
                 ? t("working")
                 : t("upgrade.monthly", { price: PRO_MONTHLY_PRICE })}
             </Button>
-            <Button tone="ghost" disabled={action !== "none"} onClick={() => void upgrade("year")}>
+            <Button tone={plan === "year" ? "primary" : "ghost"} aria-current={plan === "year" || undefined}
+              disabled={action !== "none"} onClick={() => void upgrade("year")}>
               {action === "year" ? t("working") : t("upgrade.yearly", { price: PRO_YEARLY_PRICE })}
             </Button>
           </div>

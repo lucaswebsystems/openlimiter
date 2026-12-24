@@ -426,13 +426,13 @@ describe("account persistence and isolation", () => {
     expect(accountReturnDestination("https://app.test/app?returnTo=https://evil.test")).toBe("/app");
   });
 
-  it("keeps a CLI code supplied by pending intent after it has left the address bar", async () => {
+  it("comes back to the page it began on, whatever address a caller names", async () => {
     window.history.replaceState(null, "", "/app/cli");
     const client = createAccountClient(true)!;
     const answer = await client.auth.signInWithOAuth({ provider: "github", options: {
-      redirectTo: `${window.location.origin}/app/cli?code=ABCD2345`, skipBrowserRedirect: true,
+      redirectTo: `${window.location.origin}/pro?next=//evil.test`, skipBrowserRedirect: true,
     } });
-    expect(new URL(answer.data.url!).searchParams.get("redirect_to")).toBe(`${window.location.origin}/app/cli?user_code=ABCD2345`);
+    expect(new URL(answer.data.url!).searchParams.get("redirect_to")).toBe(`${window.location.origin}/app/cli`);
     await client.auth.stopAutoRefresh();
   });
 

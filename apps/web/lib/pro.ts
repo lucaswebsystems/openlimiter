@@ -1,5 +1,4 @@
 import type { SupabaseClient } from "@supabase/supabase-js";
-import { cliReturnPath } from "./cli-login";
 
 /**
  * The Pro account layer, as the website talks to it.
@@ -321,47 +320,6 @@ export async function revokeProDevice(
   return result.ok ? { ok: true, value: result.value.revoked === true } : result;
 }
 
-/**
- * Where a sign in comes back to.
- *
- * The origin and the path of the page that started it, and nothing else. It
- * used to be the current address with everything after a question mark cut
- * off, which reads as the same thing and is not: a fragment survives that cut,
- * so `/pro#anything` would have been handed to the identity provider as the
- * address to return to and would have come back attached to the session. A
- * fragment never reaches a server, so nothing upstream would ever have seen it
- * either.
- *
- * Building the URL out of the two parts that are the page removes the question
- * entirely. There is no query to strip, no fragment to forget, and no crafted
- * link that can steer where a completed sign in lands.
- */
-function safeRedirectPath(pathname: string): string {
-  if (
-    !pathname.startsWith("/") ||
-    pathname.startsWith("//") ||
-    pathname.includes("\\") ||
-    /^[A-Za-z][A-Za-z0-9+.-]*:/u.test(pathname)
-  ) {
-    return "/app";
-  }
-  return pathname;
-}
-
-export function authRedirectUrl(
-  pathname: string = window.location.pathname,
-  search: string = window.location.search,
-): string {
-  const origin = window.location.origin;
-  const url = new URL(origin);
-  url.pathname = safeRedirectPath(pathname);
-  if (url.origin !== origin) return `${origin}/app`;
-  const params = new URLSearchParams(search);
-  if (url.pathname === "/app/cli") return origin + cliReturnPath(params);
-  if (url.pathname === "/app" && params.get("trial") === "1") url.searchParams.set("trial", "1");
-  return url.href;
-}
-
 /* ------------------------------------------------------------ pure decisions */
 
 /**
@@ -426,4 +384,10 @@ export type ProCheckoutOutcome = "success" | "cancel" | null;
 export function proCheckoutOutcome(search: string): ProCheckoutOutcome {
   const value = new URLSearchParams(search).get("checkout");
   return value === "success" || value === "cancel" ? value : null;
+}
+
+/** The plan somebody had chosen before they signed in, read from a location search string. */
+export function proChosenPlan(search: string): ProBillingInterval | null {
+  const value = new URLSearchParams(search).get("plan");
+  return value === "month" || value === "year" ? value : null;
 }

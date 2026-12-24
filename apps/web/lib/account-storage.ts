@@ -25,6 +25,45 @@ export function localStore(): Storage | null {
   }
 }
 
+export function sessionStore(): Storage | null {
+  if (typeof window === "undefined") return null;
+  try {
+    return window.sessionStorage;
+  } catch {
+    /* Same answer, same reason. */
+    return null;
+  }
+}
+
+const SENT_KEY = "openlimiter-sign-in-sent";
+
+/** How long the service accepts a code after sending it. */
+const CODE_LIFE_MS = 60 * 60_000;
+
+/**
+ * Remember, for this tab only, where a sign in email just went, or forget it.
+ *
+ * iOS may drop the page while the person reads their mail, and the code field has to be
+ * there when they come back. The code itself is never kept.
+ */
+export function rememberSentAddress(email: string | null): void {
+  try {
+    if (email === null) sessionStore()?.removeItem(SENT_KEY);
+    else sessionStore()?.setItem(SENT_KEY, JSON.stringify({ email, sentAt: Date.now() }));
+  } catch { /* The field stays for as long as the page does. */ }
+}
+
+export function sentAddress(): string | null {
+  try {
+    const sent = JSON.parse(sessionStore()?.getItem(SENT_KEY) ?? "null");
+    if (sent === null) return null;
+    const age = Date.now() - sent.sentAt;
+    if (typeof sent.email === "string" && age >= 0 && age < CODE_LIFE_MS) return sent.email;
+  } catch { /* An unreadable entry is no address. */ }
+  rememberSentAddress(null);
+  return null;
+}
+
 /**
  * The name this deployment's auth client keeps its session under.
  *

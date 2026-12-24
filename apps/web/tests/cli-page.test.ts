@@ -5,7 +5,7 @@ import { CliPageView as CliPage } from "@/app/app/cli/cli-page-view";
 import { Dashboard } from "@/app/app/dashboard";
 import { ONBOARDED_METADATA_KEY, onboardedStorageKey } from "@/lib/onboarding";
 import { clearIntent, INTENT_TTL_MS, pendingIntent, rememberIntent } from "@/lib/pending-intent";
-import { authRedirectUrl } from "@/lib/pro";
+import { accountReturnDestination } from "@/lib/account-client";
 import {
   cleanCliCode,
   validateCliCode,
@@ -130,21 +130,18 @@ describe("06: pending authentication intent", () => {
     window.history.replaceState(null, "", "/app/cli?code=abcd2345&returnTo=https://untrusted.test#fragment");
     mounted = render(createElement(CliPage));
     await flush(4);
-    expect(new URL(authRedirectUrl()).search).toBe("?user_code=ABCD2345");
-    expect(new URL(authRedirectUrl()).hash).toBe("");
+    expect(accountReturnDestination(window.location.href)).toBe("/app/cli?user_code=ABCD2345");
     window.history.replaceState(null, "", "/app?trial=1&returnTo=https://untrusted.test");
-    expect(new URL(authRedirectUrl()).search).toBe("?trial=1");
+    expect(accountReturnDestination(window.location.href)).toBe("/app?trial=1");
     window.history.replaceState(null, "", "/app/cli?code=invalid");
-    expect(new URL(authRedirectUrl()).search).toBe("");
-    expect(authRedirectUrl("//evil.example")).toBe(`${window.location.origin}/app`);
-    expect(authRedirectUrl("/\\evil")).toBe(`${window.location.origin}/app`);
-    expect(authRedirectUrl("https://evil.example")).toBe(`${window.location.origin}/app`);
+    expect(accountReturnDestination(window.location.href)).toBe("/app/cli");
+    expect(accountReturnDestination(window.location.origin + "//evil.example")).toBe("/app");
+    expect(accountReturnDestination(window.location.origin + "/\\evil")).toBe("/app");
+    expect(accountReturnDestination("https://evil.example")).toBe("/app");
   });
 
   it("normalises padded codes before applying the length bound", () => {
-    window.history.replaceState(null, "", "/app/cli");
-    const paddedRedirect = new URL(authRedirectUrl("/app/cli", "?code=ABCD-2345"));
-    expect(paddedRedirect.search).toBe("?user_code=ABCD2345");
+    expect(accountReturnDestination(window.location.origin + "/app/cli?code=ABCD-2345")).toBe("/app/cli?user_code=ABCD2345");
     expect(cleanCliCode("ABCD-1234")).toBe("ABCD1234");
     expect(cleanCliCode("abcd 1234")).toBe("ABCD1234");
   });
