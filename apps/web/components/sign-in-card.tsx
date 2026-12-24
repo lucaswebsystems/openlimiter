@@ -110,6 +110,7 @@ export function SignInCard({
   keepSignedIn,
   onKeepSignedInChange,
   returnTo,
+  account,
 }: {
   client: SupabaseClient | (() => Promise<SupabaseClient>);
   children?: ReactNode;
@@ -121,6 +122,8 @@ export function SignInCard({
   onKeepSignedInChange: (next: boolean) => Promise<boolean>;
   /** Where a link or a provider brings the person back to, for a page that is not a callback address. */
   returnTo?: ReturnIntent;
+  /** Who has to come back, when only the same person may carry on there. */
+  account?: { id: string; email?: string };
 }) {
   const t = useTranslations("signIn");
   const formId = useId();
@@ -129,7 +132,7 @@ export function SignInCard({
   const [state, setState] = useState<SignInState>({ kind: "idle" });
   const [retryLink] = useState(() => typeof client !== "function" && rejectedSignInLinks.has(client));
   const [emailOpen, setEmailOpen] = useState(retryLink);
-  const [email, setEmail] = useState(() => sentAddress() ?? "");
+  const [email, setEmail] = useState(() => sentAddress() ?? account?.email ?? "");
   /* The address the card is waiting for a code from. */
   const [sentTo, setSentTo] = useState(() => (retryLink ? null : sentAddress()));
   const [code, setCode] = useState("");
@@ -157,7 +160,7 @@ export function SignInCard({
 
   async function continueWith(provider: OAuthProvider) {
     setState({ kind: "working", via: provider });
-    if (returnTo) rememberIntent(returnTo);
+    if (returnTo) rememberIntent(returnTo, account?.id);
     const outcome = await startOAuth(provider, {
       authorizeUrl: async () => {
         const account = typeof client === "function" ? await client() : client;
@@ -188,7 +191,7 @@ export function SignInCard({
   async function sendEmail(address: string) {
     if (address === "") return;
     setState({ kind: "working", via: "email" });
-    if (returnTo) rememberIntent(returnTo);
+    if (returnTo) rememberIntent(returnTo, account?.id);
     const error = await ask((auth) => auth.signInWithOtp({ email: address }));
     const refused = error === null ? null : emailRefusal(error);
     if (refused === null || (refused.reason === "wait" && sentTo === null)) {

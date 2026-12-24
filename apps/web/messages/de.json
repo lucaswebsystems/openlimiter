@@ -423,8 +423,8 @@
           "howLong": "Neunzig Tage. Geschwärzte Anbieterfehler dreißig Tage."
         },
         "exports": {
-          "what": "Eine Kopie deiner Daten, die du angefordert hast",
-          "howLong": "Sie kommt per Mail zu dir, es gibt also keinen Download, der verfällt."
+          "what": "Eine Kopie deiner Daten, die du herunterlädst",
+          "howLong": "Wir behalten keine. Dein Browser erstellt die Datei und speichert sie auf deinem Gerät."
         },
         "billing": {
           "what": "Abrechnungs und Steuerunterlagen",
@@ -434,16 +434,16 @@
     },
     "rights": {
       "title": "Deine Rechte und die Bedienelemente, die sie einlösen",
-      "body": "Ein Recht, das du nicht ausüben kannst, ist keines, deshalb sind die meisten Punkte unten Bedienelemente im Produkt. Die Kopie deiner Daten und die Löschung deines Kontos laufen heute per Mail, bis der Kontobildschirm sie anbietet.",
+      "body": "Ein Recht, das du nicht ausüben kannst, ist keines, deshalb sind die meisten Punkte unten Bedienelemente im Produkt. Die Kopie deiner Daten und die Löschung deines Kontos findest du am Ende deiner <account>Kontoseite</account> unter Deine Daten. Beides geht auch per Mail.",
       "bullets": {
-        "export": "Erhalte per Mail eine Kopie von allem, was der gehostete Dienst über dich hält. Schreibe dafür von der Mail Adresse deines Kontos an die Adresse unten. Anbieterschlüssel sind nicht in der Kopie. Lokale Zugangsdaten erreichen den gehosteten Dienst nie, während ein optionaler Cloud API Schlüssel nur für die Messung gespeichert und beim Abschalten oder auf Wunsch gelöscht wird.",
-        "delete": "Lösche dein Konto, per Mail. Die Produktdaten gehen binnen vierundzwanzig Stunden, verschlüsselte Sicherungskopien verfallen binnen dreißig Tagen, und nichts Lokales wird angerührt.",
+        "export": "Lade eine Kopie von allem herunter, was der gehostete Dienst über dich hält. Dein Browser erstellt sie als eine JSON Datei, und wir behalten keine Kopie. Anbieterschlüssel, Anmeldegeheimnisse und Push Adressen sind nicht enthalten. Lokale Zugangsdaten erreichen den gehosteten Dienst nie, während ein optionaler Cloud API Schlüssel nur für die Messung gespeichert und beim Abschalten oder auf Wunsch gelöscht wird.",
+        "delete": "Lösche dein Konto. Dein Abonnement endet sofort und wird nicht von selbst erstattet, bitte also um eine Rückerstattung, wenn dir eine zusteht. Jedes Gerät und jedes Telefon wird abgemeldet, die gehosteten Daten werden binnen vierundzwanzig Stunden entfernt, verschlüsselte Sicherungskopien verfallen binnen dreißig Tagen, und was auf deinem eigenen Rechner liegt, bleibt.",
         "devices": "Jedes an deinem Konto angemeldete Gerät sehen, auch ein per QR gekoppeltes Telefon, und jedes davon widerrufen. Ein widerrufenes Gerät verliert den gehosteten Zugriff sofort.",
         "channels": "E Mail oder Push getrennt abschalten, jederzeit, ohne das andere zu berühren.",
         "withdraw": "Die Einwilligung für ausführliche E Mails oder für Push widerrufen. Der Widerruf beendet die Ausführlichkeit, nicht das Konto.",
         "complain": "Dich bei deiner Datenschutzaufsicht beschweren, wenn du meinst, dass hier schlecht damit umgegangen wird. Du musst nicht zuerst zu uns kommen."
       },
-      "deletion": "Um dein Konto zu löschen, schreibe von der Mail Adresse deines Kontos an die Adresse unten und sag <code>delete my account</code>. Das lässt sich nicht rückgängig machen."
+      "deletion": "Auf der Kontoseite braucht die Löschung eine Anmeldung, die weniger als fünfzehn Minuten her ist, sonst meldest du dich noch einmal an. Per Mail schreibst du von der Mail Adresse deines Kontos an die Adresse unten und sagst <code>delete my account</code>. Das lässt sich nicht rückgängig machen."
     },
     "children": {
       "title": "Kinder",
@@ -453,7 +453,7 @@
       "title": "Änderungen und wie du einen Menschen erreichst",
       "body": "Diese Seite ändert sich, wenn sich das Produkt ändert. Wenn eine Änderung betrifft, was erhoben wird, wohin es geht oder wie lange es bleibt, rückt das Datum unten weiter, und die Änderung steht im Changelog, statt still zu geschehen.",
       "contact": "Fragen, Anliegen und Beschwerden gehen an <mail>lucas@lucaswebsystems.com</mail>, und ein Mensch liest sie. Die Regeln für die Nutzung der Website selbst stehen in den <terms>Nutzungsbedingungen</terms>.",
-      "updated": "Diese Richtlinie gilt ab Version 2.1.6. Zuletzt aktualisiert am 20. Oktober 2026."
+      "updated": "Diese Richtlinie gilt ab Version 2.1.6. Zuletzt aktualisiert am 24. Dezember 2026."
     }
   },
   "localeSwitcher": {
@@ -2173,6 +2173,70 @@
       "alerts": "Push und E Mail Benachrichtigungen",
       "apiSpend": "Cloud Messung von API Ausgaben",
       "ember": "die Designvorlage Ember"
+    }
+  },
+  "accountData": {
+    "title": "Deine Daten",
+    "pending": "Dieses Konto wird gerade entfernt. Das ist binnen vierundzwanzig Stunden abgeschlossen.",
+    "email": "Für eine Kopie deiner Daten oder um dein Konto zu löschen, kannst du von der Mail Adresse deines Kontos an <mail>{address}</mail> schreiben.",
+    "copy": {
+      "title": "Eine Kopie deiner Daten",
+      "body": "Eine JSON Datei mit allem, was der gehostete Dienst über dieses Konto hält. Sie entsteht in diesem Browser, und wir behalten keine Kopie. Anbieterschlüssel, Anmeldegeheimnisse und Push Adressen sind nicht enthalten.",
+      "start": "Meine Daten herunterladen",
+      "step": "Schritt {step} von {total}: {section}",
+      "rows": "bisher {count, plural, one {# Zeile} other {# Zeilen}}",
+      "ready": "Deine Datei ist fertig. Falls dein Browser sie nicht gespeichert hat, nimm diesen Link: <file>{name}</file>",
+      "failed": "Die Kopie wurde nicht fertig, deshalb wurde keine Datei gespeichert. Versuche es gleich noch einmal.",
+      "off": "Der Download ist im Moment abgeschaltet. Versuche es später noch einmal oder bitte per Mail darum.",
+      "limited": "Das war zu viel in kurzer Zeit, deshalb wurde keine Datei gespeichert. Komm nach {time} wieder.",
+      "signedOut": "Der Dienst hat diese Anmeldung nicht angenommen, deshalb wurde keine Datei gespeichert. Melde dich ab, melde dich wieder an und versuche es noch einmal."
+    },
+    "sections": {
+      "account": "Konto",
+      "plan": "Plan",
+      "billing": "Abrechnung",
+      "devices": "Geräte",
+      "current": "Aktuelle Werte",
+      "history": "Verlauf",
+      "spend": "API Ausgaben",
+      "activity": "Aktivität",
+      "alerts": "Warnungen",
+      "consents": "Einwilligungen"
+    },
+    "tables": {
+      "title": "Dieselben Daten als Tabellen",
+      "rows": "{count, plural, one {# Zeile} other {# Zeilen}}",
+      "empty": "Hier ist nichts gespeichert.",
+      "first": "Die ersten {shown} von {count, number} Zeilen. In der Datei stehen alle."
+    },
+    "remove": {
+      "title": "Dein Konto löschen",
+      "body": "Das beendet das Konto und entfernt, was der gehostete Dienst darüber hält. Du siehst vorher, was passiert.",
+      "start": "Mein Konto löschen",
+      "subscription": "Dein Abonnement endet jetzt. Es wird nicht von selbst erstattet. <refund>So laufen Rückerstattungen</refund>",
+      "devices": "Jedes Gerät und jedes Telefon wird abgemeldet.",
+      "data": "Die gehosteten Daten werden binnen vierundzwanzig Stunden entfernt.",
+      "local": "Was auf deinem eigenen Rechner liegt, bleibt.",
+      "final": "Das lässt sich nicht rückgängig machen.",
+      "copyFirst": "Möchtest du vorher eine Kopie?",
+      "again": "Deine letzte Anmeldung ist mehr als fünfzehn Minuten her. Melde dich mit diesem Konto noch einmal an, um fortzufahren.",
+      "signIn": "Noch einmal anmelden",
+      "cancel": "Abbrechen",
+      "close": "Schließen",
+      "failed": "Dein Konto wurde nicht gelöscht. Versuche es gleich noch einmal.",
+      "unconfirmed": "Der Dienst hat nicht geantwortet. Vielleicht ist dein Konto schon gelöscht. Lade diese Seite in einer Minute neu, um das zu prüfen.",
+      "unreachable": "Der gehostete Dienst hat nicht geantwortet, deshalb kann gerade nichts gelöscht werden.",
+      "hold": "Dieses Konto lässt sich nicht automatisch entfernen. Schreibe an <mail>{address}</mail>, dann kümmert sich ein Mensch darum."
+    },
+    "removed": {
+      "deleted": {
+        "title": "Dein Konto ist gelöscht",
+        "body": "Jedes Gerät ist abgemeldet, und dieser Browser behält nichts von dem Konto. Was auf deinem eigenen Rechner liegt, ist noch da."
+      },
+      "in_progress": {
+        "title": "Dein Konto wird gelöscht",
+        "body": "Es wird gerade entfernt, und das ist binnen vierundzwanzig Stunden abgeschlossen. Du kannst diese Seite schließen. Was auf deinem eigenen Rechner liegt, bleibt."
+      }
     }
   },
   "hub": {

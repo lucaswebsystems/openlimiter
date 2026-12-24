@@ -2,8 +2,9 @@
 
 import type { Session, SupabaseClient } from "@supabase/supabase-js";
 import { useTranslations } from "next-intl";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { Locale } from "@/i18n/locales";
+import type { Removed } from "@/lib/account-rights";
 import {
   applyKeepSignedIn,
   createAccountClient,
@@ -35,6 +36,12 @@ import { PRO_MONTHLY_PRICE, PRO_YEARLY_PRICE } from "@/lib/site";
 import { SignInCard } from "./sign-in-card";
 import { Button, Chip, SectionPanel } from "./ui";
 import { ExpiredProSummary } from "./pro-expired-summary";
+
+/* A section that cannot be fetched leaves the rest of the account standing. */
+const accountData = (): Promise<typeof import("./account-data")> =>
+  import("./account-data").catch(() => ({ AccountData: () => null, AccountRemoved: () => null }));
+const AccountData = lazy(() => accountData().then((m) => ({ default: m.AccountData })));
+const AccountRemoved = lazy(() => accountData().then((m) => ({ default: m.AccountRemoved })));
 
 /**
  * The Pro portal.
@@ -115,6 +122,7 @@ export function ProPortal({
   const [checkout, setCheckout] = useState<ProCheckoutOutcome>(null);
   /* Chosen by the address or by a press, and carried through a sign in that leaves this page. */
   const [plan, setPlan] = useState(() => (typeof window === "undefined" ? null : proChosenPlan(window.location.search)));
+  const [removed, setRemoved] = useState<Removed | null>(null);
   const accountRequest = useRef(0);
   /** The live auth listener, so a client being replaced takes its own with it. */
   const authListener = useRef<{ unsubscribe: () => void } | null>(null);
@@ -284,6 +292,8 @@ export function ProPortal({
       </SectionPanel>
     );
   }
+
+  if (removed !== null) return <Suspense><AccountRemoved state={removed} locale={locale} /></Suspense>;
 
   if (session === undefined) {
     return (
@@ -502,6 +512,19 @@ export function ProPortal({
           <p className="mt-1 text-sm leading-relaxed text-muted">{t("actionError.body")}</p>
         </SectionPanel>
       )}
+
+      {/* Not tied to the read above: a copy and a deletion are for every account, in any state. */}
+      <Suspense>
+        <AccountData
+          key={session.user.id}
+          client={supabase}
+          session={session}
+          locale={locale}
+          keepSignedIn={keepSignedIn}
+          onKeepSignedInChange={changeKeepSignedIn}
+          onRemoved={setRemoved}
+        />
+      </Suspense>
 
       <div className="flex justify-end">
         <Button tone="quiet" onClick={() => { clearIntent(); void supabase.auth.signOut({ scope: "local" }); }}>

@@ -59,6 +59,9 @@ vi.mock("@/lib/account-client", async (importOriginal) => {
   return { ...actual, createAccountClient: () => fakeClient() };
 });
 
+/* The last section of the page has its own file, tests/account-data.test.ts. */
+vi.mock("@/components/account-data", () => ({ AccountData: () => null, AccountRemoved: () => null }));
+
 const portal = messages.proPortal;
 const signOut = vi.fn(async () => ({ error: null }));
 

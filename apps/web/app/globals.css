@@ -104,6 +104,7 @@
      success is green, in the same pair the meters use. */
   --color-band-red-subtle: var(--ol-band-red-subtle);
   --color-band-red-label: var(--ol-band-red-label);
+  --color-band-red-fill: var(--ol-band-red-fill);
   --color-band-green-subtle: var(--ol-band-green-subtle);
   --color-band-green-label: var(--ol-band-green-label);
 }
@@ -385,6 +386,36 @@ body:has(main[data-quiet-chrome]) {
 
 body:has(main[data-quiet-chrome]) .announce-bar,
 body:has(main[data-quiet-chrome]) .locale-offer {
+  display: none;
+}
+
+/* The browser's own progress element on the meters' track. The page reset touches its border, which ends the native look. */
+.ol-progress {
+  appearance: none;
+  display: block;
+  width: 100%;
+  height: 0.5rem;
+  overflow: hidden;
+  border-radius: 9999px;
+  background: var(--ol-track);
+}
+
+.ol-progress::-webkit-progress-bar {
+  background: transparent;
+}
+
+.ol-progress::-webkit-progress-value {
+  border-radius: 9999px;
+  background: var(--ol-primary);
+}
+
+.ol-progress::-moz-progress-bar {
+  border-radius: 9999px;
+  background: var(--ol-primary);
+}
+
+/* The confirmation of a deleted account stands alone, without the head that sells the plan. */
+main:has([data-account-removed]) > header {
   display: none;
 }
 
