@@ -958,13 +958,14 @@
       "linux": "Wähle deb für Debian oder Ubuntu, rpm für Fedora oder openSUSE, oder AppImage für eine portable Installation."
     },
     "phone": {
-      "iphoneGuide": "Öffne die gekoppelte Web App in Safari, tippe auf Teilen und wähle Zum Home Bildschirm.",
-      "androidGuide": "Öffne die gekoppelte Web App in Chrome, öffne das Menü und wähle App installieren oder Zum Startbildschirm.",
-      "openApp": "Web App öffnen",
+      "iphoneGuide": "Tippe in Safari auf Teilen und dann auf Zum Home Bildschirm.",
+      "androidGuide": "Öffne in Chrome das Menü und tippe auf App installieren oder Zum Startbildschirm.",
+      "openApp": "Kostenlos anmelden",
       "title": "Auf deinem Handy",
-      "lead": "Kopple dein Handy vom Desktop aus und installiere anschließend die Web App auf deinem Startbildschirm. Eine native iOS oder Android Anwendung wird nicht angeboten.",
+      "lead": "Melde dich in jedem Tarif kostenlos an oder nutze mit Pro einen Code aus der Desktop App.",
       "qrAlt": "QR Code, der zu {url} führt",
-      "scan": "Scanne den vom Desktop angezeigten Code mit der Kamera deines Handys. Die Web App öffnet sich, und du installierst sie von dort auf den Startbildschirm."
+      "scan": "Richte die Kamera deines Handys zum Anmelden hierher.",
+      "useCode": "Code vom Computer nutzen (Pro)"
     },
     "notBuilt": {
       "title": "Noch nicht gebaut",
@@ -2312,7 +2313,7 @@
     "trial": {
       "start": "Pro 30 Tage kostenlos starten",
       "header": {
-        "signIn": "Melde dich an, um deine kostenlose Pro Testphase von 30 Tagen zu starten",
+        "signIn": "Melde dich kostenlos an. Wenn du möchtest, teste Pro 30 Tage lang.",
         "start": "Pro testen",
         "working": "Startet",
         "complete": "Pro aktiv",
@@ -2398,11 +2399,11 @@
     },
     "phone": {
       "button": "Auf Ihrem Telefon öffnen",
-      "line": "Scannen, um OpenLimiter auf dem Telefon zu öffnen und dich anzumelden. Zum Koppeln ohne Anmeldung wähle Pair your phone in der Desktop App.",
+      "line": "Scanne den Code, um dich kostenlos anzumelden. Mit Pro erhältst du in der Desktop App unter Pair your phone einen Kopplungscode.",
       "download": "Desktop App holen",
       "qrAlt": "QR Code, der zur OpenLimiter Web App führt"
     },
-    "phonePairHint": "Mit der Desktop App koppeln und die Balken ohne Anmeldung sehen",
+    "phonePairHint": "Code scannen oder eingeben (Pro)",
     "phoneInstall": {
       "add": "Zum Startbildschirm hinzufügen",
       "androidMenu": "Tippen Sie auf ⋮, dann auf Zum Startbildschirm hinzufügen",
@@ -2466,8 +2467,8 @@
           "body": "Einen Moment. Bisher wurde nichts gesendet."
         },
         "noCode": {
-          "title": "Koppeln Sie dieses Telefon über die Desktop App",
-          "body": "Die Desktop Anwendung erzeugt einen Kopplungscode, der zwei Minuten gültig ist. Öffne OpenLimiter auf deinem Computer, wähle Pair your phone und scanne den angezeigten Code."
+          "title": "Handy mit Pro koppeln",
+          "body": "Öffne OpenLimiter am Computer. Wähle Pair your phone und dann Show a code."
         },
         "waiting": {
           "title": "Warten auf Bestätigung",
@@ -2494,7 +2495,11 @@
         "pair": "Koppeln"
       },
       "pairedAs": "Gekoppelt als {label}",
-      "openDashboard": "Dashboard öffnen"
+      "openDashboard": "Stattdessen kostenlos anmelden",
+      "lastAsked": "Zuletzt geprüft um {time}",
+      "refreshing": "Aktualisierung läuft…",
+      "justNow": "Gerade eben",
+      "oneMinute": "Vor 1 Minute beobachtet"
     },
     "cli": {
       "terminalTitle": "Terminal",

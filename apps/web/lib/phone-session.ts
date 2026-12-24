@@ -61,6 +61,8 @@ const PHONE_DISABLED_KEY = "openlimiter-phone-disabled";
 const PHONE_PAIRING_PENDING_KEY = "openlimiter-phone-pairing-pending";
 const PHONE_PAIRING_OWNER_KEY = "openlimiter-phone-pairing-owner";
 const PHONE_PAIRING_LEASE_MILLISECONDS = 15_000;
+export const PHONE_READ_STARTED = "openlimiter:phone-read-started";
+const PAIRING_CHANGED = "openlimiter:phone-pairing-changed";
 
 function phoneDisabled(): boolean {
   try { return typeof window !== "undefined" && window.localStorage.getItem(PHONE_DISABLED_KEY) === "true"; }
@@ -426,6 +428,7 @@ export async function establishPhoneSession(
   const replacement = crypto.randomUUID();
   pendingReplacement = replacement;
   writePairingReplacementLease(replacement, receipt?.deadline);
+  window.dispatchEvent(new Event(PAIRING_CHANGED));
   const current = phoneRequestGuard();
   const answer = await postJson("/app/pair/api/session", {
     token: pair.token,
@@ -435,19 +438,18 @@ export async function establishPhoneSession(
   });
   const saved = current() && answer.status === 200;
   const confirmed = saved && (!receipt || await receipt.confirm(current).catch(() => false));
-  if (!confirmed || !current()) {
-    clearPairingReplacementLease(replacement);
-    if (pendingReplacement === replacement) pendingReplacement = null;
-    return false;
+  const accepted = confirmed && current();
+  if (accepted) {
+    try { window.localStorage.removeItem(PHONE_DISABLED_KEY); } catch { /* Storage refused. */ }
+    writePhonePairMeta({ label, expiresAt: pair.expiresAt });
+    try {
+      window.localStorage.setItem(PHONE_PAIRING_GENERATION_KEY, crypto.randomUUID());
+    } catch { /* The in-tab request revision still fences this replacement. */ }
   }
-  try { window.localStorage.removeItem(PHONE_DISABLED_KEY); } catch { /* Storage refused. */ }
-  writePhonePairMeta({ label, expiresAt: pair.expiresAt });
-  try {
-    window.localStorage.setItem(PHONE_PAIRING_GENERATION_KEY, crypto.randomUUID());
-  } catch { /* The in-tab request revision still fences this replacement. */ }
   clearPairingReplacementLease(replacement);
   if (pendingReplacement === replacement) pendingReplacement = null;
-  return true;
+  window.dispatchEvent(new Event(PAIRING_CHANGED));
+  return accepted;
 }
 
 /** End the pairing: clear both cookies server side, then the local marker. */
@@ -482,16 +484,15 @@ async function renewOnce(): Promise<RenewSessionOutcome> {
   const answer = await postJson("/app/pair/api/renew");
   const invalidated = phoneRequestInvalidation(current, pairingGeneration);
   if (invalidated !== null) return { kind: invalidated };
-  if (answer.status === 403) {
+  const body = record(answer.body);
+  if (answer.status === 403 && body?.error === "revoked") {
     clearPhonePairMeta();
     return { kind: "revoked" };
   }
-  const answerBody = record(answer.body);
-  if (answer.status === 401 && answerBody?.error === "no_pair") {
+  if (answer.status === 401 && body?.error === "no_pair") {
     clearPhonePairMeta();
     return { kind: "unpaired" };
   }
-  const body = record(answer.body);
   const expiresAt = instantSeconds(body?.expires_at);
   if (answer.status !== 200 || expiresAt === null) {
     return { kind: "unavailable" };
@@ -528,6 +529,28 @@ function storedRevision(): string | null {
 function storedPairingGeneration(): string | null {
   try { return window.localStorage.getItem(PHONE_PAIRING_GENERATION_KEY); } catch { return null; }
 }
+
+// A replacement owns the screen before it owns the cookies. Even an abandoned
+// lease must be resolved by a verified read before the cache can be shown.
+export function phoneDisplayGeneration(): string | null | undefined {
+  if (pendingReplacement !== null || phoneDisabled()) return null;
+  try {
+    if (window.localStorage.getItem(PHONE_PAIRING_PENDING_KEY) !== null) return null;
+  } catch { return undefined; }
+  // Cookie recovery starts without a generation. It must still lose its
+  // mounted rows when another tab starts a replacement (null).
+  return storedPairingGeneration() ?? undefined;
+}
+
+export function subscribePhonePairing(notify: () => void): () => void {
+  window.addEventListener("storage", notify);
+  window.addEventListener(PAIRING_CHANGED, notify);
+  return () => {
+    window.removeEventListener("storage", notify);
+    window.removeEventListener(PAIRING_CHANGED, notify);
+  };
+}
+
 function invalidatePhoneRequests(): void {
   phoneGeneration += 1;
   renewalFlight = null;
@@ -619,7 +642,9 @@ function phoneRequestInvalidation(
   if (latestPairingGeneration !== null && latestPairingGeneration !== pairingGeneration) {
     return "superseded";
   }
-  if (!current() || phoneDisabled()) return "unpaired";
+  if (phoneDisabled()) return "unpaired";
+  // A failed replacement invalidates older requests without ending the pair.
+  if (!current()) return latestPairingGeneration === null ? "unpaired" : "superseded";
   return null;
 }
 
@@ -707,8 +732,8 @@ interface PhoneLastBarsRecord {
 
 export function writePhoneLastBars(body: unknown): void {
   if (typeof window === "undefined" || readPhonePairMeta() === null) return;
-  const pairingGeneration = storedPairingGeneration();
-  if (pairingGeneration === null) return;
+  const pairingGeneration = phoneDisplayGeneration();
+  if (pairingGeneration == null) return;
   const rows = meterRowsOf(body)
     .filter((row) => row.percent !== null)
     .slice(0, PHONE_LAST_BARS_LIMIT)
@@ -736,7 +761,7 @@ export function readPhoneLastBars(): { rows: PhoneLastBarsRecord["rows"] } | nul
     const raw = window.localStorage.getItem(PHONE_LAST_BARS_KEY);
     if (raw === null) return null;
     const value = record(JSON.parse(raw));
-    const revision = storedPairingGeneration();
+    const revision = phoneDisplayGeneration();
     if (value?.version !== PHONE_LAST_BARS_VERSION ||
         typeof value.pairingGeneration !== "string" ||
         value.pairingGeneration !== revision ||
@@ -757,17 +782,16 @@ export async function requestPhoneRead(recoveredLabel = "This phone"): Promise<P
   const answer = await postJson("/app/pair/api/read");
   const invalidated = phoneRequestInvalidation(current, pairingGeneration);
   if (invalidated !== null) return { kind: invalidated };
+  const body = record(answer.body);
   if (answer.status === 401) {
-    const body = record(answer.body);
     return body?.error === "no_pair" ? { kind: "unpaired" } : { kind: "empty" };
   }
-  if (answer.status === 403) {
+  if (answer.status === 403 && body?.error === "revoked") {
     clearPhonePairMeta();
     return { kind: "revoked" };
   }
-  if (answer.status !== 200) return { kind: "empty" };
-  const body = record(answer.body);
-  const fresh = body?.body ?? null;
+  if (answer.status !== 200 || body?.body == null) return { kind: "empty" };
+  const fresh = body.body;
   if (readPhonePairMeta() === null) {
     writePhonePairMeta({
       label: recoveredLabel,
@@ -782,6 +806,7 @@ export async function requestPhoneRead(recoveredLabel = "This phone"): Promise<P
 /** Renew before reading, and recover a missing access cookie without deleting the refresh cookie. */
 export async function readCurrentPhoneBars(recoveredLabel = "This phone"): Promise<PhoneReadOutcome> {
   if (pairingReplacementPending()) return { kind: "superseded" };
+  window.dispatchEvent(new Event(PHONE_READ_STARTED));
   const pairingGeneration = currentPairingGeneration();
   const current = phoneRequestGuard();
   if (phoneDisabled()) return { kind: "unpaired" };
@@ -806,7 +831,7 @@ export async function readCurrentPhoneBars(recoveredLabel = "This phone"): Promi
   if (renewal.kind === "superseded") return renewal;
   if (renewal.kind === "revoked") return renewal;
   if (renewal.kind === "unpaired") return renewal;
-  if (renewal.kind === "unavailable") return { kind: meta === null ? "unpaired" : "empty" };
+  if (renewal.kind === "unavailable") return { kind: "empty" };
   const retried = await requestPhoneRead(recoveredLabel);
   invalidated = phoneRequestInvalidation(current, pairingGeneration);
   if (invalidated !== null) return { kind: invalidated };

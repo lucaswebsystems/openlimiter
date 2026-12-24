@@ -38,6 +38,11 @@ export function isSettled(phase) {
   return SETTLED_PHASES.includes(phase);
 }
 
+export const PHONE_ACCESS = {
+  signIn: "Sign in at openlimiter.com/app with the same account. It’s free.",
+  pro: "Pairing by code requires Pro.",
+};
+
 /** The seconds a code has left, said the way a person counts them. */
 export function countdownText(secondsRemaining) {
   const seconds = Math.max(0, Math.floor(Number(secondsRemaining) || 0));

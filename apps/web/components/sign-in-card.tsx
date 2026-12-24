@@ -91,11 +91,13 @@ const PROVIDER_LABEL_KEYS: Record<OAuthProvider, string> = {
  */
 export function SignInCard({
   client,
+  children,
   heading = "h1",
   keepSignedIn,
   onKeepSignedInChange,
 }: {
   client: SupabaseClient;
+  children?: ReactNode;
   /** The dashboard has no other heading, the portal already carries one. */
   heading?: "h1" | "h2";
   /** On by default. The host owns it because the host builds the client. */
@@ -278,6 +280,7 @@ export function SignInCard({
         </div>
       )}
 
+      {children}
       <p className="mt-5 text-center text-xs leading-relaxed text-muted">
         {t("noAccount")}{" "}
         <SiteLink

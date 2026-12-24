@@ -622,6 +622,29 @@
   padding: var(--ol-space-4);
 }
 
+.ol-phone-shell:has(.ol-phone-refresh) .ol-phone-content {
+  padding-bottom: calc(7rem + env(safe-area-inset-bottom));
+}
+
+.ol-phone-refresh {
+  position: fixed;
+  z-index: 20;
+  right: 0;
+  bottom: calc(3.5rem + max(0.5rem, env(safe-area-inset-bottom)));
+  left: 0;
+  display: flex;
+  width: min(100%, 28rem);
+  margin: 0 auto;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--ol-space-2);
+  padding: var(--ol-space-3) var(--ol-space-4);
+  border-top: 1px solid var(--ol-hairline);
+  background: var(--ol-canvas);
+  color: var(--ol-muted);
+  font-size: var(--ol-text-caption);
+}
+
 .ol-phone-tabs {
   position: fixed;
   z-index: 30;
@@ -636,13 +659,6 @@
   background: var(--ol-canvas);
   padding: 0 var(--ol-space-4) max(0.5rem, env(safe-area-inset-bottom));
   backdrop-filter: blur(20px);
-}
-
-.ol-phone-tabs .ol-product-tab {
-  display: grid;
-  min-height: 3.5rem;
-  place-items: center;
-  text-decoration: none;
 }
 
 .ol-install-button,
@@ -790,6 +806,7 @@
   border-radius: var(--ol-radius-sm);
   background: var(--ol-surface);
   color: var(--ol-heading);
+  font-size: var(--ol-text-body);
   font-weight: var(--ol-weight-semibold);
 }
 
@@ -802,20 +819,6 @@
   color: var(--ol-muted);
   font-size: var(--ol-text-micro);
   line-height: 1.4;
-}
-
-.ol-phone-pair-hint {
-  margin: var(--ol-space-3) var(--ol-space-5) calc(4rem + env(safe-area-inset-bottom));
-  text-align: center;
-}
-
-.ol-phone-pair-hint a {
-  color: var(--ol-heading);
-  font-size: var(--ol-text-caption);
-  font-weight: var(--ol-weight-semibold);
-  text-decoration: underline;
-  text-decoration-color: var(--ol-hairline-strong);
-  text-underline-offset: 0.25rem;
 }
 
 /*
@@ -1909,6 +1912,7 @@ body:has(.ol-product-shell) {
   gap: var(--ol-space-3);
 }
 
+.ol-phone-refresh .ol-control-primary,
 body:has(.ol-phone-shell) .ol-sheet .ol-install-done.ol-control-primary,
 body:has(.ol-phone-shell) .ol-phone-pro .ol-control-primary {
   border-color: var(--ol-primary-fill);
@@ -1916,6 +1920,7 @@ body:has(.ol-phone-shell) .ol-phone-pro .ol-control-primary {
   color: var(--ol-on-primary-fill);
 }
 
+.ol-phone-refresh .ol-control-primary:hover,
 body:has(.ol-phone-shell) .ol-sheet .ol-install-done.ol-control-primary:hover,
 body:has(.ol-phone-shell) .ol-phone-pro .ol-control-primary:hover {
   border-color: color-mix(in srgb, var(--ol-primary-fill) 88%, black);
@@ -2487,6 +2492,20 @@ body:has(.ol-phone-shell) .ol-phone-pro .ol-control-primary:hover {
 }
 
 /* ---------------------------------------------------------- paired phone */
+
+.ol-phone-shell :is(button, a, input),
+body:has(.ol-phone-shell) .ol-sheet button,
+.ol-phone-tabs .ol-product-tab {
+  min-width: var(--ol-control-height-touch);
+  min-height: var(--ol-control-height-touch);
+}
+
+.ol-phone-tabs .ol-product-tab {
+  display: grid;
+  min-height: 3.5rem;
+  place-items: center;
+  text-decoration: none;
+}
 
 /*
   The two things a paired phone shows that a signed in browser does not: a

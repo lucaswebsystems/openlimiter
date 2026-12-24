@@ -155,7 +155,7 @@ function AccountGate({
   keepSignedIn: boolean;
   onKeepSignedInChange: (next: boolean) => Promise<boolean>;
 }) {
-  const t = useTranslations("hub.trial");
+  const t = useTranslations("hub");
   return (
     <section className="ol-account-gate" aria-label="Sign in">
       {client === null ? (
@@ -168,13 +168,17 @@ function AccountGate({
         </SectionPanel>
       ) : (
         <div>
-          <p className="ol-header-trial-note">{t("header.signIn")}</p>
+          <p className="ol-header-trial-note mb-4 text-center text-sm text-muted">{t("trial.header.signIn")}</p>
           <SignInCard
             client={client}
             heading="h1"
             keepSignedIn={keepSignedIn}
             onKeepSignedInChange={onKeepSignedInChange}
-          />
+          >
+            <Link href="/app/pair" className="focus-ring mt-3 flex min-h-11 items-center justify-center rounded-lg border border-hairline-strong px-4 text-center text-sm font-medium text-heading hover:border-heading">
+              {t("phonePairHint")}
+            </Link>
+          </SignInCard>
         </div>
       )}
     </section>

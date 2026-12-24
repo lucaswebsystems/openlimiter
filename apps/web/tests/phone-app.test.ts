@@ -14,6 +14,7 @@ import {
   PHONE_LAST_BARS_KEY,
   PHONE_PAIRING_GENERATION_KEY,
   endPhoneSession,
+  establishPhoneSession,
   readPhonePairMeta,
   readPhoneLastBars,
   requestPhoneRead,
@@ -113,10 +114,27 @@ describe("the paired phone display cache", () => {
 
   it("clears the pairing and cached bars when a read is revoked", async () => {
     writePhoneLastBars(body);
-    vi.stubGlobal("fetch", vi.fn(async () => new Response(null, { status: 403 })));
+    vi.stubGlobal("fetch", vi.fn(async () => Response.json({ error: "revoked" }, { status: 403 })));
     await expect(requestPhoneRead()).resolves.toEqual({ kind: "revoked" });
     expect(readPhonePairMeta()).toBeNull();
     expect(localStorage.getItem(PHONE_LAST_BARS_KEY)).toBeNull();
+  });
+
+  it("a missed replacement cannot turn a late read into an unpair", async () => {
+    let finish!: (response: Response) => void;
+    vi.stubGlobal("fetch", vi.fn(async (input) => String(input).endsWith("session")
+      ? new Response(null, { status: 503 })
+      : new Promise<Response>((resolve) => { finish = resolve; })));
+    const late = requestPhoneRead();
+    const replacement = await establishPhoneSession({
+      token: "new", expiresAt: Date.now() / 1000 + 86_400,
+      refreshCredential: "new-refresh", refreshExpiresAt: Date.now() / 1000 + 30 * 86_400,
+    }, "Next");
+    expect(replacement).toBe(false);
+    finish(Response.json({ body }));
+    await expect(late).resolves.toEqual({ kind: "superseded" });
+    expect(readPhonePairMeta()?.label).toBe("Test phone");
+    expect(readPhoneLastBars()).toBeNull();
   });
 
   it("reads normally after a reload abandoned a replacement in this tab", async () => {

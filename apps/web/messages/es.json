@@ -958,13 +958,14 @@
       "linux": "Elige deb para Debian o Ubuntu, rpm para Fedora u openSUSE, o AppImage para una instalación portátil."
     },
     "phone": {
-      "iphoneGuide": "Abre la aplicación web emparejada en Safari, toca Compartir y elige Añadir a la pantalla de inicio.",
-      "androidGuide": "Abre la aplicación web emparejada en Chrome, abre el menú y elige Instalar aplicación o Añadir a la pantalla de inicio.",
-      "openApp": "Abrir la aplicación web",
+      "iphoneGuide": "En Safari, toca Compartir y luego Añadir a la pantalla de inicio.",
+      "androidGuide": "En Chrome, abre el menú y toca Instalar aplicación o Añadir a la pantalla de inicio.",
+      "openApp": "Iniciar sesión gratis",
       "title": "En tu teléfono",
-      "lead": "Empareja tu teléfono desde el escritorio y después instala la aplicación web en la pantalla de inicio. No hay ninguna aplicación nativa para iOS o Android construida.",
+      "lead": "Inicia sesión gratis con cualquier plan o usa un código de la aplicación de escritorio con Pro.",
       "qrAlt": "Código QR que enlaza a {url}",
-      "scan": "Escanea con tu teléfono el código que muestra el escritorio. La aplicación web se abre, y desde ahí la instalas en la pantalla de inicio."
+      "scan": "Apunta aquí con la cámara del teléfono para iniciar sesión.",
+      "useCode": "Usar un código del escritorio (Pro)"
     },
     "notBuilt": {
       "title": "Todavía no construido",
@@ -2312,7 +2313,7 @@
     "trial": {
       "start": "Iniciar Pro gratis durante 30 días",
       "header": {
-        "signIn": "Inicia sesión para comenzar tu prueba gratuita de Pro de 30 días",
+        "signIn": "Inicia sesión gratis. Si quieres, prueba Pro durante 30 días.",
         "start": "Probar Pro",
         "working": "Iniciando",
         "complete": "Pro activo",
@@ -2398,11 +2399,11 @@
     },
     "phone": {
       "button": "Abrir en tu teléfono",
-      "line": "Escanea para abrir OpenLimiter en tu teléfono e iniciar sesión. Para vincularlo sin iniciar sesión, elige Pair your phone en la aplicación de escritorio.",
+      "line": "Escanea para iniciar sesión gratis. Con Pro, elige Pair your phone en la aplicación de escritorio para obtener un código.",
       "download": "Descargar la aplicación de escritorio",
       "qrAlt": "Código QR que lleva a la aplicación web de OpenLimiter"
     },
-    "phonePairHint": "Vincula la aplicación de escritorio para ver tus barras sin iniciar sesión",
+    "phonePairHint": "Escanear o escribir un código (Pro)",
     "phoneInstall": {
       "add": "Agregar a la pantalla de inicio",
       "androidMenu": "Toca ⋮ y luego Agregar a la pantalla de inicio",
@@ -2466,8 +2467,8 @@
           "body": "Un momento. Todavía no se ha enviado nada."
         },
         "noCode": {
-          "title": "Vincula este teléfono desde la aplicación de escritorio",
-          "body": "La aplicación de escritorio genera un código de emparejamiento que dura dos minutos. Abre OpenLimiter en tu computadora, elige Pair your phone y escanea el código que aparece."
+          "title": "Vincula este teléfono con Pro",
+          "body": "Abre OpenLimiter en tu computadora. Elige Pair your phone y luego Show a code."
         },
         "waiting": {
           "title": "Esperando aprobación",
@@ -2494,7 +2495,11 @@
         "pair": "Emparejar"
       },
       "pairedAs": "Emparejado como {label}",
-      "openDashboard": "Abrir el panel"
+      "openDashboard": "Prefiero iniciar sesión gratis",
+      "lastAsked": "Última consulta a las {time}",
+      "refreshing": "Actualizando…",
+      "justNow": "Ahora mismo",
+      "oneMinute": "Observado hace 1 minuto"
     },
     "cli": {
       "terminalTitle": "Terminal",
