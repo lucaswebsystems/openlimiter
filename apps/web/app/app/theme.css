@@ -3455,21 +3455,33 @@ body:has(.ol-phone-shell) .ol-sheet button,
 
 @media (max-width: 479px) {
   .ol-product-wordmark { display: none; }
-  .ol-commandbar-actions { gap: 0.125rem; }
-  .ol-header-trial .ol-control { padding-right: var(--ol-space-2); padding-left: var(--ol-space-2); }
+  .ol-commandbar-main { align-content: center; align-items: start; padding-block: var(--ol-space-2); }
+  .ol-commandbar-brand-row { min-height: var(--ol-control-height-touch); }
+  /* Laid out from the right edge, so when a language needs more room the offer
+     takes a line of its own and the icons stay where they are. */
+  .ol-commandbar-actions { --ol-control-height: var(--ol-control-height-touch); gap: var(--ol-space-2) 0.125rem; flex-direction: row-reverse; justify-content: flex-start; }
+  .ol-commandbar-actions > * { order: 3; }
+  .ol-commandbar-actions > :nth-last-child(2) { order: 2; }
+  .ol-commandbar-actions > :last-child { order: 1; }
+  .ol-commandbar-actions > .ol-header-trial { order: 4; flex: 1 0 auto; justify-content: flex-end; }
+  .ol-header-trial .ol-control { flex: 1; padding-right: var(--ol-space-2); padding-left: var(--ol-space-2); white-space: nowrap; }
 }
 
 /* The brand rule keeps the full lockup on every product surface (see page.tsx),
-   so a narrow phone scales it and tightens the controls rather than cropping
-   it to a partial mark. */
+   so a narrow phone scales it rather than cropping it to a partial mark. */
 @media (max-width: 409px) {
   .ol-commandbar-brand .brand-lockup { height: 1.375rem; }
-  .ol-commandbar-actions { --ol-control-height: 2.125rem; }
+}
+
+@media (max-width: 379px) {
+  .ol-dashboard {
+    padding-left: max(var(--ol-space-4), env(safe-area-inset-left));
+    padding-right: max(var(--ol-space-4), env(safe-area-inset-right));
+  }
 }
 
 @media (max-width: 359px) {
   .ol-commandbar-brand .brand-lockup { height: 1.25rem; }
-  .ol-commandbar-actions { --ol-control-height: 2rem; }
 }
 
 .ol-trial-profile {
