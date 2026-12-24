@@ -1,5 +1,6 @@
 "use client";
 
+import { KILOCODE_PATH } from "./engine/generated/ui/provider-row";
 import {
   ClaudeMark,
   CodexMark,
@@ -41,6 +42,11 @@ const MARKS: Record<
   /* Gemini CLI keeps Gemini's own spark rather than the generic Google G. */
   GEMINI_CLI: GeminiMark,
   OPENCODE: OpenCodeMark,
+  KILOCODE: ({ className }) => (
+    <svg className={className} viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+      <path d={KILOCODE_PATH} />
+    </svg>
+  ),
   GROK: XaiMark,
   KIMI: KimiMark,
   /* Not a company at all: manual entry is a person writing a number down. */

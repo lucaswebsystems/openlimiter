@@ -1,3 +1,5 @@
+import { isDirectoryProvider } from "./names.js";
+
 export const CONFIGURED_PROVIDERS_STORAGE_KEY =
   "openlimiter-configured-providers-v1";
 export const REMOVED_PROVIDERS_STORAGE_KEY = "openlimiter-removed-providers-v1";
@@ -72,21 +74,9 @@ export function homeSelectionControl(provider, onChange, doc = document, persist
   return label;
 }
 
-const ALLOWED = new Set([
-  "CLAUDE",
-  "OPENROUTER",
-  "CODEX",
-  "ANTIGRAVITY",
-  "GEMINI_CLI",
-  "OPENCODE",
-  "GROK",
-  "KIMI",
-  "CURSOR",
-]);
-
 function normalized(provider) {
   const code = String(provider ?? "").toUpperCase().replaceAll("-", "_");
-  return ALLOWED.has(code) ? code : null;
+  return isDirectoryProvider(code) ? code : null;
 }
 
 export function readConfiguredProviders() {

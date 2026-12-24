@@ -35,6 +35,9 @@ import {
   resolveStateDirectory,
   withStateLock,
   writeFileAtomically,
+  LOGIN_TOOL_NAMES,
+  loginMeterUnit,
+  isLoginMoneyBalance,
   isSnapshotDisplayEligible,
   type Snapshot
 } from "@openlimiter/core";
@@ -243,6 +246,28 @@ export function usageSamplesFromSnapshots(
   for (const snapshot of snapshots) {
     if (!isSnapshotDisplayEligible(snapshot)) continue;
     if (snapshot.provider === "OPENROUTER" && snapshot.meter === "CREDITS") continue;
+    const login = Object.hasOwn(LOGIN_TOOL_NAMES, snapshot.provider);
+    if (login && Date.parse(snapshot.observedAt) > Date.parse(now)) continue;
+    if (isLoginMoneyBalance(snapshot.provider, snapshot.meter) && snapshot.kind === "money_balance" && snapshot.unit === "CREDITS" &&
+        snapshot.usedAmount === undefined && snapshot.limitAmount === undefined) {
+      if (snapshot.availability !== undefined || snapshot.currency === undefined) continue;
+      if (!Number.isFinite(snapshot.value) || snapshot.value < 0 || snapshot.value > 1_000_000) continue;
+      const accountId = accountIdOf(snapshot);
+      if (accountId === null) continue;
+      rows.push({
+        account_id: accountId,
+        provider: snapshot.provider,
+        meter: snapshot.meter,
+        window_id: snapshot.meter,
+        usage_percent: null,
+        reset_at: snapshot.resetAt,
+        observed_at: snapshot.observedAt,
+        stale: freshness(snapshot.observedAt, snapshot.expiresAt, now) !== "fresh",
+        amount: snapshot.value,
+        currency: snapshot.currency,
+      });
+      continue;
+    }
     if (snapshot.provider === "OPENROUTER" && snapshot.meter === "ACCOUNT_BALANCE") {
       if (snapshot.availability !== undefined || snapshot.usedAmount === undefined ||
           snapshot.limitAmount === undefined || snapshot.currency === undefined) continue;
@@ -266,6 +291,7 @@ export function usageSamplesFromSnapshots(
       });
       continue;
     }
+    if (login && loginMeterUnit(snapshot.provider, snapshot.meter) !== "percent_used") continue;
     if (snapshot.unit !== "PERCENT") continue;
     if (EXCLUDED_USAGE_METERS.has(snapshot.meter)) continue;
     if (snapshot.kind === "runtime_info") continue;
@@ -285,7 +311,14 @@ export function usageSamplesFromSnapshots(
       stale: freshness(snapshot.observedAt, snapshot.expiresAt, now) !== "fresh"
     });
   }
-  return rows.slice(0, SYNC_MAX_ROWS);
+  // The service rejects an entire batch containing a repeated account window.
+  const newest = new Map<string, UsageSample>();
+  for (const row of rows) {
+    const key = [row.provider, row.account_id, row.window_id].join(":");
+    const previous = newest.get(key);
+    if (!previous || Date.parse(row.observed_at) > Date.parse(previous.observed_at)) newest.set(key, row);
+  }
+  return [...newest.values()].slice(0, SYNC_MAX_ROWS);
 }
 
 /** A deterministic, opaque row identifier, stable across resends. */
@@ -662,8 +695,8 @@ export interface RunSyncOptions {
 
 export type SyncResult =
   | { readonly kind: "off" | "unreadable" | "providers_unreadable" }
-  | { readonly kind: "nothing_to_sync" }
-  | { readonly kind: "accepted"; readonly rows: number; readonly tier: string | null }
+  | { readonly kind: "nothing_to_sync"; readonly localCredits?: true }
+  | { readonly kind: "accepted"; readonly localCredits?: true; readonly rows: number; readonly tier: string | null }
   | { readonly kind: "revoked" }
   | { readonly kind: "rejected" }
   | { readonly kind: "sequence_mismatch" }
@@ -741,6 +774,8 @@ async function runSyncLocked(options: RunSyncOptions, sessionOwned: () => Promis
   if (consent !== true) return { kind: consent === false ? "off" : "unreadable" };
   const snapshots = await syncSnapshots(options);
   if (snapshots === null) return { kind: "providers_unreadable" };
+  const local = snapshots.some(row => Object.hasOwn(LOGIN_TOOL_NAMES, row.provider) &&
+    row.unit === "CREDITS" && row.currency === undefined) ? { localCredits: true as const } : {};
   const usageSamples = usageSamplesFromSnapshots(snapshots, options.now);
   const room = Math.max(0, SYNC_MAX_ROWS - usageSamples.length);
   const apiSpendSamples = (await apiSpendSamplesFromSnapshots(
@@ -749,7 +784,7 @@ async function runSyncLocked(options: RunSyncOptions, sessionOwned: () => Promis
     options.directory
   )).slice(0, room);
   if (usageSamples.length === 0 && apiSpendSamples.length === 0) {
-    return { kind: "nothing_to_sync" };
+    return { kind: "nothing_to_sync", ...local };
   }
   let cursor = await loadCursor(options.directory, options.deviceId);
   let resumed = resumableEnvelope(cursor, usageSamples, apiSpendSamples, options.now);
@@ -825,7 +860,7 @@ async function runSyncLocked(options: RunSyncOptions, sessionOwned: () => Promis
     if (outcome.kind === "accepted") {
       cursor = cursorSettled(cursor, outcome.sequence);
       await saveCursor(options.directory, cursor, sessionOwned);
-      return { kind: "accepted", rows: usageSamples.length + apiSpendSamples.length, tier: outcome.tier };
+      return { kind: "accepted", ...local, rows: usageSamples.length + apiSpendSamples.length, tier: outcome.tier };
     }
     if (outcome.kind === "reconcile") {
       cursor = cursorSettled(cursor, outcome.sequence);

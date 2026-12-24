@@ -259,6 +259,43 @@ describe("usageSamplesFromSnapshots", () => {
   });
 });
 
+describe("stated money balances", () => {
+  it("keeps only the newest window per tool login and refuses mismatched units", () => {
+    const row = usageSnapshot({ provider: "CODEBUFF", meter: "SEVEN_DAY", accountId: "work" });
+    const rows = usageSamplesFromSnapshots([
+      row, { ...row, accountId: "home" }, { ...row, observedAt: NOW, value: 12 },
+      { ...row, meter: "BALANCE", kind: "money_balance", unit: "CREDITS", currency: "USD" },
+      { ...row, meter: "OTHER" }, { ...row, meter: "FREE", observedAt: "2026-09-07T12:01:00.000Z" },
+    ], NOW);
+    expect(rows.map(item => [item.account_id, item.usage_percent])).toEqual([["work", 12], ["home", 27.5]]);
+  });
+
+  it("syncs the balance a tool states in money with its amount and currency, zero included", () => {
+    const balance = (provider: "HERMES" | "COMMANDCODE" | "KILOCODE", value: number) => usageSnapshot({
+      provider,
+      meter: "BALANCE",
+      value,
+      unit: "CREDITS",
+      kind: "money_balance",
+      currency: "USD",
+      window: { kind: "lifetime" },
+      resetAt: null,
+    });
+    const rows = usageSamplesFromSnapshots([
+      balance("HERMES", 0),
+      balance("COMMANDCODE", 15),
+      balance("KILOCODE", 18.25),
+      (({ currency: _currency, ...rest }) => ({ ...rest, meter: "NO_CURRENCY" }))(balance("KILOCODE", 3)),
+      usageSnapshot({ provider: "CODEX", meter: "CREDITS", unit: "CREDITS", value: 40 }),
+    ], NOW);
+    expect(rows.map((row) => [row.provider, row.meter, row.usage_percent, row.amount, row.currency])).toEqual([
+      ["HERMES", "BALANCE", null, 0, "USD"],
+      ["COMMANDCODE", "BALANCE", null, 15, "USD"],
+      ["KILOCODE", "BALANCE", null, 18.25, "USD"],
+    ]);
+  });
+});
+
 describe("apiSpendSamplesFromSnapshots", () => {
   it("builds a row only when the amount, limit and currency all travel together", async () => {
     const complete = spendSnapshot();
@@ -542,6 +579,19 @@ describe("sync consent", () => {
     expect(sent).toHaveLength(1);
     expect(await syncIsDue(directory, "2026-09-07T12:00:59.999Z")).toBe(false);
     expect(await syncIsDue(directory, "2026-09-07T12:01:00.000Z")).toBe(true);
+  });
+
+  it("explains why credits without a currency stay on this device", async () => {
+    const { cli, directory, sent, file } = await signedIn("2026-09-07T20:00:00.000Z");
+    await writeFile(file, JSON.stringify({ version: 1, enabled: true }));
+    await writeSnapshotCache([usageSnapshot({ provider: "CRUSH", meter: "BALANCE", unit: "CREDITS",
+      accountId: "crush-work", source: "internal_payload", writer: "desktop", resetAt: null })], directory);
+    await writeFile(path.join(directory, "detection-policy.json"), JSON.stringify({
+      scanned_at: Date.parse(NOW), accounts: Object.fromEntries(PROVIDER_CODES.filter(code => code !== "MANUAL")
+        .map(code => [code, code === "CRUSH" ? ["crush-work"] : []]))
+    }));
+    expect((await runCli(["sync"], cli)).stdout).toContain("Credits without a currency stay on this device.");
+    expect(sent).toHaveLength(0);
   });
 
   it("records an attempt even when there is nothing to sync", async () => {

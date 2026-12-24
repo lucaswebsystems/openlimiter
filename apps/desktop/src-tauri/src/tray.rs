@@ -71,7 +71,8 @@ pub struct View {
 }
 
 /// A provider the tray lists, by code, named the way the registry names it
-/// everywhere else (the window reads the same directory label).
+/// everywhere else (the window reads the same directory label). Any provider
+/// the registry's directory lists is accepted; nothing else is.
 fn provider(code: &str) -> Option<(&'static str, &'static str)> {
     let code = *crate::native_snapshot::PROVIDER_CODES.iter()
         .find(|known| known.eq_ignore_ascii_case(code))?;
@@ -315,23 +316,29 @@ mod tests {
 
     #[test]
     fn every_supported_provider_reaches_the_tray() {
-        let rendered = view(vec![
-            status("CLAUDE", None),
-            status("OPENROUTER", None),
-            status("CODEX", None),
-            status("ANTIGRAVITY", None),
-            status("GEMINI_CLI", None),
-            status("OPENCODE", None),
-            status("GROK", None),
-            status("KIMI", None),
-            status("CURSOR", None),
-            status("MANUAL", None),
-        ])
-        .expect("every provider is valid");
+        let every = crate::native_snapshot::PROVIDER_CODES.iter()
+            .map(|code| status(code, Some(10.0)))
+            .collect::<Vec<_>>();
+        assert_eq!(every.len(), 19);
+        let rendered = view(every.clone()).expect("every provider is valid");
         assert_eq!(rendered.providers.len(), PROVIDER_LIMIT);
         let named = |code| rendered.providers.iter().find(|entry| entry.code == code).map(|entry| entry.name);
         assert_eq!(named("GROK"), Some("Grok (xAI)"));
         assert_eq!(named("KIMI"), Some("Kimi"));
+        for (code, name) in [
+            ("HERMES", "Hermes"),
+            ("COMMANDCODE", "Command Code"),
+            ("CLINE", "Cline"),
+            ("KILOCODE", "Kilo Code"),
+        ] {
+            assert_eq!(named(code), Some(name));
+        }
+        /* Past the bound, or a provider twice, is still refused. */
+        let mut over = every.clone();
+        over.push(status("CLAUDE", None));
+        assert!(view(over).is_err());
+        assert!(view(vec![status("MANUAL", None)]).is_ok());
+        assert!(view(vec![status("UNKNOWN", None)]).is_err());
     }
 
     /// The tray names providers exactly as the window does: the registry
@@ -349,6 +356,10 @@ mod tests {
             ("KIMI", "Kimi"),
             ("CURSOR", "Cursor"),
             ("MANUAL", "Manual"),
+            ("HERMES", "Hermes"),
+            ("COMMANDCODE", "Command Code"),
+            ("CLINE", "Cline"),
+            ("KILOCODE", "Kilo Code"),
         ] {
             assert_eq!(provider(code), Some((code, name)));
             assert_eq!(provider(&code.to_ascii_lowercase()), Some((code, name)));

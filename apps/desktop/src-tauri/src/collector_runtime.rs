@@ -521,6 +521,24 @@ pub async fn run_pass(
                     {
                         failed_providers.push(DetectedProviderId::Opencode);
                     }
+                    for provider in crate::tool_login_oauth::LoginProvider::ALL {
+                        let detected = crate::tool_login_oauth::login_route(provider).detected;
+                        if allowed(detected)
+                            && !crate::tool_login_oauth::run_pass(
+                                app,
+                                provider,
+                                &coverage.covered,
+                                automatic_account_limit(
+                                    multi_account,
+                                    &coverage.known_providers,
+                                    detected,
+                                ),
+                            )
+                            .await
+                        {
+                            failed_providers.push(detected);
+                        }
+                    }
                     if allowed(DetectedProviderId::Cursor)
                         && !crate::native_readers::cursor::run_pass(
                             app,
@@ -979,18 +997,11 @@ mod tests {
     #[test]
     fn free_limits_discovered_accounts_and_known_records_claim_the_provider() {
         let empty = HashSet::new();
-        assert_eq!(
-            automatic_account_limit(false, &empty, DetectedProviderId::Codex),
-            1
-        );
-        assert_eq!(
-            automatic_account_limit(true, &empty, DetectedProviderId::Codex),
-            usize::MAX
-        );
-        let known = HashSet::from([DetectedProviderId::Codex]);
-        assert_eq!(
-            automatic_account_limit(false, &known, DetectedProviderId::Codex),
-            0
-        );
+        for provider in DetectedProviderId::ALL {
+            assert_eq!(automatic_account_limit(false, &empty, provider), 1);
+            assert_eq!(automatic_account_limit(true, &empty, provider), usize::MAX);
+            let known = HashSet::from([provider]);
+            assert_eq!(automatic_account_limit(false, &known, provider), 0);
+        }
     }
 }

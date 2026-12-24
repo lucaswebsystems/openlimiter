@@ -22,7 +22,8 @@
  * window exists.
  */
 import * as backend from "./backend.js";
-import { meterLabel, meterRank } from "./names.js";
+import { LOGIN_TOOL_NAMES } from "../../../packages/core/dist/provider-presentation.js";
+import { balanceText, meterLabel, meterRank } from "./names.js";
 
 const TRIAL_URL = "https://openlimiter.com/app?trial=1";
 const PAIR_URL = "https://openlimiter.com/app/pair";
@@ -36,6 +37,7 @@ const PROVIDER_NAMES = Object.freeze({
   OPENROUTER: "OpenRouter",
   GROK: "Grok",
   KIMI: "Kimi",
+  ...LOGIN_TOOL_NAMES,
   MANUAL: "Manual",
 });
 
@@ -183,7 +185,7 @@ function modelWeeklyName(code) {
  * session", with no release of this file required to make it legible.
  */
 function windowLabel(code, provider) {
-  if (provider === "CLAUDE") return meterLabel(code, provider);
+  if (provider === "CLAUDE" || Object.hasOwn(LOGIN_TOOL_NAMES, provider)) return meterLabel(code, provider);
   if (provider === "OPENROUTER" && (code === "CREDITS" || code === "BALANCE")) {
     return "Credit spend";
   }
@@ -246,11 +248,13 @@ function windowMillis(window) {
  */
 function buildRow(snapshot, state, bandForPercent) {
   const live = state === "fresh";
-  const value = state === "unknown" ? null : clampPercent(snapshot.value);
+  const balance = snapshot.unit === "CREDITS" && Object.hasOwn(LOGIN_TOOL_NAMES, snapshot.provider);
+  const value = balance || state === "unknown" ? null : clampPercent(snapshot.value);
   return {
     provider: snapshot.provider,
     accountId: snapshot.accountId ?? null,
     meter: snapshot.meter,
+    ...(balance ? { amount: state === "unknown" || snapshot.availability ? COPY.noValue : balanceText(snapshot) } : {}),
     value,
     band: live && value !== null ? bandForPercent(value) : "stale",
     live,
@@ -328,7 +332,7 @@ function leadRow(rows) {
       lead = row;
     }
   }
-  return lead ?? rows[0] ?? null;
+  return lead ?? rows.find(row => row.amount === undefined) ?? null;
 }
 
 /**
@@ -358,6 +362,7 @@ function paceTickPercent(row, now) {
 
 /** The percentage column, which says nothing rather than a number it lacks. */
 function percentText(row) {
+  if (row.amount !== undefined) return row.amount;
   return row.value === null ? COPY.noValue : Math.floor(row.value) + "%";
 }
 
@@ -376,6 +381,10 @@ function glanceResetText(row, countdown) {
 /** Everything one row says, in one sentence, for a person who cannot see it. */
 function accessibleSentence(row, countdown) {
   const account = row.accountId === null ? "" : " " + row.accountId;
+  if (row.amount !== undefined) {
+    return [providerName(row.provider) + account, windowLabel(row.meter, row.provider), row.amount,
+      row.live ? COPY.live : COPY.stale].join(", ");
+  }
   return (
     providerName(row.provider) +
     account +
@@ -460,7 +469,9 @@ function rowMarkup(row, now) {
     '<span class="tray-window">' +
     escapeText(windowLabel(row.meter, row.provider)) +
     "</span></span></span>" +
-    '<span class="tray-meter" role="progressbar" aria-valuemin="0" aria-valuemax="100" ' +
+    (row.amount !== undefined
+      ? '<span class="tray-reset" hidden></span><span class="tray-percent tray-amount">' + escapeText(row.amount) + "</span>"
+      : '<span class="tray-meter" role="progressbar" aria-valuemin="0" aria-valuemax="100" ' +
     (row.value === null
       ? 'aria-valuetext="' + COPY.noReliableReading + '"'
       : 'aria-valuenow="' + String(Math.round(row.value)) + '"') +
@@ -485,7 +496,7 @@ function rowMarkup(row, now) {
     shared.bandIconSvg(row.band) +
     "<span>" +
     escapeText(percentText(row)) +
-    "</span></span>" +
+    "</span></span>") +
     "</article>"
   );
 }

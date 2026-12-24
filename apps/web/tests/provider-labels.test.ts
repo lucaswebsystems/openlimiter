@@ -1,8 +1,20 @@
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { describe, expect, it } from "vitest";
+import { ProviderMark } from "../app/app/marks";
+import { providerMarkMarkup } from "../app/app/engine/generated/ui/provider-row";
+import { LOGIN_TOOL_NAMES } from "../app/app/engine/generated/core";
 import { meterName, providerMeterOverride, providerName } from "../app/app/language";
 import { buildProviderAccountRows, type Snapshot } from "../app/app/engine";
+
+it("uses the licensed Kilo mark and the neutral tile for other saved logins", () => {
+  for (const [code, name] of Object.entries(LOGIN_TOOL_NAMES)) {
+    expect(providerName(code)).toBe(name);
+    const mark = ProviderMark({ provider: code, label: name });
+    expect(mark.type === "span").toBe(code !== "KILOCODE");
+    expect(providerMarkMarkup(code as keyof typeof LOGIN_TOOL_NAMES).startsWith("<svg")).toBe(code === "KILOCODE");
+  }
+});
 
 describe("provider labels", () => {
   it("describes Grok's shared weekly pool", () => {

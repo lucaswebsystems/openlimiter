@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { buildAdvice, type ProviderCode, type Snapshot } from "@openlimiter/core";
 import { DEFAULT_STATUSLINE, type StatuslineConfig } from "../src/config.js";
-import { STATUSLINE_BAR_SEGMENTS } from "../src/render.js";
+import { renderTable, STATUSLINE_BAR_SEGMENTS } from "../src/render.js";
 import {
   CELL_GAP,
   DEFAULT_PROVIDER_ORDER,
@@ -152,8 +152,17 @@ describe("provider ordering", () => {
       "GROK",
       "KIMI",
       "CURSOR",
+      "HERMES",
+      "COMMANDCODE",
+      "CLINE",
+      "COPILOT",
+      "AMP",
+      "CODEBUFF",
+      "KIRO",
       "MANUAL",
-      "OPENROUTER"
+      "OPENROUTER",
+      "KILOCODE",
+      "CRUSH"
     ]);
   });
 
@@ -183,7 +192,16 @@ describe("provider ordering", () => {
       "OPENCODE",
       "GROK",
       "KIMI",
-      "CURSOR"
+      "CURSOR",
+      "HERMES",
+      "COMMANDCODE",
+      "CLINE",
+      "COPILOT",
+      "AMP",
+      "CODEBUFF",
+      "KIRO",
+      "KILOCODE",
+      "CRUSH"
     ]);
   });
 
@@ -197,8 +215,17 @@ describe("provider ordering", () => {
       "GROK",
       "KIMI",
       "CURSOR",
+      "HERMES",
+      "COMMANDCODE",
+      "CLINE",
+      "COPILOT",
+      "AMP",
+      "CODEBUFF",
+      "KIRO",
       "MANUAL",
-      "OPENROUTER"
+      "OPENROUTER",
+      "KILOCODE",
+      "CRUSH"
     ]);
   });
 
@@ -330,18 +357,37 @@ describe("the cell", () => {
     const credits = reading({ unit: "CREDITS", value: 400, meter: "CREDITS" });
     expect(cellsOf([credits], ["CLAUDE"])).toEqual([]);
   });
+
+  it("keeps both Copilot windows distinct and names the free Amp window", () => {
+    expect(["PREMIUM", "CHAT"].map(meter => windowCode(reading({
+      provider: "COPILOT", meter, window: { kind: "fixed" }
+    })))).toEqual(["premium", "chat"]);
+    expect(windowCode(reading({ provider: "AMP", meter: "FREE" }))).toBe("free");
+  });
+
+  it("prints the dollars a tool states it has left as money", () => {
+    const balance = reading({
+      provider: "KILOCODE", meter: "BALANCE", unit: "CREDITS", kind: "money_balance",
+      currency: "USD", value: 18.25, window: { kind: "lifetime" }
+    });
+    expect(renderTable([balance], NOW, false)).toContain("$18.25");
+    const [fractional] = cellsOf([{ ...balance, value: 18.256 }], ["KILOCODE"]);
+    expect(fractional).toMatch(/\$18\.25$/u);
+    const [cell] = cellsOf([balance], ["KILOCODE"]);
+    expect(cell).toMatch(/^kl .*\$18\.25$/u);
+  });
 });
 
 describe("the head", () => {
   it("leads with the reason code and carries the recommendation", () => {
     expect(statuslineHead(buildAdvice(everyProvider, NOW)))
-      .toBe("OpenLimiter NEAR_CAP PREFER ANTIGRAVITY UNKNOWN OPENROUTER,CURSOR");
+      .toBe("OpenLimiter NEAR_CAP PREFER ANTIGRAVITY UNKNOWN OPENROUTER,CURSOR,HERMES,COMMANDCODE,CLINE,KILOCODE,COPILOT,AMP,CODEBUFF,KIRO,CRUSH");
   });
 
   it("names the providers it has nothing for", () => {
     const head = statuslineHead(buildAdvice([reading()], NOW));
     expect(head).toContain(
-      "UNKNOWN OPENROUTER,CODEX,ANTIGRAVITY,GEMINI_CLI,OPENCODE,GROK,KIMI,CURSOR,MANUAL"
+      "UNKNOWN OPENROUTER,CODEX,ANTIGRAVITY,GEMINI_CLI,OPENCODE,GROK,KIMI,CURSOR,HERMES,COMMANDCODE,CLINE,KILOCODE,COPILOT,AMP,CODEBUFF,KIRO,CRUSH,MANUAL"
     );
   });
 
@@ -390,17 +436,19 @@ describe("stacking", () => {
   it("stops at one row when told to, and says what it dropped", () => {
     const rendered = layout(everyProvider, { rows: 1 });
     expect(rendered.split("\n")).toHaveLength(1);
-    expect(rendered).toContain("+5 more");
+    expect(rendered).toContain("+9 more");
   });
 
   it("keeps the worst providers when it has to drop some", () => {
-    const rendered = layout(everyProvider, { rows: 1, width: 100 });
+    /* The head names every provider it has nothing for, so the row is wide
+       enough for the head and the worst cell. */
+    const rendered = layout(everyProvider, { rows: 1, width: 160 });
     const shown = rowsOf(rendered)[0]!.slice(1);
     expect(rendered).toContain("oc ####. 92%");
     expect(rendered).toContain("+8 more");
     /* Twenty eight percent is the furthest from a cap, so it goes first. */
     expect(shown.some((cell) => cell.startsWith("ANTIGRAVITY "))).toBe(false);
-    expect(rendered.length).toBeLessThanOrEqual(100);
+    expect(rendered.length).toBeLessThanOrEqual(160);
   });
 
   it("ends the last row with the dropped count and nothing after it", () => {

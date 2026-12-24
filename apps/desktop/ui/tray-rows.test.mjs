@@ -55,6 +55,13 @@ const HOUR = 3_600_000;
 
 const PROVIDERS = Object.keys(PROVIDER_NAMES);
 
+test("the tray gives tool windows the same names as Home", () => {
+  assert.equal(windowLabel("PREMIUM", "COPILOT"), "Premium requests");
+  assert.equal(windowLabel("FREE", "AMP"), "Amp Free");
+  assert.equal(windowLabel("MONTHLY", "KIRO"), "Monthly credits");
+  assert.equal(windowLabel("BALANCE", "KILOCODE"), "Balance");
+});
+
 /** A live row, unless a test says otherwise. */
 function row(overrides = {}) {
   return {
@@ -88,6 +95,21 @@ function snapshot(overrides = {}) {
 }
 
 const alwaysGreen = () => "green";
+
+test("a tool balance is never pressure or a percent in the tray", () => {
+  for (const [provider, currency, label] of [
+    ["KILOCODE", "USD", "$18.25"], ["CODEBUFF", undefined, "18.25 credits"],
+    ["CRUSH", undefined, "18.25 credits"], ["CRUSH", "USD", "$18.25"],
+  ]) {
+    const input = snapshot({ provider, meter: "BALANCE", kind: "money_balance", unit: "CREDITS",
+      currency, value: 18.256, resetAt: null, window: { kind: "lifetime" } });
+    const row = buildRow(input, "fresh", alwaysGreen);
+    assert.equal(percentText(row), label);
+    assert.equal(leadRow([row]), null);
+    assert.doesNotMatch(accessibleSentence(row, null), /%|used|undefined/u);
+    assert.equal(percentText(buildRow(input, "unknown", alwaysGreen)), COPY.noValue);
+  }
+});
 
 test("Claude model weeklies use the same product wording", () => {
   assert.equal(windowLabel("FIVE_HOUR", "CLAUDE"), "Current session");

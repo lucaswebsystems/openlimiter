@@ -8,6 +8,7 @@ import {
   currentManualWindow,
   floorFixed,
   freshness,
+  LOGIN_TOOL_NAMES,
   providerMeterPresentation,
   providerMeterRank,
   providerMeterVisible,
@@ -57,6 +58,15 @@ const PROVIDER_CLASS: Record<ProviderCode, "subscription" | "api"> = {
   GROK: "subscription",
   KIMI: "subscription",
   CURSOR: "subscription",
+  HERMES: "subscription",
+  COMMANDCODE: "subscription",
+  CLINE: "subscription",
+  KILOCODE: "api",
+  COPILOT: "subscription",
+  AMP: "subscription",
+  CODEBUFF: "subscription",
+  KIRO: "subscription",
+  CRUSH: "api",
   MANUAL: "subscription",
   OPENROUTER: "api"
 };
@@ -332,6 +342,11 @@ function balanceCell(label: string, snapshot: Snapshot, mark: string, stale: boo
     snapshot.limitAmount !== undefined
   ) {
     value = "$" + Math.max(0, snapshot.limitAmount - snapshot.usedAmount).toFixed(2);
+  } else if (
+    snapshot.kind === "money_balance" && snapshot.unit === "CREDITS" && snapshot.currency !== undefined
+  ) {
+    // A balance a tool states with no total: the value is the amount.
+    value = (snapshot.currency === "CNY" ? "CN¥" : "$") + floorFixed(snapshot.value, 2);
   } else if (isOpenRouterAccountBalance(snapshot) && snapshot.unit === "CREDITS") {
     // The current balance identity can carry a direct credit amount, as the
     // capture fixture does. Version 3 also retires the ambiguous legacy name,
@@ -756,6 +771,15 @@ export const PROVIDER_SHORT_TAGS: Readonly<Record<ProviderCode, string>> = {
   GROK: "gk",
   KIMI: "km",
   CURSOR: "cu",
+  HERMES: "hm",
+  COMMANDCODE: "cm",
+  CLINE: "cn",
+  KILOCODE: "kl",
+  COPILOT: "cp",
+  AMP: "am",
+  CODEBUFF: "cb",
+  KIRO: "kr",
+  CRUSH: "cr",
   OPENCODE: "oc",
   OPENROUTER: "or",
   MANUAL: "mn"
@@ -785,6 +809,7 @@ export function windowCode(snapshot: Snapshot): string {
   const duration = snapshot.window.durationSeconds;
   const meterName = snapshot.meter.toUpperCase();
   if (meterName.includes("MONTH") || meterName === "ON_DEMAND_MONTHLY") return "mo";
+  if (Object.hasOwn(LOGIN_TOOL_NAMES, snapshot.provider) && presentation) return presentation.compactLabel.toLowerCase();
   if (duration !== undefined && Number.isFinite(duration) && duration > 0) {
     if (duration % ONE_DAY === 0) return String(duration / ONE_DAY) + "d";
     if (duration % 3600 === 0) return String(duration / 3600) + "h";

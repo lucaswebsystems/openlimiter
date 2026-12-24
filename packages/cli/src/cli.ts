@@ -2271,15 +2271,16 @@ async function syncCommandLocked(dependencies: CliDependencies, owned: () => Pro
     snapshots,
     sessionOwned: () => sessionMatches(directory, active, owned)
   });
+  const local = "localCredits" in result && result.localCredits ? " Credits without a currency stay on this device." : "";
   if (result.kind === "accepted") {
     return succeed(
-      "Synced: accepted, tier " + (result.tier ?? "free") + ", rows " + String(result.rows) + "."
+      "Synced: accepted, tier " + (result.tier ?? "free") + ", rows " + String(result.rows) + "." + local
     );
   }
   if (result.kind === "off") return succeed(SYNC_OFF);
   if (result.kind === "unreadable") return fail(EXIT_FAILURE, SYNC_UNREADABLE);
   if (result.kind === "providers_unreadable") return fail(EXIT_FAILURE, PROVIDERS_UNREADABLE);
-  if (result.kind === "nothing_to_sync") return succeed("openlimiter sync: nothing to sync yet.");
+  if (result.kind === "nothing_to_sync") return succeed("openlimiter sync: nothing to sync yet." + local);
   if (result.kind === "revoked") {
     if (await sessionMatches(directory, active, owned)) await deleteSession(directory);
     return fail(EXIT_FAILURE, REVOKED_SENTENCE);

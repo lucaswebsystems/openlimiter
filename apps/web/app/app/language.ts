@@ -6,6 +6,7 @@ import {
   type ProviderCode,
   type SnapshotSourceKind,
   type SnapshotState,
+  LOGIN_TOOL_NAMES,
   PROVIDER_CODES,
   providerMeterLabel as sharedProviderMeterLabel,
   providerMeterRank as sharedProviderMeterRank,
@@ -303,6 +304,7 @@ const PROVIDER_NAMES: Record<ProviderCode, string> = {
   GROK: "Grok weekly usage across Grok products",
   KIMI: "Kimi",
   CURSOR: "Cursor",
+  ...LOGIN_TOOL_NAMES,
   MANUAL: "Manual",
 };
 
@@ -321,6 +323,15 @@ const PROVIDER_ORIGIN: Record<ProviderCode, string> = {
   GROK: "Official local CLI session",
   KIMI: "Official local CLI session",
   CURSOR: "Local editor session",
+  HERMES: "Official local CLI session",
+  COMMANDCODE: "Official local CLI session",
+  CLINE: "Official local CLI session",
+  KILOCODE: "Official local CLI session",
+  COPILOT: "Official local CLI session",
+  AMP: "Official local CLI session",
+  CODEBUFF: "Official local CLI session",
+  KIRO: "Official local CLI session",
+  CRUSH: "Official local CLI session",
   MANUAL: "Written down by you",
 };
 
@@ -379,6 +390,15 @@ const PROVIDER_DEFAULT_SOURCE: Record<ProviderCode, SourceState> = {
   GROK: "CONNECTED",
   KIMI: "CONNECTED",
   CURSOR: "CONNECTED",
+  HERMES: "CONNECTED",
+  COMMANDCODE: "CONNECTED",
+  CLINE: "CONNECTED",
+  KILOCODE: "CONNECTED",
+  COPILOT: "CONNECTED",
+  AMP: "CONNECTED",
+  CODEBUFF: "CONNECTED",
+  KIRO: "CONNECTED",
+  CRUSH: "CONNECTED",
   MANUAL: "MANUAL",
 };
 

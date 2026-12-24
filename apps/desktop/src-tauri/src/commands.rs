@@ -579,6 +579,10 @@ fn validate_secret_shape(
     secret: &str,
     codex_account_id: Option<&str>,
 ) -> Result<(), CommandFailure> {
+    // A detected login may never become a pasted or stored credential.
+    if crate::reader_registry::login_tool_name(credential_kind.provider().code()).is_some() {
+        return Err(CommandFailure::InvalidInput);
+    }
     if secret.len() > credential_kind.max_secret_bytes() || secret.trim().is_empty() {
         return Err(CommandFailure::InvalidInput);
     }
@@ -2545,6 +2549,13 @@ mod tests {
                     ReaderId::KimiUsage => json!({"usage":{"used":5,"limit":20,"resetTime":reset}}),
                     // These two require a second credential from local detection.
                     ReaderId::GrokUsage | ReaderId::CursorUsage => continue,
+                    ReaderId::HermesAccount | ReaderId::CommandcodeCredits | ReaderId::ClineUsage
+                    | ReaderId::KilocodeBalance | ReaderId::CopilotUser | ReaderId::AmpBalance
+                    | ReaderId::CodebuffUsage | ReaderId::KiroUsageLimits | ReaderId::CrushCredits => {
+                        assert!(validate_secret_shape(credential, "pasted", None).is_err(),
+                            "{provider:?} must only read an existing login");
+                        continue;
+                    }
                     ReaderId::AntigravityQuota => unreachable!("status line only"),
                 }.to_string();
                 let record = connect_from_home_core(&connections, &*secrets, ConnectProviderInput {
@@ -3148,6 +3159,10 @@ mod tests {
                 under test is the route table and not the Free cap. */
                 let outcome = connect_core_for_plan(&connections, &secrets, input, true);
                 if reader_route(provider, credential).is_ok() {
+                    if crate::reader_registry::login_tool_name(provider.code()).is_some() {
+                        assert_eq!(outcome.map(|_| ()), Err(CommandFailure::InvalidInput));
+                        continue;
+                    }
                     assert!(outcome.is_ok());
                     accepted += 1;
                 } else {
@@ -3159,7 +3174,7 @@ mod tests {
                 }
             }
         }
-        assert_eq!(accepted, crate::reader_registry::ReaderId::ALL.len());
+        assert_eq!(accepted + crate::tool_login_oauth::LoginProvider::ALL.len(), crate::reader_registry::ReaderId::ALL.len());
         assert_eq!(
             secrets.stored_count(),
             accepted,

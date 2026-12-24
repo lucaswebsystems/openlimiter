@@ -472,7 +472,9 @@ export async function readSnapshotCache(
   // A bad suppression list withdraws only its own document, including poll rows.
   // What the host sent in this very call is still drawn.
   const additions = [...(unreadable ? [] : authoritative.state.snapshots), ...incoming].filter(counts);
-  const rows = saved.readings(primary, additions);
+  // A desktop login follows the current spec even if an older build stamped the file.
+  const rows = saved.readings(primary, additions).map(row =>
+    row.writer === "desktop" && !legacy(row) ? withPolicyFreshness(row) : row);
   const suppressions = state.suppressions.map(saved.resolve);
   const snapshots = visibleSnapshots({
     snapshots: rows,
@@ -569,8 +571,11 @@ async function readPart(directory: string, name: string): Promise<CachePart> {
 // An interrupted migration can leave the exact same entry in both files.
 function combine<T extends { provider: string }>(main: readonly T[], extra: readonly T[]): T[] {
   if (!extra.length || main.every(legacy)) return [...main, ...extra];
-  const moved = new Set(extra.map(canonicalJson));
-  return [...main.filter(row => legacy(row) || !moved.has(canonicalJson(row))), ...extra];
+  // The desktop may already have restamped the extra copy with its spec expiry.
+  const key = (row: T) => canonicalJson("expiresAt" in row && PROVIDER_CODES.some(code => code === row.provider)
+    ? { ...row, expiresAt: null } : row);
+  const moved = new Set(extra.map(key));
+  return [...main.filter(row => legacy(row) || !moved.has(key(row))), ...extra];
 }
 
 async function readParts(directory: string) {

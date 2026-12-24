@@ -346,10 +346,15 @@ impl RequestPolicy {
         if !self.complete_shared(next, 0, revision.as_deref()) {
             return;
         }
+        let code = provider.slug().to_uppercase().replace('-', "_");
         self.mutate_durable(|document| {
             let state = document.providers.entry(provider).or_default();
             state.attempts.remove(account_id);
             state.accounts.insert(account_id.to_string(), next);
+            // A tool's 403 survives account changes. Persist both deadlines together.
+            if denied && crate::reader_registry::login_tool_name(&code).is_some() {
+                state.blocked_until = Some(state.blocked_until.unwrap_or_default().max(next));
+            }
             if let Some(revision) = revision {
                 state
                     .refusal_revisions
@@ -359,7 +364,7 @@ impl RequestPolicy {
         if let Some(directory) = &self.directory {
             let writer = crate::cache_write::CacheWriter::at(Some(directory.clone()));
             let _ = writer.record_availability(
-                &provider.slug().to_uppercase().replace('-', "_"),
+                &code,
                 Some(account_id),
                 if denied {
                     "access_denied"
@@ -973,6 +978,19 @@ mod tests {
         chrono::DateTime::parse_from_rfc3339(value.as_str().unwrap())
             .unwrap()
             .timestamp_millis() as u64
+    }
+
+    #[test]
+    fn denying_a_saved_tool_login_blocks_another_account_after_restart() {
+        let dir = TempDir::new();
+        let first = policy(&dir);
+        let provider = DetectedProviderId::Hermes;
+        let lease = first.begin(provider, "first", NOW).unwrap();
+        first.refuse_account(provider, "first", NOW, true);
+        drop(lease);
+        let restarted = policy(&dir);
+        assert!(matches!(restarted.begin(provider, "second", NOW + 60_000),
+            Err(GateRejection::Deferred { retry_at }) if retry_at == NOW + 86_400_000));
     }
 
     #[test]

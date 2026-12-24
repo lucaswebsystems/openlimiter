@@ -83,19 +83,15 @@ fn claude_window_label(provider: &str, meter: &str) -> Option<String> {
 }
 
 fn spec_id(provider: &str) -> Option<&'static str> {
-    Some(match provider {
-        "CODEX" => "openai/codex",
-        "CLAUDE" => "anthropic/claude-code",
-        "GEMINI_CLI" => "google/gemini-cli",
-        "ANTIGRAVITY" => "google/antigravity",
-        "GROK" => "xai/grok-cli",
-        "KIMI" => "moonshot/kimi-code",
-        "OPENCODE" => "opencode/opencode",
-        "OPENROUTER" => "openrouter/api",
-        "CURSOR" => "cursor/editor",
-        "MANUAL" => "openlimiter/manual",
-        _ => return None,
-    })
+    if provider == "MANUAL" {
+        return Some("openlimiter/manual");
+    }
+    let connector = provider.to_ascii_lowercase().replace('_', "-");
+    registry()["providers"]
+        .as_array()?
+        .iter()
+        .find(|spec| spec["directory"]["connectorId"] == connector)?["id"]
+        .as_str()
 }
 
 /// The name every surface shows for a provider code: the registry directory's
@@ -367,6 +363,35 @@ pub(super) fn sessions(records: Vec<ActivityDisplayRecord>, now: i64) -> Vec<Ses
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn the_directory_maps_every_engine_code_to_its_spec_as_the_old_table_did() {
+        for (code, id) in [
+            ("CODEX", "openai/codex"),
+            ("CLAUDE", "anthropic/claude-code"),
+            ("GEMINI_CLI", "google/gemini-cli"),
+            ("ANTIGRAVITY", "google/antigravity"),
+            ("GROK", "xai/grok-cli"),
+            ("KIMI", "moonshot/kimi-code"),
+            ("OPENCODE", "opencode/opencode"),
+            ("OPENROUTER", "openrouter/api"),
+            ("CURSOR", "cursor/editor"),
+            ("HERMES", "nous/hermes"),
+            ("COMMANDCODE", "commandcode/command-code"),
+            ("CLINE", "cline/clinepass"),
+            ("KILOCODE", "kilocode/kilo-code"),
+            ("COPILOT", "github/copilot"),
+            ("AMP", "amp/amp"),
+            ("CODEBUFF", "codebuff/codebuff"),
+            ("KIRO", "kiro/kiro-cli"),
+            ("CRUSH", "charm/crush"),
+            ("MANUAL", "openlimiter/manual"),
+        ] {
+            assert_eq!(super::spec_id(code), Some(id), "{code}");
+        }
+        assert_eq!(super::spec_id("UNRECOGNIZED"), None);
+        assert_eq!(super::display_name("KILOCODE"), Some("Kilo Code"));
+    }
+
     use super::*;
 
     const NOW: &str = "2026-09-28T12:00:00.000Z";
