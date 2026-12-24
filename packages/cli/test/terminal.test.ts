@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { CACHE_FILE_NAME, resolveStateDirectory, windowsSystemTool } from "@openlimiter/core";
+import { PROVIDER_SHORT_TAGS } from "../src/statusline.js";
 import { tomlValue } from "../src/terminal-toml.js";
 import { fallbackLauncherCommand } from "../src/terminal-fallback.js";
 import { installLauncher } from "../src/terminal-launcher.js";
@@ -660,6 +661,19 @@ describe("terminal host installers", () => {
 });
 
 describe("terminal show and hide", () => {
+  it("resolves each tool login tag and name to the same visibility setting", async () => {
+    const homeDirectory = await temporaryDirectory("openlimiter-terminal-");
+    const stateDirectory = await temporaryDirectory("openlimiter-terminal-state-");
+    const ctx: TerminalHostContext = { homeDirectory, stateDirectory, platform: "win32", detectedProviders: [] };
+    for (const provider of ["HERMES", "COMMANDCODE", "COPILOT", "AMP", "KIRO", "CRUSH"] as const) {
+      const name = provider.toLowerCase();
+      const shown = await terminalShow([PROVIDER_SHORT_TAGS[provider]], ctx);
+      expect(shown.ok).toBe(true);
+      expect(shown.message).toBe("Showing in terminal: " + name + ".");
+      expect((await terminalHide([name], ctx)).ok).toBe(true);
+    }
+  });
+
   it("allows explicit selection before a provider has a reading", async () => {
     const home = await temporaryDirectory("openlimiter-terminal-");
     const stateDirectory = await temporaryDirectory("openlimiter-terminal-state-");

@@ -121,6 +121,14 @@ mod tests {
             ReaderId::GrokUsage => (ProviderId::Grok, CredentialKind::GrokSession),
             ReaderId::KimiUsage => (ProviderId::Kimi, CredentialKind::KimiSession),
             ReaderId::CursorUsage => (ProviderId::Cursor, CredentialKind::CursorSession),
+            ReaderId::HermesAccount => (ProviderId::Hermes, CredentialKind::HermesSession),
+            ReaderId::CommandcodeCredits => {
+                (ProviderId::Commandcode, CredentialKind::CommandcodeApiKey)
+            }
+            ReaderId::CopilotUser => (ProviderId::Copilot, CredentialKind::CopilotSession),
+            ReaderId::AmpBalance => (ProviderId::Amp, CredentialKind::AmpApiKey),
+            ReaderId::KiroUsageLimits => (ProviderId::Kiro, CredentialKind::KiroSession),
+            ReaderId::CrushCredits => (ProviderId::Crush, CredentialKind::CrushSession),
         };
         ConnectionRecord {
             id: id.to_string(),
@@ -159,6 +167,12 @@ mod tests {
             (ReaderId::GrokUsage, Some(300)),
             (ReaderId::KimiUsage, Some(300)),
             (ReaderId::CursorUsage, Some(300)),
+            (ReaderId::HermesAccount, Some(300)),
+            (ReaderId::CommandcodeCredits, Some(300)),
+            (ReaderId::CopilotUser, Some(300)),
+            (ReaderId::AmpBalance, Some(300)),
+            (ReaderId::KiroUsageLimits, Some(300)),
+            (ReaderId::CrushCredits, Some(300)),
         ];
         for (reader, expected_seconds) in cases {
             let next = scheduled_at(CollectionSource::Reader(reader), NOW, 0, None, 0.5);

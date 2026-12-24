@@ -251,6 +251,68 @@ test("a signed out OpenCode offers its own command and key, then notices a worki
   assert.ok(btn(panel, "Done"));
 });
 
+test("saved login tools move from absent to signed out to reading in Add a tool", async () => {
+  for (const code of ["HERMES", "COMMANDCODE", "COPILOT", "AMP", "KIRO", "CRUSH"]) {
+    const h = windowWith([]);
+    const panel = await h.open(code);
+    assert.match(panel.textContent, /not on this computer/u, code);
+    const provider_id = code.toLowerCase();
+    h.view.detections = { providers: [{ provider_id, state: "installed_logged_out" }] };
+    await click(panel, "Check again");
+    assert.match(panel.textContent, /Found/u);
+    assert.doesNotMatch(panel.textContent, /undefined/u);
+    if (code === "COPILOT") {
+      assert.deepEqual(await copiedCommands(panel), []);
+      assert.match(panel.textContent, /Sign in to GitHub Copilot/u);
+    }
+    assert.equal(h.callsFor("refreshHome").length, 0);
+    h.view.detections = { providers: [{ provider_id, state: "present" }] };
+    await click(panel, "Check again");
+    assert.deepEqual(h.callsFor("refreshHome"), [["refreshHome", [code]]]);
+    panel.close();
+  }
+});
+
+test("Amp asks for one renewal when the short lived login is refused", async () => {
+  const h = windowWith([{ provider_id: "amp", state: "present" }], {
+    refreshHome: () => ({ ok: false, kind: "expired_credentials" }),
+  });
+  const panel = await h.open("AMP");
+  assert.equal(panel.textContent.match(/Open Amp once/gu)?.length, 1);
+  panel.close();
+  const row = inventoryModel({ ...h.view, progress: h.flow.progress }, NOW)[0];
+  assert.match(row.note, /Open Amp once/u);
+  const choice = (await h.open()).querySelectorAll(".q-flow-choice").find(node => node.dataset.provider === "AMP");
+  assert.match(choice.textContent, /Open Amp once/u);
+  assert.equal(h.callsFor("refreshHome").length, 1);
+});
+
+test("an empty plan reported while reading settles the waiting dialog", async () => {
+  const h = windowWith([{ provider_id: "copilot", state: "present" }]);
+  const panel = await h.open("COPILOT");
+  assert.match(panel.textContent, /Reading/u);
+  h.publish({ detections: { providers: [{ provider_id: "copilot", state: "present",
+    accounts: [{ collection_state: "fallback", message: "There is no limit to show." }] }] } });
+  assert.match(panel.textContent, /There is no limit to show/u);
+  assert.equal(h.callsFor("refreshHome").length, 1);
+});
+
+test("saved login messages reach the dialog without a repeat read", async () => {
+  for (const [code, message] of [
+    ["COPILOT", "There is no limit to show."],
+    ["AMP", "The tool changed. Trying again at the next update."],
+    ["KIRO", "Open Kiro once to update its profile."],
+  ]) {
+    const h = windowWith([{ provider_id: code, state: "present", accounts: [
+      { auth_state: "ready", collection_state: "fallback", message },
+    ] }]);
+    const panel = await h.open(code);
+    assert.ok(panel.textContent.includes(message), panel.textContent);
+    assert.equal(h.callsFor("refreshHome").length, 0);
+    panel.close();
+  }
+});
+
 test("missing tool says what a repeated scan found, including no change", async () => {
   const h = windowWith([]);
   const panel = await h.open("KIMI");
@@ -351,6 +413,9 @@ test("native focus and background scans report new logins before the next collec
   const { readFile } = await import("node:fs/promises");
   const source = await readFile(new URL("../src-tauri/src/provider_detection.rs", import.meta.url), "utf8");
   const scans = source.slice(source.indexOf("pub struct DetectionStore"), source.indexOf("impl DetectionStore"));
+  const collector = await readFile(new URL("../src-tauri/src/collector_runtime.rs", import.meta.url), "utf8");
+  assert.match(collector, /pub use crate::provider_detection::COLLECTOR_UPDATED_EVENT;/u);
+  assert.match(scans, /pub const COLLECTOR_UPDATED_EVENT: &str = "collector-updated";/u);
   assert.match(scans, /emit\(COLLECTOR_UPDATED_EVENT, \(\)\)/u, "a completed scan cannot wake the dialog");
   assert.match(scans, /spawn_rescans[\s\S]*rescan_and_notify[\s\S]*request_focus_scan[\s\S]*rescan_and_notify/u);
 });

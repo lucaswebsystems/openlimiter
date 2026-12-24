@@ -11,6 +11,7 @@
  * the constant artwork of a provider mark, a band shape or a state icon.
  */
 import {
+  LOGIN_TOOL_NAMES,
   claudeRowCounts,
   dedupeFailures,
   freshness,
@@ -20,7 +21,7 @@ import {
   visibleSnapshots,
 } from "./engine/core/index.js";
 import { bandForPercent, bandIconSvg, closestToLimit, providerMarkMarkup, windowRank } from "./engine/ui/provider-row.js";
-import { duration, meterLabel, meterPresentation, meterRank, providerCode, providerName, say, updatedLabel } from "./names.js";
+import { balanceText, duration, meterLabel, money, meterPresentation, meterRank, providerCode, providerName, say, updatedLabel } from "./names.js";
 import { loginState } from "./first-run.js";
 import { arrange, byOrder } from "./reorder.js";
 
@@ -111,8 +112,6 @@ export function attentionFlags(flags, snapshots, removed = []) {
     providerName(left.provider).localeCompare(providerName(right.provider)));
 }
 
-const money = (amount, currency) => new Intl.NumberFormat("en-US", { style: "currency", currency }).format(amount);
-
 /* "4d 14h", "1h 55m", "12m": the time left, never below a minute. An empty
    string means the reset instant already passed; null means none was stated. */
 export function timeLeft(resetAt, now) {
@@ -146,6 +145,8 @@ function windowView(row, now) {
   }
   const hasMoney = Number.isFinite(row.usedAmount) && Number.isFinite(row.limitAmount) && typeof row.currency === "string";
   const balance = presentation?.valueSemantics === "balance";
+  /* A tool that states only the money left, in its currency, with no total beside it. */
+  const moneyLeft = balance && !hasMoney && row.kind === "money_balance" && typeof row.currency === "string";
   const unbounded = row.unit === "CREDITS" && !hasMoney && !balance;
   const usedPercent = unbounded ? null : Math.min(100, Math.max(0, row.value));
   const stale = freshness(row.observedAt, row.expiresAt, now) !== "fresh";
@@ -156,7 +157,7 @@ function windowView(row, now) {
     observedAt: row.observedAt,
     band: stale ? "stale" : balance || usedPercent === null ? "none" : bandForPercent(usedPercent),
     value: balance && hasMoney ? money(Math.max(0, row.limitAmount - row.usedAmount), row.currency)
-      : balance ? say("creditsBalance", { value: String(Math.floor(row.value * 100) / 100) })
+      : balance ? balanceText(row)
       : hasMoney ? money(row.usedAmount, row.currency)
       : unbounded ? String(Math.floor(row.value * 100) / 100)
       : `${Math.floor(usedPercent)}%`,
@@ -164,6 +165,7 @@ function windowView(row, now) {
       purchased: money(row.limitAmount, row.currency),
       used: money(row.usedAmount, row.currency),
     })
+      : balance && !moneyLeft && Object.hasOwn(LOGIN_TOOL_NAMES, row.provider) ? say("localCredits")
       : hasMoney ? money(row.limitAmount, row.currency) : null,
     unbounded,
     neutral: balance,
@@ -502,7 +504,7 @@ export function splitInventory(model = []) {
     } else {
       tools.push(tool);
       if (tool.usage === "waiting") usage.push({ ...tool, extra: [] });
-      if (tool.usage === "signin") usage.push({ ...tool, note: say("fixSignInIssue"), extra: [] });
+      if (tool.usage === "signin") usage.push({ ...tool, note: tool.note ?? say("fixSignInIssue"), extra: [] });
     }
   }
   return { usage, tools };
@@ -547,6 +549,10 @@ export function connectionView(code, view = {}, hasReading = false) {
   const check = (label = say("fixOpenAppAction"), title = null) => ({ kind: "check", label, title });
   const pending = progress?.get(code);
   if (removed.includes(code) || own.some((flag) => flag.fixKind === "switch_on")) return result("off", say("toolOff"));
+  if (code === "AMP" && (pending?.state === "signedOut" ||
+      !pending && detection?.accounts?.some(entry => entry.auth_state === "stale"))) {
+    return result("signedOut", say("fixOpenAppDetail", { name }), check(), "signin");
+  }
   if (pending?.state === "signedOut") return result("signedOut", pending.note, connect(say("fixSignInAgainIssue")), "waiting");
   if (pending?.state === "signingIn") return result("signingIn", pending.note, connect("Show code"), "waiting");
   if (pending) return result(pending.state, pending.note, pending.state === "failed" ? connect("Try again") : null, "waiting");
@@ -574,6 +580,12 @@ export function connectionView(code, view = {}, hasReading = false) {
     if (present || signedOut) return result("setup", null, connect("Set up"));
   }
   if (hasReading && !signedOut) return result("connected");
+  if (Object.hasOwn(LOGIN_TOOL_NAMES, code)) {
+    // Only display the fixed responses the reader can publish.
+    const note = ["toolNoLimit", "toolMoved", "kiroProfile", "kiroRegion"].map(key => say(key))
+      .find(text => account.some(row => row.collection_state === "fallback" && row.message === text));
+    if (note) return result("unsupported", note);
+  }
   if (code === "GEMINI_CLI" && flag?.reason === "quota_unavailable") return result("unsupported", say("geminiCliConsumerRetired"));
   if (flag?.fixKind === "unsupported") return result("unsupported", say("fixUnsupportedIssue"));
   if (flag?.reason === "account_unresolved") return result("signedOut", null, check(undefined, say("fixToolDetail", { name })));

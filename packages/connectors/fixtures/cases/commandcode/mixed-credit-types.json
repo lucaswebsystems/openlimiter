@@ -1,0 +1,15 @@
+{
+  "provider": "commandcode",
+  "case": "mixed-credit-types",
+  "reader": "usage",
+  "now": "2026-08-07T12:00:00.000Z",
+  "status": 200,
+  "headers": {},
+  "body": {
+    "credits": {
+      "monthlyCredits": 5,
+      "freeCredits": "4",
+      "purchasedCredits": 1
+    }
+  }
+}

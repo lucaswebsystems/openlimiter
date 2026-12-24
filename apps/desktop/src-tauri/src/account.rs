@@ -1288,7 +1288,24 @@ fn usage_samples_from_cache(
                 continue;
             }
         }
-        let account_balance = provider == "OPENROUTER" && window == "ACCOUNT_BALANCE";
+        // A balance without a total is money only where the tool states a currency.
+        let login_unit = crate::reader_registry::login_meter_unit(provider, window);
+        let stated_balance = matches!(login_unit, Some("currency" | "credits_or_currency"))
+            && snapshot.get("kind").and_then(serde_json::Value::as_str)
+            == Some("money_balance")
+            && snapshot.get("unit").and_then(serde_json::Value::as_str) == Some("CREDITS")
+            && snapshot.get("usedAmount").is_none_or(serde_json::Value::is_null)
+            && snapshot.get("limitAmount").is_none_or(serde_json::Value::is_null);
+        if crate::reader_registry::login_tool_name(provider).is_some() {
+            let observed = snapshot.get("observedAt").and_then(serde_json::Value::as_str).and_then(instant);
+            if (!stated_balance && login_unit != Some("percent_used"))
+                || observed.is_none() || observed > instant(envelope_observed_at)
+            {
+                continue;
+            }
+        }
+        let account_balance =
+            (provider == "OPENROUTER" && window == "ACCOUNT_BALANCE") || stated_balance;
         if !account_balance
             && snapshot.get("unit").and_then(serde_json::Value::as_str) != Some("PERCENT")
         {
@@ -1323,7 +1340,18 @@ fn usage_samples_from_cache(
         {
             continue;
         }
-        let balance_money = if account_balance {
+        let balance_money = if stated_balance {
+            let amount = snapshot.get("value").and_then(serde_json::Value::as_f64);
+            let currency = snapshot.get("currency").and_then(serde_json::Value::as_str);
+            match (amount, currency) {
+                (Some(amount), Some(currency @ ("USD" | "CNY")))
+                    if amount.is_finite() && (0.0..=1_000_000.0).contains(&amount) =>
+                {
+                    Some((amount, currency.to_string()))
+                }
+                _ => None,
+            }
+        } else if account_balance {
             let used = snapshot.get("usedAmount").and_then(serde_json::Value::as_f64);
             let limit = snapshot.get("limitAmount").and_then(serde_json::Value::as_f64);
             let currency = snapshot.get("currency").and_then(serde_json::Value::as_str);
@@ -1488,6 +1516,7 @@ fn sync_request(
 }
 
 fn post_envelope<S>(
+    app: &AppHandle<impl tauri::Runtime>,
     store: &dyn SecretStore,
     device_id: &str,
     entitled: bool,
@@ -1499,7 +1528,7 @@ fn post_envelope<S>(
     // then release it before waiting for the network.
     crate::cli_config::with_lock(&directory, |held| {
         let spend_allowed = spend_samples_allowed(entitled, crate::pro::api_spend_sync_enabled(store));
-        let Some((cursor, envelope)) = prepare_upload(store, device_id, spend_allowed, retry)? else {
+        let Some((cursor, envelope)) = prepare_upload(app, store, device_id, spend_allowed, retry)? else {
             return Ok(None);
         };
         let payload = serde_json::to_vec(&envelope).map_err(|_| AccountFailure::Storage)?;
@@ -1559,16 +1588,41 @@ fn usage_accounts(rows: &[UsageSample]) -> Vec<String> {
         .collect()
 }
 
+// Only publish the rows the window saw. Recheck the current cache and permissions
+// before every send, since a withdrawal can precede the next view update.
+fn published_sync_rows(
+    app: &AppHandle<impl tauri::Runtime>,
+    store: &dyn SecretStore,
+    observed_at: &str,
+    include_spend: bool,
+) -> Result<(Vec<UsageSample>, Vec<ApiSpendSample>), AccountFailure> {
+    let (authorized, spend) = sync_rows(store, observed_at, include_spend)?;
+    if authorized.is_empty() {
+        return Ok((authorized, spend));
+    }
+    let view = crate::desktop_view::current(app).map_err(|_| AccountFailure::Storage)?;
+    let providers = authorized.iter().map(|row| row.provider.clone()).collect();
+    let mut usage = usage_samples_from_cache(
+        &serde_json::json!({ "snapshots": view.projection.snapshots }),
+        &providers,
+        observed_at,
+        time::OffsetDateTime::now_utc(),
+    )?;
+    usage.retain(|row| authorized.contains(row));
+    Ok((usage, spend))
+}
+
 // Rebuild after renewal and before each retry. Only a still authorized,
 // byte identical pending event may be retried after a lost reply.
 fn prepare_upload(
+    app: &AppHandle<impl tauri::Runtime>,
     store: &dyn SecretStore,
     device_id: &str,
     spend_allowed: bool,
     retry: bool,
 ) -> Result<Option<(SyncCursor, SyncEnvelope)>, AccountFailure> {
     let observed_at = now_rfc3339()?;
-    let (usage, spend) = sync_rows(store, &observed_at, spend_allowed)?;
+    let (usage, spend) = published_sync_rows(app, store, &observed_at, spend_allowed)?;
     if usage.is_empty() && spend.is_empty() {
         return Ok(None);
     }
@@ -1595,13 +1649,16 @@ fn prepare_upload(
     Ok(Some((cursor, envelope)))
 }
 
-pub(crate) async fn sync_snapshot(store: &dyn SecretStore) -> Result<bool, AccountFailure> {
+pub(crate) async fn sync_snapshot(
+    app: &AppHandle<impl tauri::Runtime>,
+    store: &dyn SecretStore,
+) -> Result<bool, AccountFailure> {
     static UPLOAD: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
     let _upload = UPLOAD.lock().await;
     if !sync_choice(store, None)? {
         return Ok(false);
     }
-    let (usage, spend) = sync_rows(store, &now_rfc3339()?, true)?;
+    let (usage, spend) = published_sync_rows(app, store, &now_rfc3339()?, true)?;
     if usage.is_empty() && spend.is_empty() {
         return Ok(false);
     }
@@ -1616,7 +1673,7 @@ pub(crate) async fn sync_snapshot(store: &dyn SecretStore) -> Result<bool, Accou
     );
     let http = client()?;
     upload_snapshot(
-        store, &device_id, entitlement,
+        app, store, &device_id, entitlement,
         |token, payload| {
             let response = sync_request(&http, &endpoint, &access_token, token, payload)
                 .map(|request| http.execute(request));
@@ -1635,6 +1692,7 @@ pub(crate) async fn sync_snapshot(store: &dyn SecretStore) -> Result<bool, Accou
 }
 
 async fn upload_snapshot<S, R>(
+    app: &AppHandle<impl tauri::Runtime>,
     store: &dyn SecretStore,
     device_id: &str,
     mut entitlement: Option<String>,
@@ -1660,7 +1718,7 @@ where
             |token| {
                 // Both a lost reply and a repeat after 401 need the same pending event.
                 let started = post_envelope(
-                    store, device_id, token.is_some(), sent.is_some(),
+                    app, store, device_id, token.is_some(), sent.is_some(),
                     |cursor, sequence, payload| {
                         sent = Some((cursor, sequence));
                         send(token.as_deref(), payload)
@@ -2155,26 +2213,34 @@ pub async fn account_logout(store: State<'_, KeyringStore>) -> Result<(), Accoun
 }
 
 #[tauri::command]
-pub async fn account_sync_snapshot(store: State<'_, KeyringStore>) -> Result<bool, AccountFailure> {
-    sync_snapshot(store.inner()).await
+pub async fn account_sync_snapshot(app: AppHandle, store: State<'_, KeyringStore>) -> Result<bool, AccountFailure> {
+    sync_snapshot(&app, store.inner()).await
 }
 
 #[tauri::command]
 pub async fn account_sync_configured_snapshot(
+    app: AppHandle,
     configured_providers: Vec<String>,
     store: State<'_, KeyringStore>,
 ) -> Result<bool, AccountFailure> {
     save_configured_providers(store.inner(), configured_providers)?;
-    sync_snapshot(store.inner()).await
+    sync_snapshot(&app, store.inner()).await
 }
 
-pub fn spawn_sync() {
+async fn sync_timer(view: AppHandle<impl tauri::Runtime>) -> tokio::time::Interval {
+    // An upload sends only what the window shows. Without a view the first
+    // one would fail and the next is five minutes away.
+    let _ = tauri::async_runtime::spawn_blocking(move || crate::desktop_view::first(&view).is_ok()).await;
+    tokio::time::interval(Duration::from_secs(5 * 60))
+}
+
+pub fn spawn_sync(app: AppHandle) {
     tauri::async_runtime::spawn(async move {
+        let mut interval = sync_timer(app.clone()).await;
         let store = KeyringStore;
-        let mut interval = tokio::time::interval(Duration::from_secs(5 * 60));
         loop {
             interval.tick().await;
-            let _ = sync_snapshot(&store).await;
+            let _ = sync_snapshot(&app, &store).await;
         }
     });
 }
@@ -2701,6 +2767,42 @@ mod tests {
         save_configured_providers(store, vec!["antigravity".into()]).unwrap();
     }
 
+    fn publish_for_sync() -> tauri::App<tauri::test::MockRuntime> {
+        let app = tauri::test::mock_builder()
+            .build(tauri::generate_context!(test = true)).unwrap();
+        crate::desktop_view::test_cache(app.handle()).unwrap();
+        app
+    }
+
+    #[tokio::test]
+    async fn first_upload_waits_for_the_first_published_view() {
+        let app = tauri::test::mock_builder()
+            .manage(crate::desktop_view::DesktopView::default())
+            .build(tauri::generate_context!(test = true)).unwrap();
+        let store = InMemorySecrets::new();
+        cache_sync_reading(&store);
+        let mut first = Box::pin(sync_timer(app.handle().clone()));
+        assert!(tokio::time::timeout(Duration::from_millis(50), &mut first).await.is_err());
+        crate::desktop_view::test_cache(app.handle()).unwrap();
+        let mut timer = first.await;
+        tokio::time::timeout(Duration::from_secs(1), timer.tick()).await.unwrap();
+        let upload = prepare_upload(app.handle(), &store, "device", false, false).unwrap().unwrap();
+        assert_eq!(upload.1.usage_samples.len(), 1);
+    }
+
+    #[test]
+    fn the_upload_cannot_get_ahead_of_the_published_window() {
+        let store = InMemorySecrets::new();
+        let app = publish_for_sync();
+        cache_sync_reading(&store);
+        let prepare = || prepare_upload(app.handle(), &store, "device", false, false).unwrap();
+        assert!(prepare().is_none(), "unpublished reading reached sync");
+        crate::desktop_view::test_cache(app.handle()).unwrap();
+        assert_eq!(prepare().unwrap().1.usage_samples.len(), 1);
+        std::fs::remove_file(crate::state::state_directory().unwrap().join("openlimiter-cache.json")).unwrap();
+        assert!(prepare().is_none(), "withdrawn reading reached sync");
+    }
+
     #[test]
     fn sync_consent_keeps_the_configured_list_in_the_store_and_respects_switches_after_a_cache_write() {
         let store = InMemorySecrets::new();
@@ -2827,8 +2929,9 @@ mod tests {
         assert!(sync_choice(&store, None).unwrap());
         let mut sent = 0;
         let mut renewed = false;
+        let app = publish_for_sync();
         let result = upload_snapshot(
-            &store, "device", Some("old".into()),
+            app.handle(), &store, "device", Some("old".into()),
             |_, _| {
                 sent += 1;
                 std::future::ready(Ok((401, serde_json::Value::Null)))
@@ -2858,8 +2961,9 @@ mod tests {
             assert!(sync_choice(&store, None).unwrap());
             let mut sent = 0;
             let mut renewals = 0;
+            let app = publish_for_sync();
             let result = upload_snapshot(
-                &store, "device", Some("old".into()),
+                app.handle(), &store, "device", Some("old".into()),
                 |_, _| {
                     sent += 1;
                     let status = if sent == 1 { Some(first) } else { second };
@@ -2888,8 +2992,9 @@ mod tests {
         cache_sync_reading(&store);
         assert!(sync_choice(&store, None).unwrap());
         let mut sent = Vec::new();
+        let app = publish_for_sync();
         let result = upload_snapshot(
-            &store, "device", Some("old".into()),
+            app.handle(), &store, "device", Some("old".into()),
             |token, payload| {
                 sent.push((token.unwrap().to_string(), payload));
                 std::future::ready(match sent.len() {
@@ -2920,7 +3025,8 @@ mod tests {
         cache_sync_reading(&store);
         let cursor = SyncCursor::new("9c1d4f60-2e83-4b17-8a5c-71e0d3f95b46").settled(3);
         save_cursor(&store, &cursor).unwrap();
-        let prepare = |retry| prepare_upload(&store, &cursor.device_id, false, retry).unwrap();
+        let app = publish_for_sync();
+        let prepare = |retry| prepare_upload(app.handle(), &store, &cursor.device_id, false, retry).unwrap();
         let (_, pending) = prepare(false).unwrap();
         save_cursor(&store, &cursor.awaiting(&pending)).unwrap();
         assert_eq!(prepare(true).unwrap().1, pending);
@@ -2930,7 +3036,7 @@ mod tests {
             "pendingEventId":"event", "pendingObservedAt":pending.observed_at, "pendingDigest":"digest"
         }).to_string()).unwrap();
         store.store_secret(SYNC_SETTING_CREDENTIAL_ID, "false").unwrap();
-        assert!(!sync_snapshot(&store).await.unwrap());
+        assert!(!sync_snapshot(app.handle(), &store).await.unwrap());
         let cleared = load_cursor(&store, &cursor.device_id);
         assert_eq!(cleared, cursor, "off kept a pending desktop event");
         assert_eq!(serde_json::from_str::<serde_json::Value>(&std::fs::read_to_string(terminal).unwrap()).unwrap(),
@@ -3014,7 +3120,8 @@ mod tests {
         cache_sync_reading(&store);
         assert!(sync_choice(&store, Some(true)).unwrap());
         let device = "9c1d4f60-2e83-4b17-8a5c-71e0d3f95b46";
-        let sent = post_envelope(&store, device, false, false, |_, _, _| ()).unwrap();
+        let app = publish_for_sync();
+        let sent = post_envelope(app.handle(), &store, device, false, false, |_, _, _| ()).unwrap();
         assert!(sent.is_none(), "request started after Off");
         assert!(load_cursor(&store, device).pending_event_id.is_none());
     }
@@ -3024,14 +3131,15 @@ mod tests {
         let store = InMemorySecrets::new();
         cache_sync_reading(&store);
         let id = "9c1d4f60-2e83-4b17-8a5c-71e0d3f95b46";
-        let (cursor, pending) = prepare_upload(&store, id, false, false).unwrap().unwrap();
+        let app = publish_for_sync();
+        let (cursor, pending) = prepare_upload(app.handle(), &store, id, false, false).unwrap().unwrap();
         save_cursor(&store, &cursor.awaiting(&pending)).unwrap();
         let file = crate::state::state_directory().unwrap().join(SYNC_CONSENT_FILE);
         std::fs::write(&file, r#"{"version":1,"enabled":true,"resetDesktop":true}"#).unwrap();
         migrate_sync_settings(&store);
         assert_eq!(load_cursor(&store, id), cursor);
         assert!(sync_choice(&store, None).unwrap());
-        assert!(prepare_upload(&store, id, false, true).unwrap().is_none());
+        assert!(prepare_upload(app.handle(), &store, id, false, true).unwrap().is_none());
         assert!(!read_consent(file.parent().unwrap()).unwrap().unwrap().reset_desktop);
     }
 
@@ -3965,6 +4073,65 @@ mod tests {
         assert_eq!(rows[0].usage_percent, None);
         assert_eq!(rows[0].amount, Some(12.34));
         assert_eq!(rows[0].currency.as_deref(), Some("USD"));
+    }
+
+    #[test]
+    fn a_balance_a_tool_states_in_money_syncs_its_amount_and_currency() {
+        let now = time::OffsetDateTime::parse(
+            "2026-09-07T12:00:00Z",
+            &time::format_description::well_known::Rfc3339,
+        )
+        .expect("a clock");
+        let balance = |provider: &str, value: f64| serde_json::json!({
+            "provider": provider, "meter": "BALANCE", "unit": "CREDITS", "value": value,
+            "kind": "money_balance", "currency": "USD",
+            "accountId": format!("{}-personal", provider.to_ascii_lowercase()), "resetAt": null,
+            "observedAt": "2026-09-07T11:59:30.000Z", "expiresAt": "2026-09-07T12:04:30.000Z"
+        });
+        let document = serde_json::json!({ "version": 2, "snapshots": [
+            balance("COPILOT", 8.0),
+            { "provider": "AMP", "meter": "OTHER", "unit": "PERCENT", "value": 3.0 },
+            { "provider": "AMP", "meter": "FREE", "unit": "PERCENT", "value": 3.0,
+              "observedAt": "2026-09-07T12:01:00.000Z" },
+            balance("HERMES", 0.0),
+            balance("COMMANDCODE", 15.0),
+            balance("CRUSH", 18.25),
+            {
+                "provider": "HERMES", "meter": "MONTHLY", "unit": "PERCENT", "value": 30.0,
+                "accountId": "hermes-personal", "resetAt": "2026-09-30T00:00:00.000Z",
+                "observedAt": "2026-09-07T11:59:30.000Z", "expiresAt": "2026-09-07T12:04:30.000Z"
+            },
+            /* Credits that are not money, and a balance with no currency, stay out. */
+            {
+                "provider": "CODEX", "meter": "CREDITS", "unit": "CREDITS", "value": 40.0,
+                "accountId": "codex-personal", "resetAt": null,
+                "observedAt": "2026-09-07T11:59:30.000Z", "expiresAt": "2026-09-07T12:04:30.000Z"
+            },
+            {
+                "provider": "CRUSH", "meter": "OTHER", "unit": "CREDITS", "value": 3.0,
+                "kind": "money_balance", "accountId": "crush-personal", "resetAt": null,
+                "observedAt": "2026-09-07T11:59:30.000Z", "expiresAt": "2026-09-07T12:04:30.000Z"
+            }
+        ]});
+        let configured = ["HERMES", "COMMANDCODE", "CRUSH", "CODEX", "AMP", "COPILOT"]
+            .into_iter()
+            .map(str::to_string)
+            .collect::<HashSet<String>>();
+        let rows = usage_samples_from_cache(&document, &configured, "2026-09-07T12:00:00.000Z", now)
+            .expect("rows");
+        let shown = rows
+            .iter()
+            .map(|row| (row.provider.as_str(), row.meter.as_str(), row.usage_percent, row.amount, row.currency.as_deref()))
+            .collect::<Vec<_>>();
+        assert_eq!(
+            shown,
+            vec![
+                ("COMMANDCODE", "BALANCE", None, Some(15.0), Some("USD")),
+                ("CRUSH", "BALANCE", None, Some(18.25), Some("USD")),
+                ("HERMES", "BALANCE", None, Some(0.0), Some("USD")),
+                ("HERMES", "MONTHLY", Some(30.0), None, None),
+            ]
+        );
     }
 
     #[test]

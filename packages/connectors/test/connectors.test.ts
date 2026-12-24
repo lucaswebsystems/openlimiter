@@ -191,8 +191,8 @@ describe.each(cases)("$name parser", ({ parser, fixture, provider, huge }) => {
 });
 
 describe("connector contracts", () => {
-  it("ships ten connectors with Codex and Cursor verified on fixtures", () => {
-    expect(connectors).toHaveLength(10);
+  it("ships sixteen connectors with Codex and Cursor verified on fixtures", () => {
+    expect(connectors).toHaveLength(16);
     const fixtureVerified = new Set(["codex", "cursor"]);
     expect(connectors.every((connector) => connector.labels.verification ===
       (fixtureVerified.has(connector.id) ? "VERIFIED_FIXTURES" : "UNVERIFIED")))

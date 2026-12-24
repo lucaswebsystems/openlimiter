@@ -64,6 +64,14 @@ export const OPENROUTER_CREDITS_DOCS_URL =
 export const GROK_BILLING_SOURCE_URL =
   "https://github.com/xai-org/grok-build/blob/main/crates/codegen/xai-grok-shell/src/extensions/billing.rs";
 
+/** The Hermes source that reads the Nous Portal account and draws its gauge. */
+export const HERMES_ACCOUNT_SOURCE_URL =
+  "https://github.com/NousResearch/hermes-agent/blob/main/hermes_cli/nous_account.py";
+
+/** The Crush source that reads the Charm Hyper credit balance. */
+export const CRUSH_CREDITS_SOURCE_URL =
+  "https://github.com/charmbracelet/crush/blob/main/internal/agent/hyper/provider.go";
+
 export const KIMI_USAGE_SOURCE_URL =
   "https://github.com/MoonshotAI/kimi-code/blob/main/packages/oauth/src/managed-usage.ts";
 
@@ -278,6 +286,71 @@ export function kimiFixture(now: string = FIXTURE_NOW): Record<string, unknown> 
   };
 }
 
+/** Hermes's Nous Portal account, in the shape `hermes_cli/nous_account.py` reads. */
+export function hermesFixture(now: string = FIXTURE_NOW): Record<string, unknown> {
+  return {
+    subscription: {
+      plan: "Plus",
+      monthly_credits: 20,
+      credits_remaining: 14,
+      current_period_end: offset(now, 21 * ONE_DAY)
+    },
+    paid_service_access: { allowed: true, purchased_credits_remaining: 7.5 }
+  };
+}
+
+/** Command Code's credits, in the shape its CLI bundle reads. */
+export function commandcodeFixture(now: string = FIXTURE_NOW): Record<string, unknown> {
+  return {
+    credits: { monthlyCredits: 12.5, purchasedCredits: 2, freeCredits: 0.5, planId: "individual-pro" },
+    windowLimits: {
+      fiveHour: { used: 3, cap: 12, resetAt: (epochOffset(now, 2 * 3_600)) * 1_000 },
+      weekly: { used: 30, cap: 60, resetAt: (epochOffset(now, 4 * ONE_DAY)) * 1_000 }
+    }
+  };
+}
+
+/** GitHub Copilot's quota report, in the shape CodexBar reads. */
+export function copilotFixture(now: string = FIXTURE_NOW): Record<string, unknown> {
+  return {
+    copilot_plan: "individual",
+    quota_reset_date: offset(now, 21 * ONE_DAY),
+    quota_snapshots: {
+      premium_interactions: { entitlement: 300, remaining: 210, percent_remaining: 70, unlimited: false },
+      chat: { entitlement: 0, remaining: 0, percent_remaining: 100, unlimited: true }
+    }
+  };
+}
+
+/** Amp's balance procedure reply, in the shape its CLI prints. */
+export function ampFixture(): Record<string, unknown> {
+  return {
+    ok: true,
+    result: {
+      displayText: "Signed in as person\nAmp Free: $7.50 / $10 remaining (replenishes +$0.42 / hour)\n" +
+        "Individual credits: $4.25 remaining"
+    }
+  };
+}
+
+/** Kiro's usage limits, in the shape CodexBar reads. */
+export function kiroFixture(now: string = FIXTURE_NOW): Record<string, unknown> {
+  return {
+    usageBreakdownList: [{
+      resourceType: "CREDIT",
+      currentUsageWithPrecision: 120,
+      usageLimitWithPrecision: 500,
+      currentOveragesWithPrecision: 0,
+      nextDateReset: epochOffset(now, 21 * ONE_DAY)
+    }]
+  };
+}
+
+/** Charm Hyper's credits, in the shape Crush reads. */
+export function crushFixture(): Record<string, unknown> {
+  return { balance: 95 };
+}
+
 /**
  * The one fixture in the red band.
  *
@@ -469,6 +542,75 @@ export const documentedFixtures: readonly DocumentedFixture[] = [
     note: "The official Kimi CLI source publishes the usage summary and provider defined windows.",
     expectedMeters: 2,
     build: (now) => kimiFixture(now)
+  },
+  {
+    id: "hermes.official_source.account",
+    connector: "hermes",
+    docsUrl: HERMES_ACCOUNT_SOURCE_URL,
+    reviewedAt: "2026-11-04",
+    sourceStatus: "official",
+    note: "The official Hermes source reads subscription.monthly_credits, credits_remaining, " +
+      "current_period_end and paid_service_access.purchased_credits_remaining.",
+    expectedMeters: 2,
+    build: (now) => hermesFixture(now)
+  },
+  {
+    id: "commandcode.provisional.credits",
+    connector: "commandcode",
+    docsUrl: null,
+    reviewedAt: "2026-11-04",
+    sourceStatus: "provisional",
+    note: "The credits reply as the command-code 1.88.2 bundle reads it on 2026-11-04: " +
+      "credits and windowLimits with used, cap and resetAt. The bundle is unlicensed " +
+      "and Command Code documents none of it, so this is design evidence only.",
+    expectedMeters: 3,
+    build: (now) => commandcodeFixture(now)
+  },
+  {
+    id: "copilot.provisional.user",
+    connector: "copilot",
+    docsUrl: null,
+    reviewedAt: "2026-11-04",
+    sourceStatus: "provisional",
+    note: "The Copilot quota report as CodexBar's CopilotUsageFetcher reads it on 2026-11-04: " +
+      "quota_snapshots with percent_remaining and unlimited, and quota_reset_date. GitHub " +
+      "documents none of it, so this is design evidence only.",
+    expectedMeters: 1,
+    build: (now) => copilotFixture(now)
+  },
+  {
+    id: "amp.provisional.balance",
+    connector: "amp",
+    docsUrl: null,
+    reviewedAt: "2026-11-04",
+    sourceStatus: "provisional",
+    note: "The balance procedure reply as the Amp CLI prints it and CodexBar parses it on " +
+      "2026-11-04: a displayText with the Amp Free and Individual credits lines. Amp " +
+      "documents none of it, so this is design evidence only.",
+    expectedMeters: 2,
+    build: () => ampFixture()
+  },
+  {
+    id: "kiro.provisional.usage_limits",
+    connector: "kiro",
+    docsUrl: null,
+    reviewedAt: "2026-11-04",
+    sourceStatus: "provisional",
+    note: "The GetUsageLimits reply as CodexBar's KiroUsageLimitsAPI reads it on 2026-11-04: " +
+      "usageBreakdownList with one CREDIT entry and nextDateReset in epoch seconds. AWS " +
+      "documents none of it for Kiro, so this is design evidence only.",
+    expectedMeters: 1,
+    build: (now) => kiroFixture(now)
+  },
+  {
+    id: "crush.official_source.credits",
+    connector: "crush",
+    docsUrl: CRUSH_CREDITS_SOURCE_URL,
+    reviewedAt: "2026-11-04",
+    sourceStatus: "official",
+    note: "The official Crush source reads the balance field of the Hyper credits reply.",
+    expectedMeters: 1,
+    build: () => crushFixture()
   },
   {
     id: "manual.documented.plan",
@@ -694,6 +836,70 @@ export const kimiSanitizedLive: SanitizedLiveFixture = {
   build: () => null
 };
 
+/** PENDING CAPTURE: the four tools read from their own saved sign in. */
+export const toolLoginSanitizedLive: readonly SanitizedLiveFixture[] = [
+  {
+    id: "hermes.live.pending",
+    connector: "hermes",
+    status: "pending_capture",
+    capturedAt: null,
+    providerVersion: null,
+    skipReason: "PENDING CAPTURE: the fixture follows the tool's own source, not a live Hermes account.",
+    expectedMeters: 0,
+    build: () => null
+  },
+  {
+    id: "commandcode.live.pending",
+    connector: "commandcode",
+    status: "pending_capture",
+    capturedAt: null,
+    providerVersion: null,
+    skipReason: "PENDING CAPTURE: the fixture follows the tool's own source, not a live Command Code account.",
+    expectedMeters: 0,
+    build: () => null
+  },
+  {
+    id: "copilot.live.pending",
+    connector: "copilot",
+    status: "pending_capture",
+    capturedAt: null,
+    providerVersion: null,
+    skipReason: "PENDING CAPTURE: the fixture follows a meter that reads the tool, not a live GitHub Copilot account.",
+    expectedMeters: 0,
+    build: () => null
+  },
+  {
+    id: "amp.live.pending",
+    connector: "amp",
+    status: "pending_capture",
+    capturedAt: null,
+    providerVersion: null,
+    skipReason: "PENDING CAPTURE: the fixture follows a meter that reads the tool, not a live Amp account.",
+    expectedMeters: 0,
+    build: () => null
+  },
+  {
+    id: "kiro.live.pending",
+    connector: "kiro",
+    status: "pending_capture",
+    capturedAt: null,
+    providerVersion: null,
+    skipReason: "PENDING CAPTURE: the fixture follows a meter that reads the tool, not a live Kiro account.",
+    expectedMeters: 0,
+    build: () => null
+  },
+  {
+    id: "crush.live.pending",
+    connector: "crush",
+    status: "pending_capture",
+    capturedAt: null,
+    providerVersion: null,
+    skipReason: "PENDING CAPTURE: the fixture follows the tool's own source, not a live Crush account.",
+    expectedMeters: 0,
+    build: () => null
+  }
+];
+
 /* ------------------------------------------------------------------ *
  * Rebuilding a payload from a reduced capture
  *
@@ -734,7 +940,8 @@ export const sanitizedLiveFixtures: readonly SanitizedLiveFixture[] = [
   antigravitySanitizedLive,
   opencodeSanitizedLive,
   grokSanitizedLive,
-  kimiSanitizedLive
+  kimiSanitizedLive,
+  ...toolLoginSanitizedLive
 ];
 
 /* ------------------------------------------------------------------ *
@@ -968,6 +1175,12 @@ const genericIds: readonly ConnectorId[] = [
   "opencode",
   "grok",
   "kimi",
+  "hermes",
+  "commandcode",
+  "copilot",
+  "amp",
+  "kiro",
+  "crush",
   "manual"
 ];
 

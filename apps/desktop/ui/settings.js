@@ -306,9 +306,6 @@ const SNOOZE_WINDOWS = [
   { label: "12 hours", minutes: 60 * 12 },
 ];
 
-/* The tools the menu can switch, in the order the directory lists them. */
-const TOOL_SWITCHES = ["CLAUDE", "CODEX", "ANTIGRAVITY", "GEMINI_CLI", "GROK", "KIMI", "OPENCODE", "OPENROUTER", "CURSOR"];
-
 const PRESETS = [
   /* Each tile shows its own canvas, surface and accent, from theme.css,
      whatever preset the window wears. */

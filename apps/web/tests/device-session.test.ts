@@ -121,6 +121,18 @@ describe("meter contract v2", () => {
     stale: true,
   };
 
+  it("draws tool balances once in the phone provider row with the desktop expiry", () => {
+    for (const provider of ["HERMES", "COMMANDCODE", "AMP", "CRUSH"]) {
+      const row = meterRowOf({ ...balanceRow, provider, code: "BALANCE", currency: "USD", stale: false })!;
+      expect(snapshotFromMeterRow(row)).toMatchObject({
+        provider, value: 15, unit: "CREDITS", kind: "money_balance", currency: "USD",
+        expiresAt: "2026-09-04T12:02:45.000Z",
+      });
+      expect(amountRows([row], [provider])).toEqual([]);
+      expect(snapshotFromMeterRow({ ...row, stale: true })?.expiresAt).toBe(row.observedAt);
+    }
+  });
+
   it("accepts a row with a percentage and a row with only money", () => {
     expect(meterRowOf(percentRow)).toMatchObject({ percent: 82.5, amount: null });
     expect(meterRowOf(balanceRow)).toMatchObject({ amount: 15, currency: "CNY", stale: true });

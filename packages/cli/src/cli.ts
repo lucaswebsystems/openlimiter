@@ -10,6 +10,7 @@ import {
   clearRefreshSpawnFailure,
   credentialRevision,
   persistAcquiredReport,
+  LOGIN_TOOL_NAMES,
   providerMeterLabel,
   providerMeterVisible,
   resetPassed,
@@ -2353,22 +2354,23 @@ async function syncCommandLocked(dependencies: CliDependencies, owned: () => Pro
     snapshots,
     sessionOwned: () => sessionMatches(directory, active, owned)
   });
+  const local = "localCredits" in result && result.localCredits ? " Credits without a currency stay on this device." : "";
   if (result.kind === "accepted") {
     const tier = "tier " + (result.tier ?? "free");
     const skipped = Object.entries(result.skipped ?? {});
     if (result.rows >= result.sent && skipped.length === 0) {
-      return succeed("Synced: accepted, " + tier + ", rows " + String(result.rows) + ".");
+      return succeed("Synced: accepted, " + tier + ", rows " + String(result.rows) + "." + local);
     }
     // The server gives no reason for a reading that is no newer than the one it holds.
     const held = result.sent - result.rows - skipped.reduce((sum, [, count]) => sum + count, 0);
     if (held > 0) skipped.unshift(["already_up_to_date", held]);
     return succeed("Synced: " + String(result.rows) + " of " + String(result.sent) + " rows stored, " + tier +
-      ". Not stored: " + skipped.map(([reason, count]) => reason.replaceAll("_", " ") + " (" + String(count) + ")").join(", ") + ".");
+      ". Not stored: " + skipped.map(([reason, count]) => reason.replaceAll("_", " ") + " (" + String(count) + ")").join(", ") + "." + local);
   }
   if (result.kind === "off") return succeed(SYNC_OFF);
   if (result.kind === "unreadable") return fail(EXIT_FAILURE, SYNC_UNREADABLE);
   if (result.kind === "providers_unreadable") return fail(EXIT_FAILURE, PROVIDERS_UNREADABLE);
-  if (result.kind === "nothing_to_sync") return succeed("openlimiter sync: nothing to sync yet.");
+  if (result.kind === "nothing_to_sync") return succeed("openlimiter sync: nothing to sync yet." + local);
   if (result.kind === "revoked") {
     if (await sessionMatches(directory, active, owned)) await deleteSession(directory);
     return fail(EXIT_FAILURE, REVOKED_SENTENCE);
@@ -2413,6 +2415,7 @@ const SETUP_TOOLS = [
 ] as const;
 
 function setupName(provider: ProviderCode): string {
+  if (Object.hasOwn(LOGIN_TOOL_NAMES, provider)) return LOGIN_TOOL_NAMES[provider as keyof typeof LOGIN_TOOL_NAMES];
   return SETUP_TOOLS.find(tool => tool.provider === provider)?.name ??
     (provider === "MANUAL" ? "Manual" : "OpenRouter");
 }

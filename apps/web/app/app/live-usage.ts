@@ -1,4 +1,6 @@
 import {
+  LOGIN_TOOL_NAMES,
+  PROVIDER_CODES,
   RETENTION_MILLISECONDS,
   freshnessPolicy,
   resetPassed,
@@ -9,17 +11,7 @@ import {
 } from "./engine/generated/core";
 import type { SyncedProviderUsage } from "@/lib/synced-usage";
 
-const CONNECTOR_PROVIDERS: Readonly<Record<string, ProviderCode | undefined>> = {
-  antigravity: "ANTIGRAVITY",
-  claude: "CLAUDE",
-  codex: "CODEX",
-  cursor: "CURSOR",
-  "gemini-cli": "GEMINI_CLI",
-  grok: "GROK",
-  kimi: "KIMI",
-  opencode: "OPENCODE",
-  openrouter: "OPENROUTER",
-};
+const supported = new Set<string>(PROVIDER_CODES.filter(code => code !== "MANUAL"));
 
 /** A numeric quota row, identified by its contract rather than its meter name. */
 export function isKnownQuotaMeter(snapshot: Snapshot): boolean {
@@ -129,44 +121,48 @@ export function snapshotsFromSyncedUsage(
   now: string,
   fallbackLabel?: (count: number) => string,
 ): Snapshot[] {
-  const supported = new Set<string>(Object.keys(CONNECTOR_PROVIDERS).map((key) => CONNECTOR_PROVIDERS[key]).filter(Boolean) as string[]);
   const snapshots = providers.flatMap((provider) => {
     if (!supported.has(provider.provider)) return [];
+    const login = Object.hasOwn(LOGIN_TOOL_NAMES, provider.provider);
+    const source = login ? "internal_payload" : "documented_api";
     return provider.windows.flatMap((window): Snapshot[] => {
-      const balance = provider.provider === "OPENROUTER" && window.windowName === "ACCOUNT_BALANCE" &&
-        window.percentage === null && window.amount !== undefined && window.currency !== undefined &&
-        window.kind === "money_balance";
-      if (!balance && window.percentage === null) return [];
+      /* Every money balance the desktop synced, OpenRouter's account balance
+         and the balances a tool states with no total, carries its amount and
+         currency and no percentage. */
+      const balance = window.percentage === null && window.amount !== undefined &&
+        window.currency !== undefined && window.kind === "money_balance";
+      const value = balance ? window.amount : window.percentage;
+      if (value === null || value === undefined) return [];
       return [{
-      provider: provider.provider as ProviderCode,
-      meter: window.windowName,
-      value: balance ? window.amount ?? 0 : window.percentage ?? 0,
-      unit: balance ? "CREDITS" : "PERCENT",
-      window: { kind: balance ? "lifetime" : "rolling" },
-      resetAt: window.resetAt,
-      source: "documented_api",
-      precision: "exact",
-      observedAt: window.observedAt,
-      // An already stale reading has no remaining fresh time.
-      expiresAt: window.stale ? window.observedAt : freshnessPolicy({
-        sourceClass: "documented_api",
-        observedAt: window.observedAt,
-        now,
-        provider: provider.provider,
+        provider: provider.provider as ProviderCode,
         meter: window.windowName,
-        writer: "desktop",
-      }).expiresAt,
-      accountId: provider.accountId,
-      ...(provider.accountLabel === null ? {} : { accountLabel: provider.accountLabel }),
-      ...(balance ? { kind: "money_balance" as const, currency: window.currency } : {}),
-      labels: {
-        credentialOrigin: "official-local-tool",
-        dataInterfaceStatus: "documented-api",
-        automationRisk: "low",
-        verification: "UNVERIFIED",
-      },
-      provenance: { sourceKind: "remote_api", observedVia: "remote_http" },
-    }];
+        value,
+        unit: balance ? "CREDITS" : "PERCENT",
+        window: { kind: balance ? "lifetime" : "rolling" },
+        resetAt: window.resetAt,
+        source,
+        precision: "exact",
+        observedAt: window.observedAt,
+        // An already stale reading has no remaining fresh time.
+        expiresAt: window.stale ? window.observedAt : freshnessPolicy({
+          sourceClass: source,
+          observedAt: window.observedAt,
+          now,
+          provider: provider.provider,
+          meter: window.windowName,
+          writer: "desktop",
+        }).expiresAt,
+        accountId: provider.accountId,
+        ...(provider.accountLabel === null ? {} : { accountLabel: provider.accountLabel }),
+        ...(balance ? { kind: "money_balance" as const, currency: window.currency } : {}),
+        labels: {
+          credentialOrigin: "official-local-tool",
+          dataInterfaceStatus: login ? "internal-endpoint" : "documented-api",
+          automationRisk: login ? "high" : "low",
+          verification: "UNVERIFIED",
+        },
+        provenance: { sourceKind: "remote_api", observedVia: "remote_http" },
+      }];
     });
   });
   return visibleQuotaSnapshots(snapshots, now, fallbackLabel);

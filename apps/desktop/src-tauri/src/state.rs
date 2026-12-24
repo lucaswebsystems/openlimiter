@@ -240,6 +240,34 @@ mod tests {
     const DOCUMENT: &str = r#"{"version":2,"snapshots":[]}"#;
 
     #[test]
+    fn every_new_tool_survives_a_legacy_cache_replacement() {
+        let fixture: serde_json::Value = serde_json::from_str(include_str!(
+            "../../../../packages/core/fixtures/cache-providers.json"
+        )).unwrap();
+        let root = super::state_directory().unwrap();
+        let writer = crate::cache_write::CacheWriter::at_state_directory();
+        let mut rows = Vec::new();
+        for &code in crate::native_snapshot::PROVIDER_CODES {
+            if crate::cache_write::legacy(code) {
+                continue;
+            }
+            let mut row = fixture["row"].clone();
+            row["provider"] = serde_json::json!(code);
+            rows.push(row);
+        }
+        assert_eq!(rows.len(), 6);
+        let session = writer.begin().unwrap();
+        let document = serde_json::json!({"version":3, "snapshots":rows});
+        writer.commit(&document.to_string(), session.generation).unwrap();
+        let extra = root.join(super::PROVIDER_CACHE_FILE_NAME);
+        let before = std::fs::read(&extra).unwrap();
+        std::fs::write(root.join(super::CACHE_FILE_NAME), DOCUMENT).unwrap();
+        let text = super::read_cache_document().unwrap().unwrap();
+        assert_eq!(crate::native_snapshot::display_snapshots(Some(&text)).len(), 6);
+        assert_eq!(std::fs::read(extra).unwrap(), before);
+    }
+
+    #[test]
     fn provider_cache_keeps_unknown_rows_and_suppressions_private() {
         use crate::native_snapshot::{display_snapshots, prune_cache, purge_connection_rows};
         use serde_json::{json, Value};

@@ -1,3 +1,4 @@
+import { LOGIN_TOOL_NAMES, isLoginMoneyBalance, loginMeterUnit } from "@/app/app/engine/generated/core";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { callProFunction } from "@/lib/pro";
 
@@ -128,10 +129,13 @@ function rowOf(value: unknown): UsageRow | null {
   const accountId = typeof row.account_id === "string" ? row.account_id : "";
   const windowId = typeof row.window_id === "string" ? row.window_id : "";
   if (provider === "OPENROUTER" && windowId === "CREDITS") return null;
-  const balance = provider === "OPENROUTER" && windowId === "ACCOUNT_BALANCE";
   const percentage = row.used_percent === null || row.used_percent === undefined
     ? null
     : Number(row.used_percent);
+  const balance = (provider === "OPENROUTER" && windowId === "ACCOUNT_BALANCE") ||
+    isLoginMoneyBalance(provider, windowId);
+  if (Object.hasOwn(LOGIN_TOOL_NAMES, provider) && !balance &&
+      loginMeterUnit(provider, windowId) !== "percent_used") return null;
   const amount = typeof row.amount === "number" ? row.amount : Number.NaN;
   const currency = row.currency === "USD" || row.currency === "CNY" ? row.currency : null;
   const resetsAt = row.resets_at === null || row.resets_at === undefined

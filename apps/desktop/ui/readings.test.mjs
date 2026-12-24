@@ -81,6 +81,15 @@ test("a stored connection keeps its tool on Usage: connected waits, signed out o
   assert.equal(unset, undefined);
 });
 
+test("a refused Amp login keeps the renewal instruction on Usage and Tools", () => {
+  const detections = { providers: [{ provider_id: "amp", state: "present", accounts: [{ auth_state: "stale" }] }] };
+  const { usage, tools } = splitInventory(inventoryModel({ detections }, now));
+  for (const row of [usage[0], tools[0]]) {
+    assert.match(row.note, /Open Amp once/u);
+    assert.equal(row.action.label, "Check again");
+  }
+});
+
 test("a tool that needs a sign in keeps a row on Usage, with the same action Connect Tools offers", async () => {
   const detections = { providers: [{ provider_id: "gemini-cli", state: "installed_logged_out" }] };
   const model = inventoryModel({ detections, flags: [{ provider: "GROK", reason: "account_not_connected", fixKind: "sign_in" }] }, now);
@@ -539,6 +548,31 @@ test("money balances keep their amount and omit the empty bar track", () => {
   }
 });
 
+test("explains why credits without a currency stay on this device", () => {
+  const rows = ["CRUSH"].map(provider => ({
+    ...fixtures.projected.snapshots[0], provider, accountId: "account", meter: "BALANCE", unit: "CREDITS",
+    kind: undefined, value: 10, window: { kind: "lifetime" }, observedAt: now, resetAt: null,
+  }));
+  const model = limitsModel(projectSnapshots(rows, now).snapshots, now);
+  for (const row of rows) {
+    assert.equal(model.find(p => p.code === row.provider)?.windows[0]?.limit,
+      "Credits without a currency stay on this device.");
+  }
+});
+
+test("a tool that states only the dollars left shows money, not credits and not a bar", () => {
+  const base = fixtures.projected.snapshots[0];
+  const row = (provider) => ({
+    ...base, provider, accountId: "account", meter: "BALANCE", unit: "CREDITS", kind: "money_balance",
+    currency: "USD", value: 18.256, window: { kind: "lifetime" }, observedAt: now, resetAt: null,
+  });
+  const model = limitsModel(projectSnapshots([row("COMMANDCODE"), row("HERMES")], now).snapshots, now);
+  for (const [code, label] of [["COMMANDCODE", "Credits left"], ["HERMES", "Purchased credits"]]) {
+    const balance = model.find((provider) => provider.code === code)?.windows[0];
+    assert.deepEqual([balance?.label, balance?.value, balance?.band, balance?.usedPercent], [label, "$18.25", "none", null], code);
+  }
+});
+
 test("rows without a percent keep their wide value and detail columns", () => {
   const css = read("./dist/quiet.css");
   assert.match(css, /\.q-row\s*>\s*\.q-val\s*\{[^}]*grid-column:\s*3/su);
@@ -621,10 +655,13 @@ test("the catalog has no dashes and ships translated in every locale", () => {
     "openrouterAccountBalance", "kimiWeeklyUsed", "kimiFiveHourUsed",
     "kimiFiveMinuteUsed", "kimiDailyUsed", "kimiSevenDayUsed", "kimiUsageUsed",
     "opencodeFiveHour", "opencodeWeekly",
-    "opencodeMonthly", "noKeyCap", "keyNoSpendingCap",
+    "opencodeMonthly", "hermesDaily", "hermesWeekly", "hermesMonthly", "hermesTopTier", "hermesBalance", "commandcodeFiveHour",
+    "commandcodeWeekly", "commandcodeBalance",
+    "copilotPremium", "copilotChat", "copilotCompletions", "ampFree", "ampTier", "ampBalance", "kiroMonthly", "crushBalance",
+    "noKeyCap", "keyNoSpendingCap",
     "unavailableScope", "unlimitedCredits",
     "creditBalanceLimitNotReported", "accountBalanceDetail",
-    "creditsBalance", "balance", "percentUsed",
+    "localCredits", "creditsBalance", "balance", "percentUsed",
   ];
   const readings = (catalog) => ({
     ...catalog.desktopReadings,

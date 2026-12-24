@@ -561,6 +561,24 @@ pub async fn run_pass(
                     {
                         failed_providers.push(DetectedProviderId::GeminiCli);
                     }
+                    for provider in crate::tool_login_oauth::LoginProvider::ALL {
+                        let detected = crate::tool_login_oauth::login_route(provider).detected;
+                        if allowed(detected)
+                            && !crate::tool_login_oauth::run_pass(
+                                app,
+                                provider,
+                                &coverage.covered,
+                                automatic_account_limit(
+                                    multi_account,
+                                    &coverage.known_providers,
+                                    detected,
+                                ),
+                            )
+                            .await
+                        {
+                            failed_providers.push(detected);
+                        }
+                    }
                 }
                 Err(_) => last_failure = Some(CollectorFailure::Internal),
             }
@@ -977,20 +995,22 @@ mod tests {
     }
 
     #[test]
+    fn saved_logins_run_after_the_existing_bars() {
+        let pass = include_str!("collector_runtime.rs").split("pub async fn run_pass(").nth(1).unwrap();
+        let tools = pass.find("tool_login_oauth::run_pass(").unwrap();
+        for reader in ["codex_oauth", "kimi_oauth", "grok_oauth", "opencode_oauth", "cursor", "claude_oauth", "gemini_cli_oauth"] {
+            assert!(pass.find(&format!("{reader}::run_pass(")).unwrap() < tools, "{reader} waits for a new tool");
+        }
+    }
+
+    #[test]
     fn free_limits_discovered_accounts_and_known_records_claim_the_provider() {
         let empty = HashSet::new();
-        assert_eq!(
-            automatic_account_limit(false, &empty, DetectedProviderId::Codex),
-            1
-        );
-        assert_eq!(
-            automatic_account_limit(true, &empty, DetectedProviderId::Codex),
-            usize::MAX
-        );
-        let known = HashSet::from([DetectedProviderId::Codex]);
-        assert_eq!(
-            automatic_account_limit(false, &known, DetectedProviderId::Codex),
-            0
-        );
+        for provider in DetectedProviderId::ALL {
+            assert_eq!(automatic_account_limit(false, &empty, provider), 1);
+            assert_eq!(automatic_account_limit(true, &empty, provider), usize::MAX);
+            let known = HashSet::from([provider]);
+            assert_eq!(automatic_account_limit(false, &known, provider), 0);
+        }
     }
 }

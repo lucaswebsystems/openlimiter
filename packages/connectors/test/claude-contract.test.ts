@@ -32,6 +32,12 @@ import {
   parseManualPayload,
   parseOpencodePayload,
   parseOpenrouterPayload,
+  parseHermesPayload,
+  parseCommandcodePayload,
+  parseCopilotPayload,
+  parseAmpPayload,
+  parseKiroPayload,
+  parseCrushPayload,
   sanitizeClaudeStatusline,
   sanitizedLiveFixtures,
   type ConnectorId
@@ -48,6 +54,12 @@ const parsers: Partial<Record<ConnectorId, Parser>> = {
   opencode: parseOpencodePayload,
   grok: parseGrokPayload,
   kimi: parseKimiPayload,
+  hermes: parseHermesPayload,
+  commandcode: parseCommandcodePayload,
+  copilot: parseCopilotPayload,
+  amp: parseAmpPayload,
+  kiro: parseKiroPayload,
+  crush: parseCrushPayload,
   manual: parseManualPayload
 };
 
@@ -503,12 +515,18 @@ describe("fixture classes", () => {
   it("covers every connector with a documented fixture", () => {
     const covered = new Set(documentedFixtures.map((fixture) => fixture.connector));
     expect([...covered].sort()).toEqual([
+      "amp",
       "antigravity",
       "claude",
       "codex",
+      "commandcode",
+      "copilot",
+      "crush",
       "gemini_cli",
       "grok",
+      "hermes",
       "kimi",
+      "kiro",
       "manual",
       "opencode",
       "openrouter"

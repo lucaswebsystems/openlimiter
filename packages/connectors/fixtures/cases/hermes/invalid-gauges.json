@@ -1,0 +1,38 @@
+{
+  "provider": "hermes",
+  "case": "invalid-gauges",
+  "reader": "usage",
+  "now": "2026-08-07T12:00:00.000Z",
+  "status": 200,
+  "headers": {},
+  "body": {
+    "usage_window": {
+      "gauges": [
+        {
+          "id": "day",
+          "scope": "other",
+          "used_bp": 500,
+          "resets_at_ms": 1786111200000
+        },
+        {
+          "id": "week",
+          "scope": "all",
+          "used_bp": 10001,
+          "resets_at_ms": 1786111200000
+        },
+        {
+          "id": "month",
+          "scope": "all",
+          "used_bp": -1,
+          "resets_at_ms": 1786111200000
+        },
+        {
+          "id": "top_tier",
+          "scope": "top_tier",
+          "used_bp": 500,
+          "resets_at_ms": -1
+        }
+      ]
+    }
+  }
+}

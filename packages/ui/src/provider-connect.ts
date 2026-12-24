@@ -44,9 +44,14 @@ export interface ProviderDirectoryOptions {
   states?: Readonly<Record<string, string | null | undefined>>;
 }
 
+const ordered = directorySpecs(providerRegistry);
+export const PROVIDER_RECOGNITION_CODES = Object.freeze(
+  ordered.map(spec => spec.directory!.connectorId.toUpperCase().replaceAll("-", "_")),
+);
+
 /** Recognition identity, labels, and ordering are authored only in the YAML. */
 export const PROVIDER_RECOGNITION_ORDER: readonly string[] = Object.freeze(
-  directorySpecs(providerRegistry).map((spec) => spec.directory!.rowId),
+  ordered.map((spec) => spec.directory!.rowId),
 );
 
 const ACCESS_LABELS = {

@@ -441,12 +441,17 @@ pub(crate) fn start(app: AppHandle) {
 
 #[cfg(test)]
 pub(crate) fn test_cache<R: Runtime>(app: &AppHandle<R>) -> Result<String, String> {
+    test_cache_at(app, connections::now_epoch_ms())
+}
+
+#[cfg(test)]
+pub(crate) fn test_cache_at<R: Runtime>(app: &AppHandle<R>, now: u64) -> Result<String, String> {
     if app.try_state::<DesktopView>().is_none() {
         app.manage(DesktopView::default());
     }
     publish(
         app,
-        connections::now_epoch_ms(),
+        now,
         true,
         || None,
         |_, _| false,

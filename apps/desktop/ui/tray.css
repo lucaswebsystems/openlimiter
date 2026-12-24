@@ -382,6 +382,11 @@ body.tray {
   transition: color var(--ol-motion-fast) var(--ol-ease-linear);
 }
 
+.tray-amount {
+  grid-area: 1 / 2 / 3 / 4;
+  overflow-wrap: anywhere;
+}
+
 .tray-percent svg {
   width: 0.75rem;
   height: 0.75rem;

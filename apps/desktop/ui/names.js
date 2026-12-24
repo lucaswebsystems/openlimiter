@@ -23,6 +23,15 @@ export function say(key, values = {}) {
   return (READINGS_COPY[key] ?? "").replace(/\{(\w+)\}/gu, (_, name) => String(values[name] ?? ""));
 }
 
+export const money = (amount, currency) => new Intl.NumberFormat("en-US", { style: "currency", currency }).format(amount);
+
+export function balanceText(row) {
+  const amount = Math.floor(row.value * 100) / 100;
+  return row.kind === "money_balance" && typeof row.currency === "string"
+    ? money(amount, row.currency)
+    : say("creditsBalance", { value: String(amount) });
+}
+
 /** "Updated 3 min ago" for one observation instant, at `now`. */
 export function updatedLabel(instant, now) {
   const at = Date.parse(instant ?? "");
@@ -54,6 +63,10 @@ const SPECS = new Map(PROVIDER_SPECS.providers.flatMap((spec) => {
   const key = spec.directory?.connectorId ?? (spec.providerId === "openlimiter" ? spec.productId : null);
   return key ? [[providerCode(key), spec]] : [];
 }));
+
+export function isDirectoryProvider(code) {
+  return SPECS.get(code)?.directory != null;
+}
 
 /* Words that keep their own capitals when a code is read out. */
 const PROPER = new Map([["OAUTH", "OAuth"], ["API", "API"], ["CLI", "CLI"], ["AI", "AI"]]);

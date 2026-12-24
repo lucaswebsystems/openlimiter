@@ -252,13 +252,26 @@ impl CacheFiles {
             for (rows, copies) in [(main, moved), (moved, None)] {
                 let Some(entries) = rows else { continue };
                 for entry in entries {
-                    // A stop between renames can leave a migrated entry in both files.
-                    if !entry["provider"].as_str().is_some_and(legacy)
-                        && copies.is_some_and(|other| other.contains(entry))
-                    {
+                    // The first rename can already have applied the spec expiry.
+                    // Compare unknown rows and suppressions verbatim.
+                    let code = entry["provider"].as_str().unwrap_or("");
+                    let known = PROVIDER_CODES.contains(&code);
+                    if !legacy(code) && copies.is_some_and(|other| other.iter().any(|copy| {
+                        if copy == entry {
+                            return true;
+                        }
+                        if !known || key != "snapshots" || copy["provider"] != code
+                            || !copy["expiresAt"].is_string() || !entry["expiresAt"].is_string()
+                        {
+                            return false;
+                        }
+                        let mut migrated = entry.clone();
+                        migrated["expiresAt"] = copy["expiresAt"].clone();
+                        &migrated == copy
+                    })) {
                         continue;
                     }
-                    if entry["provider"].as_str().is_some_and(|code| PROVIDER_CODES.contains(&code)) {
+                    if known {
                         visible.push(entry.clone());
                     } else if opaque_entry(entry, key == "suppressions") {
                         opaque.push(entry.clone());

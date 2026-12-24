@@ -82,6 +82,18 @@ it("covers a jittered poll, a late tick and both requests for every meter and wr
   }
 });
 
+it("keeps public names and profile ids out of tool identities and distinguishes colleagues", () => {
+  const secret = "h." + Buffer.from(JSON.stringify({ sub: "person", organization_id: "shared" })).toString("base64url") + ".s";
+  for (const provider of ["HERMES", "COMMANDCODE", "AMP", "CRUSH"] as const) {
+    expect(acquisitionAccountId(provider, { secret, accountId: null })).toBe(opaqueAccountId(provider, "person"));
+  }
+  for (const provider of ["COPILOT", "KIRO"] as const) {
+    expect(acquisitionAccountId(provider, { secret, accountId: "public", identityMaterial: "public" }))
+      .toBe(opaqueAccountId(provider, "one-active-account-without-stable-identity"));
+  }
+  expect(acquisitionAccountId("CODEX", { secret, accountId: null })).toBe(opaqueAccountId("CODEX", "shared"));
+});
+
 it("explicit identity wins over hint, access claims, then ID claims", () => {
   const jwt = (claims: object) => "header." + Buffer.from(JSON.stringify(claims)).toString("base64url") + ".signature";
   expect(credentialIdentityMaterial({ account_id: "explicit" }, {}, jwt({ sub: "access" }), "hint")).toBe("explicit");

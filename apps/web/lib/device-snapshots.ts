@@ -11,15 +11,15 @@
  *   through the same bar, the same bands and the same stale grey the desktop
  *   and the browser dashboard already use;
  *
- *   a row with only money, which is a spend meter or one of the three balance
- *   components, stays money. The engine's amount fields describe a credit plan
- *   as spent out of loaded, in one currency, and a balance is neither of those,
- *   so forcing it through them would print a number that is not true.
+ *   a tool balance goes on its own provider row with no bar. Other amounts
+ *   stay separate because a spend or a component is not a balance.
  *
  * Nothing here invents a value. A row that fails validation is dropped and the
  * rest are unaffected, which is the same rule every parser in this product
  * keeps.
  */
+
+import { LOGIN_TOOL_NAMES, freshnessPolicy, isLoginMoneyBalance, loginMeterUnit } from "@/app/app/engine/generated/core";
 
 const PROVIDER_PATTERN = /^[A-Z0-9_]{2,32}$/u;
 const ACCOUNT_PATTERN = /^[a-z0-9][a-z0-9-]{0,63}$/u;
@@ -114,7 +114,7 @@ export function isPercentRow(row: MeterRow, providers: readonly string[]): boole
 /** The money only rows, in the order they read: spend first, balance after. */
 export function amountRows(row: readonly MeterRow[], providers: readonly string[]): MeterRow[] {
   return row
-    .filter((meter) => !isPercentRow(meter, providers))
+    .filter(meter => !isPercentRow(meter, providers) && !Object.hasOwn(LOGIN_TOOL_NAMES, meter.provider))
     .sort(
       (left, right) =>
         left.provider.localeCompare(right.provider) || left.code.localeCompare(right.code),
@@ -122,32 +122,43 @@ export function amountRows(row: readonly MeterRow[], providers: readonly string[
 }
 
 /**
- * A percentage row as the engine's own snapshot shape.
+ * A percentage or a tool balance as the engine's own snapshot shape.
  *
  * The expiry is what selects the stale state: a row the service marked stale is
  * given an expiry equal to its own observation, so the freshness rule reads it
  * as stale without any surface having to special case it.
  */
 export function snapshotFromMeterRow(row: MeterRow): Record<string, unknown> | null {
-  if (row.percent === null) return null;
-  const observed = Date.parse(row.observedAt);
-  const expires = row.stale ? observed : observed + DEVICE_FRESH_MILLISECONDS;
+  const login = Object.hasOwn(LOGIN_TOOL_NAMES, row.provider);
+  const balance = isLoginMoneyBalance(row.provider, row.code);
+  if (balance) {
+    if (row.percent !== null || row.amount === null || row.amount > 1_000_000 ||
+        (row.currency !== "USD" && row.currency !== "CNY")) return null;
+  } else if (row.percent === null || (login && loginMeterUnit(row.provider, row.code) !== "percent_used")) {
+    return null;
+  }
+  const source = login ? "internal_payload" : "documented_api";
+  const expiresAt = row.stale ? row.observedAt : login ? freshnessPolicy({
+    sourceClass: source, observedAt: row.observedAt, now: row.observedAt,
+    provider: row.provider, meter: row.code, writer: "desktop",
+  }).expiresAt : new Date(Date.parse(row.observedAt) + DEVICE_FRESH_MILLISECONDS).toISOString();
   return {
     provider: row.provider,
     meter: row.code,
-    value: row.percent,
-    unit: "PERCENT",
-    window: { kind: "rolling" },
+    value: balance ? row.amount : row.percent,
+    unit: balance ? "CREDITS" : "PERCENT",
+    window: { kind: balance ? "lifetime" : "rolling" },
+    ...(balance ? { kind: "money_balance", currency: row.currency } : {}),
     resetAt: row.resetsAt,
-    source: "documented_api",
+    source,
     precision: "exact",
     observedAt: row.observedAt,
-    expiresAt: new Date(expires).toISOString(),
+    expiresAt,
     accountId: row.accountId,
     labels: {
       credentialOrigin: "official-local-tool",
-      dataInterfaceStatus: "documented-api",
-      automationRisk: "low",
+      dataInterfaceStatus: login ? "internal-endpoint" : "documented-api",
+      automationRisk: login ? "high" : "low",
       verification: "UNVERIFIED",
     },
     provenance: { sourceKind: "remote_api", observedVia: "remote_http" },

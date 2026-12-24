@@ -26,6 +26,12 @@ pub(crate) const PROVIDER_CODES: &[&str] = &[
     "GROK",
     "KIMI",
     "CURSOR",
+    "HERMES",
+    "COMMANDCODE",
+    "COPILOT",
+    "AMP",
+    "KIRO",
+    "CRUSH",
     "MANUAL",
 ];
 const VERIFICATIONS: &[&str] = &["UNVERIFIED", "VERIFIED_FIXTURES", "VERIFIED_LIVE"];
@@ -339,6 +345,18 @@ pub(crate) fn normalize_snapshot(mut row: Snapshot) -> Option<Snapshot> {
      */
     let amounts_ok = match (&row.used_amount, &row.limit_amount, &row.currency) {
         (None, None, None) => true,
+        /* A money balance a tool states with no total beside it carries its
+        currency alone: the value is the amount. TypeScript twin:
+        `statedBalanceCurrency` in normalizer.ts. */
+        (None, None, Some(currency)) => {
+            row.kind.as_deref() == Some("money_balance")
+                && row.unit == "CREDITS"
+                && matches!(
+                    crate::reader_registry::login_meter_unit(&row.provider, &row.meter),
+                    Some("currency" | "credits_or_currency")
+                )
+                && ["USD", "CNY"].contains(&currency.as_str())
+        }
         (Some(used), Some(limit), Some(currency)) => {
             used.is_finite()
                 && limit.is_finite()

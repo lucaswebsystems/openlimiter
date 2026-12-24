@@ -70,3 +70,5 @@ reviewable place. No third party asset was fetched, hotlinked or embedded from
 a brand site to produce them.
 
 DeepSeek's mark is the whale from the official logo file in DeepSeek's own GitHub organisation, its coordinates scaled into the 24 box with the shape unchanged.
+
+Hermes, Command Code, GitHub Copilot, Amp, Kiro and Crush use their initials. No cleared mark is bundled for these tools.

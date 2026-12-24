@@ -16,8 +16,13 @@ import type { ProviderCode } from "@openlimiter/core";
 
 const MARKS_DIRECTORY = path.join(process.cwd(), "packages", "ui", "src", "marks");
 
-// Cursor uses a text fallback until the UI owner supplies its mark.
-type MarkProvider = Exclude<ProviderCode, "CURSOR"> | "DEEPSEEK";
+// Cursor, Hermes, Command Code, GitHub Copilot, Amp, Kiro
+// and Crush use a text fallback: no official mark with a licence that allows
+// it was found in their own repositories.
+type MarkProvider = Exclude<
+  ProviderCode,
+  "CURSOR" | "HERMES" | "COMMANDCODE" | "COPILOT" | "AMP" | "KIRO" | "CRUSH"
+> | "DEEPSEEK";
 
 const FILE_BY_PROVIDER: Readonly<Record<MarkProvider, string>> = {
   CLAUDE: "claude.svg",

@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { buildAdvice, type ProviderCode, type Snapshot } from "@openlimiter/core";
 import { DEFAULT_STATUSLINE, type StatuslineConfig } from "../src/config.js";
-import { STATUSLINE_BAR_SEGMENTS } from "../src/render.js";
+import { renderTable, STATUSLINE_BAR_SEGMENTS } from "../src/render.js";
 import {
   CELL_GAP,
   DEFAULT_PROVIDER_ORDER,
@@ -152,8 +152,14 @@ describe("provider ordering", () => {
       "GROK",
       "KIMI",
       "CURSOR",
+      "HERMES",
+      "COMMANDCODE",
+      "COPILOT",
+      "AMP",
+      "KIRO",
       "MANUAL",
-      "OPENROUTER"
+      "OPENROUTER",
+      "CRUSH"
     ]);
   });
 
@@ -183,7 +189,13 @@ describe("provider ordering", () => {
       "OPENCODE",
       "GROK",
       "KIMI",
-      "CURSOR"
+      "CURSOR",
+      "HERMES",
+      "COMMANDCODE",
+      "COPILOT",
+      "AMP",
+      "KIRO",
+      "CRUSH"
     ]);
   });
 
@@ -197,8 +209,14 @@ describe("provider ordering", () => {
       "GROK",
       "KIMI",
       "CURSOR",
+      "HERMES",
+      "COMMANDCODE",
+      "COPILOT",
+      "AMP",
+      "KIRO",
       "MANUAL",
-      "OPENROUTER"
+      "OPENROUTER",
+      "CRUSH"
     ]);
   });
 
@@ -329,6 +347,30 @@ describe("the cell", () => {
   it("leaves a reading with no percentage out of the line entirely", () => {
     const credits = reading({ unit: "CREDITS", value: 400, meter: "CREDITS" });
     expect(cellsOf([credits], ["CLAUDE"])).toEqual([]);
+  });
+
+  it("lists a saved tool as unknown only while it has a row", () => {
+    expect(buildAdvice([], NOW).unknownProviders).not.toContain("HERMES");
+    expect(buildAdvice([reading({ provider: "HERMES", expiresAt: NOW })], NOW).unknownProviders).toContain("HERMES");
+  });
+
+  it("keeps both Copilot windows distinct and names the free Amp window", () => {
+    expect(["PREMIUM", "CHAT"].map(meter => windowCode(reading({
+      provider: "COPILOT", meter, window: { kind: "fixed" }
+    })))).toEqual(["premium", "chat"]);
+    expect(windowCode(reading({ provider: "AMP", meter: "FREE" }))).toBe("free");
+  });
+
+  it("prints the dollars a tool states it has left as money", () => {
+    const balance = reading({
+      provider: "AMP", meter: "BALANCE", unit: "CREDITS", kind: "money_balance",
+      currency: "USD", value: 18.25, window: { kind: "lifetime" }
+    });
+    expect(renderTable([balance], NOW, false)).toContain("$18.25");
+    const [fractional] = cellsOf([{ ...balance, value: 18.256 }], ["AMP"]);
+    expect(fractional).toMatch(/\$18\.25$/u);
+    const [cell] = cellsOf([balance], ["AMP"]);
+    expect(cell).toMatch(/^am .*\$18\.25$/u);
   });
 });
 

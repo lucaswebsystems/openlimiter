@@ -156,7 +156,10 @@ describe("opencode: the connector around it", () => {
     expect(opencodeConnector.encoding).toBe("json");
     expect(connectorMaturity(opencodeConnector)).toBe("beta");
     for (const connector of connectors) {
-      const expected = connector.id === "opencode" ? "beta" : connector.id === "cursor" ? "experimental" : "stable";
+      const experimental = [
+        "cursor", "hermes", "commandcode", "copilot", "amp", "kiro", "crush"
+      ];
+      const expected = connector.id === "opencode" ? "beta" : experimental.includes(connector.id) ? "experimental" : "stable";
       expect(connectorMaturity(connector), connector.id).toBe(expected);
     }
   });

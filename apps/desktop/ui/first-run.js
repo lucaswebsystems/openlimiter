@@ -4,6 +4,8 @@ export const FIRST_RUN_STORAGE_KEY = "openlimiter-first-run-complete-v1";
 export const ACCOUNT_OFFER_STORAGE_KEY = "openlimiter-account-offer-v1";
 
 import { FAILURE_SENTENCES } from "./backend.js";
+import { say } from "./names.js";
+import { PROVIDER_SPECS } from "./provider-specs.generated.js";
 import {
   readConfiguredProviders,
   homeSelectionControl,
@@ -19,6 +21,16 @@ export const CONNECT_PROVIDERS = Object.freeze([
   { code: "KIMI", name: "Kimi", line: "Reads limits with the Kimi CLI login on this computer.", command: "kimi login" },
   { code: "OPENCODE", name: "OpenCode", line: "Reads limits with the login OpenCode saved on this computer.", command: "opencode auth login opencode", url: "https://opencode.ai" },
   { code: "CURSOR", name: "Cursor", line: "Reads limits with the Cursor login on this computer.", command: "cursor" },
+  ...PROVIDER_SPECS.providers
+    .filter(spec => spec.pollSeconds !== undefined && spec.directory)
+    .map(spec => spec.directory)
+    .sort((a, b) => a.order - b.order)
+    .map(({ connectorId, label, loginCommand }) => ({
+      code: connectorId.toUpperCase(),
+      name: label,
+      line: say("toolLoginLine", { name: label }),
+      ...(loginCommand ? { command: loginCommand } : {}),
+    })),
 ]);
 
 const KNOWN_CODES_BY_COMPACT = new Map(

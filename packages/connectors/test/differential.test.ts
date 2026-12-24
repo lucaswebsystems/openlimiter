@@ -1,16 +1,27 @@
 import { readFileSync, readdirSync } from "node:fs";
 import { resolve } from "node:path";
 import { describe, expect, it } from "vitest";
-import { normalizeMeters, type RawMeter } from "@openlimiter/core";
+import { freshnessPolicy, normalizeMeters, type RawMeter } from "@openlimiter/core";
 import { claudeWeeklySetComplete, parseClaudePayload } from "../src/claude.js";
 import { parseCodexPayload } from "../src/codex.js";
 import { parseOpenrouterPayload } from "../src/openrouter.js";
 import { parseKimiPayload } from "../src/kimi.js";
 import { parseCursorPayload } from "../src/cursor.js";
 import { parseOpencodePayload } from "../src/opencode.js";
+import {
+  parseAmpPayload,
+  parseCommandcodePayload,
+  parseCopilotPayload,
+  parseCrushPayload,
+  parseHermesPayload,
+  parseKiroPayload
+} from "../src/tool-logins.js";
 
 const root = resolve(process.cwd(), "packages/connectors/fixtures");
-const providers = ["claude", "codex", "openrouter", "kimi", "cursor", "opencode"] as const;
+const providers = [
+  "claude", "codex", "openrouter", "kimi", "cursor", "opencode",
+  "hermes", "commandcode", "copilot", "amp", "kiro", "crush"
+] as const;
 type Provider = typeof providers[number];
 type Answer = { outcome: "readings" | "rejected"; readings: unknown[] };
 interface Case {
@@ -28,13 +39,22 @@ interface Expected {
   /** Claude only: whether the document stated its whole weekly set. */
   weeklyComplete?: boolean;
 }
+const toolParsers = {
+  hermes: parseHermesPayload,
+  commandcode: parseCommandcodePayload,
+  copilot: parseCopilotPayload,
+  amp: parseAmpPayload,
+  kiro: parseKiroPayload,
+  crush: parseCrushPayload
+};
 const parsers = {
   claude: parseClaudePayload,
   codex: parseCodexPayload,
   openrouter: parseOpenrouterPayload,
   kimi: parseKimiPayload,
   cursor: parseCursorPayload,
-  opencode: parseOpencodePayload
+  opencode: parseOpencodePayload,
+  ...toolParsers
 };
 const json = <T>(path: string): T => JSON.parse(readFileSync(path, "utf8")) as T;
 function text(value: unknown): string {
@@ -90,7 +110,10 @@ describe("shared differential provider corpus", () => {
         expect(spec.provider).toBe(provider);
         expect(name).toBe(spec.case + ".json");
         expect(spec.now).toBe("2026-08-07T12:00:00.000Z");
-        expect(spec.reader).toMatch(provider === "openrouter" ? /^(key|credits)$/u : /^usage$/u);
+        expect(spec.reader).toMatch(
+          provider === "openrouter" ? /^(key|credits)$/u
+            : /^usage$/u
+        );
         expect([200, 401, 403, 429]).toContain(spec.status);
         expect(spec.headers).toEqual(spec.status === 429 ? { "retry-after": "120" } : {});
         expect(spec.fixture === undefined).toBe(Object.hasOwn(spec, "body"));
@@ -98,6 +121,14 @@ describe("shared differential provider corpus", () => {
         // Even error bodies reach the parser. No test-only HTTP status shortcut can hide acceptance.
         const rows = parsers[provider](body, spec.now);
         const actual = normalize(rows);
+        if (provider in toolParsers) {
+          for (const row of normalizeMeters(rows ?? [])) {
+            expect(row.labels.verification).toBe("UNVERIFIED");
+            expect(row.expiresAt).toBe(freshnessPolicy({
+              ...row, writer: "desktop", sourceClass: row.source, now: spec.now
+            }).expiresAt);
+          }
+        }
         if (provider === "codex" && spec.case === "existing") {
           expect(rows?.[0]).toMatchObject({
             precision: "exact",

@@ -29,6 +29,9 @@ mod host;
 mod kimi_oauth;
 mod opencode_login;
 mod opencode_oauth;
+mod tool_login_oauth;
+mod strict_json;
+mod tool_logins;
 mod native_readers;
 mod native_snapshot;
 mod native_time;
@@ -327,7 +330,7 @@ pub fn run() {
                 provider_detection::spawn_rescans(startup);
             });
             api_spend::spawn_polling(app.handle().clone());
-            account::spawn_sync();
+            account::spawn_sync(app.handle().clone());
             pro::spawn_silent_refresh();
             #[cfg(windows)]
             cli_config::spawn_runtime_sweep();
