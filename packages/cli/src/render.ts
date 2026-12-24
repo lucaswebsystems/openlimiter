@@ -356,7 +356,7 @@ function providerIdentity(snapshot: Snapshot): string {
 }
 
 /** Display familiar windows and preserve provider supplied names. */
-function windowName(meter: string, provider: string): string {
+export function windowName(meter: string, provider: string): string {
   const shared = provider === "ANTIGRAVITY" ? null : providerMeterLabel(provider, meter);
   if (shared !== null) return shared;
   const names: Readonly<Record<string, string>> = {
@@ -494,7 +494,7 @@ function providerRank(group: readonly FreshSnapshot[]): {
   };
 }
 
-function orderSnapshots(
+export function orderSnapshots(
   snapshots: readonly Snapshot[],
   now: string
 ): FreshSnapshot[] {

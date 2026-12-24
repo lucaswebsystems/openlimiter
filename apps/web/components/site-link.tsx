@@ -12,7 +12,7 @@ import { isUnlocalisedRoute } from "@/i18n/routing";
  *   `/docs/cli` is localised, so on a Portuguese page it has to render
  *   `/pt-BR/docs/cli`. That is next-intl's `Link`.
  *
- *   `/app` and `/blog` are English only trees living outside `app/[locale]`, so
+ *   `/app` and `/blog` live outside `app/[locale]`, so
  *   a prefix in front of them is a 404. Those are plain `next/link`.
  *
  *   `#pricing` on the page you are already on is not a route at all.

@@ -17,7 +17,7 @@ use crate::poll_identity::{resolve_connection, PollIdentity};
 use crate::provider_detection::DetectedProviderId;
 use crate::request_policy::{RequestPolicy, BLOCKED_PROVIDER_SECONDS};
 
-pub const COLLECTOR_UPDATED_EVENT: &str = "collector-updated";
+pub use crate::provider_detection::COLLECTOR_UPDATED_EVENT;
 pub(crate) const COLLECTOR_INTERVAL_SECONDS: u64 = 60;
 
 #[derive(Clone, Debug, Serialize)]

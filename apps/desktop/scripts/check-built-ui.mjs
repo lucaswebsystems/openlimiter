@@ -101,7 +101,7 @@ function installCaptureStub({ providers = 0 } = {}) {
   window.__TAURI__ = {
     core: { invoke: async (name, args) => {
       if (["read_cache", "set_tray_status", "evaluate_notifications", "check_for_update", "install_update", "set_provider_order", "plugin:rail|rail_card_height", "plugin:rail|rail_card_hold",
-        "plugin:rail|rail_card_close", "refresh_home"].includes(name)) {
+        "plugin:rail|rail_card_close", "refresh_home", "codex_device_login_start", "codex_device_login_cancel", "plugin:opener|open_url"].includes(name)) {
         window.__calls.push([name, args]);
       }
       if (name === "install_update") throw { kind: "update_install_failed" };
@@ -111,6 +111,14 @@ function installCaptureStub({ providers = 0 } = {}) {
         if (window.__failRefresh) return { succeeded: false, failed_providers: ["codex"] };
         window.__observedAt = new Date().toISOString();
         return { succeeded: true, failed_providers: [] };
+      }
+      if (name === "connect_provider" && args.input.credential_kind === "codex_session") {
+        window.__calls.push([name, args]);
+        return { id: "local", resolved_account_id: "codex-fixture" };
+      }
+      if (name === "test_provider") {
+        window.__calls.push([name, args]);
+        return { kind: "cache_committed", connection_id: args.input.connection_id };
       }
       if (name === "provider_order") return window.__order;
       if (name === "set_provider_order") {
@@ -153,11 +161,11 @@ function installCaptureStub({ providers = 0 } = {}) {
       if (name === "claude_connect_preflight") return { kind: "ready", cli_path: "openlimiter" };
       if (name === "claude_poll_enabled") return false;
       if (name === "terminal_runtime_status") return { version: "2.0.3", app_version: "2.1.0" };
-      if (name === "list_detected_providers") {
+      if (name === "list_detected_providers" || name === "rescan_detected_providers") {
         if (desk.unscanned) return { version: 1, scanned_at: "", providers: [] };
         return { providers: desk.detected ?? [] };
       }
-      if (name === "codex_device_login_start") return { sessionId: "capture-session", userCode: "ABCD-1234", verificationUrl: "https://auth.openai.com/codex/device", expiresInSeconds: 150 };
+      if (name === "codex_device_login_start") return { sessionId: "capture-session", userCode: "ABCD-1234", verificationUrl: "https://auth.openai.com/codex/device", expiresInSeconds: 900 };
       if (name === "codex_device_login_status") return { kind: "pending" };
       if (name === "codex_device_login_cancel") return null;
       if (["list_connections", "disabled_providers", "notification_events"].includes(name)) return [];
@@ -253,7 +261,7 @@ function inspectChrome(page) {
 function inspectView(page, id) {
   const required = {
     usage: ["#usage-rows", "#spend-rows", "#agents-mount"],
-    tools: ["#tool-rows", "#key-rows", "#tool-catalogue"],
+    tools: ["#tool-rows", "#key-rows", "#add-tool", "#add-key"],
     settings: ["#settings-appearance", "#settings-alerts", "#pro-mount"],
   }[id];
   return page.evaluate(({ panelId, selectors }) => {
@@ -273,17 +281,19 @@ async function inspectTab(page, id, width, height, shots) {
   if (id === "tools") {
     const antigravity = page.locator('#tab-panel-tools [data-provider="ANTIGRAVITY"] [data-action="connect"]');
     await antigravity.click();
-    const setup = page.locator("#antigravity-add");
+    const setup = page.locator("#tool-flow");
     await setup.waitFor({ state: "visible" });
-    await setup.scrollIntoViewIfNeeded();
+    const status = setup.locator(".q-fstatus");
+    await status.waitFor();
+    assert.ok(await status.evaluate((line) => line.getBoundingClientRect().height > 0), "empty status lost its line");
+    await setup.locator("summary").click();
     const setupBox = await setup.boundingBox();
-    const rowBox = await page.locator('#tab-panel-tools [data-provider-card][data-provider="ANTIGRAVITY"]').boundingBox();
-    if (!setupBox || setupBox.top < -1 || setupBox.bottom > height + 1) throw new Error("Antigravity setup is not in the viewport");
-    if (!rowBox || setupBox.top < rowBox.bottom - 1) throw new Error("Antigravity setup is not under its row");
+    if (!setupBox || setupBox.y < -1 || setupBox.y + setupBox.height > height + 1) throw new Error("Antigravity setup is not in the viewport");
+    if (await page.locator("#key-rows input").count()) throw new Error("A key field was left open");
     const setupGeometry = await setup.evaluate((panel) => {
       const intersects = (left, right) => left.left < right.right && left.right > right.left && left.top < right.bottom && left.bottom > right.top;
       const panelBox = panel.getBoundingClientRect();
-      const closeBox = panel.querySelector("[data-setup-close]").getBoundingClientRect();
+      const closeBox = panel.querySelector(".q-setup-header button").getBoundingClientRect();
       const commandBoxes = [...panel.querySelectorAll(".q-command-box")];
       return {
         closeIntersections: commandBoxes.filter((box) => intersects(closeBox, box.getBoundingClientRect())).length,
@@ -292,6 +302,9 @@ async function inspectTab(page, id, width, height, shots) {
     });
     if (setupGeometry.closeIntersections !== 0) throw new Error("Antigravity close button intersects a command box");
     if (setupGeometry.copyEdgeGaps.some((gap) => gap < 8)) throw new Error("Antigravity Copy button is less than 8 px from the panel edge");
+    await page.keyboard.press("Escape");
+    await setup.waitFor({ state: "detached" });
+    assert.ok(await antigravity.evaluate((button) => button === document.activeElement));
   }
   if (id === "usage") {
     /* The stub's terminal runtime 2.0.3 is older than this build, and the
@@ -306,7 +319,6 @@ async function inspectTab(page, id, width, height, shots) {
       ...(panel && !panel.hidden ? [] : [`${panelId} is hidden`]),
       ...(tabs.filter(tab => tab.getAttribute("aria-selected") === "true").map(tab => tab.id).join() === `tab-${tabId}` ? [] : [`tab-${tabId} is not selected`]),
       ...(document.querySelectorAll(`${panelId} [role=tabpanel]`).length ? [`${panelId} contains a nested panel`] : []),
-      ...(panelId === "#tab-panel-tools" && !document.querySelector("#antigravity-add") ? ["Antigravity setup is missing"] : []),
     ];
   }, { panelId: panel, tabId: id });
   findings.push(...await inspectView(page, id));
@@ -1008,7 +1020,7 @@ try {
     await page.waitForLoadState("networkidle");
     const screen = page.locator("#first-run");
     await screen.waitFor({ state: "visible" });
-    await page.locator("#first-run-status", { hasText: "Scan complete." }).waitFor();
+    await page.locator("#first-run-status", { hasText: "are ready." }).waitFor();
     const findings = [];
     const exit = await page.locator("#first-run-continue").boundingBox();
     if (!exit || exit.y < 0 || exit.y + exit.height > height + 1) findings.push(`Show my bars is off screen at ${width}x${height}`);
@@ -1022,19 +1034,55 @@ try {
     }
     const suffix = theme === "dark" ? "" : `-${theme}`;
     if (shots) await page.screenshot({ path: path.join(shots, `firstrun-${width}x${height}${suffix}.png`) });
-    /* The Codex device code counts down under itself, and Cancel ends the
-       flow with Try again on the row. */
+    await page.locator('#first-run-providers [data-provider="CLAUDE"] .q-row', { hasText: "42%" }).waitFor();
+    await page.locator('#first-run-providers [data-provider="ANTIGRAVITY"] .q-row', { hasText: "84%" }).waitFor();
+    /* The shared dialog owns the device code and cancellation. */
     const codex = page.locator('#first-run-providers [data-provider="CODEX"]');
     await codex.locator("button", { hasText: "Sign in" }).click();
-    await codex.locator(".first-run-countdown", { hasText: /^Code expires in 2:(?:30|29|28)$/u }).waitFor();
-    if (await codex.locator(".first-run-countdown").evaluate((node) => node.closest('[aria-live]:not([aria-live="off"]), [role="status"], [role="alert"], [role="timer"]') !== null)) {
+    const flow = page.locator("#tool-flow");
+    await flow.locator(".first-run-countdown", { hasText: /^Code expires in (?:15:00|14:5[0-9])$/u }).waitFor();
+    if (await flow.locator(".first-run-countdown").evaluate((node) => node.closest('[aria-live]:not([aria-live="off"]), [role="status"], [role="alert"], [role="timer"]') !== null)) {
       findings.push("the countdown ticks inside a live region");
     }
-    if (await codex.locator('[role="status"]').textContent() !== "Open this page and enter the code.") findings.push("the row did not say a code is waiting");
+    const copy = flow.getByRole("button", { name: "Copy code and open the page" });
+    await copy.waitFor();
+    const controls = await flow.evaluate((panel) => {
+      const box = (selector) => panel.querySelector(selector).getBoundingClientRect();
+      const status = box(".q-fstatus");
+      return {
+        ordered: status.top >= box(".q-flow-choice").bottom && status.bottom <= box(".first-run-code").top &&
+          box(".first-run-code").bottom <= box(".q-btn-primary").top && box(".q-btn-primary").bottom <= box(".first-run-countdown").top,
+        close: box(".q-setup-header button").height,
+        primary: box(".q-btn-primary").height,
+      };
+    });
+    if (!controls.ordered || controls.close < 32 || controls.close > controls.primary) findings.push("code or dialog controls out of place");
+    assert.equal(await flow.getByText("https://auth.openai.com/codex/device").count(), 0);
     if (shots) await page.screenshot({ path: path.join(shots, `firstrun-codex-${width}x${height}${suffix}.png`) });
-    await codex.locator("button", { hasText: "Cancel" }).click();
-    await codex.locator("button", { hasText: "Try again" }).waitFor();
-    if (await codex.locator(".first-run-countdown").count()) findings.push("the countdown outlived its flow");
+    await page.evaluate(() => {
+      Object.defineProperty(navigator, "clipboard", {
+        configurable: true, value: { writeText: async (code) => { window.__copied = code; } },
+      });
+    });
+    await copy.click();
+    await flow.getByText("Code copied. Paste it on the page.").waitFor();
+    assert.equal(await page.evaluate(() => window.__copied), "ABCD-1234");
+    assert.deepEqual(await page.evaluate(() => window.__calls.filter(([name]) => name === "plugin:opener|open_url")),
+      [["plugin:opener|open_url", { url: "https://auth.openai.com/codex/device" }]]);
+    await page.keyboard.press("Escape");
+    await flow.waitFor({ state: "detached" });
+    assert.match(await codex.innerText(), /Waiting for sign in/u);
+    if (shots) await page.screenshot({ path: path.join(shots, `firstrun-waiting-${width}x${height}${suffix}.png`) });
+    await codex.getByRole("button", { name: /Show code/u }).click();
+    await flow.getByText("ABCD-1234").waitFor();
+    assert.deepEqual(await page.evaluate(() => window.__calls.map(([name]) => name).filter((name) => ["codex_device_login_start", "codex_device_login_cancel"].includes(name))),
+      ["codex_device_login_start"]);
+    if (shots) await page.screenshot({ path: path.join(shots, `firstrun-resumed-${width}x${height}${suffix}.png`) });
+    await flow.locator("button", { hasText: "Cancel" }).click();
+    await flow.locator("button", { hasText: "Try again" }).waitFor();
+    if (await flow.locator(".first-run-countdown").count()) findings.push("the countdown outlived its flow");
+    await page.keyboard.press("Escape");
+    await flow.waitFor({ state: "detached" });
     const exitAfter = await page.locator("#first-run-continue").boundingBox();
     if (!exitAfter || exitAfter.y + exitAfter.height > height + 1) findings.push("Show my bars left the screen during a sign in");
     await page.locator("#first-run-continue").click();
@@ -1066,19 +1114,96 @@ try {
     const findings = [];
     if (await page.locator("#first-run-status").innerText() !== "Checking local tools.") findings.push("an unscanned inventory did not keep checking");
     if (await page.locator("#first-run-providers .first-run-row").count()) findings.push("rows were drawn from an unscanned inventory");
-    if (await page.locator("#first-run-absent").innerText() !== "") findings.push("an unscanned inventory called tools absent");
+    if (/did not find|not on this computer/iu.test(await page.locator("#first-run").innerText())) findings.push("an unscanned inventory called tools absent");
     if (shots) await page.screenshot({ path: path.join(shots, `firstrun-checking-${width}x${height}.png`) });
     await page.evaluate(() => {
       window.__desk.unscanned = false;
       window.__desk.detected = [{ provider_id: "codex", state: "present", accounts: [] }];
       for (const handler of window.__listeners?.["collector-updated"] ?? []) handler({ payload: null });
     });
-    await page.locator("#first-run-status", { hasText: "Scan complete." }).waitFor();
+    await page.locator("#first-run-status", { hasText: "Codex is ready." }).waitFor();
     const rows = await page.locator("#first-run-providers .first-run-row").evaluateAll((nodes) => nodes.map((node) => node.dataset.provider));
     if (rows.join() !== "CODEX") findings.push(`the landed scan drew ${rows.join()}`);
     assert.deepEqual(errors, [], "unscanned first run browser errors");
     if (findings.length) throw new Error(`FAIL unscanned first run: ${findings.join(", ")}`);
     process.stdout.write(`PASS first run waits for the scan ${width}x${height}\n`);
+    await context.close();
+  }
+
+  /* The command completes first. Only a later native publish supplies a bar. */
+  {
+    const context = await browser.newContext({ viewport: { width: 380, height: 480 }, serviceWorkers: "block", reducedMotion: "reduce" });
+    await context.addInitScript(() => {
+      window.__desk = { fresh: true, noReadings: true, detected: [] };
+    });
+    await context.addInitScript(installCaptureStub);
+    const page = await context.newPage();
+    const errors = [];
+    page.on("pageerror", (error) => errors.push(error.message));
+    await page.goto(`${origin}/index.html`);
+    await page.locator("#first-run-status", { hasText: "did not find" }).waitFor();
+    assert.ok(await page.evaluate(() => {
+      const box = (selector) => document.querySelector(selector).getBoundingClientRect();
+      const note = box("#first-run-status");
+      const actions = box(".first-run-empty-actions button");
+      return note.left === box("#first-run-intro").left && actions.left === note.left && actions.top > note.bottom;
+    }), "first run status and actions should align with the intro");
+    assert.equal(await page.locator(".first-run-row .first-run-mark").count(), 8);
+    const exit = page.locator("#first-run-continue");
+    const box = await exit.boundingBox();
+    assert.ok(box && box.y >= 0 && box.y + box.height <= 481, "Show my bars left the short window");
+    await page.getByRole("button", { name: "Add a key", exact: true }).click();
+    const dialog = page.locator("#tool-flow");
+    await dialog.getByText("API spend and balances", { exact: false }).waitFor();
+    assert.equal(await dialog.getByText("Other tools").count(), 0);
+    await page.keyboard.press("Escape");
+    await dialog.waitFor({ state: "detached" });
+    await exit.click();
+    await page.locator("#usage-connect").click();
+    await dialog.locator('input[type="search"]').waitFor();
+    await page.keyboard.press("Escape");
+    await dialog.waitFor({ state: "detached" });
+    assert.equal(await page.evaluate(() => document.activeElement.id), "usage-connect");
+    await page.evaluate(() => {
+      window.__desk.detected = [{ provider_id: "codex", state: "present", accounts: [] }];
+      window.__emit("collector-updated");
+    });
+    await page.locator("#tab-tools").click();
+    await page.locator('#tool-rows [data-provider-card][data-provider="CODEX"]').waitFor();
+    await page.locator("#add-tool").click();
+    assert.equal(await dialog.evaluate((node) => node.querySelector("input") === document.activeElement), true);
+    assert.ok(await dialog.evaluate((panel) => {
+      const left = panel.querySelector("input").getBoundingClientRect().left;
+      return [...panel.querySelectorAll("h3, .q-flow-choice .q-mark")].every((item) => Math.abs(item.getBoundingClientRect().left - left) < 1);
+    }), "the chooser marks must line up with the headings and search");
+    await dialog.getByText("OpenRouter balance", { exact: true }).waitFor();
+    if (shots) await page.screenshot({ path: path.join(shots, "connect-chooser.png") });
+    await dialog.locator("input").fill("Codex");
+    await dialog.locator('.q-flow-choice[data-provider="CODEX"]').click();
+    assert.equal(await dialog.getByRole("button", { name: "Read now" }).count(), 0);
+    assert.equal(await dialog.getByRole("button", { name: "Check now" }).count(), 0);
+    await dialog.getByText("Reading", { exact: true }).waitFor();
+    if (shots) await page.screenshot({ path: path.join(shots, "connect-reading.png") });
+    assert.equal(await dialog.getByText("Done").count(), 0);
+    assert.deepEqual(await page.evaluate(() => window.__calls.map(([name]) => name)
+      .filter((name) => ["connect_provider", "test_provider", "refresh_home"].includes(name))), ["connect_provider", "test_provider"]);
+    await page.evaluate(() => {
+      window.__desk.noReadings = false;
+      window.__observedAt = new Date().toISOString();
+      window.__emit("desktop-view-changed");
+    });
+    await dialog.locator('[data-provider-card][data-provider="CODEX"] .q-row', { hasText: "68%" }).waitFor();
+    await dialog.getByRole("button", { name: "Add another" }).waitFor();
+    if (shots) await page.screenshot({ path: path.join(shots, "connect-bar.png") });
+    for (const key of ["Tab", "Tab", "Tab", "Shift+Tab"]) {
+      await page.keyboard.press(key);
+      assert.ok(await dialog.evaluate((node) => node.contains(document.activeElement)), "focus left the dialog");
+    }
+    await dialog.getByRole("button", { name: "Done" }).click();
+    await dialog.waitFor({ state: "detached" });
+    assert.equal(await page.evaluate(() => document.activeElement.id), "add-tool");
+    assert.deepEqual(errors, []);
+    process.stdout.write("PASS empty first run, Usage, Add a tool to a published bar and focus return\n");
     await context.close();
   }
 
@@ -1151,8 +1276,7 @@ try {
     await context.close();
   }
 
-  /* Tools that are set up but have not read yet wait on Usage with no button,
-     and a signed out one keeps its row there with its action. */
+  /* Found and signed out tools keep their own action while waiting on Usage. */
   for (const width of [380, 520, 900]) {
     const height = 800;
     const context = await browser.newContext({ viewport: { width, height }, serviceWorkers: "block" });
@@ -1175,15 +1299,14 @@ try {
     await page.waitForLoadState("networkidle");
     await dismissModal(page);
     const usage = page.locator("#usage-rows");
-    await usage.locator('[data-provider-card][data-provider="CODEX"]', { hasText: "Waiting for first reading" }).waitFor();
+    await usage.locator('[data-provider-card][data-provider="CODEX"]', { hasText: "Read now" }).waitFor();
     const findings = [];
     if (await page.locator("#usage-empty").isVisible()) findings.push("Usage says No bars yet over connected tools");
     const gemini = usage.locator('[data-provider-card][data-provider="GEMINI_CLI"]');
     if (!(await gemini.innerText()).includes("Signed out") || await gemini.locator("button", { hasText: "Sign in again" }).count() !== 1) {
       findings.push("the signed out tool has no row with its action on Usage");
     }
-    /* No action on a waiting row; its grip is the one every Usage block carries. */
-    if (await usage.locator('[data-provider-card][data-provider="CODEX"] button:not(.q-grip)').count()) findings.push("a waiting row offers a button");
+    if (await usage.locator('[data-provider-card][data-provider="CODEX"] [data-action]').count() !== 1) findings.push("a found login needs one action");
     findings.push(...await inspectFit(page));
     assert.deepEqual(errors, [], `waiting ${width}x${height} browser errors`);
     if (shots) await page.screenshot({ path: path.join(shots, `usage-waiting-${width}x${height}.png`), fullPage: true });

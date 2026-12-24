@@ -61,22 +61,25 @@ export const INTL_LOCALE_TAG: Record<Locale, string> = {
 /**
  * Which locale a browser language tag lands on.
  *
- * The middleware negotiates Accept-Language against this rather than against
+ * The app rewrites and browser offer use these bases rather than
  * the locale list, because a header says `pt-PT` or `es-419` or `de-AT` far
  * more often than it says one of our five codes exactly. Everything Portuguese
  * lands on Brazilian Portuguese because that is the only Portuguese there is
  * here, and the same reasoning covers the other three.
  *
- * Nothing in here redirects anybody. It only decides which language the offer
- * banner is written in. See middleware.ts.
+ * Both keep the language the person explicitly chose ahead of any hint.
  */
-const BASE_LANGUAGE_TO_LOCALE: Record<string, Locale> = {
-  en: "en",
-  pt: "pt-BR",
-  es: "es",
-  de: "de",
-  ja: "ja",
-};
+const BASE_LANGUAGE_TO_LOCALE = new Map(LOCALES.map(locale => [locale.split("-")[0], locale]));
+
+/** Next anchors each has value to the entire header and matches case exactly.
+ * Browsers list preferences in order. Skip unsupported and excluded entries,
+ * never a supported language just because its rewrite comes later. */
+export function browserLanguagePattern(locale: Locale): string {
+  const base = (tag: string) => tag.split("-")[0].replace(/[a-z]/gu, c => `[${c}${c.toUpperCase()}]`);
+  const supported = LOCALES.map(base).join("|");
+  const tag = String.raw`(?:-[a-zA-Z0-9]+)*\s*(?:;\s*[qQ]=(?:1(?:\.0*)?|0?\.0*[1-9]\d*)\s*)?`;
+  return String.raw`(?:(?!\s*(?:${supported})${tag},)[^,]*,)*\s*${base(locale)}${tag}(?:,.*)?`;
+}
 
 /**
  * The locale a request prefers, or null when it prefers nothing we publish.
@@ -95,7 +98,7 @@ export function negotiateLocale(header: string | null): Locale | null {
       const [tag, ...parameters] = part.trim().split(";");
       const quality = parameters
         .map((parameter) => parameter.trim())
-        .filter((parameter) => parameter.startsWith("q="))
+        .filter((parameter) => /^[qQ]=/u.test(parameter))
         .map((parameter) => Number.parseFloat(parameter.slice(2)))
         .find((value) => Number.isFinite(value));
       return { tag: tag.trim().toLowerCase(), quality: quality ?? 1 };
@@ -106,7 +109,7 @@ export function negotiateLocale(header: string | null): Locale | null {
   for (const entry of ranked) {
     if (entry.tag === "*") continue;
     const base = entry.tag.split("-")[0];
-    const match = BASE_LANGUAGE_TO_LOCALE[base];
+    const match = BASE_LANGUAGE_TO_LOCALE.get(base);
     if (match !== undefined) return match;
   }
 

@@ -166,7 +166,7 @@ export function snapshotFromMeterRow(row: MeterRow): Record<string, unknown> | n
 }
 
 /** An amount with its currency, formatted for the locale that is reading. */
-export function formatAmount(row: MeterRow, locale: string): string | null {
+export function formatAmount(row: Pick<MeterRow, "amount" | "currency">, locale: string): string | null {
   if (row.amount === null || row.currency === null) return null;
   try {
     return new Intl.NumberFormat(locale, {
@@ -175,6 +175,6 @@ export function formatAmount(row: MeterRow, locale: string): string | null {
       maximumFractionDigits: 2,
     }).format(row.amount);
   } catch {
-    return `${row.amount.toFixed(2)} ${row.currency}`;
+    return `${row.amount.toLocaleString(locale, { minimumFractionDigits: 2, maximumFractionDigits: 2 })} ${row.currency}`;
   }
 }

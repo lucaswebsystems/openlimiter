@@ -149,12 +149,12 @@ function isOpenRouterAccountBalance(snapshot: Snapshot): boolean {
     (snapshot.meter === "ACCOUNT_BALANCE" || snapshot.meter === "CREDITS");
 }
 
-function isBalanceSnapshot(snapshot: Snapshot): boolean {
+export function isBalanceSnapshot(snapshot: Snapshot): boolean {
   return isOpenRouterAccountBalance(snapshot) ||
     providerMeterPresentation(snapshot.provider, snapshot.meter)?.valueSemantics === "balance";
 }
 
-function availabilityText(snapshot: Snapshot, now: string): string {
+export function availabilityText(snapshot: Snapshot, now: string): string {
   if (snapshot.availability === undefined) return "not measured";
   if (snapshot.provider === "OPENROUTER" && snapshot.meter === "KEY_LIMIT" &&
       snapshot.availability === "unlimited") return "No key cap";
@@ -926,7 +926,7 @@ export function tenBlockBar(value: number, unicode = true): string {
   return "[" + (unicode ? TEN_BLOCK_FULL : "#").repeat(filled) + (unicode ? TEN_BLOCK_EMPTY : ".").repeat(empty) + "]";
 }
 
-function compactResetDuration(diffSec: number): string {
+export function compactResetDuration(diffSec: number): string {
   if (diffSec >= 86_400) {
     const days = Math.floor(diffSec / 86_400);
     const hours = Math.floor((diffSec % 86_400) / 3600);

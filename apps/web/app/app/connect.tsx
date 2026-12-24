@@ -1,15 +1,138 @@
 "use client";
 
-import Link from "next/link";
+import { SiteLink } from "@/components/site-link";
 import { useTranslations } from "next-intl";
 import { useEffect, useState } from "react";
-import { buildProviderDirectory } from "./engine/generated/ui/provider-connect";
+import { buildProviderDirectory, type ProviderDirectoryRow } from "./engine/generated/ui/provider-connect";
 import { BandHorizon } from "./horizon";
 import { ProviderMark } from "./marks";
-import { BROWSER_PROVIDER_STATES, Button, providerMarkCode } from "./pieces";
+import { Button } from "./pieces";
 import registry from "./engine/generated/provider-specs.json";
 import { primaryDownloadHref, type DesktopPlatform } from "@/lib/downloads";
 import { CONNECT_COMMAND } from "@/lib/onboarding";
+
+const BROWSER_PROVIDER_STATES = {
+  claude: "IMPORT_ONLY",
+  codex: "IMPORT_ONLY",
+  openrouter: "IMPORT_ONLY",
+  antigravity: "IMPORT_ONLY",
+  "gemini-cli": "IMPORT_ONLY",
+  opencode: "IMPORT_ONLY",
+  grok: "IMPORT_ONLY",
+  kimi: "IMPORT_ONLY",
+} as const;
+
+const ready = buildProviderDirectory(registry, { states: BROWSER_PROVIDER_STATES }).filter(
+  (row) => row.availability === "ready",
+);
+
+function providerMarkCode(row: ProviderDirectoryRow): string {
+  return (row.connectorId ?? row.specId).toUpperCase().replaceAll("-", "_");
+}
+
+function DirectoryGroup({
+  availability,
+  label,
+  note,
+  rows,
+  onConnect,
+  onManual,
+}: {
+  availability: ProviderDirectoryRow["availability"];
+  label: string;
+  note: string;
+  rows: readonly ProviderDirectoryRow[];
+  onConnect: (row: ProviderDirectoryRow) => void;
+  onManual: (row: ProviderDirectoryRow) => void;
+}) {
+  const directory = useTranslations("hub.directory");
+  return (
+    <section
+      className="ol-directory-group"
+      data-availability={availability}
+      aria-labelledby={`directory-${availability}`}
+    >
+      <header className="ol-directory-group-head">
+        <div className="ol-directory-group-copy">
+          <h3 id={`directory-${availability}`}>{label}</h3>
+          <p>{note}</p>
+        </div>
+        <span className="ol-directory-group-count">{rows.length}</span>
+      </header>
+      <ul className="ol-directory-list">
+        {rows.map((row) => (
+          <li
+            key={row.key}
+            className="ol-directory-row"
+            data-access={row.access}
+            data-availability={row.availability}
+          >
+            <div className="ol-directory-identity">
+              <span className="ol-provider-mark" data-provider={providerMarkCode(row)}>
+                <ProviderMark provider={providerMarkCode(row)} label={row.displayName} />
+              </span>
+              <span className="ol-directory-name">
+                <strong>{row.displayName}</strong>
+                <span>{directory(`hint.${row.access}`)}</span>
+              </span>
+            </div>
+            <span className="ol-directory-access" data-access={row.access}>
+              {directory(row.access)}
+            </span>
+            <span className="ol-directory-state" data-tone={row.stateTone}>
+              <span aria-hidden="true" />
+              {directory(row.state === "IMPORT_ONLY" ? "desktop" : "missing")}
+            </span>
+            {row.actionLabel !== null && (
+              <Button
+                tone={row.access === "key" && row.availability === "ready" ? "primary" : "ghost"}
+                onClick={() => {
+                  if (row.action === "manual") onManual(row);
+                  else onConnect(row);
+                }}
+                className="ol-directory-action"
+              >
+                {directory(row.state === "NOT_CONFIGURED" ? "scan" : "connect")}
+              </Button>
+            )}
+          </li>
+        ))}
+      </ul>
+    </section>
+  );
+}
+
+export function ProviderDirectory({
+  onConnect,
+  onManual,
+  onEnterDemo,
+}: {
+  onConnect: (row: ProviderDirectoryRow) => void;
+  onManual: (row: ProviderDirectoryRow) => void;
+  onEnterDemo?: () => void;
+}) {
+  const directory = useTranslations("hub.directory");
+  const controls = useTranslations("hub.controls");
+
+  return (
+    <div id="provider-directory" className="ol-provider-directory">
+      <DirectoryGroup
+        availability="ready"
+        label={directory("title")}
+        note={directory("note")}
+        rows={ready}
+        onConnect={onConnect}
+        onManual={onManual}
+      />
+      {onEnterDemo && (
+        <div className="ol-directory-demo">
+          <span>{directory("preview")}</span>
+          <Button tone="ghost" onClick={onEnterDemo}>{controls("demo")}</Button>
+        </div>
+      )}
+    </div>
+  );
+}
 
 type DetectedPlatform = DesktopPlatform | "unknown";
 
@@ -131,15 +254,12 @@ export function CopyCommand({ command }: { command: string }) {
  */
 export function ConnectList() {
   const t = useTranslations("hub");
-  const rows = buildProviderDirectory(registry, { states: BROWSER_PROVIDER_STATES }).filter(
-    (row) => row.availability === "ready",
-  );
 
   return (
     <div className="ol-connect">
       <CopyCommand command={CONNECT_COMMAND} />
       <ul className="ol-connect-rows">
-        {rows.map((row) => (
+        {ready.map((row) => (
           <li key={row.key} className="ol-connect-row">
             <span className="ol-provider-mark" data-provider={providerMarkCode(row)}>
               <ProviderMark provider={providerMarkCode(row)} label={row.displayName} />
@@ -164,18 +284,14 @@ export function ConnectList() {
           </li>
         ))}
       </ul>
-      {/* next/link directly rather than the site's link component: this route
-          renders its own document and is never localised, so there is no
-          locale prefix to work out here. It is the same link the settings menu
-          in pieces.tsx makes, for the same reason. */}
       <p className="text-xs leading-relaxed text-muted">
         {t("connect.noDesktop")}{" "}
-        <Link
-          href="/en/download"
+        <SiteLink
+          href="/download"
           className="focus-ring rounded-sm font-medium text-heading underline decoration-hairline-strong underline-offset-4 hover:decoration-heading"
         >
           {t("connect.getDesktop")}
-        </Link>
+        </SiteLink>
       </p>
     </div>
   );

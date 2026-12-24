@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { useTranslations } from "next-intl";
+import { useLocale, useTranslations } from "next-intl";
 import { lazy, Suspense, type ReactNode, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import {
   amountRows,
@@ -42,11 +42,11 @@ import { createPhoneSessionRuntime } from "@/lib/session-poll";
 import { serialPoll } from "@/lib/serial-poll";
 import { claimPairingCode, pollPairingClaim, type ClaimDevice } from "@/lib/pro-device";
 import { PROVIDER_CODES } from "../engine/generated/core/types";
-import { buildProviderAccountRows } from "../engine/generated/ui/provider-row";
+import { meterTitle, providerTitle, useProviderRows } from "../use-provider-rows";
 import { normalizeReadings } from "../engine/readings";
 import { visibleQuotaSnapshots } from "../live-usage";
 import { DollarRow, ProviderRows, SkeletonRows, observationAgeMinutes } from "../pieces";
-import { claudeMeterOverride, meterName, type ClaudeMeterCopy } from "../language";
+import type { ClaudeMeterCopy } from "../language";
 import { useClaudeMeterCopy } from "../use-claude-meter-copy";
 import { InstallControl, runningInstalled } from "../install";
 import { PhoneSettings } from "./phone-settings";
@@ -236,17 +236,12 @@ export function PhoneBars({ body, stale, locale, staleLabel, now, freshLabel, st
     });
   }, [snapshots, now, accountLabel]);
   const money = useMemo(() => amountRows(rows, PROVIDER_CODES), [rows]);
-  const providerRows = useMemo(
-    () => buildProviderAccountRows(shown, now, [], {
-      accountLabel: (_accountId, count) => accountLabel(count),
-      meterLabel: (code, provider) => claudeMeterOverride(code, provider, claudeMeterCopy),
-      updatedLabel: (observedAt) => {
-        const age = observationAgeMinutes(observedAt, now);
-        return age === null ? unknownAgeLabel : ageLabel(age);
-      },
-    }),
-    [accountLabel, ageLabel, claudeMeterCopy, now, shown, unknownAgeLabel],
-  );
+  const providerRows = useProviderRows(shown, now, claudeMeterCopy, {
+    updatedLabel: observedAt => {
+      const age = observationAgeMinutes(observedAt, now);
+      return age === null ? unknownAgeLabel : ageLabel(age);
+    },
+  });
 
   return (
     <section className="space-y-3" data-stale={stale ? "" : undefined} aria-label={stale ? staleLabel : undefined}>
@@ -277,12 +272,13 @@ export function PhoneBars({ body, stale, locale, staleLabel, now, freshLabel, st
 }
 
 function MoneyRow({ row, locale, now, offline, freshLabel, staleStateLabel, unknownAgeLabel, ageLabel, stateAnnouncement, claudeMeterCopy }: { row: MeterRow; locale: string; now: string; offline: boolean; freshLabel: string; staleStateLabel: string; unknownAgeLabel: string; ageLabel: (minutes: number) => string; stateAnnouncement: (state: string) => string; claudeMeterCopy: ClaudeMeterCopy }) {
+  const t = useTranslations("hub");
   const age = observationAgeMinutes(row.observedAt, now);
   const stale = offline || row.stale || age === null || age * 60_000 >= DEVICE_FRESH_MILLISECONDS;
   return (
     <DollarRow
-      name={`${row.provider} ${meterName(row.code, row.provider, claudeMeterCopy)}`}
-      amountText={formatAmount(row, locale) ?? "unknown"}
+      name={`${providerTitle(row.provider, t)} ${meterTitle(row.code, row.provider, claudeMeterCopy, t)}`}
+      amountText={formatAmount(row, locale) ?? t("cloud.status.unknown")}
       stale={stale}
       freshLabel={freshLabel}
       staleLabel={staleStateLabel}
@@ -339,7 +335,7 @@ function PairedPhone({
   const [runtime] = useState(createPhoneSessionRuntime);
   const [askedAt, setAskedAt] = useState<Date | null>(null);
   const [refreshing, setRefreshing] = useState(false);
-  const locale = useRef("en");
+  const locale = useLocale();
   const claudeMeterCopy = useClaudeMeterCopy();
   const [now, setNow] = useState(() => new Date().toISOString());
   const [tab, setTab] = useState<PhoneTab>("usage");
@@ -350,10 +346,6 @@ function PairedPhone({
   const [answered, setAnswered] = useState(false);
   const unpairedRef = useRef(onUnpaired);
   unpairedRef.current = onUnpaired;
-
-  useEffect(() => {
-    locale.current = navigator.language || "en";
-  }, []);
 
   useEffect(() => {
     document.documentElement.setAttribute("data-ol-ready", "1");
@@ -437,7 +429,7 @@ function PairedPhone({
             <PhoneBars
               body={state.bars}
               stale={state.phase !== "ready"}
-              locale={locale.current}
+              locale={locale}
               staleLabel={t("pairPage.offline.staleMark")}
               emptyLabel={t("pairPage.bars.empty")}
               now={now}
@@ -457,7 +449,7 @@ function PairedPhone({
             <div role="status">
               {state.phase === "offline" && state.bars !== null && <p>{t("pairPage.offline.title")}</p>}
               <time dateTime={askedAt.toISOString()}>
-                {t("pairPage.lastAsked", { time: askedAt.toLocaleTimeString(locale.current, { hour: "2-digit", minute: "2-digit" }) })}
+                {t("pairPage.lastAsked", { time: askedAt.toLocaleTimeString(locale, { hour: "2-digit", minute: "2-digit" }) })}
               </time>
             </div>
             <button

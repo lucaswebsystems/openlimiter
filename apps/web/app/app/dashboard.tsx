@@ -3,7 +3,7 @@
 import Link from "next/link";
 import type { Session, SupabaseClient } from "@supabase/supabase-js";
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { buildProviderAccountRows } from "./engine/generated/ui/provider-row";
+import { useProviderRows } from "./use-provider-rows";
 import type { ProviderDirectoryRow } from "./engine/generated/ui/provider-connect";
 import type { Snapshot } from "./engine/generated/core/types";
 import { normalizeReadings } from "./engine/readings";
@@ -14,7 +14,6 @@ import {
   DemoBanner,
   HeaderStrip,
   Panel,
-  ProviderDirectory,
   ProviderRows,
   useObservationLabel,
   SettingsMenu,
@@ -48,11 +47,11 @@ import { useAccountStart } from "./use-account-start";
 import { getDevPreviewSnapshots } from "./dev-preview";
 import { useTranslations } from "next-intl";
 import { snapshotsFromSyncedUsage, visibleQuotaSnapshots } from "./live-usage";
-import { providerMeterOverride } from "./language";
 import { useClaudeMeterCopy } from "./use-claude-meter-copy";
 
 const Onboarding = lazy(() => import("./onboarding").then(m => ({ default: m.Onboarding })));
 const BarsEmpty = lazy(() => import("./connect").then(m => ({ default: m.BarsEmpty })));
+const ProviderDirectory = lazy(() => import("./connect").then(m => ({ default: m.ProviderDirectory })));
 const ConnectList = lazy(() => import("./connect").then(m => ({ default: m.ConnectList })));
 const CloudMeterPanel = lazy(() => import("./cloud-meter-panel").then(m => ({ default: m.CloudMeterPanel })));
 const CloudSpendRows = lazy(() => import("./cloud-meter-panel").then(m => ({ default: m.CloudSpendRows })));
@@ -141,15 +140,15 @@ function AccountGate({
   keepSignedIn: boolean;
   onKeepSignedInChange: (next: boolean) => Promise<boolean>;
 }) {
+  const signIn = useTranslations("signIn");
   const t = useTranslations("hub");
   return (
-    <section className="ol-account-gate" aria-label="Sign in">
+    <section className="ol-account-gate" aria-label={signIn("title")}>
       {client === null ? (
         <SectionPanel className="mx-auto w-full max-w-md">
-          <h1 className="text-xl font-medium tracking-tight text-heading">Sign in to OpenLimiter</h1>
+          <h1 className="text-xl font-medium tracking-tight text-heading">{signIn("title")}</h1>
           <p className="mt-1 text-sm leading-relaxed text-muted">
-            Account sign in is not configured in this deployment. Every meter in the desktop
-            app keeps working without one.
+            {signIn("unavailable")} {signIn("offline")}
           </p>
         </SectionPanel>
       ) : (
@@ -485,16 +484,10 @@ export function Dashboard({ lockup }: { lockup: ReactNode }) {
     [selected, now, t],
   );
   const hasReadings = shown.length > 0;
-  const providerRows = useMemo(
-    () => buildProviderAccountRows(shown, now, [], {
-      demo: demo || isDevPreview,
-      accountLabel: (_accountId, count) => t("accountFallback", { count }),
-      meterLabel: (code, provider) => providerMeterOverride(code, provider, claudeMeterCopy),
-      presentationText: (key, values) => t(key, values),
-      updatedLabel,
-    }),
-    [shown, now, demo, isDevPreview, t, claudeMeterCopy, updatedLabel],
-  );
+  const providerRows = useProviderRows(shown, now, claudeMeterCopy, {
+    demo: demo || isDevPreview,
+    updatedLabel,
+  });
 
   const phoneControl = useRef<PhoneButtonHandle | null>(null);
   const installControl = useRef<InstallControlHandle | null>(null);
@@ -672,7 +665,7 @@ export function Dashboard({ lockup }: { lockup: ReactNode }) {
               />
             )}
             <SettingsMenu
-              accountEmail={effectiveSession.user.email ?? "Signed in"}
+              accountEmail={effectiveSession.user.email ?? t("controls.signedIn")}
               syncEnabled={syncEnabled}
               onSyncChange={(enabled) => {
                 sessionRuntime.current?.setSyncEnabled(enabled);
@@ -708,7 +701,7 @@ export function Dashboard({ lockup }: { lockup: ReactNode }) {
       />
 
       <p role="status" aria-live="polite" className="sr-only">
-        {busy ? "Reading." : "Ready."}
+        {t(busy ? "controls.reading" : "controls.ready")}
       </p>
 
       {view === "onboarding" && effectiveSession && (
@@ -810,16 +803,18 @@ export function Dashboard({ lockup }: { lockup: ReactNode }) {
             <CloudMeterPanel client={syncClient} onStartTrial={() => setView("trial")} />
           </Suspense>
           <Panel title={t("providers.title")} demo={demo}>
-            <ProviderDirectory
-              onConnect={setSelectedProvider}
-              onManual={setSelectedProvider}
-              onEnterDemo={enterDemo}
-            />
+            <Suspense fallback={<SkeletonRows />}>
+              <ProviderDirectory
+                onConnect={setSelectedProvider}
+                onManual={setSelectedProvider}
+                onEnterDemo={enterDemo}
+              />
+            </Suspense>
             {selectedProvider !== null && (
               <section className="ol-connect-prompt" aria-live="polite">
                 <div>
                   <span className="ol-directory-access" data-access={selectedProvider.access}>
-                    {selectedProvider.accessLabel}
+                    {t(`directory.${selectedProvider.access}`)}
                   </span>
                   <strong>{selectedProvider.displayName}</strong>
                 </div>

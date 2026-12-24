@@ -5,6 +5,7 @@ import { useTranslations } from "next-intl";
 import { CURRENT_VERSION } from "@/lib/site";
 import { endPhoneSession } from "@/lib/phone-session";
 import { InstallControl, type InstallControlHandle } from "../install";
+import { LanguageChoice } from "../language-choice";
 import { Sheet } from "../sheet";
 
 const loadTheme = () => import("@/components/theme-choice");
@@ -62,6 +63,7 @@ export function PhoneSettings({ label, onUnpaired }: { label: string; onUnpaired
           </div>
           <div><dt>{t("version")}</dt><dd>{CURRENT_VERSION}</dd></div>
         </dl>
+        <div className="mt-3"><LanguageChoice /></div>
         <button
           type="button"
           className="ol-settings-unpair focus-ring"

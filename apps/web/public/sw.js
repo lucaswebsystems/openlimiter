@@ -34,7 +34,25 @@ const VERSION = "openlimiter-app-private-v1-" + BUILD.replace(/[^a-z0-9]/giu, ""
 /* The one path this worker is allowed to touch, and its assets. */
 const HUB_SHELL = "/app";
 const PAIR_SHELL = "/app/pair";
-const SHELLS = [HUB_SHELL, PAIR_SHELL];
+const LOCALES = ["en", "pt-BR", "es", "de", "ja"];
+const SHELLS = LOCALES.flatMap(locale => [`/app/${locale}`, `/app/${locale}/pair`]);
+
+async function offlineShell(pathname) {
+  let choice;
+  try {
+    if (self.cookieStore) {
+      choice = (await self.cookieStore.get("NEXT_LOCALE"))?.value;
+    } else {
+      const saved = await (await caches.match("/app-language", { cacheName: "openlimiter-language" }))?.json();
+      if (saved?.expires > Date.now()) choice = saved.locale;
+    }
+  } catch { /* Storage can be disabled. */ }
+  const locale = LOCALES.includes(choice) ? choice : self.navigator?.languages
+    ?.map(tag => LOCALES.find(code => code.split("-")[0] === tag.toLowerCase().split("-")[0]))
+    .find(Boolean) ?? "en";
+  const page = pathname.startsWith(PAIR_SHELL) ? "/pair" : "";
+  return caches.match(`/app/${locale}${page}`, { cacheName: VERSION });
+}
 const BRAND_ASSETS = [
   "/brand/openlimiter-lockup-light.svg",
   "/brand/openlimiter-lockup-dark.svg",
@@ -85,7 +103,7 @@ async function shellAssets(cache, shell) {
   if (!publicResponse(response)) throw new Error("Application shell is not public");
   await cache.put(shell, response.clone());
   const html = await response.text();
-  const found = html.match(/\/_next\/static\/[A-Za-z0-9._\-/]+/gu);
+  const found = html.match(/\/_next\/static\/[A-Za-z0-9._%\[\]\-/]+/gu);
   if (found === null) return [];
   return [...new Set(found)];
 }
@@ -142,13 +160,12 @@ self.addEventListener("fetch", (event) => {
     event.respondWith(
       fetch(request)
         .catch(() =>
-          caches
-            .match(url.pathname.startsWith(PAIR_SHELL) ? PAIR_SHELL : HUB_SHELL)
+          offlineShell(url.pathname)
             .then((cached) =>
               cached ??
               new Response(
                 "<!doctype html><meta charset=utf-8><title>OpenLimiter</title>" +
-                  "<p>This device is offline and the application shell was never cached.</p>",
+                  "<p>OpenLimiter</p>",
                 { headers: { "content-type": "text/html; charset=utf-8" }, status: 503 },
               ),
             ),

@@ -1,11 +1,11 @@
 "use client";
 
 import { useEffect } from "react";
+import type { Locale } from "@/i18n/locales";
+import { saveOfflineLocale } from "@/lib/locale-choice";
+import { reloadedRecently } from "./reload-guard";
 
 const SERVICE_WORKER_PROTOCOL = "6";
-
-const RELOAD_MARK = "ol-sw-reload-at";
-const RELOAD_GUARD_MS = 30_000;
 
 /**
  * The key changes once per deploy and never within one. It is inlined at
@@ -18,17 +18,6 @@ function buildKey(): string {
   return `${SERVICE_WORKER_PROTOCOL}-${build.replace(/[^A-Za-z0-9_.-]/g, "").slice(0, 40)}`;
 }
 
-export function reloadedRecently(): boolean {
-  try {
-    const last = Number(window.sessionStorage.getItem(RELOAD_MARK) ?? "0");
-    if (Date.now() - last < RELOAD_GUARD_MS) return true;
-    window.sessionStorage.setItem(RELOAD_MARK, String(Date.now()));
-  } catch {
-    /* Storage can be unavailable; a missing guard is not worth a crash. */
-  }
-  return false;
-}
-
 /**
  * Register the application shell's service worker, and only here.
  *
@@ -38,13 +27,14 @@ export function reloadedRecently(): boolean {
  * once it is installed, the worker is not allowed to answer for the rest of
  * the site.
  */
-export function RegisterServiceWorker() {
+export function RegisterServiceWorker({ locale }: { locale: Locale }) {
   useEffect(() => {
     if (process.env.NODE_ENV !== "production") return;
     if (!("serviceWorker" in navigator)) return;
     /* An insecure origin has no service worker, and that is fine: the page
        works without one, it simply will not open offline. */
     if (!window.isSecureContext) return;
+    void saveOfflineLocale(locale);
     const worker = navigator.serviceWorker;
     const hadController = worker.controller !== null;
     // Watch only after an update, until the active flow has committed its result.
@@ -87,6 +77,6 @@ export function RegisterServiceWorker() {
       worker.removeEventListener("controllerchange", update);
       window.removeEventListener("load", register);
     };
-  }, []);
+  }, [locale]);
   return null;
 }

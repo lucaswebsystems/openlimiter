@@ -41,7 +41,6 @@ use std::time::{Duration, Instant};
 
 use serde::Serialize;
 use tauri::State;
-use url::Url;
 
 use crate::cache_write::CacheWriter;
 use crate::codex_oauth::CodexOauthRuntime;
@@ -49,29 +48,20 @@ use crate::net::ReqwestTransport;
 use crate::provider_detection::DetectionStore;
 use crate::request_policy::RequestPolicy;
 
-/// The client release that first carried `--device-auth`.
-///
-/// Measured on this machine on 2026-09-07 against 0.153.3. Below this the
-/// subcommand is not there, and a spawn would end in an unreadable error a
-/// person cannot act on, so the row offers an upgrade instead.
-pub const MINIMUM_CODEX_VERSION: (u64, u64, u64) = (0, 153, 3);
+/// We support device login from 0.100.0. The same option and prompt
+/// already existed in 0.80.0.
+pub const MINIMUM_CODEX_VERSION: (u64, u64, u64) = (0, 100, 0);
 
-/// How long a login may stay open before it is abandoned.
-pub const LOGIN_TIMEOUT_SECONDS: u64 = 180;
+/// Codex gives the person fifteen minutes to enter the code and sign in.
+pub const LOGIN_TIMEOUT_SECONDS: u64 = 15 * 60;
 
-/// How long the client has to print its code before it is given up on.
-///
-/// Much shorter than the login's own deadline, and a different question. The
-/// three minutes are for the person walking to another device; this is for the
-/// client, which prints its code within a second of starting. Waiting longer
-/// only means the command that started it waits longer.
+/// A silent client must give up its startup worker much sooner.
 pub const START_TIMEOUT_SECONDS: u64 = 20;
 
-/// Codex 0.153.3 prints this device login origin and path. Keep the accepted
-/// destination pinned to the CLI's documented output shape, because the
-/// child's text is untrusted and must not choose a browser destination.
-const CODEX_DEVICE_LOGIN_ORIGIN: &str = "https://auth.openai.com";
-const CODEX_DEVICE_LOGIN_PATH_PREFIX: &str = "/device";
+/// The one page Codex sends a person to, the same in its source from 0.80.0
+/// to 0.177.4. The child's text is untrusted and must not choose a browser
+/// destination, so nothing but this exact address is taken from it.
+const CODEX_DEVICE_LOGIN_URL: &str = "https://auth.openai.com/codex/device";
 
 /// The file the client writes when the login succeeded.
 const CREDENTIAL_FILE: &str = "auth.json";
@@ -175,10 +165,9 @@ pub fn version_is_supported(value: &str) -> bool {
 /// The user code and the address, taken out of the client's own output.
 ///
 /// Both are bounded and validated: the code is short and alphanumeric with
-/// hyphens, and the address must be an https URL. A line that carries neither
-/// is passed over. A line that carries something claiming to be a URL over
-/// plain HTTP is refused outright, because a device code typed into an
-/// unencrypted page is a device code somebody else can read.
+/// hyphens, and the address must be the one page above. A line that carries
+/// neither is passed over. Codex prints the address first, so a word before
+/// it is never the code: a warning on its error stream can start with one.
 pub fn scan_line(line: &str, code: &mut Option<String>, url: &mut Option<String>) {
     let mut untrusted_url = false;
     scan_line_with_url_guard(line, code, url, &mut untrusted_url);
@@ -190,39 +179,34 @@ fn scan_line_with_url_guard(
     url: &mut Option<String>,
     untrusted_url: &mut bool,
 ) {
-    let line = line.get(..MAX_LINE_BYTES).unwrap_or(line);
+    let line = without_colours(line.get(..MAX_LINE_BYTES).unwrap_or(line));
     for token in line.split_whitespace() {
         let token = token.trim_matches(|character: char| {
             matches!(character, '"' | '\'' | ',' | '.' | ')' | '(' | ':')
         });
         if url.is_none() && token.starts_with("https://") && token.len() <= 256 {
-            if expected_device_url(token) {
+            if token == CODEX_DEVICE_LOGIN_URL {
                 *url = Some(token.to_string());
             } else {
                 *untrusted_url = true;
             }
             continue;
         }
-        if code.is_none() && is_user_code(token) {
+        if code.is_none() && url.is_some() && is_user_code(token) {
             *code = Some(token.to_string());
         }
     }
 }
 
-fn expected_device_url(value: &str) -> bool {
-    let Ok(url) = Url::parse(value) else {
-        return false;
-    };
-    url.scheme() == "https"
-        && url.host_str() == Some(CODEX_DEVICE_LOGIN_ORIGIN.strip_prefix("https://").unwrap())
-        && url.port().is_none()
-        && url.username().is_empty()
-        && url.password().is_none()
-        && (url.path() == CODEX_DEVICE_LOGIN_PATH_PREFIX
-            || url
-                .path()
-                .strip_prefix(CODEX_DEVICE_LOGIN_PATH_PREFIX)
-                .is_some_and(|suffix| suffix.starts_with('/')))
+/// Codex colours the address and the code even when its output is a pipe:
+/// `ESC [ 94 m` in front of each and `ESC [ 0 m` behind.
+fn without_colours(line: &str) -> String {
+    let mut parts = line.split('\u{1b}');
+    let mut plain = parts.next().unwrap_or_default().to_string();
+    for part in parts {
+        plain.push_str(part.split_once('m').map_or("", |(_, text)| text));
+    }
+    plain
 }
 
 /// Whether a token looks like a device user code.
@@ -451,8 +435,7 @@ impl DeviceLoginSession {
     /// `start`, with the deadline itself an argument.
     ///
     /// Tests shrink it to observe, in milliseconds, the backend timer that
-    /// enforces it; the public `start` above always passes the real three
-    /// minutes.
+    /// enforces it; the public `start` above uses the full login deadline.
     fn start_with_timeout<R: DeviceLoginRunner>(
         runner: &R,
         session_id: &str,
@@ -488,8 +471,7 @@ impl DeviceLoginSession {
         /* A separate, much shorter deadline than the login's own. The client
         prints its code within a second of starting, so twenty is generous, and
         the alternative is the command that started it waiting on a child that
-        will never speak. The three minute deadline is for the person at the
-        other device, not for this. */
+        will never speak. */
         let startup = Instant::now() + startup_timeout;
         let mut code = None;
         let mut url = None;
@@ -522,11 +504,9 @@ impl DeviceLoginSession {
             deadline,
             cancelled: Mutex::new(false),
         });
-        /* The deadline began before the client printed its code, so what the
-        window counts down from, and what the timer waits for, is what is left
-        of it now, rounded up to whole seconds. */
+        // Startup uses part of the same deadline the window counts down.
         let left = deadline.saturating_duration_since(Instant::now());
-        arm_deadline_timer(&session, left);
+        arm_deadline_timer(&session);
         Ok((
             session,
             DeviceLoginStart {
@@ -651,26 +631,16 @@ fn quota_state(outcome: &crate::codex_oauth::CodexOutcome) -> DeviceLoginQuotaSt
     }
 }
 
-/// End a login on its own once its deadline passes, whether or not the
-/// webview ever asks this session how it is going again.
-///
-/// The deadline used to fire only as a side effect of `codex_device_login_status`
-/// being polled: close the window, or lose the tab, and nothing was left
-/// checking the clock, so the client kept running past its own three minutes.
-/// One thread, parked for exactly as long as the deadline allows, holding
-/// only a weak reference so a login that already ended cannot be kept alive
-/// by its own timer. Calling `state` is enough: it already knows how to tell
-/// a credential that arrived in time from one that never did, and how to stop
-/// the client either way.
-fn arm_deadline_timer(
-    session: &Arc<DeviceLoginSession>,
-    timeout: Duration,
-) -> std::thread::JoinHandle<()> {
+/// Enforce the deadline even if the window stops polling. Sleep on the
+/// runtime clock so each attempt does not park a thread for fifteen minutes.
+/// Only the final file and process check needs a blocking worker.
+fn arm_deadline_timer(session: &Arc<DeviceLoginSession>) -> tauri::async_runtime::JoinHandle<()> {
+    let deadline = session.deadline;
     let session = Arc::downgrade(session);
-    std::thread::spawn(move || {
-        std::thread::sleep(timeout);
+    tauri::async_runtime::spawn(async move {
+        tokio::time::sleep_until(deadline.into()).await;
         if let Some(session) = session.upgrade() {
-            let _ = session.state(Instant::now());
+            let _ = tauri::async_runtime::spawn_blocking(move || session.state(Instant::now())).await;
         }
     })
 }
@@ -762,7 +732,7 @@ impl DeviceLoginRunner for SystemDeviceLoginRunner {
          * "block on stdout until it closes". A client that prints its code to
          * stderr and holds stdout open while it waits, which is what waiting
          * for a login looks like, would never have its code read: the command
-         * that started it would sit there, and the three minute deadline would
+         * that started it would sit there, and the login deadline would
          * never get a chance to fire, because nothing was checking it.
          *
          * One thread per stream, one channel, whoever speaks first is heard.
@@ -843,10 +813,7 @@ pub async fn codex_device_login_start(
     let executable = detection
         .client_executable(DetectedProviderId::Codex)
         .ok_or(DeviceLoginFailure::NotInstalled)?;
-    /* A client that will not say its version reads as too old, because the
-    subcommand is not there in every build and an action that fails with
-    another product's error message is worse than an action that is not
-    offered. */
+    // A client with no version cannot establish support for this prompt.
     let stated = detection.client_version(DetectedProviderId::Codex);
     if !stated.as_deref().is_some_and(version_is_supported) {
         return Err(DeviceLoginFailure::TooOld);
@@ -1073,16 +1040,20 @@ mod tests {
         );
         tokio::pin!(login);
         tokio::pin!(second);
-        let second_result = tokio::time::timeout(Duration::from_millis(100), &mut second)
-            .await
-            .expect("the second command was not blocked");
+        // Poll the silent login first so the other command runs alongside it.
+        let second_result = tokio::select! {
+            biased;
+            _ = &mut login => panic!("the silent client ended before the second command"),
+            result = tokio::time::timeout(Duration::from_millis(100), &mut second) => result,
+        }
+        .expect("the second command was not blocked");
         assert!(second_result.is_ok());
         assert_eq!(login.await.err(), Some(DeviceLoginFailure::NoCode));
     }
 
     fn started_lines() -> [&'static str; 2] {
         [
-            "Open https://auth.openai.com/device",
+            "Open https://auth.openai.com/codex/device",
             "Your code is BDXK-9QTZ",
         ]
     }
@@ -1092,13 +1063,16 @@ mod tests {
     }
 
     #[test]
-    fn only_a_client_new_enough_to_have_the_subcommand_is_offered_it() {
-        for supported in ["0.153.3", "0.153.4", "0.154.0", "1.0.0", "v0.153.3"] {
+    fn device_login_accepts_the_supported_version_range() {
+        for supported in [
+            "0.100.0", "v0.100.0", "0.152.9", "0.153.2", "0.153.3", "0.153.4", "0.154.0", "1.0.0",
+            "v0.153.3",
+        ] {
             assert!(version_is_supported(supported), "{supported} was refused");
         }
         for refused in [
-            "0.153.2",
-            "0.152.9",
+            "0.99.99",
+            "0.80.0",
             "0.1.0",
             "",
             "0.153",
@@ -1114,13 +1088,45 @@ mod tests {
         let mut code = None;
         let mut url = None;
         scan_line(
-            "Open https://auth.openai.com/device and enter",
+            "Open https://auth.openai.com/codex/device and enter",
             &mut code,
             &mut url,
         );
         scan_line("Your code is BDXK-9QTZ", &mut code, &mut url);
-        assert_eq!(url.as_deref(), Some("https://auth.openai.com/device"));
+        assert_eq!(url.as_deref(), Some("https://auth.openai.com/codex/device"));
         assert_eq!(code.as_deref(), Some("BDXK-9QTZ"));
+    }
+
+    /// What `codex login --device-auth` 0.177.4 really wrote on 2026-12-24,
+    /// with the code replaced and the warning first, as its streams arrive.
+    #[test]
+    fn the_real_codex_prompt_gives_its_address_and_its_code() {
+        let (_, start) = DeviceLoginSession::start(
+            &runner(
+                &[
+                    "WARNING: proceeding, even though we could not create PATH aliases",
+                    "",
+                    "Welcome to Codex [v\u{1b}[90m0.177.4\u{1b}[0m]",
+                    "\u{1b}[90mOpenAI's command-line coding agent\u{1b}[0m",
+                    "",
+                    "Follow these steps to sign in with ChatGPT using device code authorization:",
+                    "",
+                    "1. Open this link in your browser and sign in to your account",
+                    "   \u{1b}[94mhttps://auth.openai.com/codex/device\u{1b}[0m",
+                    "",
+                    "2. Enter this one-time code \u{1b}[90m(expires in 15 minutes)\u{1b}[0m",
+                    "   \u{1b}[94mBDXK-9QTZR\u{1b}[0m",
+                    "",
+                    "\u{1b}[90mContinue only if you started this login in Codex.\u{1b}[0m",
+                ],
+                false,
+            ),
+            &session_id(),
+            Instant::now(),
+        )
+        .unwrap();
+        assert_eq!(start.verification_url, "https://auth.openai.com/codex/device");
+        assert_eq!(start.user_code, "BDXK-9QTZR");
     }
 
     /// A code typed into an unencrypted page is a code somebody else can read,
@@ -1129,7 +1135,7 @@ mod tests {
     fn plain_http_and_lookalikes_are_refused() {
         let mut code = None;
         let mut url = None;
-        scan_line("Open http://auth.openai.com/device", &mut code, &mut url);
+        scan_line("Open http://auth.openai.com/codex/device", &mut code, &mut url);
         scan_line("codex 0.153.3 starting", &mut code, &mut url);
         scan_line("listening on 127.0.0.1:1455", &mut code, &mut url);
         assert_eq!(url, None);
@@ -1146,7 +1152,7 @@ mod tests {
             &mut url,
         );
         assert_eq!(url, None);
-        assert_eq!(code.as_deref(), Some("BDXK-9QTZ"));
+        assert_eq!(code, None);
 
         let stub = runner(
             &["Open https://example.com/device", "Your code is BDXK-9QTZ"],
@@ -1197,7 +1203,7 @@ mod tests {
 
     /// A client that starts and says nothing must not hold the caller.
     ///
-    /// The startup deadline is separate from the login's own three minutes,
+    /// The startup deadline is separate from the login deadline,
     /// and it exists because the command that starts a login delegates its
     /// blocking child work to a worker: waiting on a silent child must not
     /// hold the window dispatcher, and the deadline must still end the child.
@@ -1210,9 +1216,9 @@ mod tests {
             .expect("a silent client is a failure");
         assert_eq!(error, DeviceLoginFailure::NoCode);
         assert!(stopped.load(Ordering::SeqCst));
-        /* Twenty seconds for the client, three minutes for the person. */
+        /* Twenty seconds for the client, fifteen minutes for the person. */
         assert_eq!(START_TIMEOUT_SECONDS, 20);
-        assert_eq!(LOGIN_TIMEOUT_SECONDS, 180);
+        assert_eq!(LOGIN_TIMEOUT_SECONDS, 900);
     }
 
     /// Spawning a child can be slow; the 20 second startup timer starts after
@@ -1282,7 +1288,7 @@ mod tests {
         let stub = runner(
             &[
                 "codex 0.153.3 starting",
-                "Open http://auth.openai.com/device",
+                "Open http://auth.openai.com/codex/device",
                 "listening on 127.0.0.1:1455",
             ],
             false,
@@ -1479,7 +1485,7 @@ mod tests {
     fn success_is_the_credential_appearing_and_nothing_else() {
         let stub = runner(
             &[
-                "Open https://auth.openai.com/device",
+                "Open https://auth.openai.com/codex/device",
                 "Your code is BDXK-9QTZ",
             ],
             true,
@@ -1488,7 +1494,7 @@ mod tests {
         let (session, start) = DeviceLoginSession::start(&stub, &session_id(), Instant::now())
             .expect("a started login");
         assert_eq!(start.user_code, "BDXK-9QTZ");
-        assert_eq!(start.verification_url, "https://auth.openai.com/device");
+        assert_eq!(start.verification_url, "https://auth.openai.com/codex/device");
         assert_eq!(start.expires_in_seconds, LOGIN_TIMEOUT_SECONDS);
         /* Nothing has been written yet, so it is still waiting. */
         assert_eq!(session.state(Instant::now()), DeviceLoginState::Pending);
@@ -1512,12 +1518,12 @@ mod tests {
 
     /// The window counts down from what is actually left. The deadline began
     /// before the client printed its code, so the start reports the remainder
-    /// rather than the whole three minutes.
+    /// rather than the whole fifteen minutes.
     #[test]
     fn the_start_reports_the_lifetime_that_is_left_not_the_whole_timeout() {
         let stub = runner(
             &[
-                "Open https://auth.openai.com/device",
+                "Open https://auth.openai.com/codex/device",
                 "Your code is BDXK-9QTZ",
             ],
             false,
@@ -1528,7 +1534,7 @@ mod tests {
         let (session, start) = DeviceLoginSession::start(&stub, &session_id(), began)
             .expect("a started login");
         assert!(
-            (154..=155).contains(&start.expires_in_seconds),
+            (874..=875).contains(&start.expires_in_seconds),
             "reported {} seconds left",
             start.expires_in_seconds
         );
@@ -1539,7 +1545,7 @@ mod tests {
     fn cancel_stops_the_client_and_the_state_says_so() {
         let stub = runner(
             &[
-                "Open https://auth.openai.com/device",
+                "Open https://auth.openai.com/codex/device",
                 "Your code is BDXK-9QTZ",
             ],
             false,
@@ -1557,7 +1563,7 @@ mod tests {
     fn the_deadline_ends_it_and_takes_the_client_with_it() {
         let stub = runner(
             &[
-                "Open https://auth.openai.com/device",
+                "Open https://auth.openai.com/codex/device",
                 "Your code is BDXK-9QTZ",
             ],
             false,
@@ -1566,10 +1572,15 @@ mod tests {
         let started = Instant::now();
         let (session, _) =
             DeviceLoginSession::start(&stub, &session_id(), started).expect("a started login");
+        let waiting = started + Duration::from_secs(899);
+        assert_eq!(session.state(waiting), DeviceLoginState::Pending);
+        assert!(!stopped.load(Ordering::SeqCst));
+        assert!(session.child.try_lock().is_ok());
+        assert!(session.cancelled.try_lock().is_ok());
         let after = started + Duration::from_secs(LOGIN_TIMEOUT_SECONDS + 1);
         assert_eq!(session.state(after), DeviceLoginState::TimedOut);
         assert!(stopped.load(Ordering::SeqCst));
-        assert_eq!(LOGIN_TIMEOUT_SECONDS, 180);
+        assert_eq!(LOGIN_TIMEOUT_SECONDS, 900);
     }
 
     /// A credential that arrives right on the deadline still counts. The
@@ -1578,7 +1589,7 @@ mod tests {
     fn a_credential_written_at_the_deadline_still_counts() {
         let stub = runner(
             &[
-                "Open https://auth.openai.com/device",
+                "Open https://auth.openai.com/codex/device",
                 "Your code is BDXK-9QTZ",
             ],
             false,
@@ -1601,7 +1612,7 @@ mod tests {
     fn the_backend_timer_ends_a_login_nobody_polls_again() {
         let stub = runner(
             &[
-                "Open https://auth.openai.com/device",
+                "Open https://auth.openai.com/codex/device",
                 "Your code is BDXK-9QTZ",
             ],
             false,
@@ -1627,12 +1638,12 @@ mod tests {
     /// A credential that beat the timer to it is still a success: the timer
     /// calls the same `state` a poll would, and `state` checks the file
     /// before it ever checks the clock.
-    #[test]
-    fn the_backend_timer_leaves_a_completed_login_completed() {
+    #[tokio::test]
+    async fn the_backend_timer_leaves_a_completed_login_completed() {
         let dir = TempDir::new();
         let stub = runner(
             &[
-                "Open https://auth.openai.com/device",
+                "Open https://auth.openai.com/codex/device",
                 "Your code is BDXK-9QTZ",
             ],
             false,
@@ -1651,8 +1662,8 @@ mod tests {
             session.state(Instant::now()),
             DeviceLoginState::Complete { .. }
         ));
-        arm_deadline_timer(&session, Duration::ZERO)
-            .join()
+        arm_deadline_timer(&session)
+            .await
             .expect("the backend timer completed");
         assert!(matches!(
             session.state(Instant::now()),
@@ -1664,7 +1675,7 @@ mod tests {
     fn cancel_open_stops_whatever_is_open_with_no_session_id_in_hand() {
         let stub = runner(
             &[
-                "Open https://auth.openai.com/device",
+                "Open https://auth.openai.com/codex/device",
                 "Your code is BDXK-9QTZ",
             ],
             false,

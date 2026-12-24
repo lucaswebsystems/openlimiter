@@ -969,23 +969,72 @@ button.q-addrow:focus-visible {
   flex: none;
 }
 
-.q-catalogue {
-  border-top: 1px solid var(--ol-hairline);
+/* The native dialog shares the release notes frame. */
+.q-flow[open] {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--ol-space-3);
+}
+
+.q-flow-choice {
+  display: flex;
+  width: 100%;
+  min-width: 0;
+  align-items: center;
+  gap: var(--ol-space-3);
+  text-align: left;
+}
+
+.q-flow button.q-flow-choice {
+  justify-content: flex-start;
+  padding-inline: 0;
+  border-inline: 0;
+  white-space: normal;
+  border-color: transparent;
+  background: transparent;
+  box-shadow: none;
+}
+
+button.q-flow-choice:hover,
+button.q-flow-choice:focus-visible {
   background: var(--ol-raised);
 }
 
-/* ------------------------------------------------------- setup panels */
+.q-flow .q-mark {
+  flex: none;
+}
 
-.q-setup {
-  position: relative;
-  display: grid;
-  /* It sits in the tool rows' grid, under the row that opened it: without a
-     full span it lands in the first tracks and stops short of the card edge. */
-  grid-column: 1 / -1;
-  gap: var(--ol-space-3);
-  padding: var(--ol-space-3) var(--ol-space-4) var(--ol-space-4);
-  border-top: 1px solid var(--ol-hairline);
-  background: var(--ol-raised);
+.q-flow .q-setup-line,
+.q-flow .q-klink {
+  overflow-wrap: anywhere;
+}
+
+.q-flow button.q-btn {
+  min-height: max(32px, 2rem);
+  padding-block: 0;
+}
+
+.q-flow .q-fstatus {
+  min-height: 1lh;
+}
+
+.q-flow .q-fstatus:empty {
+  display: block;
+}
+
+/* Both insets leave less room than the full Usage card. */
+.q-flow .q-limits,
+.q-limits.first-run-bars {
+  grid-template-columns: fit-content(9rem) minmax(2rem, 1fr) max-content max-content;
+}
+
+.q-flow .q-setup-body > * {
+  min-width: 0;
+}
+
+.q-flow .q-snippet {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
 }
 
 .q-setup-header {
@@ -1004,85 +1053,11 @@ button.q-addrow:focus-visible {
   line-height: var(--ol-leading-tight);
 }
 
-.q-setup-lead {
-  margin: 0;
-  color: var(--ol-soft);
-  font-size: var(--ol-text-caption);
-  line-height: var(--ol-leading-body);
-}
-
-/* Numbered steps: the number in the gutter, everything a step holds on one
-   left edge beside it. */
-.q-steps {
-  display: grid;
-  gap: var(--ol-space-3);
-  margin: 0;
-  padding: 0;
-  list-style: none;
-  counter-reset: q-step;
-}
-
-.q-step {
-  position: relative;
-  display: grid;
-  gap: var(--ol-space-2);
-  justify-items: start;
-  padding-left: calc(1.375rem + var(--ol-space-2));
-  counter-increment: q-step;
-}
-
-.q-step::before {
-  position: absolute;
-  top: 0;
-  left: 0;
-  display: grid;
-  width: 1.375rem;
-  height: 1.375rem;
-  box-sizing: border-box;
-  place-items: center;
-  border: 1px solid var(--ol-hairline-strong);
-  border-radius: var(--ol-radius-pill);
-  color: var(--ol-soft);
-  content: counter(q-step);
-  font-size: var(--ol-text-micro);
-  font-weight: var(--ol-weight-semibold);
-}
-
-.q-step > .q-command-box {
-  justify-self: stretch;
-}
-
 .q-step-text {
   margin: 0;
   color: var(--ol-body);
   font-size: var(--ol-text-caption);
   line-height: 1.375rem;
-}
-
-/* The other way in, under the steps and set apart from them. */
-.q-setup-alt {
-  display: grid;
-  gap: var(--ol-space-2);
-  padding-top: var(--ol-space-3);
-  border-top: 1px solid var(--ol-hairline);
-}
-
-.q-setup-alt-head {
-  display: flex;
-  align-items: baseline;
-  justify-content: space-between;
-  gap: var(--ol-space-2);
-}
-
-.q-setup-alt-head .q-step-text {
-  color: var(--ol-soft);
-}
-
-.q-setup-field {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) auto;
-  gap: var(--ol-space-2);
-  align-items: center;
 }
 
 .q-setup-body {
@@ -1127,18 +1102,12 @@ button.q-addrow:focus-visible {
   padding: 0;
 }
 
-.q-setup-actions {
-  display: flex;
-  flex-wrap: wrap;
-  gap: var(--ol-space-2);
-}
-
-.q-setup .q-fstatus,
+.q-flow .q-fstatus,
 .q-runtime-notice .q-fstatus {
   margin: 0;
 }
 
-/* The update line under Claude's bars: the setup panels' command box, on the
+/* The update line under Claude's bars: the dialog's command box, on the
    bars' indent and across the whole card. */
 .q-runtime-notice {
   display: grid;
@@ -1162,12 +1131,6 @@ button.q-addrow:focus-visible {
   grid-template-columns: auto fit-content(7.5rem) minmax(0, 1fr) auto;
   column-gap: 0.625rem;
   overflow: clip;
-}
-
-.q-consent {
-  grid-column: 1 / -1;
-  margin: 0;
-  padding: 0.625rem var(--ol-space-4) 0;
 }
 
 .q-key {
@@ -1206,20 +1169,6 @@ button.q-addrow:focus-visible {
   font-weight: var(--ol-weight-regular);
   text-overflow: ellipsis;
   white-space: nowrap;
-}
-
-.q-kform {
-  display: grid;
-  min-width: 0;
-  grid-template-columns: minmax(0, 1fr) auto auto;
-  align-items: center;
-  gap: var(--ol-space-2);
-}
-
-/* xAI's team field sits under its key field, in the same column. */
-.q-kform .q-kteam {
-  grid-column: 1;
-  grid-row: 2;
 }
 
 input.q-kfield {
@@ -1371,7 +1320,6 @@ a.q-klink:focus-visible {
 .q-section[hidden],
 .q-card[hidden],
 .q-limits[hidden],
-.q-setup[hidden],
 .q-skeleton[hidden],
 .q-morepanel[hidden],
 .q-agent-list[hidden],
@@ -1518,7 +1466,12 @@ html {
     grid-template-columns: subgrid;
   }
 
-  .q-key .q-kform {
+  .q-key .q-kact {
+    grid-column: 3;
+    grid-row: 1;
+  }
+
+  .q-key .q-kvalue {
     grid-column: 2 / -1;
     grid-row: 2;
     min-width: 0;

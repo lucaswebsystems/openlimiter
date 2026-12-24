@@ -2008,6 +2008,8 @@
     }
   },
   "signIn": {
+    "unavailable": "Die Anmeldung ist hier nicht eingerichtet.",
+    "offline": "Am Computer funktionieren alle Anzeigen auch ohne Konto.",
     "title": "Bei OpenLimiter anmelden",
     "lead": "Sieh jeden Balken auf deinem Telefon und schalte Pro frei.",
     "github": "Weiter mit GitHub",
@@ -2019,7 +2021,10 @@
     "send": "Anmeldelink per E Mail schicken",
     "opening": "{provider} wird geöffnet.",
     "sending": "Der Link wird gesendet.",
-    "sent": "Sieh in {email} nach und öffne den Link auf diesem Gerät.",
+    "sent": "Sieh in {email} nach und öffne den Link in diesem Browser.",
+    "sentTab": "Sieh in {email} nach und füge den Link in diesem Tab ein.",
+    "linkFailed": "Der Link ist abgelaufen oder wurde in einem anderen Browser angefordert. Öffne den neuen Link in diesem Browser.",
+    "sendAgain": "Neuen Link senden",
     "failed": "Diese Anmeldung konnte nicht gestartet werden. Prüfe deine Verbindung und versuche es erneut.",
     "emailFailed": "Die Anmelde E Mail konnte gerade nicht gesendet werden. Melde dich stattdessen mit GitHub oder Google an.",
     "githubOff": "Die Anmeldung mit GitHub ist noch nicht freigeschaltet. Nutze Google oder E Mail.",
@@ -2060,7 +2065,7 @@
       "none": {
         "chip": "noch kein Plan",
         "title": "Dein Plan wird noch eingerichtet",
-        "body": "You have not started a trial yet. Thirty days of every Pro service are one button away, and no card is asked for."
+        "body": "Du hast den Test noch nicht gestartet. Teste Pro 30 Tage ohne Kreditkarte."
       },
       "trial": {
         "chip": "Testphase",
@@ -2158,6 +2163,65 @@
     }
   },
   "hub": {
+    "meta": {
+      "title": "Kontingente",
+      "description": "Sieh dir Verbrauch und verbleibende Limits deiner KI Tools an."
+    },
+    "controls": {
+      "label": "App steuern",
+      "sync": "Abgleichen",
+      "refresh": "Synchronisierte Daten erneut lesen.",
+      "signedIn": "Angemeldet",
+      "reading": "Daten werden gelesen.",
+      "ready": "Bereit.",
+      "demo": "Demo",
+      "sample": "Nur Beispieldaten.",
+      "exit": "Demo beenden"
+    },
+    "device": {
+      "help": "So funktioniert die Kopplung",
+      "money": "Ausgaben und Guthaben",
+      "moneyDetail": "Beträge aus deinem Konto, getrennt von der prozentualen Nutzung.",
+      "empty": "Noch keine Daten synchronisiert"
+    },
+    "directory": {
+      "title": "Jetzt verfügbar",
+      "note": "Erst ein erfolgreicher Abruf bestätigt dein Konto.",
+      "preview": "Alle Anzeigen ansehen",
+      "automatic": "Automatisch",
+      "key": "Schlüssel",
+      "manual": "Manuell",
+      "hint": {
+        "automatic": "Lokale Erkennung",
+        "key": "Geschützter Schlüssel",
+        "manual": "Verbrauch eingeben"
+      },
+      "desktop": "Nur am Computer",
+      "missing": "Nicht gefunden",
+      "connect": "Verbinden",
+      "scan": "Erneut suchen"
+    },
+    "meters": {
+      "grok": "Wochennutzung aller Grok Produkte",
+      "FIVE_HOUR": "Sitzung, 5 Stunden",
+      "SESSION": "Sitzung",
+      "PRIMARY": "Hauptzeitraum",
+      "SECONDARY": "Zweiter Zeitraum",
+      "HOURLY": "Stündlich",
+      "FIVE_MINUTE": "5 Minuten",
+      "DAILY": "Täglich",
+      "WEEKLY": "Wöchentlich",
+      "MONTHLY": "Monatlich",
+      "ON_DEMAND_MONTHLY": "Monatlich auf Abruf",
+      "available": "Verfügbares Guthaben",
+      "cash": "Geldguthaben",
+      "voucher": "Gutscheinguthaben",
+      "noCeiling": "Kein Ausgabenlimit",
+      "HARD_LIMIT": "Obergrenze",
+      "soon": "unter 1 Min.",
+      "spent": "{value} Credits verbraucht",
+      "free": "{value} frei"
+    },
     "accountFallback": "Konto {count}",
     "loadAgain": "Diese Seite muss neu geladen werden.",
     "syncFailed": {
@@ -2443,7 +2507,7 @@
     },
     "phone": {
       "button": "Auf Ihrem Telefon öffnen",
-      "line": "Scanne den Code, um dich kostenlos anzumelden. Mit Pro erhältst du in der Desktop App unter Pair your phone einen Kopplungscode.",
+      "line": "Scanne den Code zur kostenlosen Anmeldung. Mit Pro kannst du am Computer einen Kopplungscode erstellen.",
       "download": "Desktop App holen",
       "qrAlt": "QR Code, der zur OpenLimiter Web App führt"
     },
@@ -2498,7 +2562,7 @@
       },
       "revoked": {
         "title": "Dieses Telefon wurde entkoppelt",
-        "body": "Koppeln Sie es erneut über die Desktop App: Öffnen Sie OpenLimiter auf Ihrem Computer, wählen Sie Pair your phone und scannen Sie den neuen Code."
+        "body": "Öffne OpenLimiter am Computer und erstelle einen neuen Kopplungscode. Scanne ihn mit diesem Handy."
       },
       "offline": {
         "title": "Der Dienst hat nicht geantwortet",
@@ -2512,7 +2576,7 @@
         },
         "noCode": {
           "title": "Handy mit Pro koppeln",
-          "body": "Öffne OpenLimiter am Computer. Wähle Pair your phone und dann Show a code."
+          "body": "Öffne OpenLimiter am Computer. Wähle die Handykopplung und lass dir den Code anzeigen."
         },
         "waiting": {
           "title": "Warten auf Bestätigung",
@@ -2557,10 +2621,12 @@
     "cliPage": {
       "title": "In einem Terminal anmelden",
       "lead": "Geben Sie den achtstelligen Code ein, der in Ihrem Terminal angezeigt wird.",
-      "access": "Mit Ihrer Zustimmung darf dieses Terminal Nutzungswerte und Kosten für APIs an Ihr Konto senden, bis Sie dort openlimiter logout ausführen.",
+      "compare": "Steht dieser Code in Ihrem Terminal?",
+      "requested": "{age} angefordert",
+      "access": "Mit Ihrer Zustimmung darf dieses Terminal Nutzungswerte und Kosten für APIs an dieses Konto senden. Zum Beenden führen Sie dort openlimiter logout aus.",
       "codeLabel": "Terminal Code",
       "codePlaceholder": "ABCDEFGH",
-      "deviceLabel": "Terminal: {label}",
+      "deviceLabel": "Dein Terminal: {label}",
       "validationInvalidChars": "Der Code darf nur Zahlen und Buchstaben aus dem Terminal Code Alphabet enthalten.",
       "validationLength": "Der Code muss acht Zeichen lang sein.",
       "approve": "Bestätigen",

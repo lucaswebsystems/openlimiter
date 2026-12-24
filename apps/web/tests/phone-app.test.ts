@@ -245,6 +245,7 @@ describe("the paired phone shell", () => {
     const dialog = document.querySelector<HTMLElement>('[role="dialog"]')!;
     expect(container.querySelector('[role="dialog"]')).toBeNull();
     expect(dialog.parentElement).toBe(document.body.querySelector(".ol-sheet-backdrop"));
+    expect(dialog.querySelector("select")?.options).toHaveLength(5);
     const buttons = dialog.querySelectorAll<HTMLButtonElement>("button:not(:disabled)");
     const first = buttons[0]!;
     const last = buttons[buttons.length - 1]!;

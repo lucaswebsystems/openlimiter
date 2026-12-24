@@ -9,7 +9,7 @@ import { SITE_NAME, SITE_URL } from "@/lib/site";
  * -------------------------------------
  * This site renders three separate documents, because `html lang` has to state
  * the truth about the page: the localised marketing tree renders one per
- * locale, the web application renders an English one with its own manifest and
+ * locale, the web application adds a manifest and a dedicated
  * viewport, and the blog renders a third. Each of those layouts owns its own
  * `<html>` and `<body>`, through components/site-html.tsx, and that
  * arrangement is deliberate rather than incidental.

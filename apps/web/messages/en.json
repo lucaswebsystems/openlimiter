@@ -2008,6 +2008,8 @@
     }
   },
   "signIn": {
+    "unavailable": "Account sign in is not configured in this deployment.",
+    "offline": "Every meter in the desktop app keeps working without an account.",
     "title": "Sign in to OpenLimiter",
     "lead": "See every bar on your phone and unlock Pro.",
     "github": "Continue with GitHub",
@@ -2019,7 +2021,10 @@
     "send": "Email me a sign in link",
     "opening": "Opening {provider}.",
     "sending": "Sending the link.",
-    "sent": "Check {email} and open the link on this device.",
+    "sent": "Check {email} and open the link in this browser.",
+    "sentTab": "Check {email} and paste the link into this tab.",
+    "linkFailed": "This link no longer works or was requested in another browser. Open the new link in this browser.",
+    "sendAgain": "Send a new link",
     "failed": "That sign in could not be started. Check your connection and try again.",
     "emailFailed": "The sign in email could not be sent right now. Continue with GitHub or Google instead.",
     "githubOff": "GitHub sign in is not switched on yet. Use Google, Microsoft or email.",
@@ -2158,6 +2163,65 @@
     }
   },
   "hub": {
+    "meta": {
+      "title": "Quota dashboard",
+      "description": "See usage and remaining limits for your AI tools."
+    },
+    "controls": {
+      "label": "Application controls",
+      "sync": "Sync",
+      "refresh": "Reads synced data again.",
+      "signedIn": "Signed in",
+      "reading": "Reading.",
+      "ready": "Ready.",
+      "demo": "Demo",
+      "sample": "Sample readings only.",
+      "exit": "Exit demo"
+    },
+    "device": {
+      "help": "Read how pairing works",
+      "money": "Spend and balance",
+      "moneyDetail": "Amounts from your account, shown separately from usage percentages.",
+      "empty": "Nothing has synced yet"
+    },
+    "directory": {
+      "title": "Available now",
+      "note": "Supported here. Your account is verified only after a live read.",
+      "preview": "Preview every meter",
+      "automatic": "Automatic",
+      "key": "Key",
+      "manual": "Manual",
+      "hint": {
+        "automatic": "Local detection",
+        "key": "Secure key",
+        "manual": "Enter usage"
+      },
+      "desktop": "Desktop only",
+      "missing": "Not found",
+      "connect": "Connect",
+      "scan": "Scan again"
+    },
+    "meters": {
+      "grok": "Grok weekly usage across Grok products",
+      "FIVE_HOUR": "5 hour session",
+      "SESSION": "Session",
+      "PRIMARY": "Primary window",
+      "SECONDARY": "Secondary window",
+      "HOURLY": "Hourly",
+      "FIVE_MINUTE": "5 minute window",
+      "DAILY": "Daily",
+      "WEEKLY": "Weekly",
+      "MONTHLY": "Monthly",
+      "ON_DEMAND_MONTHLY": "On demand monthly",
+      "available": "Available balance",
+      "cash": "Cash balance",
+      "voucher": "Voucher balance",
+      "noCeiling": "No budget ceiling",
+      "HARD_LIMIT": "Hard limit",
+      "soon": "under 1m",
+      "spent": "{value} credits spent",
+      "free": "{value} free"
+    },
     "accountFallback": "Account {count}",
     "loadAgain": "This page needs to load again.",
     "syncFailed": {
@@ -2557,7 +2621,9 @@
     "cliPage": {
       "title": "Sign in a terminal",
       "lead": "Enter the eight character code shown in your terminal.",
-      "access": "Approval lets this terminal upload usage readings and API spending to your account until you run openlimiter logout in that terminal.",
+      "compare": "Is this the code in your terminal?",
+      "requested": "Requested {age}",
+      "access": "Approval lets this terminal upload usage readings and API spending to this account. Run openlimiter logout in that terminal to stop.",
       "codeLabel": "Terminal code",
       "codePlaceholder": "ABCDEFGH",
       "deviceLabel": "Terminal: {label}",

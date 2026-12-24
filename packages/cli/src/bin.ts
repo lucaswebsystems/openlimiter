@@ -3,17 +3,27 @@ import { HOOK_INPUT_MAX_BYTES } from "@openlimiter/adapters";
 import { runCli, runtimeDependencies } from "./cli.js";
 import { readStandardInputBuffer, readStandardInputText } from "./ingest.js";
 
-async function promptChoice(question: string): Promise<string> {
-  if (!process.stdin.isTTY || !process.stdout.isTTY) return "";
-  const { createInterface } = await import("node:readline/promises");
+async function promptChoice(question: string, controller: AbortController | null): Promise<string | null> {
+  if (!process.stdin.isTTY || !process.stdout.isTTY || process.stdin.readableEnded || process.stdin.destroyed) return null;
+  const { createInterface } = await import("node:readline");
+  if (controller?.signal.aborted) return null;
   const interfaceHandle = createInterface({
     input: process.stdin,
     output: process.stdout
   });
+  const close = (): void => interfaceHandle.close();
   try {
-    return await interfaceHandle.question(question);
+    // Only an answered question can return an empty string. EOF is not Enter.
+    return await new Promise<string | null>(resolve => {
+      interfaceHandle.once("close", () => resolve(null));
+      interfaceHandle.once("error", close);
+      interfaceHandle.once("SIGINT", () => controller?.abort());
+      controller?.signal.addEventListener("abort", close, { once: true });
+      interfaceHandle.question(question, resolve);
+    });
   } finally {
-    interfaceHandle.close();
+    controller?.signal.removeEventListener("abort", close);
+    close();
   }
 }
 
@@ -77,7 +87,7 @@ if (wrapped === null) {
   const result = await runCli(argumentsList, {
     ...runtime,
     ...(argumentsList[0] === "statusline" ? { emit: (line: string) => print(Buffer.from(line + "\n")) } : {}),
-    promptChoice,
+    promptChoice: question => promptChoice(question, controller),
     interactive: process.stdin.isTTY === true && process.stdout.isTTY === true,
     ...(controller === null ? {} : { interruptSignal: controller.signal }),
     readStandardInput: async (signal) => argumentsList[0] === "event"

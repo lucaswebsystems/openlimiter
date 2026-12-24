@@ -2799,6 +2799,21 @@ pub struct DetectionStore {
     provisional_policy: Option<ProvisionalPolicy>,
 }
 
+/// What the window listens to. It lives here because this file is also
+/// compiled without the collector.
+pub const COLLECTOR_UPDATED_EVENT: &str = "collector-updated";
+
+// A new login can leave the published meters unchanged. Tell the window
+// when detection changes so it can request the first reading immediately.
+fn rescan_and_notify<R: tauri::Runtime>(app: &tauri::AppHandle<R>, minimum: Duration) {
+    use tauri::{Emitter, Manager};
+    let store = app.state::<DetectionStore>();
+    let previous = store.report();
+    if store.rescan_due(false, minimum).providers != previous.providers {
+        let _ = app.emit(COLLECTOR_UPDATED_EVENT, ());
+    }
+}
+
 pub fn spawn_rescans(app: tauri::AppHandle) {
     tauri::async_runtime::spawn(async move {
         let mut timer = tokio::time::interval(Duration::from_secs(300));
@@ -2807,9 +2822,7 @@ pub fn spawn_rescans(app: tauri::AppHandle) {
             timer.tick().await;
             let app = app.clone();
             let _ = tauri::async_runtime::spawn_blocking(move || {
-                use tauri::Manager;
-                app.state::<DetectionStore>()
-                    .rescan_due(false, Duration::from_secs(300));
+                rescan_and_notify(&app, Duration::from_secs(300));
             })
             .await;
         }
@@ -2819,9 +2832,7 @@ pub fn spawn_rescans(app: tauri::AppHandle) {
 pub fn request_focus_scan(app: tauri::AppHandle) {
     // try_lock in rescan_due drops overlapping triggers, the time gate coalesces focus bursts.
     tauri::async_runtime::spawn_blocking(move || {
-        use tauri::Manager;
-        app.state::<DetectionStore>()
-            .rescan_due(false, Duration::from_secs(30));
+        rescan_and_notify(&app, Duration::from_secs(30));
     });
 }
 
@@ -3511,6 +3522,27 @@ pub(crate) mod tests {
             DetectedAuthState::ExpiryUnknown
         );
         assert_eq!(store.account_ids(DetectedProviderId::Codex), vec![id]);
+    }
+
+    #[test]
+    fn changed_detection_wakes_the_window_once_without_a_reading() {
+        use tauri::Listener;
+        let root = TempDir::new();
+        let app = tauri::test::mock_builder()
+            .manage(DetectionStore::for_test_home(root.path(), 1_800_000_000_000))
+            .build(tauri::generate_context!(test = true))
+            .unwrap();
+        let (sender, receiver) = std::sync::mpsc::channel();
+        app.listen(COLLECTOR_UPDATED_EVENT, move |event| {
+            sender.send(event.payload().to_owned()).unwrap();
+        });
+        write(
+            &root.path().join(".gemini/antigravity-cli/settings.json"),
+            r#"{"statusLine":{"type":"command","command":"openlimiter statusline antigravity"}}"#,
+        );
+        rescan_and_notify(app.handle(), Duration::ZERO);
+        rescan_and_notify(app.handle(), Duration::ZERO);
+        assert_eq!(receiver.try_iter().collect::<Vec<_>>(), ["null"]);
     }
 
     #[test]

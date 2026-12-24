@@ -8,6 +8,10 @@ Signing in from the terminal works. openlimiter login opens the approval page, s
 
 Pairing a phone works from start to finish. The desktop shows the code, and a connection that drops on the way is picked up again by the same phone without using up a second place for a device.
 
+The desktop app opens the pages it promises. Starting the Pro trial, Checkout, Manage billing, Get key and Docs now open in your browser. Before, a press did nothing, and Checkout even said it was open.
+
+Signing in to a Codex account from the desktop works. OpenLimiter now recognizes the page and the code the codex command prints.
+
 Sync off means off. The choice now holds on the desktop and in the terminal, down to a single tool you switched off. When the setting cannot be read, nothing is uploaded, and an upload that was still waiting is dropped. The terminal has its own switch: openlimiter sync off and openlimiter sync on. Turning sync off also signs out terminals from 2.1.14 or earlier, because they do not know this switch.
 
 A reading you typed by hand keeps the date you typed it, so an old number no longer looks new or steers advice.

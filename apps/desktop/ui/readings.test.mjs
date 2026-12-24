@@ -35,30 +35,22 @@ test("splitInventory keeps measured bars separate and strips Usage actions", () 
   assert.deepEqual(result.tools, [{ ...measured, windows: [], note: "old" }, setup]);
 });
 
-test("a tool that is set up but has no reading waits on Usage and in Connect Tools, with no action", () => {
+test("a found login offers an immediate read, a wired status line waits for the next message", () => {
   const detections = { providers: [{ provider_id: "codex", state: "present" }, { provider_id: "kimi", state: "present" }] };
   const model = inventoryModel({ detections, claude: "READY_TO_ENABLE" }, now);
-  const byCode = Object.fromEntries(model.map((tool) => [tool.code, tool]));
-  for (const code of ["CLAUDE", "CODEX", "KIMI"]) {
-    assert.deepEqual([byCode[code].action, byCode[code].note], [null, "Waiting for first reading"], code);
-  }
   const { usage, tools } = splitInventory(model);
-  /* Usage no longer says "No bars yet" over tools that are connected: each
-     one waiting has its row there, and a tool not set up stays off it. */
-  assert.deepEqual(usage.map((tool) => [tool.code, tool.note, tool.action]), [
-    ["CLAUDE", "Waiting for first reading", null],
-    ["CODEX", "Waiting for first reading", null],
-    ["KIMI", "Waiting for first reading", null],
+  assert.deepEqual(tools.map((tool) => [tool.code, tool.state, tool.action?.label]), [
+    ["CLAUDE", "waiting", undefined], ["CODEX", "found", "Read now"], ["KIMI", "found", "Read now"],
   ]);
-  assert.deepEqual(tools.map((tool) => tool.code), ["CLAUDE", "ANTIGRAVITY", "OPENROUTER", "CODEX", "KIMI"]);
+  assert.deepEqual(usage, tools);
   const doc = fakeDocument();
   const mount = doc.createElement("div");
   renderLimits(doc, mount, usage, { handlers: {} });
-  for (const row of rowsOf(mount)) {
-    assert.equal(buttonIn(row), null, row.dataset.provider);
-    assert.equal(noteIn(row).textContent, "Waiting for first reading");
-    assert.equal(row.all((node) => node.className === "q-row").length, 0, "no bar without a reading");
-  }
+  const [claude, codex, kimi] = rowsOf(mount);
+  assert.equal(buttonIn(claude), null);
+  assert.equal(noteIn(claude).textContent, "Send a message in Claude Code to see your limits.");
+  for (const row of [codex, kimi]) assert.equal(buttonIn(row).textContent, "Read now");
+  assert.equal(mount.querySelectorAll(".q-row").length, 0, "no bar without a reading");
   assert.deepEqual(leaks(spoken(mount)), []);
 });
 
@@ -254,7 +246,7 @@ test("the list holds what is measured, detected, keyed or flagged, never a switc
   assert.ok(inventoryModel({ configured: ["CURSOR"] }, now).some((tool) => tool.code === "CURSOR"));
   assert.equal(inventoryModel({ configured: ["CURSOR"], removed: ["CURSOR"] }, now).some((tool) => tool.code === "CURSOR"), false);
   assert.deepEqual(inventoryModel({ detections: { providers: [{ provider_id: "kimi", state: "present" }] } }, now)
-    .map((tool) => tool.code), ["CLAUDE", "ANTIGRAVITY", "OPENROUTER", "KIMI"]);
+    .map((tool) => tool.code), ["KIMI"]);
   const doc = fakeDocument();
   const mount = doc.createElement("div");
   renderLimits(doc, mount, model, { handlers: {} });
@@ -470,7 +462,7 @@ test("Claude asks to sign in again for a reading it cannot attribute, and waits 
   assert.deepEqual(fixWords(unresolved, "rescan"), { issue: "fixSignInAgainIssue", detail: "fixToolDetail", action: "fixOpenAppAction" });
   assert.deepEqual(fixWords(unresolved, "connect"), { issue: "fixSignInAgainIssue", detail: "fixToolDetail", action: "fixSignInAction" });
   assert.deepEqual(fixWords(waiting, "rescan"), { issue: "fixWaitingIssue", detail: "fixWaitingDetail", action: "fixOpenAppAction" });
-  for (const [flag, words] of [[unresolved, /^Claude CodeCheck again/u], [waiting, /^Claude CodeWaiting for Claude Code/u]]) {
+  for (const [flag, words] of [[unresolved, /^Claude CodeCheck again/u], [waiting, /^Claude CodeSend a message in Claude Code to see your limits./u]]) {
     const doc = fakeDocument();
     const mount = doc.createElement("div");
     const flags = projectReadings(JSON.stringify({ version: 2, snapshots: [], flags: [flag] }), now).flags;
@@ -684,17 +676,24 @@ const rowsOf = (mount) => mount.all((node) => "providerCard" in node.dataset);
 const buttonIn = (row) => row.all((node) => node.localName === "button" && "action" in node.dataset)[0] ?? null;
 const noteIn = (row) => row.all((node) => node.className === "q-tnote")[0] ?? null;
 
-test("the list always has Claude Code, Antigravity and OpenRouter, each with one action when nothing is measured", () => {
-  const model = inventoryModel({}, now);
-  assert.deepEqual(model.map((tool) => tool.code), ["CLAUDE", "ANTIGRAVITY", "OPENROUTER"]);
+const foundTools = {
+  claude: "DETECTED", detections: { providers: [
+    { provider_id: "antigravity", state: "present" },
+    { provider_id: "codex", state: "present" },
+  ] },
+};
+
+test("a row for each detected tool, each with one action when nothing is measured", () => {
+  const model = inventoryModel(foundTools, now);
+  assert.deepEqual(model.map((tool) => tool.code), ["ANTIGRAVITY", "CLAUDE", "CODEX"]);
   assert.deepEqual(model.map((tool) => [tool.action?.kind, tool.action?.label]), [
-    ["connect", "Connect"], ["connect", "Set up status line"], ["connect", "Connect"],
+    ["connect", "Set up status line"], ["connect", "Set up"], ["connect", "Read now"],
   ]);
   const doc = fakeDocument();
   const mount = doc.createElement("div");
   renderLimits(doc, mount, model, { handlers: { connect: async () => true, check: async () => true } });
   const rows = rowsOf(mount);
-  assert.deepEqual(rows.map((row) => row.dataset.provider), ["CLAUDE", "ANTIGRAVITY", "OPENROUTER"]);
+  assert.deepEqual(rows.map((row) => row.dataset.provider), ["ANTIGRAVITY", "CLAUDE", "CODEX"]);
   for (const row of rows) {
     assert.equal(row.all((node) => node.localName === "button" && "action" in node.dataset).length, 1, row.dataset.provider);
     assert.equal(row.all((node) => node.className === "q-row").length, 0, "no bar without a reading");
@@ -710,9 +709,9 @@ test("each action button calls its own handler with its tool, and says so when i
   };
   const doc = fakeDocument();
   const mount = doc.createElement("div");
-  renderLimits(doc, mount, inventoryModel({}, now), { handlers });
+  renderLimits(doc, mount, inventoryModel(foundTools, now), { handlers });
   for (const row of rowsOf(mount)) await buttonIn(row).fire("click");
-  assert.deepEqual(calls, [["connect", "CLAUDE"], ["connect", "ANTIGRAVITY"], ["connect", "OPENROUTER"]]);
+  assert.deepEqual(calls, [["connect", "ANTIGRAVITY"], ["connect", "CLAUDE"], ["connect", "CODEX"]]);
 });
 
 test("configured Antigravity is idle and tells the user how to refresh quota", () => {
@@ -724,7 +723,7 @@ test("configured Antigravity is idle and tells the user how to refresh quota", (
     statusline_state: "configured",
   }] } }, now).find((entry) => entry.code === "ANTIGRAVITY");
   assert.equal(tool.action, null);
-  assert.equal(tool.note, "Status line set up. Use /usage in Antigravity CLI to refresh quota.");
+  assert.equal(tool.note, "Run /usage in Antigravity CLI to see your limits.");
 });
 
 test("Antigravity legacy and disabled status lines offer distinct recovery", () => {
@@ -744,26 +743,26 @@ test("Antigravity legacy and disabled status lines offer distinct recovery", () 
 
 test("Claude waits for Claude Code with no button, asks to sign in again, and connects when not set up", () => {
   const waiting = inventoryModel({ flags: [{ provider: "CLAUDE", reason: "awaiting_statusline", fixKind: "open_app" }] }, now)[0];
-  assert.deepEqual([waiting.code, waiting.action, waiting.note], ["CLAUDE", null, "Waiting for Claude Code"]);
+  assert.deepEqual([waiting.code, waiting.action, waiting.note], ["CLAUDE", null, "Send a message in Claude Code to see your limits."]);
   const wired = inventoryModel({ claude: "READY_TO_ENABLE" }, now)[0];
-  assert.deepEqual([wired.action, wired.note], [null, "Waiting for first reading"]);
+  assert.deepEqual([wired.action, wired.note], [null, "Send a message in Claude Code to see your limits."]);
   const unresolved = inventoryModel({ flags: [{ provider: "CLAUDE", reason: "account_unresolved", fixKind: "sign_in" }] }, now)[0];
   assert.deepEqual(unresolved.action, { kind: "check", label: "Check again", title: say("fixToolDetail", { name: "Claude Code" }) });
-  assert.equal(inventoryModel({ claude: "DETECTED" }, now)[0].action.label, "Connect");
+  assert.equal(inventoryModel({ claude: "DETECTED" }, now)[0].action.label, "Set up");
   const doc = fakeDocument();
   const mount = doc.createElement("div");
   renderLimits(doc, mount, [waiting], { handlers: {} });
   const row = rowsOf(mount)[0];
   assert.equal(buttonIn(row), null);
-  assert.equal(noteIn(row).textContent, "Waiting for Claude Code");
+  assert.equal(noteIn(row).textContent, "Send a message in Claude Code to see your limits.");
 });
 
 test("a waiting Claude card reads the same with the direct request on or off, and never offers it", async () => {
   const waitingFlag = [{ provider: "CLAUDE", reason: "awaiting_statusline", fixKind: "open_app" }];
   for (const [input, note] of [
-    [{ flags: waitingFlag }, "Waiting for Claude Code"],
-    [{ claude: "READY_TO_ENABLE" }, "Waiting for first reading"],
-    [{ claude: "CONNECTED" }, "Waiting for first reading"],
+    [{ flags: waitingFlag }, "Send a message in Claude Code to see your limits."],
+    [{ claude: "READY_TO_ENABLE" }, "Send a message in Claude Code to see your limits."],
+    [{ claude: "CONNECTED" }, "Send a message in Claude Code to see your limits."],
   ]) {
     for (const claudePoll of [false, true, null]) {
       const tool = inventoryModel({ ...input, claudePoll }, now)[0];
@@ -793,10 +792,10 @@ test("Codex with a reading and a waiting Claude: bars first, then the rows that 
     detections: { providers: [{ provider_id: "codex", state: "present" }, { provider_id: "claude", state: "present" }], antigravity_running: false },
   }, now);
   assert.deepEqual(model.map((tool) => [tool.code, tool.windows.length, tool.action?.label ?? tool.note]),
-    [["CODEX", 1, null], ["CLAUDE", 0, "Waiting for Claude Code"], ["ANTIGRAVITY", 0, "Set up status line"], ["OPENROUTER", 0, "Connect"]]);
+    [["CODEX", 1, null], ["CLAUDE", 0, "Send a message in Claude Code to see your limits."]]);
 });
 
-test("every tool in play gets one row with one fix; a switched off one leaves unless it always has a row", () => {
+test("every tool in play gets one row with one fix; a switched off one leaves and stays available from the chooser", () => {
   const readings = projectReadings(JSON.stringify(fixtures.projected), now);
   const model = inventoryModel({ snapshots: readings.snapshots, flags: readings.flags }, now);
   const view = Object.fromEntries(model.map((tool) => [tool.code, tool.windows.length ? "bars" : tool.action?.label ?? tool.note]));
@@ -808,7 +807,7 @@ test("every tool in play gets one row with one fix; a switched off one leaves un
   // An old account's flag waits behind the row's menu, never as a second row.
   assert.deepEqual(model.find((tool) => tool.code === "CLAUDE").extra.map((flag) => flag.reason), ["account_not_connected", "account_not_connected"]);
   const off = inventoryModel({ removed: ["ANTIGRAVITY"] }, now).find((tool) => tool.code === "ANTIGRAVITY");
-  assert.deepEqual([off.action, off.note], [null, "Off"]);
+  assert.equal(off, undefined);
   const connected = inventoryModel({ connections: [{ provider: "OPENROUTER", state: "CONNECTED" }] }, now).find((tool) => tool.code === "OPENROUTER");
   assert.deepEqual([connected.action, connected.note], [null, "Waiting for first reading"]);
   const lost = inventoryModel({ connections: [{ provider: "OPENROUTER", state: "NEEDS_AUTH" }] }, now).find((tool) => tool.code === "OPENROUTER");
@@ -823,8 +822,8 @@ test("a row's small menu opens on demand and is filled by its owner", async () =
   const doc = fakeDocument();
   const mount = doc.createElement("div");
   const filled = [];
-  renderLimits(doc, mount, inventoryModel({}, now), { handlers: {}, more: (tool, panel) => { filled.push(tool.code); panel.append(doc.createElement("label")); } });
-  const claude = rowsOf(mount)[0];
+  renderLimits(doc, mount, inventoryModel(foundTools, now), { handlers: {}, more: (tool, panel) => { filled.push(tool.code); panel.append(doc.createElement("label")); } });
+  const claude = rowsOf(mount).find((row) => row.dataset.provider === "CLAUDE");
   const toggle = claude.all((node) => node.className === "q-more")[0];
   const panel = claude.all((node) => node.className === "q-morepanel")[0];
   assert.equal(toggle.getAttribute("aria-expanded"), "false");
@@ -852,10 +851,10 @@ test("a Codex CLI that is not installed is named first, before any connect or si
 
 test("a step that did not work shows the handler's own sentence, and false keeps the general one", async () => {
   const sentence = "Codex needs a current login. Run codex login.";
-  const answers = { CLAUDE: sentence, ANTIGRAVITY: false, OPENROUTER: true };
+  const answers = { ANTIGRAVITY: sentence, CLAUDE: false, CODEX: true };
   const doc = fakeDocument();
   const mount = doc.createElement("div");
-  renderLimits(doc, mount, inventoryModel({}, now), { handlers: { connect: async (code) => answers[code] } });
+  renderLimits(doc, mount, inventoryModel(foundTools, now), { handlers: { connect: async (code) => answers[code] } });
   for (const row of rowsOf(mount)) await buttonIn(row).fire("click");
   const status = (row) => row.all((node) => node.className === "q-fstatus")[0].textContent;
   assert.deepEqual(rowsOf(mount).map(status), [sentence, say("fixFailed"), ""]);
@@ -881,4 +880,48 @@ test("a minute later the key holds, and a patch rewrites age and countdown witho
   assert.equal(mount.all((node) => node.className === "q-age")[0].textContent, "Updated 8 min ago");
   assert.equal(mount.all((node) => node.className === "q-rst")[0].textContent, say("resetsInValue", { time: "4h 11m" }));
   assert.equal(message.textContent, say("fixFailed"), "the row's own message survives");
+});
+
+test("a measured Antigravity that still needs setup never says Connected", () => {
+  const snapshots = [{ ...fixtures.projected.snapshots[0], provider: "ANTIGRAVITY" }];
+  const detections = { providers: [{ provider_id: "antigravity", state: "present", statusline_configured: false }] };
+  const { tools } = splitInventory(inventoryModel({ detections, snapshots }, now));
+  const tool = tools.find((entry) => entry.code === "ANTIGRAVITY");
+  assert.equal(tool.action.label, "Set up status line");
+  assert.notEqual(tool.note, "Connected", "Connected beside Set up status line");
+});
+
+test("absent tools belong only in the chooser", () => {
+  assert.deepEqual(inventoryModel({ detections: { providers: [] } }, now).map((row) => row.code), []);
+});
+
+test("one decision covers conflicting detection, published readings and pending work", () => {
+  for (const code of ["CLAUDE", "ANTIGRAVITY", "CODEX", "OPENCODE", "KIMI"]) {
+    for (const state of ["present", "installed_logged_out", "absent"]) {
+      for (const wired of [false, true]) for (const measured of [false, true]) {
+        for (const pending of [null, "reading", "waiting", "failed"]) {
+          const entry = { provider_id: code, state, statusline_configured: wired };
+          const model = inventoryModel({
+            configured: [code], detections: { providers: [entry] },
+            snapshots: measured ? [{ ...fixtures.projected.snapshots[0], provider: code }] : [],
+            claude: wired ? "READY_TO_ENABLE" : "DETECTED",
+            progress: new Map(pending ? [[code, { state: pending, note: "Pending" }]] : []),
+          }, now);
+          const row = model.find((tool) => tool.code === code);
+          assert.ok(row.state, "missing a single connection state");
+          if (pending) assert.equal(row.state, pending);
+          assert.equal(row.action === null || typeof row.action?.label === "string", true);
+          if (row.state === "connected") assert.ok(measured && !row.action);
+          if (row.action) assert.notEqual(row.note, "Connected");
+        }
+      }
+    }
+  }
+});
+
+test("inventory and first run agree when an installation is reported through a detection alias", () => {
+  const detections = { providers: [{ provider_id: "kimi", state: "installed" }] };
+  const [tool] = inventoryModel({ detections }, now);
+  assert.equal(tool.state, "found");
+  assert.equal(tool.action.label, "Read now");
 });

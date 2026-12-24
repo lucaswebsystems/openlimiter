@@ -6,7 +6,8 @@ import { browserOpenInvocation, runCli } from "../src/cli.js";
 import { REVOKED_SENTENCE } from "../src/hub-auth.js";
 import type { HubReply, HubRequest, HubTransport } from "../src/hub.js";
 import { SESSION_FILE_NAME, readSession, writeSession, type HubSession } from "../src/session.js";
-import type { DeviceLoginChild, DeviceLoginRunner } from "../src/codex-device-login.js";
+import type { DeviceLoginRunner } from "../src/codex-device-login.js";
+import { credentialDocuments, recordedResponses } from "./fixtures/acquisition.js";
 
 const CONFIGURED = { OPENLIMITER_SUPABASE_ANON_KEY: "sb_publishable_test_key" };
 const NOW = "2026-09-07T12:00:00.000Z";
@@ -351,7 +352,8 @@ describe("openlimiter sync", () => {
   });
 });
 
-describe("openlimiter setup, the three step first run", () => {
+describe("openlimiter setup", () => {
+  const claude = { version: "2.1.257", executable: "fixture", fileSize: 1, mtimeMilliseconds: 1 };
   function noAgentsInstalled(): Record<string, string> {
     /* An empty PATH means detectAgentInstallation finds nothing on this
        machine, whatever is really installed on the box running the suite. */
@@ -377,9 +379,10 @@ describe("openlimiter setup, the three step first run", () => {
     });
     expect(bare.exitCode).toBe(0);
     expect(named.exitCode).toBe(0);
-    expect(bare.stdout).toContain("1. Sign in");
-    expect(bare.stdout).toContain("2. Connect");
-    expect(bare.stdout).toContain("3. Show bars in");
+    expect(named.stdout).toBe(bare.stdout);
+    expect(bare.stdout).toMatch(/^Looking for your AI tools/);
+    expect(bare.stdout).toContain("Install or sign in");
+    expect(bare.stdout).toContain("run openlimiter");
   });
 
   /* 2.1.7, plan item 7: the direct Claude request is off unless it was turned
@@ -412,17 +415,20 @@ describe("openlimiter setup, the three step first run", () => {
     }
   });
 
-  it("skips signing in when the hub is switched off, and still shows the checklist", async () => {
+  it("offers the detected line without a sign in when the service is switched off", async () => {
     const stateDirectory = await temporaryDirectory("openlimiter-hub-");
     const homeDirectory = await temporaryDirectory("openlimiter-hub-home-");
     const result = await runCli([], {
       stateDirectory,
       homeDirectory,
       environment: { ...noAgentsInstalled(), OPENLIMITER_SUPABASE_ANON_KEY: "off" },
+      detectedAgentInstallations: { claude },
+      promptChoice: async () => "n",
       platform: "linux",
       now: () => NOW
     });
-    expect(result.stdout).toContain("Skipped: the hub is not configured");
+    expect(result.stdout).toContain("1. Claude Code");
+    expect(result.stdout).not.toMatch(/hub|OpenLimiter account|sign in to OpenLimiter/i);
     expect(await readSession(stateDirectory)).toBeNull();
   });
 
@@ -434,6 +440,7 @@ describe("openlimiter setup, the three step first run", () => {
       stateDirectory,
       homeDirectory,
       environment: { ...CONFIGURED, ...noAgentsInstalled() },
+      detectedAgentInstallations: { claude },
       platform: "linux",
       now: () => NOW,
       hubTransport: async () => {
@@ -443,13 +450,16 @@ describe("openlimiter setup, the three step first run", () => {
     expect(result.stdout).toContain("Already signed in as person@example.com.");
   });
 
-  it("signs in when accepted, through Enter, and skips when told S", async () => {
+  it.each(["", "y", "yes"])("signs in last on %j and says what synced", async answer => {
     const homeDirectory = await temporaryDirectory("openlimiter-hub-home-");
+    await mkdir(path.join(homeDirectory, ".kimi", "credentials"), { recursive: true });
+    await writeFile(path.join(homeDirectory, ".kimi", "credentials", "kimi-code.json"), JSON.stringify(credentialDocuments.kimi));
 
     const acceptedDirectory = await temporaryDirectory("openlimiter-hub-");
-    const { transport } = scriptedTransport([
+    const { transport, sent } = scriptedTransport([
       { status: 200, body: START_BODY },
-      { status: 200, body: approvedBody() }
+      { status: 200, body: approvedBody() },
+      { status: 200, body: '{"accepted":true,"sequence":1}' }
     ]);
     const accepted = await runCli([], {
       stateDirectory: acceptedDirectory,
@@ -459,28 +469,38 @@ describe("openlimiter setup, the three step first run", () => {
       now: () => NOW,
       hubTransport: transport,
       sleep: noSleep,
-      promptChoice: async () => ""
+      acquisitionTransport: async request => ({
+        status: 200, body: JSON.stringify(recordedResponses(NOW)[request.endpoint]), retryAfterSeconds: null
+      }),
+      promptChoice: async question => question.includes("OpenLimiter") ? answer : "n"
     });
     expect(accepted.stdout).toContain("Signed in as person@example.com.");
+    expect(accepted.stdout).toContain("Synced");
+    expect(sent.map(request => request.endpoint)).toEqual(["cli_login", "cli_login", "cli_login", "sync_snapshots"]);
     expect(await readSession(acceptedDirectory)).not.toBeNull();
+  });
 
+  it("does not start a login when told S", async () => {
+    const homeDirectory = await temporaryDirectory("openlimiter-hub-home-");
     const skippedDirectory = await temporaryDirectory("openlimiter-hub-");
+    const { transport, sent } = scriptedTransport([]);
     const skipped = await runCli([], {
       stateDirectory: skippedDirectory,
       homeDirectory,
+      detectedAgentInstallations: { claude },
       environment: { ...CONFIGURED, ...noAgentsInstalled() },
       platform: "linux",
       now: () => NOW,
-      hubTransport: async () => {
-        throw new Error("must not sign in when skipped");
-      },
-      promptChoice: async () => "s"
+      hubTransport: transport,
+      promptChoice: async question => question.includes("OpenLimiter") ? "s" : "n"
     });
-    expect(skipped.stdout).toContain("Skipped.");
+    expect(skipped.stdout).toContain("on your phone");
+    expect(sent).toHaveLength(0);
+    expect(skipped.stdout).not.toContain("Signed in as");
     expect(await readSession(skippedDirectory)).toBeNull();
   });
 
-  it("labels every agent row when nothing is installed, and never spawns Codex", async () => {
+  it("names missing tools together and never spawns Codex", async () => {
     const stateDirectory = await temporaryDirectory("openlimiter-hub-");
     const homeDirectory = await temporaryDirectory("openlimiter-hub-home-");
     let spawned = false;
@@ -501,12 +521,8 @@ describe("openlimiter setup, the three step first run", () => {
       codexDeviceLoginRunnerFactory: runnerFactory
     });
     expect(result.exitCode).toBe(0);
-    expect(result.stdout).toContain("claude: install");
-    expect(result.stdout).toContain("codex: install");
-    /* Grok and Kimi are D5's untested device login candidates: not a plain
-       install nudge, since a device style sign in would work if installed. */
-    expect(result.stdout).toContain("grok: verified on install");
-    expect(result.stdout).toContain("kimi: verified on install");
+    expect(result.stdout).toMatch(/Claude Code.*Codex.*Gemini CLI.*Antigravity.*Grok.*Kimi.*OpenCode/);
+    expect(result.stdout).not.toMatch(/verified on install|bounded quota/);
     expect(spawned).toBe(false);
   });
 });

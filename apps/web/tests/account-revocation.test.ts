@@ -55,10 +55,12 @@ it.each([true, false].flatMap((keep) => ["logout", "switch"].flatMap((action) =>
   let finishRevocation!: () => void;
   let finishPhone!: (response: Response) => void;
   let revocations = 0;
+  let scope: string | null = null;
   vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = String(input);
     if (url.includes("/auth/v1/logout")) {
       revocations += 1;
+      scope = new URL(url).searchParams.get("scope");
       expect(init?.method).toBe("POST");
       expect(new Headers(init?.headers).get("authorization")).toBe(`Bearer ${departing.access_token}`);
       expect(selected.getItem(key)).not.toBeNull();
@@ -116,4 +118,5 @@ it.each([true, false].flatMap((keep) => ["logout", "switch"].flatMap((action) =>
   expect(runtime.current().syncedUsage).toBeNull();
   expect((await client.auth.getSession()).data.session?.user.id ?? null).toBe(action === "logout" ? null : "next");
   expect(revocations).toBe(1);
+  expect(scope).toBe("local");
 });

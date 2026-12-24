@@ -20,7 +20,6 @@ import {
 } from "@openlimiter/core";
 import { runCli, runtimeDependencies } from "../src/index.js";
 import { AGENT_CONTEXT_FILE_NAME } from "@openlimiter/adapters";
-import { renderTable } from "../src/render.js";
 import { migrateLegacyClaudePoll, setClaudePoll } from "../src/config.js";
 import { writeSession } from "../src/session.js";
 import {
@@ -129,24 +128,26 @@ async function cachedProviders(directory: string): Promise<string[]> {
 }
 
 describe("openlimiter refresh", () => {
-  it("dates refresh context after acquisition and draws setup after the last prompt", async () => {
+  it("dates refresh context and setup blocks after acquisition, before the first prompt", async () => {
     const state = await temporaryDirectory("openlimiter-state-");
     const recorder = recordingTransport();
-    const afterLogin = "2026-01-01T00:01:00.000Z";
     const afterNetwork = "2026-01-01T00:01:10.000Z";
-    const afterPrompts = "2026-01-01T00:02:00.000Z";
+    const afterPrompts = "2026-01-01T00:03:00.000Z";
     let clock = NOW;
+    let firstQuestion: number | undefined;
     const output: string[] = [];
     const result = await runCli(["setup"], {
       ...dependencies(state, await machineWithLogins(), recorder.transport),
       emit: (line) => output.push(line),
       now: () => clock,
       promptChoice: async () => {
-        clock = recorder.sent.length ? afterPrompts : afterLogin;
+        firstQuestion ??= output.length;
+        clock = afterPrompts;
         return "s";
       },
       acquisitionTransport: async (request) => {
-        clock = afterNetwork;
+        // Spread the 70 seconds across requests so each stays inside its own minute lease.
+        clock = new Date(Date.parse(clock) + 10_000).toISOString();
         return recorder.transport(request);
       }
     });
@@ -154,7 +155,10 @@ describe("openlimiter refresh", () => {
     expect(result.exitCode).toBe(0);
     expect(clock).toBe(afterPrompts);
     expect(cache.ok && cache.snapshots.length).toBeGreaterThan(0);
-    expect.soft(output.at(-1)).toBe(renderTable(cache.ok ? cache.snapshots : [], afterPrompts, false));
+    const blocks = output.filter(line => line.includes("\n  "));
+    expect(blocks).toHaveLength(new Set(cache.ok ? cache.snapshots.map(row => row.provider) : []).size);
+    expect(blocks).toContain("Codex\n  5 hour limit  ########..  84%  resets in 4h 59m");
+    for (const block of blocks) expect(firstQuestion).toBeGreaterThan(output.indexOf(block));
     const context = JSON.parse(await readFile(path.join(state, AGENT_CONTEXT_FILE_NAME), "utf8"));
     expect(context.generated_at).toBe(afterNetwork);
   });

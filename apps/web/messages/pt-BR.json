@@ -2008,6 +2008,8 @@
     }
   },
   "signIn": {
+    "unavailable": "O login não está disponível aqui.",
+    "offline": "No computador, todos os medidores funcionam sem conta.",
     "title": "Entrar no OpenLimiter",
     "lead": "Veja cada barra no seu celular e libere o Pro.",
     "github": "Continuar com GitHub",
@@ -2019,7 +2021,10 @@
     "send": "Receber um link de acesso por email",
     "opening": "Abrindo {provider}.",
     "sending": "Enviando o link.",
-    "sent": "Confira {email} e abra o link neste dispositivo.",
+    "sent": "Confira {email} e abra o link neste navegador.",
+    "sentTab": "Confira {email} e cole o link nesta aba.",
+    "linkFailed": "O link perdeu a validade ou foi solicitado em outro navegador. Abra o novo link neste navegador.",
+    "sendAgain": "Enviar novo link",
     "failed": "Não foi possível iniciar esse acesso. Confira sua conexão e tente de novo.",
     "emailFailed": "Não foi possível enviar o email de acesso agora. Continue com GitHub ou Google.",
     "githubOff": "O acesso com GitHub ainda não está ativado. Use Google ou email.",
@@ -2060,7 +2065,7 @@
       "none": {
         "chip": "ainda sem plano",
         "title": "Seu plano ainda está sendo preparado",
-        "body": "You have not started a trial yet. Thirty days of every Pro service are one button away, and no card is asked for."
+        "body": "Você ainda não iniciou o teste. Experimente o Pro por 30 dias sem cartão."
       },
       "trial": {
         "chip": "teste",
@@ -2158,6 +2163,65 @@
     }
   },
   "hub": {
+    "meta": {
+      "title": "Painel de cotas",
+      "description": "Veja o uso e os limites restantes das suas ferramentas de IA."
+    },
+    "controls": {
+      "label": "Controles do aplicativo",
+      "sync": "Sincronizar",
+      "refresh": "Ler os dados sincronizados de novo.",
+      "signedIn": "Sessão ativa",
+      "reading": "Lendo dados.",
+      "ready": "Tudo pronto.",
+      "demo": "Demonstração",
+      "sample": "Apenas dados de exemplo.",
+      "exit": "Sair da demonstração"
+    },
+    "device": {
+      "help": "Como funciona o pareamento",
+      "money": "Gastos e saldo",
+      "moneyDetail": "Valores da sua conta, separados dos percentuais de uso.",
+      "empty": "Nenhum dado sincronizado"
+    },
+    "directory": {
+      "title": "Disponíveis agora",
+      "note": "Sua conta só é confirmada após uma leitura real.",
+      "preview": "Ver todos os medidores",
+      "automatic": "Automático",
+      "key": "Chave",
+      "manual": "Manual",
+      "hint": {
+        "automatic": "Detecção local",
+        "key": "Chave protegida",
+        "manual": "Inserir uso"
+      },
+      "desktop": "Só no computador",
+      "missing": "Não encontrado",
+      "connect": "Conectar",
+      "scan": "Buscar de novo"
+    },
+    "meters": {
+      "grok": "Uso semanal em todos os produtos Grok",
+      "FIVE_HOUR": "Sessão de 5 horas",
+      "SESSION": "Sessão",
+      "PRIMARY": "Período principal",
+      "SECONDARY": "Período secundário",
+      "HOURLY": "Por hora",
+      "FIVE_MINUTE": "Período de 5 minutos",
+      "DAILY": "Diário",
+      "WEEKLY": "Semanal",
+      "MONTHLY": "Mensal",
+      "ON_DEMAND_MONTHLY": "Uso mensal sob demanda",
+      "available": "Saldo disponível",
+      "cash": "Saldo em dinheiro",
+      "voucher": "Saldo em cupons",
+      "noCeiling": "Sem limite de gastos",
+      "HARD_LIMIT": "Limite máximo",
+      "soon": "menos de 1 min",
+      "spent": "{value} créditos gastos",
+      "free": "{value} livres"
+    },
     "accountFallback": "Conta {count}",
     "loadAgain": "Esta página precisa ser carregada de novo.",
     "syncFailed": {
@@ -2443,7 +2507,7 @@
     },
     "phone": {
       "button": "Abrir no seu celular",
-      "line": "Escaneie para entrar grátis. Com o Pro, escolha Pair your phone no computador para gerar um código.",
+      "line": "Escaneie para entrar grátis. Com o Pro, gere um código de pareamento no computador.",
       "download": "Baixar o aplicativo de desktop",
       "qrAlt": "Código QR que leva ao aplicativo web do OpenLimiter"
     },
@@ -2498,7 +2562,7 @@
       },
       "revoked": {
         "title": "Este celular foi desemparelhado",
-        "body": "Pareie de novo pelo aplicativo de desktop: abra o OpenLimiter no computador, escolha Pair your phone e escaneie o código novo."
+        "body": "No computador, abra o OpenLimiter e gere um novo código de pareamento. Escaneie o código neste celular."
       },
       "offline": {
         "title": "O serviço não respondeu",
@@ -2512,7 +2576,7 @@
         },
         "noCode": {
           "title": "Pareie este celular com o Pro",
-          "body": "No computador, abra o OpenLimiter. Escolha Pair your phone e depois Show a code."
+          "body": "Abra o OpenLimiter no computador. Na opção de parear o celular, peça para exibir o código."
         },
         "waiting": {
           "title": "Aguardando aprovação",
@@ -2557,10 +2621,12 @@
     "cliPage": {
       "title": "Entrar em um terminal",
       "lead": "Digite o código de oito caracteres mostrado no seu terminal.",
-      "access": "Ao aprovar, você permite que este terminal envie dados de uso e gastos com APIs à sua conta até você executar openlimiter logout nele.",
+      "compare": "É este o código que aparece no seu terminal?",
+      "requested": "Solicitado {age}",
+      "access": "Ao aprovar, você permite que este terminal envie dados de uso e gastos com APIs para esta conta. Para parar, execute openlimiter logout nesse terminal.",
       "codeLabel": "Código do terminal",
       "codePlaceholder": "ABCDEFGH",
-      "deviceLabel": "Terminal: {label}",
+      "deviceLabel": "Seu terminal: {label}",
       "validationInvalidChars": "O código só pode usar números e letras do alfabeto de código do terminal.",
       "validationLength": "O código precisa ter oito caracteres.",
       "approve": "Aprovar",
