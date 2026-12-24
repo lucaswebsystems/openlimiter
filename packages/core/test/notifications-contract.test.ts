@@ -28,8 +28,9 @@ describe("notification product boundary", () => {
     const bell = source("apps/web/app/app/notification-bell.tsx");
     const client = source("apps/web/lib/pro-notifications.ts");
     expect(bell).toContain("NotificationBell");
-    expect(bell).toMatch(/quietStart[\s\S]*alerts\.from/u);
-    expect(bell).toContain('t("alerts.digest")');
+    const settings = source("apps/web/app/app/notification-settings.tsx");
+    expect(settings).toMatch(/quietStart[\s\S]*alerts\.from/u);
+    expect(settings).toContain('t("alerts.digest")');
     expect(client).toMatch(/functions\.invoke(<T>)?\("pro-service"/u);
   });
 
