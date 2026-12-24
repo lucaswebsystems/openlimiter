@@ -12,34 +12,28 @@ const tokens = readFileSync(new URL("../../../packages/ui/src/tokens.css", impor
 const webUi = readFileSync(new URL("../../web/components/ui.tsx", import.meta.url), "utf8");
 const hero = readFileSync(new URL("../../web/components/hero.tsx", import.meta.url), "utf8");
 
-test("a legacy terminal warning stays visible with a way to retry off in five languages", () => {
+test("the legacy terminal warning stays in English with a way to retry off", (t) => {
+  t.mock.getter(navigator, "language", () => "ja");
   const label = {};
   const keepOff = {};
-  const sentences = new Set();
-  for (const locale of ["en", "pt-BR", "es", "de", "ja"]) {
-    settingsModule.paintSyncChoice({}, label, keepOff, { syncEnabled: false, legacySyncWarning: true }, locale);
-    if (locale === "en") assert.match(label.textContent, /an older terminal may still sync/iu);
-    assert.equal(keepOff.hidden, false);
-    sentences.add(label.textContent);
-  }
-  assert.equal(sentences.size, 5);
+  settingsModule.paintSyncChoice({}, label, keepOff, { syncEnabled: false, legacySyncWarning: true });
+  assert.equal(label.textContent, "An older terminal may still sync.");
+  assert.equal(keepOff.hidden, false);
+  assert.equal(keepOff.textContent, "Keep sync off");
 });
 
-test("unreadable sync offers an explicit off choice beside the switch in five languages", () => {
+test("unreadable sync offers an explicit off choice in the window language", (t) => {
+  t.mock.getter(navigator, "language", () => "pt-BR");
   const input = {};
   const label = {};
   const keepOff = {};
-  const sentences = new Set();
-  for (const locale of ["en", "pt-BR", "es", "de", "ja"]) {
-    settingsModule.paintSyncChoice(input, label, keepOff, { syncUnreadable: true, syncEnabled: false }, locale);
-    assert.equal(input.checked, false);
-    assert.equal(keepOff.hidden, false);
-    assert.ok(keepOff.textContent.length > 0);
-    sentences.add(label.textContent);
-  }
-  assert.equal(sentences.size, 5);
+  settingsModule.paintSyncChoice(input, label, keepOff, { syncUnreadable: true, syncEnabled: false });
+  assert.equal(input.checked, false);
+  assert.equal(keepOff.hidden, false);
+  assert.equal(keepOff.textContent, "Keep sync off");
+  assert.equal(label.textContent, "Could not read the sync setting.");
   for (const syncEnabled of [true, false]) {
-    settingsModule.paintSyncChoice(input, label, keepOff, { syncEnabled }, "en");
+    settingsModule.paintSyncChoice(input, label, keepOff, { syncEnabled });
     assert.equal(input.checked, syncEnabled);
     assert.equal(keepOff.hidden, true);
     assert.equal(label.textContent, "Sync usage percentages");

@@ -63,7 +63,7 @@ type Stamp = Result<(u64, SystemTime, std::fs::FileType), std::io::ErrorKind>;
 
 #[derive(PartialEq)]
 struct Files {
-    cache: [Stamp; 5],
+    cache: [Stamp; 6],
     plan: Stamp,
 }
 
@@ -78,6 +78,7 @@ fn stamps(root: &Path) -> Files {
             cache_write::CACHE_FILE_NAME,
             cache_write::PROVIDER_CACHE_FILE_NAME,
             cache_write::AUTHORITATIVE_CACHE_FILE_NAME,
+            cache_write::REMOVED_ACCOUNTS_FILE_NAME,
             state::CLAUDE_POLL_FILE_NAME,
             state::MANUAL_FILE_NAME,
         ]
@@ -193,8 +194,10 @@ fn read<R: Runtime>(
         // Reapply the current account, switch, suppression and age rules to
         // held rows. Never reintroduce a source the Claude switch left.
         if let Some(previous) = previous {
+            let removed = root.and_then(|dir| cache_write::removed_accounts(dir).ok()).unwrap_or_default();
             for row in &previous.projection.snapshots {
                 if !state::claude_row_counts(row, poll_on)
+                    || cache_write::removed(&removed, &row.provider, row.account_id.as_deref(), Some(&row.observed_at))
                     || rows.iter().any(|new| {
                         new["provider"] == row.provider
                             && new["meter"] == row.meter
@@ -349,7 +352,10 @@ fn publish<R: Runtime>(
         .try_state::<updates::PendingUpdate>()
         .and_then(|pending| pending.version());
     let payload = match &error {
-        Some(reason) if projection.snapshots.is_empty() && projection.flags.is_empty() => {
+        // Send an empty view when the previous rows were withdrawn. An error
+        // alone asks the window to hold whatever it last drew.
+        Some(reason) if projection.snapshots.is_empty() && projection.flags.is_empty()
+            && last.as_ref().is_none_or(|held| held.projection.snapshots.is_empty()) => {
             Err(reason.clone())
         }
         _ => Ok(json!({
@@ -639,6 +645,36 @@ mod tests {
         tick(&desktop, now + 3_600_000);
         icon(&desktop, None, false);
         assert_eq!(events(&desktop), json!([]));
+    }
+
+    #[test]
+    fn a_removal_also_withdraws_held_rows_while_the_cache_is_unreadable() {
+        let desktop = app();
+        let now = crate::connections::now_epoch_ms();
+        write(now, 87);
+        tick(&desktop, now);
+        icon(&desktop, Some(87.0), false);
+        fs::remove_file(cache()).unwrap();
+        fs::create_dir(cache()).unwrap();
+        fs::write(state::state_directory().unwrap().join("removed-accounts.json"),
+            json!({"ANTIGRAVITY":{"local":now}}).to_string()).unwrap();
+        assert_eq!(tick(&desktop, now + 1)["snapshots"], json!([]));
+        icon(&desktop, None, false);
+    }
+
+    #[test]
+    fn unreadable_removals_hold_the_view_until_the_next_read() {
+        let desktop = app();
+        let now = crate::connections::now_epoch_ms();
+        let file = state::state_directory().unwrap().join("removed-accounts.json");
+        write(now, 87);
+        tick(&desktop, now);
+        fs::create_dir(&file).unwrap();
+        write(now + 1, 32);
+        assert_eq!(tick(&desktop, now + 2)["snapshots"][0]["value"], 87.0);
+        fs::remove_dir(&file).unwrap();
+        fs::write(&file, json!({"ANTIGRAVITY":{"local":now}}).to_string()).unwrap();
+        assert_eq!(tick(&desktop, now + 3)["snapshots"][0]["value"], 32.0);
     }
 
     #[test]

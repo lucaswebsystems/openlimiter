@@ -221,11 +221,12 @@ pub fn run(app: &tauri::AppHandle) {
         references.push(home);
     }
     // Connection records contain no filesystem roots. Retain any named managed folder as a conservative exclusion.
-    let Ok(connections) = app.state::<crate::connections::ConnectionsStore>().list() else {
+    let secrets = app.state::<crate::credentials::KeyringStore>();
+    let Ok(connections) = app.state::<crate::connections::ConnectionsStore>().list_resolved(secrets.inner()) else {
         return;
     };
     let aliases = crate::data_rules::saved_policy(
-        &connections, app.state::<crate::credentials::KeyringStore>().inner(), &mut Default::default(),
+        &connections, secrets.inner(), &mut Default::default(),
     );
     for connection in connections {
         for id in [

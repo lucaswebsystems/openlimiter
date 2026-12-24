@@ -25,8 +25,10 @@ import path from "node:path";
 import {
   PROVIDER_CODES,
   canonicalJson,
+  collectionIdentity,
   freshness,
-  opaqueAccountId,
+  readPolicyFile,
+  readSavedAccounts,
   prepareStateDirectory,
   projectSnapshots,
   readJsonFileSafely,
@@ -45,21 +47,8 @@ const SYNC_ATTEMPT_FILE_NAME = "openlimiter-sync-attempt.json";
 const SYNC_CONSENT_FILE_NAME = "sync-consent.json";
 const DESKTOP_SCAN_FILE_NAME = "detection-policy.json";
 
-// A dangling link can look missing to open on Windows. Only absence is a default.
-async function syncFile(directory: string, name: string, limit?: number): Promise<unknown> {
-  const file = path.join(directory, name);
-  const result = await readJsonFileSafely(file, limit);
-  if (result.ok) return result.value;
-  if (result.reason === "missing") {
-    try { await lstat(file); } catch (error) {
-      if ((error as NodeJS.ErrnoException).code === "ENOENT") return undefined;
-    }
-  }
-  return null;
-}
-
 async function syncChoice(directory: string): Promise<{ enabled: boolean; resetDesktop: boolean } | null | undefined> {
-  const value = await syncFile(directory, SYNC_CONSENT_FILE_NAME, 1024);
+  const value = await readPolicyFile(directory, SYNC_CONSENT_FILE_NAME, 1024);
   if (value === undefined) {
     // Only the desktop writes these files. Its choice may still be in the
     // keyring, including on installations that predate the saved scan.
@@ -681,7 +670,7 @@ export type SyncResult =
   | { readonly kind: "unavailable" };
 
 export async function disabledProviders(directory: string): Promise<Set<string> | null> {
-  const disabled = await syncFile(directory, "provider-switches.json");
+  const disabled = await readPolicyFile(directory, "provider-switches.json");
   const result = new Set<string>();
   if (disabled !== undefined) {
     if (!Array.isArray(disabled)) return null;
@@ -696,12 +685,13 @@ export async function disabledProviders(directory: string): Promise<Set<string> 
 // Only a complete, recent scan can vouch for detected accounts. Switches
 // and pauses are explicit choices and do not expire with the scan.
 async function syncSnapshots({ directory, snapshots, now }: RunSyncOptions): Promise<Snapshot[] | null> {
-  const [disabled, connections, policy] = await Promise.all([
+  const [disabled, saved, policy] = await Promise.all([
     disabledProviders(directory),
-    syncFile(directory, "connections.json"),
-    syncFile(directory, DESKTOP_SCAN_FILE_NAME, 65_536)
+    readSavedAccounts(directory),
+    readPolicyFile(directory, DESKTOP_SCAN_FILE_NAME, 65_536)
   ]);
-  if (!disabled) return null;
+  if (!disabled || !saved?.policy) return null;
+  const { connected, paused } = saved.policy;
   const codes: readonly string[] = PROVIDER_CODES.filter((code) => code !== "MANUAL");
   const allowed = new Set(codes.filter((code) => !disabled.has(code)));
   const active = new Map<string, Set<string>>();
@@ -721,41 +711,21 @@ async function syncSnapshots({ directory, snapshots, now }: RunSyncOptions): Pro
   const localRead = (row: Snapshot) => row.writer === "cli" && row.provenance?.sourceKind === "remote_api" &&
     row.provenance.observedVia === "remote_http" && Date.parse(row.observedAt) > scannedAt &&
     Date.parse(row.observedAt) <= Date.parse(now);
-  const paused = new Set<string>();
-  const userPaused = new Set<string>();
-  if (connections !== undefined) {
-    if (!isRecord(connections) || connections["version"] !== 4 || !Array.isArray(connections["connections"]) ||
-        connections["connections"].length > 100) return null;
-    for (const record of connections["connections"]) {
-      if (!isRecord(record) || typeof record["provider_id"] !== "string" || typeof record["id"] !== "string" ||
-          (record["pause_reason"] != null && typeof record["pause_reason"] !== "string") ||
-          (record["codex_account_id"] != null && typeof record["codex_account_id"] !== "string")) return null;
-      const code = record["provider_id"].toUpperCase();
-      if (!allowed.has(code)) continue;
-      // A reading carries the record's own id or the id of the login behind it.
-      const login = code === "CODEX" && typeof record["codex_account_id"] === "string"
-        ? opaqueAccountId("CODEX", record["codex_account_id"]) : null;
-      for (const id of login === null ? [record["id"]] : [record["id"], login]) {
-        if (record["pause_reason"] == null) active.get(code)?.add(id);
-        // Only a person's own pause outranks a login found on this computer.
-        else if (record["pause_reason"] === "paused_by_user") userPaused.add(code + ":" + id);
-        else if (!active.get(code)?.has(id)) paused.add(code + ":" + id);
-      }
-      // Only the desktop can open the other logins to learn their id, so the
-      // scan alone cannot tell which readings this connection vouches for.
-      if (record["pause_reason"] == null && login === null && code !== "OPENROUTER") active.delete(code);
-    }
+  for (const [code, ids] of connected) {
+    const accounts = active.get(code) ?? new Set<string>();
+    for (const id of ids) accounts.add(id);
+    active.set(code, accounts);
   }
   for (const row of snapshots) {
     if (row.provider === "ANTIGRAVITY" && row.accountId && row.provenance?.sourceKind === "statusline_payload" &&
         row.provenance.observedVia === "antigravity_cli_statusline") active.get(row.provider)?.add(row.accountId);
   }
-  return snapshots.flatMap(row => {
-    const key = row.provider + ":" + (row.accountId ?? "default");
-    if (!allowed.has(row.provider) || row.availability !== undefined || userPaused.has(key)) return [];
+  return saved.readings(snapshots).flatMap(row => {
+    if (!allowed.has(row.provider) || row.availability !== undefined) return [];
     // Vouch for this reading only, never other cached meters on the same login.
     const local = row.accountId && localRead(row);
-    if (!local && paused.has(key)) return [];
+    if (!local && row.accountId && paused.has(collectionIdentity(row.provider, row.accountId)) &&
+        !active.get(row.provider)?.has(row.accountId)) return [];
     return projectSnapshots([row], now, local ? undefined : active).snapshots;
   });
 }

@@ -7,9 +7,8 @@ use std::path::PathBuf;
 ///
 /// The path convention below mirrors `resolveStateDirectory` in
 /// `packages/core/src/cache.ts`. If that ever changes, this changes with it.
-pub(crate) use crate::cache_write::AUTHORITATIVE_CACHE_FILE_NAME;
 #[cfg(test)]
-use crate::cache_write::{CACHE_FILE_NAME, PROVIDER_CACHE_FILE_NAME};
+use crate::cache_write::{AUTHORITATIVE_CACHE_FILE_NAME, CACHE_FILE_NAME, PROVIDER_CACHE_FILE_NAME};
 
 /// The manual quota document, from `packages/connectors/src/manual.ts`.
 pub(crate) const MANUAL_FILE_NAME: &str = "manual.json";
@@ -185,6 +184,8 @@ pub(crate) fn read_cache_at(directory: &std::path::Path) -> Result<Option<String
             None => target.push(row),
         }
     }
+    let removed = crate::cache_write::removed_accounts(directory).map_err(|_| "cache_unreadable")?;
+    target.retain(|row| crate::cache_write::keep_row(&removed, row));
     if let Some(entries) = document.get_mut("suppressions").and_then(Value::as_array_mut) {
         entries.retain(|entry| entry.get("provider").and_then(Value::as_str) != Some("CLAUDE"));
     }
@@ -217,6 +218,25 @@ pub(crate) fn read_manual(directory: &std::path::Path) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn purge_refuses_each_unreadable_part_and_preserves_the_other_files() {
+        use crate::cache_write::*;
+        for name in [CACHE_FILE_NAME, PROVIDER_CACHE_FILE_NAME, AUTHORITATIVE_CACHE_FILE_NAME] {
+            let dir = crate::test_support::TempDir::new();
+            let writer = CacheWriter::at(Some(dir.path().into()));
+            let file = dir.path().join(name);
+            std::fs::create_dir(&file).unwrap();
+            assert_eq!(crate::native_snapshot::purge_connection_rows(&writer, "GROK", "a"),
+                Err(CacheWriteError::Io), "{name}");
+            assert!(!dir.path().join(CACHE_LOCK_NAME).exists());
+            std::fs::remove_dir(&file).unwrap();
+            std::fs::write(&file, "{").unwrap();
+            assert_eq!(crate::native_snapshot::purge_connection_rows(&writer, "GROK", "a"),
+                Err(CacheWriteError::NotJson), "{name}");
+            assert_eq!(std::fs::read_to_string(file).unwrap(), "{");
+        }
+    }
+
     const DOCUMENT: &str = r#"{"version":2,"snapshots":[]}"#;
 
     #[test]

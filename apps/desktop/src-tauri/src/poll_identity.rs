@@ -128,7 +128,8 @@ pub(crate) fn resolve_connection(
     record: &ConnectionRecord,
     secrets: &(impl SecretStore + ?Sized),
 ) -> PollIdentity {
-    let stored = if record.provider_id == ProviderId::Openrouter || record.codex_account_id.is_some() {
+    let stored = if record.provider_id == ProviderId::Openrouter || record.codex_account_id.is_some()
+        || record.resolved_account_id.is_some() {
         None
     } else {
         secrets.read_secret(&record.id).ok()
@@ -142,6 +143,8 @@ pub(crate) fn resolve_with_secret(record: &ConnectionRecord, secret: Option<&str
         Each saved connection is therefore the account boundary used by the
         collector cache, authorization policy, UI row, and poll planner. */
         record.id.clone()
+    } else if let Some(login) = record.resolved_account_id.as_ref().filter(|_| secret.is_none()) {
+        login.clone()
     } else if record.provider_id == ProviderId::Codex {
         let provider_account_id = record.codex_account_id.clone().or_else(|| {
             parse_codex_session_v1(secret?)

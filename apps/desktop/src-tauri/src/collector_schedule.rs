@@ -128,6 +128,7 @@ mod tests {
             reader_id,
             credential_kind,
             account_alias: "test".to_string(),
+            resolved_account_id: None,
             codex_account_id: (provider_id == ProviderId::Codex)
                 .then(|| "account-for-schedule-test".to_string()),
             masked_label: MASK_DOTS.to_string(),

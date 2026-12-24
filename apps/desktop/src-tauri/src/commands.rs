@@ -525,13 +525,14 @@ fn connect_with_secret(
     authentication in a way nobody can debug. */
     validate_secret_shape(credential_kind, secret, codex_account_id)?;
     let trimmed = secret.trim();
-    let record = ConnectionRecord {
+    let mut record = ConnectionRecord {
         id: uuid::Uuid::new_v4().to_string(),
         provider_id,
         reader_id: route.reader_id,
         credential_kind,
         account_alias,
         codex_account_id: codex_account_id.map(str::to_string),
+        resolved_account_id: None,
         /* Codex tokens stay fully masked so no token edge enters the record. */
         masked_label: if credential_kind == CredentialKind::CodexSession {
             MASK_DOTS.to_string()
@@ -554,6 +555,9 @@ fn connect_with_secret(
         legacy_grandfathered: false,
         pause_reason: None,
     };
+    if provider_id != ProviderId::Openrouter {
+        record.resolved_account_id = Some(resolve_with_secret(&record, Some(trimmed)).account_id().into());
+    }
     /* The whole record is validated BEFORE the secret touches the credential
     store, so a request with a foreign provider, an unknown kind, an unknown
     status, or an oversized alias stores nothing anywhere. */
@@ -638,6 +642,9 @@ pub(crate) async fn replace_connection_secret_core<T: Transport>(
         .ok_or(CommandFailure::Protocol)?;
 
     let mut after = before.clone();
+    if after.provider_id != ProviderId::Openrouter {
+        after.resolved_account_id = Some(identity.account_id().into());
+    }
     after.masked_label = if after.credential_kind == CredentialKind::CodexSession {
         MASK_DOTS.to_string()
     } else {
@@ -683,6 +690,7 @@ pub(crate) async fn replace_connection_secret_core<T: Transport>(
         }
 
         let mut pending = before.clone();
+        pending.resolved_account_id = after.resolved_account_id.clone();
         pending.masked_label = after.masked_label.clone();
         pending.attempt_generation = after.attempt_generation;
         pending.body_delivered_generation = None;
@@ -917,6 +925,7 @@ fn commit_codex_repair(
     let id = before.id.clone();
     let now = now_epoch_ms();
     let mut after = before.clone();
+    after.resolved_account_id = Some(codex_account(&login.account_id));
     after.attempt_generation = after
         .attempt_generation
         .saturating_add(1)
@@ -1098,18 +1107,25 @@ fn migrate_codex_credential_if_needed(
 /// already been superseded and is refused.
 fn open_attempt(
     connections: &ConnectionsStore,
-    id: &str,
+    record: &ConnectionRecord,
+    account_id: &str,
 ) -> Result<ConnectionRecord, CommandFailure> {
     let at = now_epoch_ms();
-    let updated = connections.update(id, |it| {
+    connections.compare_and_mutate(&record.id, |it| {
+        if it.attempt_generation != record.attempt_generation || !it.is_active() {
+            return Err(CommandFailure::StaleGeneration);
+        }
+        if it.provider_id != ProviderId::Openrouter {
+            it.resolved_account_id = Some(account_id.into());
+        }
         it.attempt_generation = it
             .attempt_generation
             .saturating_add(1)
             .min(MAX_ATTEMPT_GENERATION);
         it.last_attempt_at = Some(at);
         it.status = STATUS_ATTEMPT_OPEN.to_string();
-    })?;
-    Ok(updated)
+        Ok(())
+    })
 }
 
 /// Record what a finished request did to the connection, without deciding
@@ -1239,7 +1255,7 @@ pub(crate) async fn probe_core<T: Transport>(
     let request_secret = migrated.as_deref().unwrap_or(&secret);
     // Bind the reading to the login actually sent, even if the credential changes in flight.
     let account_id = resolve_with_secret(&record, Some(request_secret)).account_id().to_owned();
-    let opened = open_attempt(connections, &record.id)?;
+    let opened = open_attempt(connections, &record, &account_id)?;
     let attempt_generation = opened.attempt_generation;
     if record.provider_id == ProviderId::Codex {
         let provider_account_id = record
@@ -1526,21 +1542,17 @@ fn active_sibling(
         && other.provider_id == record.provider_id && resolve_connection(other, secrets) == *identity)
 }
 
-fn purge_inactive(
+fn inactive_ids<'a>(
     records: &[ConnectionRecord],
     secrets: &impl SecretStore,
-    writer: &CacheWriter,
-    record: &ConnectionRecord,
-    identity: &PollIdentity,
-) -> Result<(), CommandFailure> {
-    let provider = record.provider_id.code();
-    if identity.account_id() != record.id {
-        crate::native_snapshot::purge_connection_rows(writer, provider, &record.id)?;
+    record: &'a ConnectionRecord,
+    identity: &'a PollIdentity,
+) -> Vec<&'a str> {
+    let mut ids = vec![record.id.as_str()];
+    if identity.account_id() != record.id && !active_sibling(records, secrets, record, identity) {
+        ids.push(identity.account_id());
     }
-    if !active_sibling(records, secrets, record, identity) {
-        crate::native_snapshot::purge_connection_rows(writer, provider, identity.account_id())?;
-    }
-    Ok(())
+    ids
 }
 
 pub(crate) fn disconnect_core(
@@ -1550,18 +1562,24 @@ pub(crate) fn disconnect_core(
     input: DisconnectInput,
 ) -> Result<(), CommandFailure> {
     capped_connection_id(&input.connection_id)?;
-    let record = connections.get(&input.connection_id)?;
-    let identity = resolve_connection(&record, secrets);
-    /* The secret goes first: a record without a secret is a reconnect away
-    from working, a secret without a record is unreachable forever. A secret
-    already gone is fine; anything else stops before the record is touched. */
-    match secrets.delete_secret(&input.connection_id) {
-        Ok(()) | Err(CredentialError::NotFound) => {}
-        Err(error) => return Err(error.into()),
-    }
-    purge_inactive(&connections.list()?, secrets, writer, &record, &identity)?;
-    connections.remove(&input.connection_id)?;
-    Ok(())
+    connections.with_locked_connection(&input.connection_id, |transaction| {
+        let record = transaction.current();
+        let provider = record.provider_id.code();
+        let identity = resolve_connection(record, secrets);
+        let ids = inactive_ids(transaction.records(), secrets, record, &identity);
+        // An orphan secret would be unreachable. A missing one is harmless.
+        match secrets.delete_secret(&record.id) {
+            Ok(()) | Err(CredentialError::NotFound) => {}
+            Err(error) => return Err(error.into()),
+        }
+        // A late saved report must not undo the removal. Publish both ids
+        // and remove the record before attempting the fallible purge.
+        writer.record_removal(provider, &ids)?;
+        let ids: Vec<_> = ids.into_iter().map(str::to_owned).collect();
+        transaction.remove()?;
+        writer.purge(|row| row["provider"] == provider && ids.iter().any(|id| row["accountId"] == *id))?;
+        Ok(())
+    })
 }
 
 pub(crate) fn reconcile_plan_core(
@@ -1573,7 +1591,10 @@ pub(crate) fn reconcile_plan_core(
 ) -> Result<Vec<ConnectionRecord>, CommandFailure> {
     let records = connections.apply_plan(multi_account, keeper_ids)?;
     for record in records.iter().filter(|record| !record.is_active()) {
-        purge_inactive(&records, secrets, writer, record, &resolve_connection(record, secrets))?;
+        let identity = resolve_connection(record, secrets);
+        for id in inactive_ids(&records, secrets, record, &identity) {
+            crate::native_snapshot::purge_connection_rows(writer, record.provider_id.code(), id)?;
+        }
     }
     Ok(records)
 }
@@ -1586,9 +1607,13 @@ pub(crate) fn set_connection_paused_core(
     multi_account: bool,
 ) -> Result<ConnectionRecord, CommandFailure> {
     capped_connection_id(&input.connection_id)?;
+    connections.list_resolved(secrets)?;
     let record = connections.set_user_paused(&input.connection_id, input.paused, multi_account)?;
     if !record.is_active() {
-        purge_inactive(&connections.list()?, secrets, writer, &record, &resolve_connection(&record, secrets))?;
+        let identity = resolve_connection(&record, secrets);
+        for id in inactive_ids(&connections.list()?, secrets, &record, &identity) {
+            crate::native_snapshot::purge_connection_rows(writer, record.provider_id.code(), id)?;
+        }
     }
     Ok(record)
 }
@@ -4025,6 +4050,163 @@ mod tests {
     }
 
     /* -------------------------------------------------- remaining verbs */
+
+    #[test]
+    fn saved_login_survives_a_locked_store_and_overrides_detection_when_paused() {
+        let dir = TempDir::new();
+        let (connections, secrets) = stores(&dir);
+        let record = connect_core(&connections, &secrets, ConnectProviderInput {
+            provider_id: ProviderId::Grok,
+            credential_kind: CredentialKind::GrokSession,
+            account_alias: "fixture".into(),
+            secret: "header.eyJzdWIiOiJhY2NvdW50In0.signature".into(),
+        }).unwrap();
+        let login = crate::provider_detection::opaque_account_id(
+            crate::provider_detection::DetectedProviderId::Grok, "account");
+        let disk: serde_json::Value = serde_json::from_str(&fs::read_to_string(
+            dir.path().join(crate::connections::CONNECTIONS_FILE_NAME)).unwrap()).unwrap();
+        assert_eq!(disk["connections"][0]["resolved_account_id"], login);
+        // A released desktop writes only the fields it knows.
+        let mut old = disk;
+        old["connections"][0].as_object_mut().unwrap().remove("resolved_account_id");
+        fs::write(dir.path().join(crate::connections::CONNECTIONS_FILE_NAME), old.to_string()).unwrap();
+        assert_eq!(connections.list_resolved(&secrets).unwrap(), [record.clone()]);
+        let writer = CacheWriter::at(Some(dir.path().into()));
+        let locked = InMemorySecrets::new();
+        set_connection_paused_core(&connections, &locked, &writer, PauseConnectionInput {
+            connection_id: record.id.clone(), paused: true,
+        }, true).unwrap();
+        let mut active = crate::data_rules::ActiveAccounts::from([("GROK".into(),
+            [login.clone(), record.id.clone(), "different".into()].into_iter().collect())]);
+        let aliases = crate::data_rules::saved_policy(&connections.list().unwrap(), &locked, &mut active);
+        assert_eq!(aliases[&record.id].account_id(), login);
+        assert_eq!(active["GROK"], ["different".into()].into_iter().collect());
+        let mut sibling = record.clone();
+        sibling.id = "second".into();
+        let mut records = connections.list().unwrap();
+        records.push(sibling);
+        crate::data_rules::saved_policy(&records, &locked, &mut active);
+        assert!(!active["GROK"].contains(&login), "another record undid the person's pause");
+    }
+
+    #[test]
+    fn removal_withdraws_old_readings_but_allows_later_detection() {
+        let dir = TempDir::new();
+        let (connections, secrets) = stores(&dir);
+        let record = connect_core(&connections, &secrets, ConnectProviderInput {
+            provider_id: ProviderId::Codex, credential_kind: CredentialKind::CodexSession,
+            account_alias: "fixture".into(), secret: codex_test_secret(),
+        }).unwrap();
+        let login = codex_account("codex-account-for-tests");
+        let path = dir.path().join(crate::cache_write::CACHE_FILE_NAME);
+        let original = serde_json::json!({"version":3,"snapshots":[
+            {"provider":"CODEX","accountId":record.id},
+            {"provider":"CODEX","accountId":login},
+            {"provider":"CODEX","accountId":"other"},
+            {"provider":"GROK","accountId":login}
+        ]}).to_string();
+        fs::create_dir(&path).unwrap();
+        let writer = CacheWriter::at(Some(dir.path().into()));
+        assert_eq!(disconnect_core(&connections, &secrets, &writer,
+            DisconnectInput { connection_id: record.id.clone() }), Err(CommandFailure::Storage));
+        assert!(connections.list().unwrap().is_empty());
+        fs::remove_dir(&path).unwrap();
+        fs::write(&path, &original).unwrap();
+        let restarted = CacheWriter::at(Some(dir.path().into()));
+        let visible = crate::state::read_cache_at(dir.path()).unwrap().unwrap();
+        let read: serde_json::Value = serde_json::from_str(&visible).unwrap();
+        assert_eq!(read["snapshots"].as_array().unwrap().len(), 2);
+        assert_eq!(read["snapshots"][0]["accountId"], "other");
+        assert_eq!(read["snapshots"][1]["provider"], "GROK");
+        crate::native_snapshot::prune_cache(&restarted, now_epoch_ms(), &Default::default()).unwrap();
+        assert_eq!(cached_document(&dir), read);
+        let generation = restarted.begin().unwrap().generation;
+        restarted.commit(&original, generation).unwrap();
+        assert_eq!(cached_document(&dir), read);
+
+        let later = now_epoch_ms() + 1;
+        let rows = parse_body(record.reader_id, &codex_reading(), later, &login).unwrap();
+        crate::native_snapshot::write_report(&restarted, "CODEX", Some(&login),
+            crate::native_snapshot::CacheReport::Success(rows)).unwrap();
+        crate::native_snapshot::prune_cache(&restarted, later, &Default::default()).unwrap();
+        let visible = crate::state::read_cache_at(dir.path()).unwrap().unwrap();
+        let rows: serde_json::Value = serde_json::from_str(&visible).unwrap();
+        assert!(rows["snapshots"].as_array().unwrap().iter().any(|row|
+            row["provider"] == "CODEX" && row["accountId"] == login), "fresh detection was hidden");
+    }
+
+    #[test]
+    fn disconnect_advances_the_cutoff_trims_history_and_purges_even_future_rows() {
+        let dir = TempDir::new();
+        let (connections, secrets) = stores(&dir);
+        let record = connect_core(&connections, &secrets, connect_input()).unwrap();
+        let now = now_epoch_ms();
+        let file = dir.path().join("removed-accounts.json");
+        fs::write(&file, serde_json::json!({
+            "OPENROUTER":{(record.id.clone()):now - 1000, "recent":now - 500},
+            "GROK":{"old":now - crate::data_rules::RETENTION_MS - 1}
+        }).to_string()).unwrap();
+        let cache = dir.path().join(crate::cache_write::CACHE_FILE_NAME);
+        fs::write(cache, serde_json::json!({"version":3, "snapshots":[{
+            "provider":"OPENROUTER", "accountId":record.id, "observedAt":crate::cache_write::policy_iso(now + 60_000)
+        }]}).to_string()).unwrap();
+        let writer = CacheWriter::at(Some(dir.path().into()));
+        disconnect_core(&connections, &secrets, &writer, DisconnectInput { connection_id: record.id.clone() }).unwrap();
+        let saved: serde_json::Value = serde_json::from_str(&fs::read_to_string(file).unwrap()).unwrap();
+        assert!(saved["OPENROUTER"][&record.id].as_u64().unwrap() >= now);
+        assert_eq!(saved["OPENROUTER"]["recent"], now - 500);
+        assert!(saved.get("GROK").is_none());
+        assert_eq!(cached_document(&dir)["snapshots"], serde_json::json!([]));
+    }
+
+    #[test]
+    fn malformed_removals_do_not_disable_the_cache_or_the_next_disconnect() {
+        let dir = TempDir::new();
+        let (connections, secrets) = stores(&dir);
+        let record = connect_core(&connections, &secrets, connect_input()).unwrap();
+        let writer = CacheWriter::at(Some(dir.path().into()));
+        let file = dir.path().join("removed-accounts.json");
+        let original = seed_connection_cache(&dir, "keep", &record.id);
+        for broken in ["{", r#"{"GROK":{"id":false}}"#] {
+            fs::write(&file, broken).unwrap();
+            assert!(crate::state::read_cache_at(dir.path()).is_ok());
+            let generation = writer.begin().unwrap().generation;
+            writer.commit(&original.to_string(), generation).unwrap();
+        }
+        disconnect_core(&connections, &secrets, &writer, DisconnectInput { connection_id: record.id.clone() }).unwrap();
+        let saved: serde_json::Value = serde_json::from_str(&fs::read_to_string(file).unwrap()).unwrap();
+        assert!(saved["OPENROUTER"][&record.id].is_u64());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn disconnect_hides_locked_rows_and_the_next_writer_finishes_the_purge() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let dir = TempDir::new();
+        let (connections, secrets) = stores(&dir);
+        let record = connect_core(&connections, &secrets, connect_input()).unwrap();
+        let before = seed_connection_cache(&dir, "keep", &record.id);
+        let writer = CacheWriter::at(Some(dir.path().into()));
+        let held = fs::OpenOptions::new().read(true).share_mode(0)
+            .open(dir.path().join(crate::cache_write::CACHE_FILE_NAME)).unwrap();
+        assert_eq!(disconnect_core(&connections, &secrets, &writer, DisconnectInput {
+            connection_id: record.id.clone(),
+        }), Err(CommandFailure::Storage));
+        assert!(connections.list().unwrap().is_empty());
+        assert_eq!(secrets.stored_count(), 0);
+        drop(held);
+        assert_eq!(cached_document(&dir), before);
+        let visible = crate::state::read_cache_at(dir.path()).unwrap().unwrap();
+        assert!(!visible.contains(&record.id));
+        assert!(visible.contains("keep"));
+        let restarted = CacheWriter::at(Some(dir.path().into()));
+        let begun = restarted.begin().unwrap();
+        restarted.commit(&begun.text.unwrap(), begun.generation).unwrap();
+        let after = cached_document(&dir);
+        assert_eq!(after["snapshots"].as_array().unwrap().len(), 2);
+        assert!(!after.to_string().contains(&record.id));
+        assert_eq!(after["suppressions"], before["suppressions"]);
+    }
 
     #[test]
     fn disconnect_removes_only_that_accounts_cache_rows_record_and_secret() {
