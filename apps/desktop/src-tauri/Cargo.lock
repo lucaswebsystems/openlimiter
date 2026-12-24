@@ -2894,7 +2894,7 @@ dependencies = [
 
 [[package]]
 name = "openlimiter-desktop"
-version = "2.1.14"
+version = "2.1.15"
 dependencies = [
  "base64 0.22.1",
  "chrono",

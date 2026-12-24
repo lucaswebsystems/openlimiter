@@ -35,6 +35,7 @@ openlimiter terminal hide codex
 openlimiter login       # device code sign in, approved at openlimiter.com/app/cli
 openlimiter whoami
 openlimiter sync        # uploads one round of cached bars to the hub
+openlimiter sync off    # nothing is uploaded from this computer, openlimiter sync on turns it back on
 openlimiter logout
 ```
 
