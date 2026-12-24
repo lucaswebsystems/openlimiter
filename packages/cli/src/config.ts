@@ -370,10 +370,10 @@ export async function claudePollText(directory = resolveStateDirectory()): Promi
   return (await readClaudePoll(directory)) ? "true" : "false";
 }
 
-async function writeClaudePollDocument(directory: string, enabled: boolean): Promise<void> {
+async function writeClaudePollDocument(directory: string, enabled: boolean, owned: () => Promise<boolean>): Promise<void> {
   const target = path.join(directory, CLAUDE_POLL_FILE_NAME);
   await rejectSymlink(target);
-  await writeFileAtomically(target, canonicalJson({ enabled, version: 1 }));
+  await writeFileAtomically(target, canonicalJson({ enabled, version: 1 }), owned);
 }
 
 /**
@@ -395,19 +395,15 @@ export async function setClaudePoll(
 ): Promise<{ mirrored: boolean }> {
   return withStateLock(directory, async (owned) => {
     await pause("store");
-    /* ponytail: an ownership check, then an awaited write; a setter suspended
-       more than sixty seconds between the two can still lose the lock to
-       reclamation unnoticed. Upgrade path: liveness based reclamation (a
-       heartbeat the holder renews) or an OS level file lock. */
     if (!(await owned())) throw new Error("The state lock passed to another writer");
-    await writeClaudePollDocument(directory, enabled);
+    await writeClaudePollDocument(directory, enabled, owned);
     try {
       const stored = await readConfig(directory);
       if (!stored.ok && stored.reason !== "missing") return { mirrored: false };
       const current = stored.ok ? stored.config : defaultConfig(environment);
       await pause("mirror");
       if (!(await owned())) return { mirrored: false };
-      await writeConfig({ ...current, providers: { claude: { poll: enabled, recorded: true } } }, directory);
+      await writeConfig({ ...current, providers: { claude: { poll: enabled, recorded: true } } }, directory, owned);
       return { mirrored: true };
     } catch {
       return { mirrored: false };
@@ -431,7 +427,7 @@ export async function migrateLegacyClaudePoll(directory = resolveStateDirectory(
   };
   if (!(await due())) return;
   await withStateLock(directory, async (owned) => {
-    if (await due() && await owned()) await writeClaudePollDocument(directory, true);
+    if (await due() && await owned()) await writeClaudePollDocument(directory, true, owned);
   });
 }
 
@@ -480,14 +476,15 @@ async function rejectSymlink(target: string): Promise<void> {
 
 export async function writeConfig(
   config: OpenLimiterConfig,
-  directory = resolveStateDirectory()
+  directory = resolveStateDirectory(),
+  owned?: () => Promise<boolean>
 ): Promise<void> {
   await rejectSymlink(directory);
   await mkdir(directory, { recursive: true, mode: 0o700 });
   await rejectSymlink(directory);
   const target = path.join(directory, CONFIG_FILE_NAME);
   await rejectSymlink(target);
-  await writeFileAtomically(target, canonicalJson(config));
+  await writeFileAtomically(target, canonicalJson(config), owned);
 }
 
 /** Read, mutate, and replace one config document while holding the state lock. */
@@ -496,12 +493,12 @@ export async function updateConfig(
   environment: Readonly<Record<string, string | undefined>> = process.env,
   directory = resolveStateDirectory()
 ): Promise<OpenLimiterConfig> {
-  return withStateLock(directory, async () => {
+  return withStateLock(directory, async (owned) => {
     const stored = await readConfig(directory);
     if (!stored.ok && stored.reason !== "missing") throw new Error("Configuration could not be read");
     const current = stored.ok ? stored.config : defaultConfig(environment);
     const next = await mutate(current);
-    await writeConfig(next, directory);
+    await writeConfig(next, directory, owned);
     return next;
   });
 }

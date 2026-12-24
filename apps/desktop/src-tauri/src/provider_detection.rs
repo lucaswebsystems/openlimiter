@@ -161,6 +161,11 @@ impl DetectedProviderId {
         Self::Cursor,
     ];
 
+    /// The name in a saved document. None is a tool only a newer version knows.
+    pub(crate) fn from_saved(name: &str) -> Option<Self> {
+        serde_json::from_value(name.into()).ok()
+    }
+
     pub(crate) const fn slug(self) -> &'static str {
         match self {
             Self::Claude => "claude",
@@ -390,6 +395,7 @@ struct DiscoveryContext {
     claude_config_dir: Option<PathBuf>,
     codex_home: Option<PathBuf>,
     managed_codex_root: Option<PathBuf>,
+    completed_codex_home: Option<PathBuf>,
     grok_home: Option<PathBuf>,
     kimi_code_home: Option<PathBuf>,
     /// OpenCode's own database override, `OPENCODE_DB`: absolute, or under its data folder.
@@ -424,6 +430,7 @@ impl DiscoveryContext {
             claude_config_dir: None,
             codex_home: None,
             managed_codex_root: Some(home.join("accounts/codex")),
+            completed_codex_home: None,
             grok_home: None,
             kimi_code_home: None,
             opencode_db: None,
@@ -467,6 +474,7 @@ impl DiscoveryContext {
             claude_config_dir: non_empty_path("CLAUDE_CONFIG_DIR"),
             codex_home: non_empty_path("CODEX_HOME"),
             managed_codex_root,
+            completed_codex_home: None,
             grok_home: non_empty_path("GROK_HOME"),
             kimi_code_home: non_empty_path("KIMI_CODE_HOME"),
             opencode_db: non_empty_path("OPENCODE_DB"),
@@ -608,6 +616,8 @@ fn candidate_paths(provider: DetectedProviderId, context: &DiscoveryContext) -> 
             );
         }
         DetectedProviderId::Codex => {
+            // The first credential for an account wins, including a repeat login.
+            push_candidate(&mut paths, context.completed_codex_home.as_deref(), &["auth.json"], Credential);
             push_candidate(
                 &mut paths,
                 context.codex_home.as_deref(),
@@ -629,7 +639,7 @@ fn candidate_paths(provider: DetectedProviderId, context: &DiscoveryContext) -> 
                 Credential,
             );
             paths.extend(managed_codex_candidates(
-                context.managed_codex_root.as_deref(),
+                context.managed_codex_root.as_deref(), context.completed_codex_home.as_deref(),
             ));
         }
         DetectedProviderId::Antigravity => {
@@ -906,7 +916,7 @@ fn candidate_paths(provider: DetectedProviderId, context: &DiscoveryContext) -> 
 /// so their credential is directly under `accounts/codex/<session>`. Keep the
 /// registration bounded and accept only a real child directory of the managed
 /// root. A package or a symlink planted beside it must not become an account.
-fn managed_codex_candidates(root: Option<&Path>) -> Vec<CandidatePath> {
+fn managed_codex_candidates(root: Option<&Path>, completed: Option<&Path>) -> Vec<CandidatePath> {
     let Some(root) = root else {
         return Vec::new();
     };
@@ -917,8 +927,12 @@ fn managed_codex_candidates(root: Option<&Path>) -> Vec<CandidatePath> {
         return Vec::new();
     };
     let mut found = Vec::new();
-    for entry in entries.flatten().take(MAX_MANAGED_CODEX_ACCOUNTS * 2) {
-        if found.len() >= MAX_MANAGED_CODEX_ACCOUNTS {
+    let limit = MAX_MANAGED_CODEX_ACCOUNTS - usize::from(completed.is_some());
+    // Empty attempts cost no account places. Bound the directory walk as at
+    // startup and keep the existing cap on paths resolved for registration.
+    let mut remaining = MAX_MANAGED_CODEX_ACCOUNTS * 2;
+    for entry in entries.take(crate::startup_cleanup::MAX_ENTRIES).flatten() {
+        if found.len() >= limit || remaining == 0 {
             break;
         }
         let name = entry.file_name();
@@ -935,17 +949,22 @@ fn managed_codex_candidates(root: Option<&Path>) -> Vec<CandidatePath> {
         let Ok(metadata) = fs::symlink_metadata(&path) else {
             continue;
         };
-        if metadata.file_type().is_symlink() || !metadata.is_dir() {
+        if metadata.file_type().is_symlink() || is_reparse_point(&path) || !metadata.is_dir() {
             continue;
         }
+        let auth = path.join("auth.json");
+        if !fs::symlink_metadata(&auth).is_ok_and(|m| m.is_file() && m.len() > 0) || is_reparse_point(&auth) {
+            continue;
+        }
+        remaining -= 1;
         let Ok(resolved) = fs::canonicalize(&path) else {
             continue;
         };
-        if resolved.parent() != Some(resolved_root.as_path()) {
+        if resolved.parent() != Some(resolved_root.as_path()) || Some(resolved.as_path()) == completed {
             continue;
         }
         found.push(CandidatePath {
-            path: path.join("auth.json"),
+            path: auth,
             kind: CandidateKind::Credential,
         });
     }
@@ -2688,6 +2707,7 @@ impl DetectionStore {
         parent replacement and read a different account tree. */
         let mut context = self.context.clone();
         context.managed_codex_root = Some(resolved_root);
+        context.completed_codex_home = Some(resolved_home);
         let next =
             scan_enabled_inventory(&context, crate::connections::now_epoch_ms(), &self.switches);
         let report = self.merge_inventory(next);
@@ -2713,8 +2733,7 @@ impl DetectionStore {
     /// request states a client version any more. What it answers now is
     /// whether an action may be offered at all, because a subcommand that
     /// arrived in a particular release cannot be offered to an older one.
-    /// Nothing is executed to find out, and a machine that states no version
-    /// gets `None`, which reads as too old rather than as new enough.
+    /// Detection itself never executes a client.
     pub fn client_version(&self, provider: DetectedProviderId) -> Option<String> {
         installed_client_version(provider, &self.context)
     }
@@ -2906,6 +2925,7 @@ impl DetectionStore {
             claude_config_dir: None,
             codex_home: None,
             managed_codex_root: Some(home.join("accounts").join("codex")),
+            completed_codex_home: None,
             grok_home: None,
             kimi_code_home: None,
             opencode_db: None,
@@ -3388,6 +3408,7 @@ pub(crate) mod tests {
             claude_config_dir: None,
             codex_home: Some(home.join("codex-home")),
             managed_codex_root: Some(home.join("managed-codex")),
+            completed_codex_home: None,
             grok_home: Some(home.join("grok-home")),
             kimi_code_home: Some(home.join("kimi-code-home")),
             opencode_db: None,
@@ -4525,6 +4546,35 @@ pub(crate) mod tests {
             DetectedProviderId::Codex,
             codex.accounts[0].account_id.clone()
         )));
+    }
+
+    #[test]
+    fn repair_empty_attempts_do_not_take_account_places() {
+        let dir = TempDir::new();
+        let root = dir.path().join("accounts/codex");
+        for index in 0..80 {
+            fs::create_dir_all(root.join(format!("attempt{index}"))).unwrap();
+        }
+        let last = fs::read_dir(&root).unwrap().last().unwrap().unwrap().path().join("auth.json");
+        write(&last, "{}");
+        let candidates = managed_codex_candidates(Some(&root), None);
+        assert_eq!(candidates.len(), 1);
+        assert_eq!(candidates[0].path, last);
+    }
+
+    #[test]
+    fn repair_registration_reads_the_completed_home_even_after_the_limit() {
+        let dir = TempDir::new();
+        let detection = DetectionStore::for_test_home(dir.path(), 1_800_000_000_000);
+        let root = dir.path().join("accounts/codex");
+        for index in 0..=MAX_MANAGED_CODEX_ACCOUNTS {
+            let token = jwt(&format!(r#"{{"account_id":"account{index}","exp":1900000000}}"#));
+            write(&root.join(format!("login{index}/auth.json")),
+                &format!(r#"{{"tokens":{{"access_token":"{token}"}}}}"#));
+        }
+        let last = fs::read_dir(&root).unwrap().last().unwrap().unwrap().path();
+        let id = detection.register_managed_account(&last).expect("completed login");
+        assert_eq!(detection.codex_home(&id), fs::canonicalize(last).ok());
     }
 
     #[test]

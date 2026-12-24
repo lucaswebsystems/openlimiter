@@ -219,8 +219,8 @@ export function createDesktopTrial(
       ? { kind: "started" } : desktopTrialState(account, result),
     busy, complete, error,
   });
-  async function refresh(afterStart = false) {
-    if (busy && !afterStart) return;
+  async function refresh() {
+    if (busy) return;
     const request = ++revision;
     const next = await api.accountStatus();
     const hosted = next.ok && next.value?.signedIn === true
@@ -230,11 +230,14 @@ export function createDesktopTrial(
     if (account?.email !== nextAccount?.email) { complete = false; error = null; }
     account = nextAccount;
     result = hosted;
-    if (account?.signedIn !== true) { complete = false; error = null; }
+    if (account?.signedIn !== true) complete = false;
+    if (desktopTrialState(account, result).kind !== "offer") error = null;
     changed(snapshot());
   }
   async function start() {
     if (busy || complete || snapshot().state.kind !== "offer") return;
+    // A focus refresh already in flight must not remove the retry button.
+    revision += 1;
     busy = true;
     error = null;
     changed(snapshot());
@@ -246,6 +249,7 @@ export function createDesktopTrial(
       busy = false;
       changed(snapshot());
     }
+    if (error === null) await refresh();
   }
   return { refresh, start, snapshot };
 }

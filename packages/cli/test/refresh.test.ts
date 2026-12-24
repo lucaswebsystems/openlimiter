@@ -20,7 +20,7 @@ import {
 } from "@openlimiter/core";
 import { runCli, runtimeDependencies } from "../src/index.js";
 import { AGENT_CONTEXT_FILE_NAME } from "@openlimiter/adapters";
-import { migrateLegacyClaudePoll, setClaudePoll } from "../src/config.js";
+import { migrateLegacyClaudePoll, setClaudePoll, updateConfig } from "../src/config.js";
 import { writeSession } from "../src/session.js";
 import {
   SYNTHETIC_CODEX_ACCOUNT,
@@ -529,6 +529,18 @@ describe("the Claude poll switch", () => {
     expect(set.stdout).toBe("providers.claude.poll=true");
     expect(set.stderr).toContain("could not be written");
     expect(JSON.parse(await readFile(path.join(state, "claude-poll.json"), "utf8"))).toEqual({ enabled: true, version: 1 });
+  });
+
+  it("refuses an update if a successor holds the settings lock", async () => {
+    const state = await temporaryDirectory("openlimiter-state-");
+    const file = path.join(state, "openlimiter-config.json");
+    await expect(updateConfig(async (current) => {
+      await writeFile(path.join(state, "openlimiter.lock", "owner.json"),
+        JSON.stringify({ pid: process.pid, startedAt: Date.now(), token: "new" }));
+      await writeFile(file, '{"version":1}');
+      return current;
+    }, {}, state)).rejects.toThrow();
+    expect(await readFile(file, "utf8")).toBe('{"version":1}');
   });
 
   it("ends concurrent changes in one state, in the switch and its legacy copy alike", async () => {

@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
-import { createDesktopTrial, desktopTrialMarkup, desktopTrialState, TRIAL_EN, TRIAL_URL } from "./settings.js";
+import { desktop, settled } from "./test-window.mjs";
+import { refreshDesktopTrial, createDesktopTrial, desktopTrialMarkup, desktopTrialState, TRIAL_EN, TRIAL_URL } from "./settings.js";
 
 const now = Date.parse("2026-09-28T12:00:00Z");
 const account = { signedIn: true, email: "person@example.test" };
@@ -121,4 +122,47 @@ test("the menu reaches the trial, the plan and billing, and nothing routes throu
   assert.match(css, /\.desktop-trial :is\(button, a\)[\s\S]*?min-height: 24px/u);
   assert.match(css, /\.desktop-trial :is\(button, a\):focus-visible[\s\S]*?outline: 2px solid var\(--ol-accent-solid\)/u);
   for (const value of Object.values(TRIAL_EN)) assert.doesNotMatch(value, /[-\u2010-\u2015]/u);
+});
+
+test("a focus refresh cannot remove the retry button during a refused launch", async () => {
+  const desk = desktop();
+  const { mount, press, replies, opened, calls } = desk;
+  const buttons = [mount("home", "data-desktop-trial"), mount("settings", "data-desktop-trial")];
+  const start = (index) => buttons[index].querySelector("[data-trial-start]");
+  await refreshDesktopTrial();
+  const focus = Promise.withResolvers();
+  const launch = Promise.withResolvers();
+  replies.account_status = () => focus.promise;
+  desk.open = () => launch.promise;
+  const refreshing = refreshDesktopTrial();
+  await press(start(0));
+  await press(start(1));
+  focus.reject("network");
+  await refreshing;
+  replies.account_status = () => account;
+  launch.reject(new Error("Refused"));
+  await settled();
+  assert.equal(calls.filter(([name]) => name === "plugin:opener|open_url").length, 1);
+  for (const button of buttons) assert.ok(button.textContent.includes(TRIAL_EN.unavailable));
+  assert.ok(start(1) && !start(1).disabled, "Try again has a button");
+  desk.open = null;
+  await press(start(1));
+  await settled();
+  assert.deepEqual(opened, [TRIAL_URL]);
+  assert.ok(!buttons[1].textContent.includes(TRIAL_EN.unavailable));
+  assert.ok(!calls.some(([, args]) => args?.input?.action === "start_trial"));
+});
+
+test("a running trial clears the failed launch line on the same account", async () => {
+  const desk = desktop();
+  const trial = desk.mount("home", "data-desktop-trial");
+  await refreshDesktopTrial();
+  desk.open = () => { throw new Error("Refused"); };
+  await desk.press(trial.querySelector("button"));
+  await settled();
+  assert.ok(trial.textContent.includes(TRIAL_EN.unavailable));
+  desk.replies.pro_service = () => ({ entitlement: { ...running, trial_ends_at: new Date(Date.now() + 86400000).toISOString() } });
+  await refreshDesktopTrial();
+  assert.match(trial.textContent, /day left/u);
+  assert.ok(!trial.textContent.includes(TRIAL_EN.unavailable), trial.textContent);
 });

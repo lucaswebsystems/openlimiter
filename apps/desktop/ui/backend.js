@@ -32,7 +32,7 @@ import { adoptDetectedProviders, readRemovedProviders, unconfigureProvider } fro
  *   collector_status take no
  *   arguments;
  *
- *   a failing command REJECTS with an object { kind }, out of a closed set of
+ *   a failing command REJECTS with a string or { kind }, out of a closed set of
  *   kinds, and this module is the one place those codes become sentences;
  *
  *   ConnectionRecord timestamps are epoch milliseconds or null.
@@ -116,6 +116,8 @@ export const FAILURE_SENTENCES = {
   not_json: "The text was not valid JSON.",
   codex_login_required: "Codex needs a current login. Run codex login.",
   untrusted_url: "Open the link Codex printed in the terminal.",
+  too_old: "Update Codex to sign in.",
+  version_unreadable: "Could not read the Codex version. Update Codex and try again.",
   unconfigured: "The Pro service is not configured in this build.",
   no_session: "No Pro session is stored on this machine.",
   invalid_entitlement: "The stored Pro entitlement could not be verified.",
@@ -177,6 +179,7 @@ function isMissingCommand(error) {
 
 /** The backend's failure kind out of a rejection, or null. */
 function kindOf(error) {
+  if (typeof error === "string" && Object.hasOwn(FAILURE_SENTENCES, error)) return error;
   if (error !== null && typeof error === "object" && typeof error.kind === "string") {
     return error.kind;
   }

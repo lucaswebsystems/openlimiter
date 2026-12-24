@@ -3,6 +3,7 @@ export const FIRST_RUN_STORAGE_KEY = "openlimiter-first-run-complete-v1";
    the first bar, and "dismissed" or "done" settles it for good. */
 export const ACCOUNT_OFFER_STORAGE_KEY = "openlimiter-account-offer-v1";
 
+import { FAILURE_SENTENCES } from "./backend.js";
 import {
   readConfiguredProviders,
   homeSelectionControl,
@@ -203,6 +204,7 @@ export function codexSentence(kind) {
   if (kind === "spawn") return "Codex could not start. Open it once and try again.";
   if (kind === "complete") return "Reading Codex usage.";
   if (kind === "untrusted_url") return CODEX_DEVICE_LINK_FALLBACK;
+  if (kind === "version_unreadable") return FAILURE_SENTENCES[kind];
   if (kind === "cancelled") return "Sign in cancelled, and nothing changed.";
   if (kind === "timed_out") return "The sign in ran out of time, and nothing changed.";
   return "The sign in did not complete, and nothing changed.";

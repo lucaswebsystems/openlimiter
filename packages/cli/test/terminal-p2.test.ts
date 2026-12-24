@@ -338,6 +338,8 @@ describe("P2 launcher trust and migration", () => {
     await installLauncher(state, compiledLauncherSource);
     await expect(readFile(missing, "utf8")).resolves.toContain("runCli");
     await expect(verifyLauncher(launcher)).resolves.toBeUndefined();
+    // A hard link would keep the owner of the system Node, root on many Macs.
+    expect((await stat(launcher.node)).nlink).toBe(1);
   }, 30_000);
 
   it("leaves a runtime with a matching stamp in place", async () => {

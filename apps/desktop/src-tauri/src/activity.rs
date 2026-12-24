@@ -15,7 +15,7 @@ mod locate;
 #[path = "activity/notify.rs"]
 mod notify;
 #[path = "activity/process.rs"]
-mod process;
+pub(crate) mod process;
 #[path = "activity/runtime.rs"]
 mod runtime;
 pub(crate) use runtime::display_sessions;

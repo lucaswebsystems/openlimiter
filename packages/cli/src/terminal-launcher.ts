@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import { randomUUID } from "node:crypto";
-import { cp, link, lstat, mkdir, mkdtemp, readFile, readdir, rename, rm, stat, writeFile } from "node:fs/promises";
+import { constants } from "node:fs";
+import { cp, lstat, mkdir, mkdtemp, readFile, readdir, rename, rm, stat, writeFile } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { fileURLToPath } from "node:url";
 import path from "node:path";
@@ -320,10 +321,10 @@ async function installLauncherUnlocked(directory: string, source: string): Promi
     }
     await copyPackage(source);
     const node = path.join(staging, path.basename(result.node));
-    /* A hard link to the system node on Windows shares its always running image,
-       so the runtime could never be removed or replaced while any node app runs. */
-    if (process.platform === "win32") await cp(process.execPath, node);
-    else try { await link(process.execPath, node); } catch { await cp(process.execPath, node); }
+    /* Always a copy, never a hard link. On Windows a link shares the always running
+       image, so the runtime could never be replaced. On macOS it keeps the root owner
+       of an installed Node, which the ownership check below then refuses. */
+    await cp(process.execPath, node, { mode: constants.COPYFILE_FICLONE });
     await writeFile(path.join(staging, "openlimiter.cjs"), LAUNCHER_ENTRY_CONTENT, { mode: 0o600 });
     const stamp = { version, files: await runtimeFileHashes(staging) };
     await writeFile(path.join(staging, RUNTIME_STAMP_FILE_NAME), JSON.stringify(stamp) + "\n", { mode: 0o600 });
