@@ -2008,6 +2008,8 @@
     }
   },
   "signIn": {
+    "unavailable": "ここではログインできません。",
+    "offline": "パソコンではアカウントなしですべてのメーターを使えます。",
     "title": "OpenLimiter にサインイン",
     "lead": "すべてのバーをスマートフォンで確認し、Pro を解放します。",
     "github": "GitHub で続ける",
@@ -2063,7 +2065,7 @@
       "none": {
         "chip": "プランはまだありません",
         "title": "プランを準備しています",
-        "body": "You have not started a trial yet. Thirty days of every Pro service are one button away, and no card is asked for."
+        "body": "まだ体験を始めていません。カードなしで Pro を 30 日間試せます。"
       },
       "trial": {
         "chip": "試用",
@@ -2161,6 +2163,65 @@
     }
   },
   "hub": {
+    "meta": {
+      "title": "利用枠の概要",
+      "description": "AI ツールの使用量と残りの利用枠を確認できます。"
+    },
+    "controls": {
+      "label": "アプリの操作",
+      "sync": "同期",
+      "refresh": "同期したデータを再読み込みします。",
+      "signedIn": "ログイン中",
+      "reading": "読み込み中です。",
+      "ready": "準備ができました。",
+      "demo": "デモ",
+      "sample": "サンプルの数値です。",
+      "exit": "デモを終了"
+    },
+    "device": {
+      "help": "ペアリングの仕組み",
+      "money": "支出と残高",
+      "moneyDetail": "アカウントの金額を使用率とは別に表示します。",
+      "empty": "まだ同期されていません"
+    },
+    "directory": {
+      "title": "利用可能なツール",
+      "note": "実際のデータを取得してからアカウントを確認します。",
+      "preview": "すべてのメーターを試す",
+      "automatic": "自動",
+      "key": "キー",
+      "manual": "手動",
+      "hint": {
+        "automatic": "端末で検出",
+        "key": "保護されたキー",
+        "manual": "使用量を入力"
+      },
+      "desktop": "パソコンのみ",
+      "missing": "未検出",
+      "connect": "接続",
+      "scan": "再検索"
+    },
+    "meters": {
+      "grok": "Grok 製品全体の週間使用量",
+      "FIVE_HOUR": "5 時間のセッション",
+      "SESSION": "セッション",
+      "PRIMARY": "メインの期間",
+      "SECONDARY": "サブの期間",
+      "HOURLY": "1 時間ごと",
+      "FIVE_MINUTE": "5 分間",
+      "DAILY": "1 日ごと",
+      "WEEKLY": "週間",
+      "MONTHLY": "月間",
+      "ON_DEMAND_MONTHLY": "月間の従量課金",
+      "available": "利用可能残高",
+      "cash": "現金残高",
+      "voucher": "クーポン残高",
+      "noCeiling": "予算の上限なし",
+      "HARD_LIMIT": "上限",
+      "soon": "1 分未満",
+      "spent": "{value} クレジット使用",
+      "free": "残り {value}"
+    },
     "accountFallback": "アカウント {count}",
     "loadAgain": "このページをもう一度読み込んでください。",
     "syncFailed": {
@@ -2428,7 +2489,7 @@
     },
     "phone": {
       "button": "スマートフォンで開く",
-      "line": "スキャンして無料でログインできます。Pro ではパソコンの「Pair your phone」でペアリング用コードを表示できます。",
+      "line": "スキャンして無料でログインできます。Pro ではパソコンでペアリング用コードを表示できます。",
       "download": "デスクトップアプリを入手",
       "qrAlt": "OpenLimiter のウェブアプリにつながる QR コード"
     },
@@ -2483,7 +2544,7 @@
       },
       "revoked": {
         "title": "このスマートフォンのペア設定は解除されました",
-        "body": "デスクトップアプリからもう一度ペア設定してください。コンピューターで OpenLimiter を開き、「Pair your phone」を選んで新しいコードをスキャンします。"
+        "body": "パソコンで OpenLimiter を開き、新しいペアリング用コードを表示して、このスマートフォンで読み取ります。"
       },
       "offline": {
         "title": "サービスが応答しませんでした",
@@ -2497,7 +2558,7 @@
         },
         "noCode": {
           "title": "Pro でこのスマートフォンをペアリング",
-          "body": "パソコンで OpenLimiter を開き、「Pair your phone」、「Show a code」の順に選びます。"
+          "body": "パソコンで OpenLimiter を開き、スマートフォンのペアリングを選んでコードを表示します。"
         },
         "waiting": {
           "title": "承認を待っています",

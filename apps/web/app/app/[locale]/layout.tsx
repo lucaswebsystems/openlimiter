@@ -1,14 +1,14 @@
 import type { Metadata, Viewport } from "next";
-import { setRequestLocale } from "next-intl/server";
+import { pageLocale, type LocaleParams } from "@/i18n/params";
 import type { ReactNode } from "react";
-import { RegisterServiceWorker } from "./register-service-worker";
+import { RegisterServiceWorker } from "../register-service-worker";
 import { FollowSystemTheme } from "@/components/follow-system-theme";
 import { SiteDocument } from "@/components/site-document";
-import { DEFAULT_LOCALE } from "@/i18n/locales";
+import { LOCALES } from "@/i18n/locales";
 import { imagePalette } from "@/lib/image-palette";
-import { SITE_URL, TITLE_SUFFIX } from "@/lib/site";
+import { SITE_URL } from "@/lib/site";
 /* The dashboard component layer. Canonical tokens load through globals.css. */
-import "./theme.css";
+import "../theme.css";
 
 /**
  * The application shell.
@@ -37,20 +37,12 @@ import "./theme.css";
  *   notch or a home indicator.
  */
 
-const title = "Quota dashboard";
-const description =
-  "Read your AI subscription quota in the browser, with the same engine the command line tool uses. Sign in to see what your own devices synced, or pair a phone from the desktop application. A document you paste is parsed in the tab and never uploaded, and there is no analytics.";
+export const dynamicParams = false;
+export const generateStaticParams = () => LOCALES.map(locale => ({ locale }));
 
 export const metadata: Metadata = {
-  /* Both were inherited from the old root layout and have to be stated here now
-     that this file is the root for this route: without the base every relative
-     URL in the block below resolves against localhost, and without the template
-     the title tag loses the site name it has always carried. */
   metadataBase: new URL(SITE_URL),
-  title: { default: title, template: `%s${TITLE_SUFFIX}` },
-  description,
   applicationName: "OpenLimiter",
-  alternates: { canonical: "/app" },
   manifest: "/pair.webmanifest",
   appleWebApp: {
     capable: true,
@@ -67,19 +59,6 @@ export const metadata: Metadata = {
     thing this whole route is arranged around. Both names, no guessing.
   */
   other: { "apple-mobile-web-app-capable": "yes" },
-  openGraph: {
-    type: "website",
-    url: "/app",
-    siteName: "OpenLimiter",
-    title,
-    description,
-    locale: "en_US",
-  },
-  twitter: {
-    card: "summary_large_image",
-    title,
-    description,
-  },
   robots: {
     index: false,
     follow: false,
@@ -107,16 +86,16 @@ export const viewport: Viewport = {
   themeColor: imagePalette.canvas,
 };
 
-export default function AppLayout({ children }: Readonly<{ children: ReactNode }>) {
-  setRequestLocale(DEFAULT_LOCALE);
+export default async function AppLayout({ children, params }: LocaleParams & { children: ReactNode }) {
+  const locale = await pageLocale(params);
 
   /* The product never mounts marketing navigation or analytics. */
   return (
     <SiteDocument
-      locale={DEFAULT_LOCALE}
-      namespaces={["common", "signIn", "hub", "proFeatures", ["proPortal", "plan", "upgrade"]]}
+      locale={locale}
+      namespaces={[["common", "backToTop"], ["hub", "loadAgain", "syncFailed"]]}
     >
-      <RegisterServiceWorker />
+      <RegisterServiceWorker locale={locale} />
       <FollowSystemTheme />
       {children}
     </SiteDocument>

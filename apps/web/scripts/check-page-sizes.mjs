@@ -1,6 +1,7 @@
 import { readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { appFiles } from "./app-assets.ts";
+import { LOCALES } from "../i18n/locales.ts";
 
 /* Raw HTML and first load JS bytes. Each locale and slug must fit separately. */
 const budgets = {
@@ -33,10 +34,17 @@ const pages = Object.entries(manifest("app-path-routes-manifest"))
   .filter(([entry]) => entry.endsWith("/page")).map(([, route]) => route);
 
 for (const page of pages.sort()) {
-  const budget = budgets[page] ?? (page.startsWith("/[locale]/docs/") && budgets["/[locale]/docs"]);
+  const publicPage = page.replace(/^\/app\/\[locale\]/u, "/app");
+  const budget = budgets[publicPage] ?? (page.startsWith("/[locale]/docs/") && budgets["/[locale]/docs"]);
   if (!budget) throw new Error("Missing page budget for " + page);
   const built = Object.keys(routes).filter((path) => routes[path].srcRoute === page);
   if (!built.length) throw new Error("No static HTML for " + page);
+  if (page.startsWith("/app")) {
+    for (const locale of LOCALES) {
+      const path = publicPage.replace("/app", "/app/" + locale);
+      if (!built.includes(path)) throw new Error("Missing static app language " + path);
+    }
+  }
   for (const path of built.sort()) {
     const html = readFileSync(join(dist, "server/app", path + ".html"), "utf8");
     const fonts = html.match(/<link\b(?=[^>]*rel="preload")(?=[^>]*as="font")[^>]*>/giu) ?? [];
@@ -56,7 +64,7 @@ for (const page of pages.sort()) {
     const bytes = Buffer.byteLength(html);
     const js = scriptBytes(scripts);
     console.log(path, bytes, "HTML", js, "JS");
-    if (page === "/app") {
+    if (publicPage === "/app") {
       for (const [view, limit] of Object.entries(views)) {
         const files = appFiles(loadable, "surface", "./" + view).filter(file => file.endsWith(".js"));
         if (!files.length) throw new Error("Missing view scripts for " + view);

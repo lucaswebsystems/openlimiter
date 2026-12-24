@@ -1,7 +1,8 @@
 "use client";
 
+import { formatAmount } from "@/lib/device-snapshots";
 import type { SupabaseClient } from "@supabase/supabase-js";
-import { useTranslations } from "next-intl";
+import { useLocale, useTranslations } from "next-intl";
 import { useCallback, useEffect, useState } from "react";
 import {
   buildOpenRouterAuthorization,
@@ -52,18 +53,15 @@ function CloudSpendRow({ row, now, failed, t }: {
   failed: boolean;
   t: ReturnType<typeof useTranslations>;
 }) {
+  const locale = useLocale();
   const age = observationAgeMinutes(row.observedAt, now);
   const stale = failed || row.lastStatus !== "ok" || row.amount === null || row.currency === null || age === null || age > 5;
   return (
     <DollarRow
       key={row.id}
       icon={<CloudGlyph className="h-3.5 w-3.5" />}
-      name={row.observedAt === null ? row.label : `${row.label} (${t("cloud.observed", { time: new Date(row.observedAt).toLocaleString() })})`}
-      amountText={
-        row.amount !== null && row.currency !== null
-          ? formatCloudAmount(row.amount, row.currency)
-          : t("cloud.status.pending")
-      }
+      name={row.observedAt === null ? row.label : `${row.label} (${t("cloud.observed", { time: new Date(row.observedAt).toLocaleString(locale) })})`}
+      amountText={formatAmount(row, locale) ?? t("cloud.status.pending")}
       stale={stale}
       freshLabel={t("cloud.fresh")}
       staleLabel={t("cloud.stale")}
@@ -160,7 +158,7 @@ function CloudKeyRow({
       </div>
       <StatusChip status={row.lastStatus} t={t} />
       <div>{error && <p role="alert">{t("cloud.unavailable")}</p>}</div>
-      <div className="flex items-center justify-end gap-2">
+      <div className="flex flex-wrap items-center justify-end gap-2">
         <Button
           tone="ghost"
           disabled={busy !== null}
@@ -439,16 +437,4 @@ export function CloudSpendRows({ rows, now, failed = false }: { rows: CloudMeter
       {rows.map((row) => <CloudSpendRow key={row.id} row={row} now={now} failed={failed} t={t} />)}
     </div>
   );
-}
-
-function formatCloudAmount(amount: number, currency: string): string {
-  try {
-    return new Intl.NumberFormat(undefined, {
-      style: "currency",
-      currency,
-      maximumFractionDigits: 2,
-    }).format(amount);
-  } catch {
-    return `${amount.toFixed(2)} ${currency}`;
-  }
 }

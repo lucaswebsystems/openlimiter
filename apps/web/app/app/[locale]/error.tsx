@@ -2,7 +2,7 @@
 
 import { useEffect } from "react";
 import { useTranslations } from "next-intl";
-import { reloadedRecently } from "./register-service-worker";
+import { reloadedRecently } from "../reload-guard";
 
 /* A page left open across a release can ask for a piece that is gone. Loading
    again fixes that by itself, once. Anything that fails twice says so. */

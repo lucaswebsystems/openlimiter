@@ -1,5 +1,6 @@
-import type { Metadata } from "next";
-import { PairFlow } from "./pair-flow";
+import type { LocaleParams } from "@/i18n/params";
+import { AppMessages, appMetadata } from "@/app/app/app-messages";
+import { PairFlow } from "../../pair/pair-flow";
 import { BrandLockup } from "@/components/brand";
 
 /**
@@ -12,25 +13,21 @@ import { BrandLockup } from "@/components/brand";
  * that matters happens in the browser.
  */
 
-export const metadata: Metadata = {
+export const generateMetadata = async ({ params }: LocaleParams) => ({
+  ...await appMetadata(params, "/app/pair"),
   manifest: "/pair.webmanifest",
-  title: "Pair this phone",
-  description:
-    "Finish pairing this phone with the OpenLimiter desktop application. The code lives for two minutes and the desktop has to approve it.",
-  alternates: { canonical: "/app/pair" },
-  robots: { index: false, follow: false, noarchive: true, nosnippet: true },
   /*
    * Nothing that leaves this page may carry its address. The pairing code
    * arrives in the fragment, which a referrer would not include anyway, but
    * the rule is stated rather than assumed: no navigation, preload or asset
    * this page touches sends a referrer header at all.
    */
-  referrer: "no-referrer",
-};
+  referrer: "no-referrer" as const,
+});
 
-export default function PairPage() {
+export default function PairPage({ params }: LocaleParams) {
   return (
-    <>
+    <AppMessages page="/app/pair" params={params}>
       <div className="ol-splash" aria-hidden="true">
         <BrandLockup
           markClassName="ol-splash-mark h-12 w-12 flex-none text-brand"
@@ -53,6 +50,6 @@ export default function PairPage() {
           }
         />
       </main>
-    </>
+    </AppMessages>
   );
 }

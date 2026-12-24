@@ -2,8 +2,6 @@
 
 import {
   createElement,
-  lazy,
-  Suspense,
   useCallback,
   useEffect,
   useId,
@@ -17,17 +15,17 @@ import {
   type ReactNode,
   type RefObject,
 } from "react";
+import { LanguageChoice } from "./language-choice";
 import Link from "next/link";
-import { useTranslations } from "next-intl";
+import { useLocale, useTranslations } from "next-intl";
+import { isLocale } from "@/i18n/locales";
+import { localePath } from "@/i18n/routing";
 import {
   PROVIDER_ROW_TAG,
   defineProviderRowElement,
   setProviderRowData,
   type ProviderAccountRowView,
 } from "./engine/generated/ui/provider-row";
-import { buildProviderDirectory, type ProviderDirectoryRow } from "./engine/generated/ui/provider-connect";
-/* Provider rows already load this registry to determine recognition order. */
-import registry from "./engine/generated/provider-specs.json";
 import {
   moveVisibleCard,
   readCardOrder,
@@ -76,11 +74,28 @@ export function ProviderAccountRow({
   layout?: "stacked";
 }) {
   const host = useRef<HTMLElement | null>(null);
+  const labels = useTranslations("desktopReadings");
+  const locale = useLocale();
 
   useLayoutEffect(() => {
     defineProviderRowElement();
-    if (host.current !== null) setProviderRowData(host.current, row);
-  }, [row]);
+    if (!host.current) return;
+    setProviderRowData(host.current, row);
+    // The generated element has no slots for its headings or progress text.
+    const root = host.current.shadowRoot;
+    if (!root) return;
+    root.querySelectorAll(".column-label").forEach((el, i) => {
+      el.textContent = labels(i === 0 ? "used" : "resetsIn");
+    });
+    root.querySelectorAll('[role="progressbar"]').forEach(el => {
+      const value = el.getAttribute("aria-valuenow");
+      el.setAttribute("aria-valuetext", value === null ? labels("noReading")
+        : labels("usedValue", { value: (Number(value) / 100).toLocaleString(locale, { style: "percent" }) }));
+    });
+    const wrap = document.createElement("style");
+    wrap.textContent = ".column-label,.window-name,.window-reset,.window-percent,.provider-name{white-space:normal;overflow-wrap:anywhere;line-height:1.25}";
+    root.append(wrap);
+  }, [row, labels, locale]);
 
   return createElement(
     PROVIDER_ROW_TAG,
@@ -533,9 +548,10 @@ export function HeaderStrip({
   actions?: ReactNode;
   showRefresh?: boolean;
 }) {
+  const controls = useTranslations("hub.controls");
   return (
     <section
-      aria-label="Application controls"
+      aria-label={controls("label")}
       className="ol-rise ol-commandbar"
     >
       <div className="ol-commandbar-main">
@@ -549,11 +565,11 @@ export function HeaderStrip({
               tone="ghost"
               onClick={onRefresh}
               disabled={busy}
-              label="Sync"
-              title="Reads synced data again."
+              label={controls("sync")}
+              title={controls("refresh")}
             >
               <RefreshGlyph spinning={busy} />
-              <span className="ol-sync-label">Sync</span>
+              <span className="ol-sync-label">{controls("sync")}</span>
             </Button>
           )}
           {actions}
@@ -675,128 +691,6 @@ export function BackGlyph() {
 
 export { SkeletonRows } from "./skeleton-rows";
 
-/* ---------------------------------------------------------- provider directory */
-
-export const BROWSER_PROVIDER_STATES = {
-  claude: "IMPORT_ONLY",
-  codex: "IMPORT_ONLY",
-  openrouter: "IMPORT_ONLY",
-  antigravity: "IMPORT_ONLY",
-  "gemini-cli": "IMPORT_ONLY",
-  opencode: "IMPORT_ONLY",
-  grok: "IMPORT_ONLY",
-  kimi: "IMPORT_ONLY",
-} as const;
-
-export function providerMarkCode(row: ProviderDirectoryRow): string {
-  return (row.connectorId ?? row.specId).toUpperCase().replaceAll("-", "_");
-}
-
-const ProviderMark = lazy(() => import("./marks").then(m => ({ default: m.ProviderMark })));
-
-function DirectoryGroup({
-  availability,
-  label,
-  note,
-  rows,
-  onConnect,
-  onManual,
-}: {
-  availability: ProviderDirectoryRow["availability"];
-  label: string;
-  note: string;
-  rows: readonly ProviderDirectoryRow[];
-  onConnect: (row: ProviderDirectoryRow) => void;
-  onManual: (row: ProviderDirectoryRow) => void;
-}) {
-  return (
-    <section
-      className="ol-directory-group"
-      data-availability={availability}
-      aria-labelledby={`directory-${availability}`}
-    >
-      <header className="ol-directory-group-head">
-        <div className="ol-directory-group-copy">
-          <h3 id={`directory-${availability}`}>{label}</h3>
-          <p>{note}</p>
-        </div>
-        <span className="ol-directory-group-count">{rows.length}</span>
-      </header>
-      <ul className="ol-directory-list">
-        {rows.map((row) => (
-          <li
-            key={row.key}
-            className="ol-directory-row"
-            data-access={row.access}
-            data-availability={row.availability}
-          >
-            <div className="ol-directory-identity">
-              <span className="ol-provider-mark" data-provider={providerMarkCode(row)}>
-                <Suspense fallback={null}><ProviderMark provider={providerMarkCode(row)} label={row.displayName} /></Suspense>
-              </span>
-              <span className="ol-directory-name">
-                <strong>{row.displayName}</strong>
-                <span>{row.description}</span>
-              </span>
-            </div>
-            <span className="ol-directory-access" data-access={row.access}>
-              {row.accessLabel}
-            </span>
-            <span className="ol-directory-state" data-tone={row.stateTone}>
-              <span aria-hidden="true" />
-              {row.stateLabel}
-            </span>
-            {row.actionLabel !== null && (
-              <Button
-                tone={row.access === "key" && row.availability === "ready" ? "primary" : "ghost"}
-                onClick={() => {
-                  if (row.action === "manual") onManual(row);
-                  else onConnect(row);
-                }}
-                className="ol-directory-action"
-              >
-                {row.actionLabel}
-              </Button>
-            )}
-          </li>
-        ))}
-      </ul>
-    </section>
-  );
-}
-
-export function ProviderDirectory({
-  onConnect,
-  onManual,
-  onEnterDemo,
-}: {
-  onConnect: (row: ProviderDirectoryRow) => void;
-  onManual: (row: ProviderDirectoryRow) => void;
-  onEnterDemo?: () => void;
-}) {
-  const rows = buildProviderDirectory(registry, { states: BROWSER_PROVIDER_STATES });
-  const ready = rows.filter((row) => row.availability === "ready");
-
-  return (
-    <div id="provider-directory" className="ol-provider-directory">
-      <DirectoryGroup
-        availability="ready"
-        label="Available now"
-        note="Supported here. Your account is verified only after a live read."
-        rows={ready}
-        onConnect={onConnect}
-        onManual={onManual}
-      />
-      {onEnterDemo && (
-        <div className="ol-directory-demo">
-          <span>Preview every meter</span>
-          <Button tone="ghost" onClick={onEnterDemo}>Demo</Button>
-        </div>
-      )}
-    </div>
-  );
-}
-
 /* -------------------------------------------------------------------- demo */
 
 /**
@@ -808,10 +702,11 @@ export function ProviderDirectory({
  * account. The banner above them all carries the way out.
  */
 export function DemoStrip({ className = "-mx-5 -mt-5 mb-4" }: { className?: string }) {
+  const controls = useTranslations("hub.controls");
   return (
     <p className={`ol-demo-strip ${className}`}>
       <span aria-hidden="true" className="ol-demo-dot" />
-      Demo
+      {controls("demo")}
     </p>
   );
 }
@@ -825,15 +720,17 @@ export function DemoStrip({ className = "-mx-5 -mt-5 mb-4" }: { className?: stri
  * missing from the screenshot that matters.
  */
 export function DemoBanner({ onLeave }: { onLeave: () => void }) {
+  const controls = useTranslations("hub.controls");
+  const common = useTranslations("common");
   return (
     <div role="status" className="ol-demo-banner">
       <p className="ol-demo-banner-text">
         <span aria-hidden="true" className="ol-demo-dot" />
-        <span className="ol-demo-banner-title">Demo data</span>
-        <span className="ol-demo-banner-detail">Sample readings only.</span>
+        <span className="ol-demo-banner-title">{common("demoData")}</span>
+        <span className="ol-demo-banner-detail">{controls("sample")}</span>
       </p>
       <Button tone="ghost" onClick={onLeave} className="flex-none">
-        Exit demo
+        {controls("exit")}
       </Button>
     </div>
   );
@@ -902,6 +799,7 @@ export function SettingsMenu({
   triggerRef: RefObject<HTMLButtonElement | null>;
 }) {
   const t = useTranslations("hub.menu");
+  const locale = useLocale();
   const [open, setOpen] = useState(false);
   const wrap = useRef<HTMLDivElement | null>(null);
 
@@ -974,6 +872,7 @@ export function SettingsMenu({
             <span>{t("theme")}</span>
             <ThemeToggle />
           </div>
+          <div className="border-t border-hairline px-3 py-2"><LanguageChoice /></div>
           <div className="grid gap-2 border-t border-hairline px-3 py-3">
             {showSettings && (
               <button
@@ -993,7 +892,7 @@ export function SettingsMenu({
             }}>{installed ? t("installed") : t("install")}</button>
             <p className="ol-menu-note">{t("reinstall")}</p>
             <button type="button" className="ol-menu-action focus-ring" onClick={() => act(onCheckUpdate)}>{t("updates")}</button>
-            <Link className="ol-menu-link focus-ring" href="/en/docs" onClick={() => close(false)}>{t("about")}</Link>
+            <Link className="ol-menu-link focus-ring" href={localePath(isLocale(locale) ? locale : "en", "/docs")} onClick={() => close(false)}>{t("about")}</Link>
             <button type="button" className="ol-menu-action ol-menu-action-quiet focus-ring" onClick={() => act(onLogout)}>{t("logout")}</button>
           </div>
         </div>
@@ -1107,10 +1006,11 @@ export function Button({
 
 /** The one chip that marks synthetic readings, wherever they are shown. */
 export function DemoDataChip() {
+  const common = useTranslations("common");
   return (
     <span className="ol-chip inline-flex items-center gap-1.5 border border-hairline bg-raised px-2 py-1 font-mono text-2xs uppercase tracking-wider text-muted">
       <span aria-hidden="true" className="h-1.5 w-1.5 rounded-full bg-accent-solid" />
-      Demo data
+      {common("demoData")}
     </span>
   );
 }
@@ -1132,6 +1032,7 @@ export function CodeBlock({
   label: string;
   synthetic?: boolean;
 }) {
+  const common = useTranslations("common");
   return (
     <figure>
       <figcaption className="mb-2 flex flex-wrap items-center gap-2 text-2xs uppercase tracking-widest text-muted">
@@ -1139,7 +1040,7 @@ export function CodeBlock({
         {synthetic && (
           <span className="ol-demo-inline">
             <span aria-hidden="true" className="ol-demo-dot" />
-            Built from demo data
+            {common("demoData")}
           </span>
         )}
       </figcaption>

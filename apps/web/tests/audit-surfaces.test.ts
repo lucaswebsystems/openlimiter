@@ -16,7 +16,7 @@ function flatten(value: Record<string, unknown>, prefix = "", out: Record<string
 
 describe("published audit surfaces", () => {
   it("17: the pairing page installs an app that launches the account independent paired route", () => {
-    const page = read("app/app/pair/page.tsx");
+    const page = read("app/app/[locale]/pair/page.tsx");
     const manifestPath = page.match(/manifest:\s*"([^"]+)"/u)?.[1];
     expect(manifestPath).toBeTruthy();
     const manifest = JSON.parse(read(`public${manifestPath}`));
@@ -26,7 +26,7 @@ describe("published audit surfaces", () => {
     expect(manifest.start_url.startsWith(manifest.scope)).toBe(true);
     const hub = JSON.parse(read("public/manifest.webmanifest"));
     expect(hub.icons).toEqual(manifest.icons);
-    expect(read("app/app/layout.tsx")).toContain('manifest: "/pair.webmanifest"');
+    expect(read("app/app/[locale]/layout.tsx")).toContain('manifest: "/pair.webmanifest"');
     expect(manifest.icons.map((icon: { purpose: string }) => icon.purpose)).toEqual([
       "any", "any", "maskable", "monochrome",
     ]);

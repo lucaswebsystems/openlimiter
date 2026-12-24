@@ -31,21 +31,17 @@ export const routing = defineRouting({
   localeCookie: false,
 });
 
-/** The cookie holding a reader's own choice of language. Written by a click. */
-export const LOCALE_COOKIE = "NEXT_LOCALE";
-
-/** A year, which is what a deliberate choice of language deserves. */
-export const LOCALE_COOKIE_MAX_AGE = 60 * 60 * 24 * 365;
+export { LOCALE_COOKIE, LOCALE_COOKIE_MAX_AGE } from "../lib/locale-choice";
 
 /**
- * The two trees that exist in English only.
+ * The two trees whose public addresses never have a language prefix.
  *
  * They live outside `app/[locale]`, so a locale prefix in front of any of them
  * is a 404. Two places have to know that and they both read it from here: the
  * middleware, which must not rewrite them into the localised tree, and
  * components/site-link.tsx, which must not put a prefix on a link to one.
  *
- * A new English only tree is added here in the same commit that creates it, or
+ * A new tree with fixed addresses is added here in the same commit that creates it, or
  * it breaks in Portuguese and nowhere else.
  */
 export const UNLOCALISED_PREFIXES = ["/app", "/blog"] as const;

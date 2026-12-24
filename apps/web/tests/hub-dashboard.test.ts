@@ -284,11 +284,11 @@ describe("which view a session lands on", () => {
     await flush(4);
     expect(spend).toHaveBeenCalled();
     // One desktop source: the row names the provider and period, never an account.
-    expect(view.container.textContent).toContain("Desktop sync: OPENROUTER, 2026-09-01");
+    expect(view.container.textContent).toContain("Desktop sync: OpenRouter, Sep 1, 2026");
     expect(view.container.textContent).not.toContain("personal");
-    expect(view.container.textContent).toContain(new Intl.NumberFormat(undefined, { style: "currency", currency: "JPY" }).format(1250));
-    expect(view.container.textContent).toContain("2026-09-01");
-    expect(view.container.textContent).toContain("2026-09-30");
+    expect(view.container.textContent).toContain(new Intl.NumberFormat("en", { style: "currency", currency: "JPY" }).format(1250));
+    expect(view.container.textContent).toContain("Sep 1, 2026");
+    expect(view.container.textContent).toContain("Sep 30, 2026");
   });
   it("19 and 20: loads both spend sources with quota on initial read, polling, focus and manual sync", async () => {
     vi.useFakeTimers({ now: Date.parse("2026-09-08T12:00:00Z") });
@@ -301,11 +301,11 @@ describe("which view a session lands on", () => {
     const cloud = vi.spyOn(cloudMeter, "listCloudKeys").mockImplementation(async () => ({ ok: true, value: [{ id: "cloud", provider: "xai", label: "Cloud account", lastStatus: "ok", amount: minor / 100, currency: "USD", observedAt: "2026-09-08T12:00:00Z" }] }));
     const view = await open();
     await flush(6);
-    expect(view.container.textContent).toContain("Desktop sync: OPENROUTER, 2026-09-01");
-    expect(view.container.textContent).toContain("2026-09-01");
-    expect(view.container.textContent).toContain("2026-09-30");
+    expect(view.container.textContent).toContain("Desktop sync: OpenRouter, Sep 1, 2026");
+    expect(view.container.textContent).toContain("Sep 1, 2026");
+    expect(view.container.textContent).toContain("Sep 30, 2026");
     expect(view.container.textContent).toContain("Cloud account");
-    const currency = (value: number) => new Intl.NumberFormat(undefined, { style: "currency", currency: "USD" }).format(value);
+    const currency = (value: number) => new Intl.NumberFormat("en", { style: "currency", currency: "USD" }).format(value);
     expect(view.container.textContent).toContain(currency(12.34));
     const count = quota.mock.calls.length;
     minor = 4567;
@@ -567,14 +567,14 @@ describe("account bound reads", () => {
       resolveA?.({ ok: true, providers: [] });
       await flush(2);
     });
-    expect(view.container.textContent).not.toContain(new Intl.NumberFormat(undefined, { style: "currency", currency: "USD" }).format(1));
+    expect(view.container.textContent).not.toContain(new Intl.NumberFormat("en", { style: "currency", currency: "USD" }).format(1));
 
     await view.run(async () => {
       resolveB?.({ ok: true, providers: [] });
       await flush(3);
     });
-    expect(view.container.textContent).toContain("Desktop sync: OPENROUTER, 2026-09-01");
-    expect(view.container.textContent).toContain(new Intl.NumberFormat(undefined, { style: "currency", currency: "USD" }).format(2));
+    expect(view.container.textContent).toContain("Desktop sync: OpenRouter, Sep 1, 2026");
+    expect(view.container.textContent).toContain(new Intl.NumberFormat("en", { style: "currency", currency: "USD" }).format(2));
   });
 
   it("removes the previous plan when the new account plan read fails", async () => {

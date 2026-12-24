@@ -3,7 +3,7 @@ import { readFileSync } from "node:fs";
 import { NextRequest } from "next/server";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import PhoneButton from "@/app/app/phone-button";
-import PairPage from "@/app/app/pair/page";
+import PairPage from "@/app/app/[locale]/pair/page";
 import { PairFlow } from "@/app/app/pair/pair-flow";
 import { RegisterServiceWorker } from "@/app/app/register-service-worker";
 import { DeviceView } from "@/app/app/device-view";
@@ -50,6 +50,8 @@ import { all, byText, findByText, flush, messages, render, type Mounted } from "
  * could have produced and nothing else.
  */
 
+vi.mock("@/app/app/app-messages", () => ({ AppMessages: ({ children }: { children: React.ReactNode }) => children }));
+
 vi.mock("@/i18n/navigation", async () => {
   const { createElement: element } = await import("react");
   return {
@@ -65,7 +67,7 @@ vi.mock("@/i18n/navigation", async () => {
 vi.mock("next-intl", async () => {
   const catalog = (await import("../messages/en.json")).default as Record<string, unknown>;
   return {
-    useLocale: () => "en",
+    useLocale: vi.fn(() => "en"),
     useTranslations: (namespace: string) => (key: string, values?: Record<string, unknown>) => {
       const path = `${namespace}.${key}`.split(".");
       let node: unknown = catalog;
@@ -1235,7 +1237,7 @@ describe("the pair page", () => {
     style.textContent = readFileSync("app/app/theme.css", "utf8");
     document.head.append(style);
     try {
-      mounted = render(PairPage());
+      mounted = render(PairPage({ params: Promise.resolve({ locale: "en" }) }));
       await flush();
       press(mounted.container.querySelector(".ol-phone-gear"));
       expect(document.querySelector('[role="dialog"]')).not.toBeNull();
@@ -1465,12 +1467,12 @@ describe("the pair page", () => {
         "/app/pair/api/renew": () => Response.json({ error: "no_pair" }, { status: 401 }),
       }),
     );
-    mounted = render(PairPage());
+    mounted = render(PairPage({ params: Promise.resolve({ locale: "en" }) }));
     await flush();
     /* One logo: the page's own lockup is the only one left once the header is gone. */
     expect(mounted.container.querySelector("main")?.classList.contains("ol-product-shell")).toBe(true);
     /* The product document omits the site chrome even before CSS arrives. */
-    const layout = readFileSync("app/app/layout.tsx", "utf8");
+    const layout = readFileSync("app/app/[locale]/layout.tsx", "utf8");
     expect(layout).toContain("<SiteDocument");
     expect(layout).not.toMatch(/<(?:AnnouncementBar|Nav|Footer|SiteHtml)\b/u);
   });
@@ -1765,7 +1767,7 @@ describe("the pair page", () => {
       controller: {}, register: async () => ({ update: vi.fn() }),
     });
     Object.defineProperty(navigator, "serviceWorker", { configurable: true, value: worker });
-    const registration = render(createElement(RegisterServiceWorker));
+    const registration = render(createElement(RegisterServiceWorker, { locale: "en" }));
     const reload = vi.fn();
     sessionStorage.removeItem("ol-sw-reload-at");
     try {
@@ -2268,7 +2270,9 @@ describe("the paired phone's Pro tab", () => {
     expect(panel.textContent).toContain(hub.pro.phonePush);
   });
 
-  it("offers an ended plan the two subscriptions, never a second trial", async () => {
+  it.each(["en", "de"])("offers an ended plan the two subscriptions in %s, never a second trial", async (locale) => {
+    const useLocale = vi.mocked((await import("next-intl")).useLocale);
+    useLocale.mockReturnValue(locale);
     const assign = vi.fn();
     const real = window.location;
     Object.defineProperty(window, "location", {
@@ -2287,10 +2291,11 @@ describe("the paired phone's Pro tab", () => {
         expect(panel.textContent).toContain(hub.pro.expired.title);
         expect(byText(panel, "button", messages.proPortal.upgrade.yearly.replace("{price}", "$50"))).not.toBeNull();
         press(byText(panel, "button", messages.proPortal.upgrade.monthly.replace("{price}", "$5")));
-        expect(assign).toHaveBeenLastCalledWith("/pro");
+        expect(assign).toHaveBeenLastCalledWith(locale === "en" ? "/pro" : "/de/pro");
         reset();
       }
     } finally {
+      useLocale.mockRestore();
       Object.defineProperty(window, "location", { configurable: true, value: real });
     }
   });

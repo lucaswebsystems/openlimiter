@@ -1,6 +1,6 @@
-"use client";
-
-import { useTranslations } from "next-intl";
+import { getTranslations } from "next-intl/server";
+import { pageLocale, type LocaleParams } from "@/i18n/params";
+import { appMetadata } from "@/app/app/app-messages";
 import { BrandLockup } from "@/components/brand";
 
 /**
@@ -8,8 +8,11 @@ import { BrandLockup } from "@/components/brand";
  * the login on its own loopback address, then sends the browser here so the
  * person lands on the live site instead of a bare 127.0.0.1 page.
  */
-export default function DesktopSignedInPage() {
-  const t = useTranslations("hub.desktopSignedIn");
+export const generateMetadata = ({ params }: LocaleParams) => appMetadata(params, "/app/desktop");
+
+export default async function DesktopSignedInPage({ params }: LocaleParams) {
+  const locale = await pageLocale(params);
+  const t = await getTranslations({ locale, namespace: "hub.desktopSignedIn" });
   return (
     <main id="main" className="ol-shell mx-auto w-full max-w-md px-4 py-8">
       <div className="mb-8 flex items-center gap-3">

@@ -8,10 +8,10 @@ import {
   type QuotaBand,
   type Snapshot,
 } from "./engine";
-import { meterName, providerName } from "./language";
+import { meterTitle, providerTitle } from "./use-provider-rows";
 import { useClaudeMeterCopy } from "./use-claude-meter-copy";
 import { ProviderMark } from "./marks";
-import { useTranslations } from "next-intl";
+import { useLocale, useTranslations } from "next-intl";
 
 export interface LiveMeterProps {
   snapshots: readonly Snapshot[];
@@ -99,7 +99,6 @@ function ClockGlyph({ className = "h-3.5 w-3.5" }: { className?: string }) {
 const BAND_PRESENTATION: Record<
   QuotaBand,
   {
-    name: string;
     fillVar: string;
     labelVar: string;
     subtleVar: string;
@@ -107,35 +106,30 @@ const BAND_PRESENTATION: Record<
   }
 > = {
   green: {
-    name: "Normal Headroom",
     fillVar: "var(--ol-band-green-fill)",
     labelVar: "var(--ol-band-green-label)",
     subtleVar: "var(--ol-band-green-subtle)",
     Icon: CheckmarkShieldIcon,
   },
   yellow: {
-    name: "Watch Threshold",
     fillVar: "var(--ol-band-yellow-fill)",
     labelVar: "var(--ol-band-yellow-label)",
     subtleVar: "var(--ol-band-yellow-subtle)",
     Icon: WarningTriangleIcon,
   },
   orange: {
-    name: "High Utilization",
     fillVar: "var(--ol-band-orange-fill)",
     labelVar: "var(--ol-band-orange-label)",
     subtleVar: "var(--ol-band-orange-subtle)",
     Icon: AlertDiamondIcon,
   },
   red: {
-    name: "Critical Depletion",
     fillVar: "var(--ol-band-red-fill)",
     labelVar: "var(--ol-band-red-label)",
     subtleVar: "var(--ol-band-red-subtle)",
     Icon: OctagonExclamationIcon,
   },
   stale: {
-    name: "Stale / Unknown",
     fillVar: "var(--ol-band-stale-fill)",
     labelVar: "var(--ol-band-stale-label)",
     subtleVar: "var(--ol-band-stale-subtle)",
@@ -159,7 +153,6 @@ export function getBandDetails(usedPercent: number | null, isStale: boolean) {
     band,
     tone,
     ...BAND_PRESENTATION[band],
-    statusLabel: unknown ? "STALE" : `${Math.trunc(usedPercent)}% USED`,
   };
 }
 
@@ -176,14 +169,13 @@ function formatTickingCountdown(resetAt: string | null | undefined, currentMilli
 
   const pad = (n: number) => n.toString().padStart(2, "0");
 
-  if (hours > 0) {
-    return `${pad(hours)}h ${pad(minutes)}m ${pad(seconds)}s`;
-  }
-  return `${pad(minutes)}m ${pad(seconds)}s`;
+  return (hours > 0 ? [hours, minutes, seconds] : [minutes, seconds]).map(pad).join(":");
 }
 
 export function LiveMeter({ snapshots, now }: LiveMeterProps) {
   const readingsT = useTranslations("hub");
+  const labels = useTranslations("desktopReadings");
+  const locale = useLocale();
   const claudeMeterCopy = useClaudeMeterCopy();
   const [tickerMillis, setTickerMillis] = useState<number>(() => {
     const supplied = now === null ? Number.NaN : Date.parse(now);
@@ -219,12 +211,14 @@ export function LiveMeter({ snapshots, now }: LiveMeterProps) {
         ? readingsT("updatedHours", { count: Math.floor(ageMinutes / 60) })
         : readingsT("updatedDays", { count: Math.floor(ageMinutes / 1_440) });
 
-  const providerTitle = providerName(featuredSnapshot.provider);
+  const provider = providerTitle(featuredSnapshot.provider, readingsT);
+  const percent = (n: number) => (Math.trunc(n) / 100).toLocaleString(locale, { style: "percent" });
+  const status = isStale ? readingsT("cloud.stale") : labels("usedValue", { value: percent(usedPercent) });
 
   const windowTitle =
     featuredSnapshot.meter && featuredSnapshot.meter !== "default"
-      ? meterName(featuredSnapshot.meter, featuredSnapshot.provider, claudeMeterCopy)
-      : "Live Ticking Session Window";
+      ? meterTitle(featuredSnapshot.meter, featuredSnapshot.provider, claudeMeterCopy, readingsT)
+      : readingsT("claudeCurrentSession");
 
   /* SVG Ring properties */
   const radius = 28;
@@ -234,7 +228,7 @@ export function LiveMeter({ snapshots, now }: LiveMeterProps) {
 
   return (
     <section
-      aria-label="Signature Live Meter"
+      aria-label={readingsT("grid.label")}
       className="ol-live-meter-card elev-1 relative overflow-hidden rounded-2xl border border-hairline bg-surface p-5 sm:p-6"
     >
       <span aria-hidden="true" className="hairline-sheen" />
@@ -243,16 +237,16 @@ export function LiveMeter({ snapshots, now }: LiveMeterProps) {
       <div className="flex flex-wrap items-center justify-between gap-3 pb-4 border-b border-hairline">
         <div className="flex items-center gap-3 min-w-0">
           <span className="ol-provider-mark flex-none" data-provider={featuredSnapshot.provider}>
-            <ProviderMark provider={featuredSnapshot.provider} label={providerTitle} />
+            <ProviderMark provider={featuredSnapshot.provider} label={provider} />
           </span>
           <div className="min-w-0">
             <div className="flex items-center gap-2">
               <span className="ol-live-pulse-dot" aria-hidden="true" />
-              <strong className="heading-face truncate text-sm text-heading font-semibold">
-                {providerTitle}
+              <strong className="heading-face text-sm text-heading font-semibold">
+                {provider}
               </strong>
             </div>
-            <p className="truncate text-xs text-muted mt-0.5">{windowTitle}</p>
+            <p className="text-xs text-muted mt-0.5">{windowTitle}</p>
           </div>
         </div>
 
@@ -266,7 +260,7 @@ export function LiveMeter({ snapshots, now }: LiveMeterProps) {
           }}
         >
           <bandInfo.Icon className="h-3.5 w-3.5 flex-none" />
-          <span>{bandInfo.statusLabel}</span>
+          <span>{status}</span>
         </div>
       </div>
 
@@ -309,7 +303,7 @@ export function LiveMeter({ snapshots, now }: LiveMeterProps) {
               className="font-mono text-sm font-bold tracking-tight tabular-nums"
               style={{ color: bandInfo.labelVar, opacity: isStale ? "var(--ol-band-stale-opacity)" : 1 }}
             >
-              {Math.trunc(usedPercent)}%
+              {percent(usedPercent)}
             </span>
           </div>
         </div>
@@ -332,17 +326,16 @@ export function LiveMeter({ snapshots, now }: LiveMeterProps) {
           </div>
 
           {/* Dual Sub-text telemetry */}
-          <div className="flex items-center justify-between gap-3 text-xs text-muted font-mono tabular-nums">
+          <div className="flex flex-wrap items-center justify-between gap-3 text-xs text-muted font-mono tabular-nums">
             <span>
-              {isStale
-                ? "Stale snapshot observation"
-                : `${Math.trunc(usedPercent)}% Used (${headroomPercent}% Headroom Remaining)`}
+              {status}{" "}
+              {!isStale && readingsT("meters.free", { value: percent(headroomPercent) })}
             </span>
             {updatedLabel !== null && <span>{updatedLabel}</span>}
             {countdownText !== null && (
               <span className="flex items-center gap-1.5 font-medium text-heading">
                 <ClockGlyph className="h-3.5 w-3.5 text-muted flex-none" />
-                <span>Resets in {countdownText}</span>
+                <span>{labels("resetsInValue", { time: countdownText })}</span>
               </span>
             )}
           </div>

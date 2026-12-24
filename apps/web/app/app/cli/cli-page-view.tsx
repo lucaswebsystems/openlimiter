@@ -80,6 +80,7 @@ export function CliPageView({
   session: propSession,
   initialCode,
 }: CliPageProps) {
+  const signIn = useTranslations("signIn");
   const t = useTranslations("hub");
   const [keepSignedIn, setKeepSignedIn] = useState(() => readKeepSignedIn());
   const [syncClient, setClient] = useState(propClient);
@@ -307,10 +308,10 @@ export function CliPageView({
           />
         </div>
         {syncClient === null ? (
-          <section className="rounded-2xl border border-hairline bg-surface p-5" aria-label="Sign in">
-            <h1 className="text-xl font-medium tracking-tight text-heading">Sign in to OpenLimiter</h1>
+          <section className="rounded-2xl border border-hairline bg-surface p-5" aria-label={signIn("title")}>
+            <h1 className="text-xl font-medium tracking-tight text-heading">{signIn("title")}</h1>
             <p className="mt-1 text-sm leading-relaxed text-muted">
-              Account sign in is not configured in this deployment.
+              {signIn("unavailable")}
             </p>
           </section>
         ) : (
