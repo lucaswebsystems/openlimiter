@@ -1,15 +1,11 @@
 #!/usr/bin/env node
-import { createInterface } from "node:readline/promises";
 import { HOOK_INPUT_MAX_BYTES } from "@openlimiter/adapters";
 import { runCli, runtimeDependencies } from "./cli.js";
 import { readStandardInputBuffer, readStandardInputText } from "./ingest.js";
-import {
-  decodeWrappedStatuslineCommand,
-  runStatuslineWrapper
-} from "./statusline-wrapper.js";
 
 async function promptChoice(question: string): Promise<string> {
   if (!process.stdin.isTTY || !process.stdout.isTTY) return "";
+  const { createInterface } = await import("node:readline/promises");
   const interfaceHandle = createInterface({
     input: process.stdin,
     output: process.stdout
@@ -33,32 +29,36 @@ async function promptChoice(question: string): Promise<string> {
  */
 const runtime = runtimeDependencies();
 
+function print(bytes: Buffer): Promise<void> {
+  return new Promise((resolve) => process.stdout.write(bytes, () => resolve()));
+}
+
 const argumentsList = process.argv.slice(2);
 const wrapIndex = argumentsList.indexOf("--wrap");
-const wrapperRequested = argumentsList[0] === "statusline" && wrapIndex !== -1;
-const wrapped = wrapperRequested
-  ? decodeWrappedStatuslineCommand(argumentsList[wrapIndex + 1] ?? "")
-  : null;
+const wrapper = argumentsList[0] === "statusline" && wrapIndex !== -1
+  ? await import("./statusline-wrapper.js") : null;
+const wrapped = wrapper?.decodeWrappedStatuslineCommand(argumentsList[wrapIndex + 1] ?? "");
 
-if (wrapperRequested && wrapped === null) {
+if (wrapped === null) {
   /* A damaged wrapper command must fail invisibly, never fall through to the
      OpenLimiter renderer and replace the user's visible status line. */
   process.exitCode = 0;
-} else if (wrapped !== null) {
+} else if (wrapper && wrapped !== undefined) {
   const hostIndex = argumentsList.indexOf("--host");
   const hostArgs = hostIndex !== -1 && argumentsList[hostIndex + 1]
     ? ["--host", argumentsList[hostIndex + 1]!]
     : [];
   const payload = await readStandardInputBuffer();
-  const result = await runStatuslineWrapper(payload, wrapped, {
+  const result = await wrapper.runStatuslineWrapper(payload, wrapped, {
+    print,
     ingest: async (buffer) => {
       await runCli(["statusline", ...hostArgs], {
         ...runtime,
+        emit: () => undefined,
         readStandardInput: async () => buffer.toString("utf8")
       });
     }
   });
-  if (result.stdout.length > 0) process.stdout.write(result.stdout);
   if (result.stderr.length > 0) process.stderr.write(result.stderr);
   process.exitCode = result.exitCode;
 } else {
@@ -76,6 +76,7 @@ if (wrapperRequested && wrapped === null) {
   if (controller !== null) process.on("SIGINT", onInterrupt);
   const result = await runCli(argumentsList, {
     ...runtime,
+    ...(argumentsList[0] === "statusline" ? { emit: (line: string) => print(Buffer.from(line + "\n")) } : {}),
     promptChoice,
     interactive: process.stdin.isTTY === true && process.stdout.isTTY === true,
     ...(controller === null ? {} : { interruptSignal: controller.signal }),

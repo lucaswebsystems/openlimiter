@@ -19,6 +19,7 @@ export interface StatuslineWrapperResult {
 
 export interface StatuslineWrapperOptions {
   ingest: (payload: Buffer) => Promise<unknown>;
+  print?: (bytes: Buffer) => Promise<void>;
   timeoutMilliseconds?: number;
   ingestTimeoutMilliseconds?: number;
   spawnCommand?: StatuslineWrapperSpawn;
@@ -128,17 +129,16 @@ function runOriginalCommand(
 
 /**
  * Capture Claude's payload and preserve the foreign status line as the primary
- * operation. OpenLimiter ingestion runs beside it, is bounded, and is silent.
+ * operation. OpenLimiter ingestion runs beside it, is bounded, is silent, and
+ * the host's output never waits for it.
  */
 export async function runStatuslineWrapper(
   payload: Buffer,
   originalCommand: string,
   options: StatuslineWrapperOptions
 ): Promise<StatuslineWrapperResult> {
-  const ingestion = Promise.resolve()
-    .then(() => options.ingest(payload))
-    .catch(() => undefined);
-  const original = runOriginalCommand(
+  const ingestion = Promise.resolve().then(() => options.ingest(payload)).catch(() => undefined);
+  const result = await runOriginalCommand(
     originalCommand,
     payload,
     options.timeoutMilliseconds ?? STATUSLINE_WRAPPER_TIMEOUT_MILLISECONDS,
@@ -153,7 +153,7 @@ export async function runStatuslineWrapper(
       stdio: ["pipe", "pipe", "pipe"]
     }))
   );
-  const result = await original;
+  if (result.stdout.length) await options.print?.(result.stdout);
   await quietDeadline(
     ingestion,
     options.ingestTimeoutMilliseconds ??

@@ -885,7 +885,7 @@ function visibilityKey(snapshot: Snapshot): string {
   return windowCode(snapshot).toLowerCase();
 }
 
-function windowVisible(snapshot: Snapshot, visibility: Readonly<Record<string, boolean>>): boolean {
+export function windowVisible(snapshot: Snapshot, visibility: Readonly<Record<string, boolean>>): boolean {
   const specific = visibility[visibilityKey(snapshot)];
   if (specific !== undefined) return specific;
   if (snapshot.provider === "CLAUDE" && claudeMeterPresentation(snapshot.meter)?.modelScoped) {
@@ -941,6 +941,21 @@ export function paintBand(
   return "\x1b[" + bandCode(pressureOf(value), wide) + "m" + text + "\x1b[0m";
 }
 
+// Undefined means automatic. Only an explicit choice asks for an unavailable meter.
+function providerSelection(
+  provider: ProviderCode, show: readonly string[], explicit: boolean,
+  visibility: Readonly<Record<string, boolean>> = {}
+): boolean | undefined {
+  const id = provider.toLowerCase();
+  return visibility[id] ?? (show.length === 0 && !explicit ? undefined :
+    show.some(key => key.toLowerCase() === id || key.toLowerCase() === PROVIDER_SHORT_TAGS[provider]));
+}
+
+export function statuslineProviders(config: StatuslineConfig): readonly ProviderCode[] {
+  return resolveProviderOrder(config.order).filter(provider =>
+    providerSelection(provider, config.show, config.showMode === "explicit", config.visibility) !== false);
+}
+
 export function barStyleCells(
   snapshots: readonly Snapshot[],
   now: string,
@@ -957,17 +972,9 @@ export function barStyleCells(
 ): readonly StatuslineCell[] {
   const cells: StatuslineCell[] = [];
   const hostProvider = HOST_PROVIDER[host];
-  const allowedProviders = show.length === 0 && !explicitSelection
-    ? null
-    : new Set(show.map((s) => s.toLowerCase()));
-
   for (const provider of order) {
-    const shortTag = PROVIDER_SHORT_TAGS[provider];
-    const isAllowed = visibility[provider.toLowerCase()] ?? (allowedProviders === null ||
-      allowedProviders.has(provider.toLowerCase()) ||
-      allowedProviders.has(shortTag));
-
-    if (!isAllowed) continue;
+    const chosen = providerSelection(provider, show, explicitSelection, visibility);
+    if (chosen === false) continue;
 
     const readings = readingsFor(snapshots, provider, now).filter(({ snapshot }) =>
       windowVisible(snapshot, visibility));
@@ -995,8 +1002,6 @@ export function barStyleCells(
         if (provider === "OPENROUTER" && snapshot.availability === "unlimited") continue;
         const tag = captionFor(snapshot, hostProvider, inputCaptions, claudeFamilyCodesFor(snapshot, snapshots));
         const plain = tag + " " + availabilityText(snapshot, now);
-        const chosen = visibility[provider.toLowerCase()] === true ||
-          allowedProviders?.has(provider.toLowerCase()) || allowedProviders?.has(shortTag);
         const unknown = chosen && snapshot.availability !== "unlimited";
         cells.push({ plain: plain + (unknown ? " [?]" : ""), painted: plain +
           (unknown ? (color ? " \x1b[31m[?]\x1b[0m" : " [?]") : ""), percent: Number.NEGATIVE_INFINITY });
@@ -1264,10 +1269,7 @@ export function renderStatuslineLayout(input: StatuslineLayoutInput): string {
     const cells = statuslineCells(
       input.snapshots.filter((snapshot) => windowVisible(snapshot, config.visibility ?? {})),
       input.now,
-      resolveProviderOrder(config.order).filter((provider) =>
-        config.visibility?.[provider.toLowerCase()] ??
-        (config.show.length === 0 && config.showMode !== "explicit" ||
-        config.show.includes(provider.toLowerCase()) || config.show.includes(PROVIDER_SHORT_TAGS[provider]))),
+      statuslineProviders(config),
       config.meters,
       input.color,
       input.wide,

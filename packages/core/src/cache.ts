@@ -7,6 +7,7 @@ import {
   lstat,
   mkdir,
   open,
+  readdir,
   readFile,
   rename,
   rm,
@@ -334,7 +335,9 @@ export async function readSnapshotCache(
   directory = resolveStateDirectory(),
   /* The switch as a caller already read it, so one render filters every
      input with one value; read here when not given. */
-  selected?: boolean
+  selected?: boolean,
+  // Host input is part of this read, even if the later cache write fails.
+  incoming: readonly Snapshot[] = []
 ): Promise<CacheReadResult> {
   try {
     await rejectSymlink(directory);
@@ -347,15 +350,17 @@ export async function readSnapshotCache(
     readPart(directory, AUTHORITATIVE_CACHE_FILE_NAME)
   ]);
   const failure = cacheFailure(main, extra);
-  if (failure && !main.blocked && !extra.blocked && (main.reason !== "missing" || authoritative.reason)) {
+  const unreadable = main.reason !== undefined && main.reason !== "missing";
+  if (failure && !main.blocked && !extra.blocked && !incoming.length && (unreadable || authoritative.reason)) {
     if (failure.reason === "missing" && authoritative.reason) return { ok: false, reason: authoritative.reason };
     return failure;
   }
   const counts = (row: Snapshot) => claudeRowCounts(row, pollOn);
   const primary = state.snapshots.filter(counts);
   // A bad suppression list withdraws only its own document, including poll rows.
-  const poll = main.reason && main.reason !== "missing" ? [] : authoritative.state.snapshots.filter(counts);
-  const rows = poll.length ? mergeSnapshots(primary, poll) : primary;
+  // What the host sent in this very call is still drawn.
+  const additions = [...(unreadable ? [] : authoritative.state.snapshots), ...incoming].filter(counts);
+  const rows = additions.length ? mergeSnapshots(primary, additions) : primary;
   const { suppressions } = state;
   const snapshots = visibleSnapshots({
     snapshots: rows,
@@ -658,10 +663,10 @@ async function lockPathExists(lockPath: string): Promise<boolean> {
 }
 
 async function acquireLock(
-  lockPath: string
+  lockPath: string,
+  wait: boolean
 ): Promise<{ token: string }> {
-  /* Contention has no deadline. A live owner releases the lock and an
-     abandoned owner becomes stale, so neither case should discard this write. */
+  // Ordinary writers wait for a live owner. A prompt can skip its write.
   for (let attempt = 0; ; attempt += 1) {
     try {
       await mkdir(lockPath, { mode: 0o700 });
@@ -682,6 +687,7 @@ async function acquireLock(
         !(await lockPathExists(lockPath))
       ) throw error;
       if (!(await reclaimStaleLock(lockPath))) {
+        if (!wait) throw error;
         await delay(backoffMilliseconds(attempt));
       }
     }
@@ -731,13 +737,15 @@ const processLockQueues = new Map<string, Promise<void>>();
  */
 export async function withStateLock<Result>(
   directory: string,
-  action: (owned: () => Promise<boolean>) => Promise<Result>
+  action: (owned: () => Promise<boolean>) => Promise<Result>,
+  wait = true
 ): Promise<Result> {
   const absoluteDirectory = path.resolve(directory);
   const queueKey = process.platform === "win32"
     ? absoluteDirectory.toLowerCase()
     : absoluteDirectory;
   const previousTurn = processLockQueues.get(queueKey);
+  if (!wait && previousTurn !== undefined) throw new Error("Busy state lock");
   let finishTurn: () => void = () => undefined;
   const currentTurn = new Promise<void>((resolve) => {
     finishTurn = resolve;
@@ -748,7 +756,7 @@ export async function withStateLock<Result>(
     await prepareStateDirectory(absoluteDirectory);
     const lockPath = path.join(absoluteDirectory, CACHE_LOCK_NAME);
     await rejectSymlink(lockPath);
-    const { token } = await acquireLock(lockPath);
+    const { token } = await acquireLock(lockPath, wait);
     try {
       return await action(() => lockOwned(lockPath, token));
     } finally {
@@ -978,17 +986,29 @@ export async function persistAcquiredReport(
 export async function mergeSnapshotCache(
   incoming: readonly Snapshot[],
   directory = resolveStateDirectory(),
-  now = Date.now()
+  now = Date.now(),
+  mode: "normal" | "statusline" = "normal"
 ): Promise<CacheMergeResult> {
   rejectOutOfBounds(incoming);
   return await withCacheLock(directory, async () => {
+    // A prompt only updates the host's file. Leave retention and moving
+    // misplaced rows to maintenance, and never queue behind another writer.
+    if (mode === "statusline" && incoming.every(legacy)) {
+      const main = await readPart(directory, CACHE_FILE_NAME);
+      // A damaged file takes the ordinary path below, which repairs it.
+      if (!main.reason || main.reason === "missing") {
+        const state = { ...main.state, snapshots: mergeSnapshots(main.state.snapshots, incoming) };
+        const written = await writePart(path.join(directory, CACHE_FILE_NAME), main, state, main.opaqueRows, main.opaqueSuppressions);
+        return { written, merged: visibleSnapshots(state) };
+      }
+    }
     const cached = await readParts(directory);
     const { snapshots, suppressions } = cached.state;
     const merged = retainSnapshots(mergeSnapshots(snapshots, incoming), now);
     rejectOutOfBounds(merged);
     const written = await replaceCache(directory, cached, { snapshots: merged, suppressions }, now);
     return { merged: visibleSnapshots({ snapshots: merged, suppressions: suppressions.filter(s => s.provider !== "CLAUDE") }), written };
-  });
+  }, mode !== "statusline");
 }
 
 /**
@@ -1119,6 +1139,17 @@ export async function applyCollectionReportToCache(
   });
 }
 
+// Match both the target and the suffix from writeFileAtomically.
+const temporaryTarget = /^([a-z-]+\.json)\.[1-9]\d*\.[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}\.tmp$/u;
+const stateFiles = new Set([
+  CACHE_FILE_NAME, PROVIDER_CACHE_FILE_NAME, AUTHORITATIVE_CACHE_FILE_NAME, CLAUDE_POLL_FILE_NAME,
+  "openlimiter-agent-context.json", "openlimiter-agent-context-spill.json", "openlimiter-statusline-failure.json",
+  "openlimiter-refresh-spawn.json", "openlimiter-config.json", "openlimiter-acquisition.json",
+  "openlimiter-session.json", "openlimiter-sync-attempt.json", "openlimiter-sync-cursor.json",
+  "openlimiter-openrouter-baseline.json", "sync-consent.json", "acquisition-code-assist.json",
+  ...PROVIDER_CODES.map(code => `acquisition-${code.toLowerCase()}.json`)
+]);
+
 /** Startup maintenance uses the same lock as all writers and never repairs unreadable state. */
 export async function pruneSnapshotCache(directory = resolveStateDirectory(), now = Date.now()): Promise<number> {
   const expired = ({ state, opaqueRows }: CacheParts) =>
@@ -1129,6 +1160,15 @@ export async function pruneSnapshotCache(directory = resolveStateDirectory(), no
     await rejectSymlink(directory);
   } catch {
     return 0;
+  }
+  for (const name of await readdir(directory).catch(() => [])) {
+    const target = temporaryTarget.exec(name)?.[1];
+    if (!target || !stateFiles.has(target)) continue;
+    const file = path.join(directory, name);
+    const info = await lstat(file).catch(() => null);
+    if (info?.isFile() && !info.isSymbolicLink() && now - info.mtimeMs > 3_600_000) {
+      await unlink(file).catch(() => undefined);
+    }
   }
   if (!expired(await readParts(directory))) return 0;
   return withCacheLock(directory, async () => {

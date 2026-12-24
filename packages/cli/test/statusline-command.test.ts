@@ -1,15 +1,16 @@
-import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
+import { readdirSync } from "node:fs";
+import { mkdir, mkdtemp, readFile, readdir, realpath, rm, stat, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
-  AUTHORITATIVE_CACHE_FILE_NAME, CACHE_FILE_NAME, mergeAuthoritativeSnapshotCache, normalizeMeters, opaqueAccountId,
+  AUTHORITATIVE_CACHE_FILE_NAME, CACHE_FILE_NAME, CACHE_LOCK_NAME, mergeAuthoritativeSnapshotCache, normalizeMeters, opaqueAccountId,
   recordAcquisitionAvailability
 } from "@openlimiter/core";
 import { grokFixture, parseClaudePayload } from "@openlimiter/connectors";
 import { AGENT_CONTEXT_FILE_NAME } from "@openlimiter/adapters";
 import { runCli } from "../src/cli.js";
-import { persistSnapshots } from "../src/ingest.js";
+import { persistSnapshots, readStatuslineFailure } from "../src/ingest.js";
 
 const NOW = "2026-01-01T00:00:00.000Z";
 const payload = (directory = "/work/Olá projeto") => ({
@@ -55,6 +56,128 @@ afterEach(async () => {
 });
 
 describe("statusline command reference layout", () => {
+  it.each(["claude", "antigravity", "grok", "codex", "shell"])("prints the exact cached line for %s", async (host) => {
+    const stateDirectory = await seeded();
+    const result = await runCli(["statusline", "--host", host], {
+      stateDirectory, homeDirectory: stateDirectory, environment: { NO_COLOR: "" }, now: () => NOW
+    });
+    const cl = host === "claude" ? "" : "cl ";
+    const cx = host === "codex" ? "" : "cx ";
+    expect(result.stdout).toBe(
+      cl + "5h [█░░░░░░░░░] 17% · 3h20m | " + cl + "7d [██████░░░░] 65% · 4d2h | " +
+      cx + "7d [████████░░] 85%! · 4d2h");
+  });
+
+  it("prints the current payload before any write and dates it after stdin", async () => {
+    const stateDirectory = await mkdtemp(path.join(await realpath(tmpdir()), "openlimiter-line-"));
+    roots.push(stateDirectory);
+    let clock = NOW;
+    const printed: string[] = [];
+    const afterInput = "2026-01-01T00:10:00.000Z";
+    const result = await runCli(["statusline"], {
+      stateDirectory, homeDirectory: stateDirectory, environment: { NO_COLOR: "" }, now: () => clock,
+      readStandardInput: async () => {
+        clock = afterInput;
+        return JSON.stringify(payload());
+      },
+      emit: (line) => printed.push(line, ...readdirSync(stateDirectory))
+    });
+    expect.soft(printed).toEqual([expect.stringContaining("17% · 3h10m")]);
+    expect(result).toEqual({ exitCode: 0, stdout: "", stderr: "" });
+    const file = path.join(stateDirectory, CACHE_FILE_NAME);
+    expect(JSON.parse(await readFile(file, "utf8")).snapshots[0].observedAt).toBe(afterInput);
+    expect(await readdir(stateDirectory)).toContain(AGENT_CONTEXT_FILE_NAME);
+  });
+
+  it.each([false, true])("keeps a suppressed host reading out even with a blocked write (%s)", async (blocked) => {
+    const stateDirectory = await seeded();
+    const file = path.join(stateDirectory, CACHE_FILE_NAME);
+    const cache = JSON.parse(await readFile(file, "utf8"));
+    cache.suppressions = [{ provider: "GROK", suppressedAt: NOW, reason: "drift" }];
+    await writeFile(file, JSON.stringify(cache));
+    if (blocked) await writeFile(path.join(stateDirectory, CACHE_LOCK_NAME), "occupied");
+    const result = await runCli(["statusline", "--host", "grok"], {
+      stateDirectory, homeDirectory: stateDirectory, environment: { NO_COLOR: "" }, now: () => NOW,
+      readStandardInput: async () => JSON.stringify(grokFixture(NOW))
+    });
+    expect(result.stdout).toContain("85%");
+    if (blocked) expect((await readStatuslineFailure(stateDirectory))?.stage).toBe("cache_write");
+    expect(result.stdout).not.toContain("42.5%");
+    expect(result.stdout).not.toContain("6%");
+  });
+
+  it.each(["bar", "cells", "plain"])("respects hidden and disabled readings in %s", async (style) => {
+    const stateDirectory = await seeded();
+    const options = { stateDirectory, homeDirectory: stateDirectory, now: () => NOW, environment: { NO_COLOR: "" } };
+    await runCli(["terminal", "hide", "codex", "7d"], options);
+    await runCli(["config", "set", ...(style === "plain" ? ["statusline.bars", "false"] : ["statusline.style", style])], options);
+    await writeFile(path.join(stateDirectory, "provider-switches.json"), '["grok"]');
+    const result = await runCli(["statusline", "--host", "grok"], {
+      ...options, readStandardInput: async () => JSON.stringify(grokFixture(NOW))
+    });
+    expect(result.stdout).toContain("17%");
+    expect(result.stdout).not.toMatch(/85%|65%|42\.5%|6%/u);
+  });
+
+  it("draws this call and repairs a damaged cache", async () => {
+    const stateDirectory = await seeded();
+    const file = path.join(stateDirectory, CACHE_FILE_NAME);
+    await writeFile(file, "{\"version\": 3, \"snapsh");
+    await rm(path.join(stateDirectory, "claude-poll.json"));
+    const result = await runCli(["statusline"], {
+      stateDirectory, homeDirectory: stateDirectory, environment: { NO_COLOR: "" }, now: () => NOW,
+      readStandardInput: async () => JSON.stringify(payload())
+    });
+    expect(result.stdout).toContain("17%");
+    expect(JSON.parse(await readFile(file, "utf8")).snapshots.length).toBeGreaterThan(0);
+  });
+
+  it("keeps drawing when the list of switched off tools cannot be read", async () => {
+    const stateDirectory = await seeded();
+    await writeFile(path.join(stateDirectory, "provider-switches.json"), "[");
+    const result = await runCli(["statusline", "--host", "shell"], {
+      stateDirectory, homeDirectory: stateDirectory, environment: { NO_COLOR: "" }, now: () => NOW
+    });
+    expect(result.stdout).toContain("85%");
+  });
+
+  it("leaves an unchanged live context alone across renders", async () => {
+    const stateDirectory = await seeded();
+    const draw = (now: string) => runCli(["statusline", "--host", "shell"], { stateDirectory, now: () => now });
+    await draw(NOW);
+    const file = path.join(stateDirectory, AGENT_CONTEXT_FILE_NAME);
+    await utimes(file, 1, 1);
+    await draw("2026-01-01T00:00:01.000Z");
+    expect((await stat(file)).mtimeMs).toBe(1000);
+  });
+
+  it.each([["doctor"], ["refresh", "--detached"]])("leaves maintenance to %s", async (...command) => {
+    const stateDirectory = await seeded();
+    const file = (name: string) => path.join(stateDirectory, name);
+    await rm(file("claude-poll.json"));
+    await writeFile(file("openlimiter-config.json"), JSON.stringify({ version: 1, providers: { claude: { poll: true } } }));
+    const suffix = ".123.01234567-89ab-4def-8123-0123456789ab.tmp";
+    const orphan = AGENT_CONTEXT_FILE_NAME + suffix;
+    const kept = [CACHE_FILE_NAME + suffix, "notes.json" + suffix, CACHE_FILE_NAME + ".123.tmp"];
+    const at = Date.parse(NOW) + 10 * 86_400_000;
+    for (const name of [orphan, ...kept]) {
+      await writeFile(file(name), "fixture");
+      const time = new Date(at - (name === kept[0] ? 3_600_000 : 3_600_001));
+      await utimes(file(name), time, time);
+    }
+    const options = { stateDirectory, homeDirectory: stateDirectory, environment: {}, now: () => new Date(at).toISOString() };
+    const original = await readFile(file(CACHE_FILE_NAME), "utf8");
+    await runCli(["statusline", "--host", "shell"], options);
+    expect.soft(await readdir(stateDirectory)).not.toContain("claude-poll.json");
+    expect.soft(await readFile(file(CACHE_FILE_NAME), "utf8")).toBe(original);
+    expect(await readdir(stateDirectory)).toContain(orphan);
+    await runCli(command, options);
+    const files = await readdir(stateDirectory);
+    expect(files).toEqual(expect.arrayContaining(["claude-poll.json", ...kept]));
+    expect(files).not.toContain(orphan);
+    expect(JSON.parse(await readFile(file(CACHE_FILE_NAME), "utf8")).snapshots).toEqual([]);
+  });
+
   it.each([
     ["Windows", "C:\\work\\Olá projeto\\"],
     ["macOS", "/Volumes/work/Olá projeto/"],

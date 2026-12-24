@@ -11,13 +11,16 @@ import {
   HOSTED_CONTEXT_FILE_NAME,
   agentContextCacheStamp,
   agentContextFromCache,
+  changeAgentHook,
   hostedTrustFilePath,
+  quoteHookArgument,
   writeAgentContextSnapshot,
   type HostedContextEnvelope,
   type HostedTrustDocument
 } from "@openlimiter/adapters";
 import { readSnapshotCache, writeSnapshotCache, type Snapshot } from "@openlimiter/core";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import "./fixtures/launcher.js";
 import { persistSnapshots, readStandardInputText, runCli } from "../src/index.js";
 
 /* The temp root in canonical form, which is the form the product compares
@@ -87,6 +90,71 @@ function meterSnapshot(
 }
 
 describe("hook CLI", () => {
+  it.each(["win32", "linux", "darwin"] as const)("installs both hook kinds against the durable launcher on %s", async (platform) => {
+    const homeDirectory = await temporaryDirectory("café d'été 日本 ");
+    const stateDirectory = path.join(homeDirectory, "state");
+    const executable = path.join(homeDirectory, "agent");
+    await writeFile(executable, "agent");
+    const info = await stat(executable);
+    const options = {
+      stateDirectory, homeDirectory, platform, environment: {}, openLimiterScript: path.join(homeDirectory, "_npx", "gone.js"),
+      detectedAgentInstallations: { codex: { executable, version: "0.152.0", fileSize: info.size, mtimeMilliseconds: info.mtimeMs } }
+    };
+    expect((await runCli(["hooks", "install", "codex"], options)).exitCode).toBe(0);
+    const hooks = JSON.parse(await readFile(path.join(homeDirectory, ".codex", "hooks.json"), "utf8")).hooks;
+    const prefix = [process.platform === "win32" ? "node.exe" : "node", "openlimiter.cjs"]
+      .map(name => quoteHookArgument(path.join(stateDirectory, "terminal-runtime", name), platform)).join(" ");
+    expect(hooks.UserPromptSubmit[0].hooks.map((handler: { command: string }) => handler.command.startsWith(prefix)))
+      .toEqual([true, true]);
+    expect((await runCli(["hooks", "repair", "codex"], options)).stdout).toContain("changed=no");
+  });
+
+  it.each([["setup"], ["terminal", "install", "claude"]])("repairs only existing managed hooks during %s", async (...command) => {
+    const homeDirectory = await temporaryDirectory("openlimiter-hooks-");
+    const stateDirectory = await temporaryDirectory("openlimiter-state-");
+    const script = path.join(homeDirectory, "_npx", "old.js");
+    const executable = path.join(homeDirectory, "agent");
+    await mkdir(path.dirname(script));
+    await writeFile(script, "old");
+    await writeFile(executable, "fixture");
+    const info = await stat(executable);
+    const version = "2.1.257";
+    const config = path.join(homeDirectory, ".claude", "settings.json");
+    const foreign = { type: "command", command: "echo --managed-hook openlimiter-v1" };
+    await mkdir(path.dirname(config));
+    await writeFile(config, JSON.stringify({ hooks: { UserPromptSubmit: [{ hooks: [foreign] }] } }));
+    const options = {
+      homeDirectory, stateDirectory, environment: {}, now: () => FIXTURE_NOW, promptChoice: async () => "s",
+      detectedAgentInstallations: { claude: { executable, version, fileSize: info.size, mtimeMilliseconds: info.mtimeMs } }
+    };
+    expect((await changeAgentHook("claude", "install", {
+      homeDirectory, openLimiterScript: script, nodeExecutable: executable, detectedVersion: version,
+      agentExecutable: executable, agentFileSize: info.size, agentMtimeMilliseconds: info.mtimeMs
+    })).changed).toBe(true);
+    const original = JSON.parse(await readFile(config, "utf8"));
+    delete original.hooks.SessionEnd;
+    original.hooks.UserPromptSubmit.push(original.hooks.UserPromptSubmit[1]);
+    await writeFile(config, JSON.stringify(original));
+    if (command[0] === "setup") await rm(script);
+    const diagnostic = "openlimiter hooks repair claude";
+    expect.soft((await runCli(["doctor"], options)).stdout).toContain(diagnostic);
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const result = await runCli(command, options);
+      expect(result.exitCode, result.stderr).toBe(0);
+      const settings = JSON.parse(await readFile(config, "utf8"));
+      const groups = settings.hooks.UserPromptSubmit;
+      expect(settings.hooks.SessionEnd).toBeUndefined();
+      expect(groups[0].hooks).toEqual([foreign]);
+      expect(groups).toHaveLength(2);
+      expect(groups[1].hooks.map((handler: { args: string[] }) => handler.args[0])).toEqual(
+        Array(2).fill(path.join(stateDirectory, "terminal-runtime", "openlimiter.cjs")));
+      expect(JSON.stringify(settings.hooks)).not.toContain("_npx");
+    }
+    expect((await runCli(["doctor"], options)).stdout).not.toContain(diagnostic);
+    await rm(path.join(stateDirectory, "terminal-runtime", "openlimiter.cjs"));
+    expect((await runCli(["doctor"], options)).stdout).toContain(diagnostic);
+  });
+
   it("installs and uninstalls a tested Codex hook without replacing existing hooks", async () => {
     const homeDirectory = await temporaryDirectory("openlimiter-cli-hooks-home-");
     const runtime = path.join(homeDirectory, "runtime with spaces");

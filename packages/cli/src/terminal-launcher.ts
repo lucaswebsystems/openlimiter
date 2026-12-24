@@ -4,9 +4,21 @@ import { cp, link, lstat, mkdir, mkdtemp, readFile, readdir, rename, rm, stat, w
 import { createRequire } from "node:module";
 import { fileURLToPath } from "node:url";
 import path from "node:path";
-import { CACHE_LOCK_NAME, LOCK_STALE_MILLISECONDS } from "@openlimiter/core";
+import { CACHE_LOCK_NAME, LOCK_STALE_MILLISECONDS, prepareStateDirectory } from "@openlimiter/core";
 
 export interface Launcher { node: string; entry: string; version: string }
+
+export function launcherDirectory(context: { stateDirectory?: string; homeDirectory: string }): string {
+  return context.stateDirectory ?? path.join(context.homeDirectory, ".openlimiter");
+}
+
+export function launcherPaths(directory: string): Pick<Launcher, "node" | "entry"> {
+  const target = path.join(directory, "terminal-runtime");
+  return {
+    node: path.join(target, process.platform === "win32" ? "node.exe" : "node"),
+    entry: path.join(target, "openlimiter.cjs")
+  };
+}
 
 const LAUNCHER_ENTRY_CONTENT = 'import("./node_modules/openlimiter/dist/bin.js");\n';
 export const RUNTIME_STAMP_FILE_NAME = ".openlimiter-runtime.json";
@@ -268,7 +280,7 @@ async function installLauncherUnlocked(directory: string, source: string): Promi
   const sourceManifest = JSON.parse(await readFile(path.join(source, "package.json"), "utf8")) as { version?: unknown };
   if (typeof sourceManifest.version !== "string" || sourceManifest.version.length === 0) throw new Error("Invalid launcher");
   const version = sourceManifest.version;
-  const result = { node: path.join(target, process.platform === "win32" ? "node.exe" : "node"), entry: path.join(target, "openlimiter.cjs"), version };
+  const result = { ...launcherPaths(directory), version };
   /* A stale cached `npx openlimiter` must never downgrade a newer runtime. */
   const installed = await readFile(path.join(target, RUNTIME_STAMP_FILE_NAME), "utf8")
     .then(text => (JSON.parse(text) as { version?: unknown }).version)
@@ -357,7 +369,7 @@ export async function installLauncher(
   directory: string,
   source = path.resolve(path.dirname(fileURLToPath(import.meta.url)), ".."),
 ): Promise<Launcher> {
-  await mkdir(directory, { recursive: true });
+  await prepareStateDirectory(directory);
   return withInstallLock(directory, () => installLauncherUnlocked(directory, source));
 }
 

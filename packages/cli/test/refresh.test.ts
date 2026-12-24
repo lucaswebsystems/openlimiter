@@ -19,6 +19,8 @@ import {
   type Snapshot
 } from "@openlimiter/core";
 import { runCli, runtimeDependencies } from "../src/index.js";
+import { AGENT_CONTEXT_FILE_NAME } from "@openlimiter/adapters";
+import { renderTable } from "../src/render.js";
 import { migrateLegacyClaudePoll, setClaudePoll } from "../src/config.js";
 import { writeSession } from "../src/session.js";
 import {
@@ -127,6 +129,36 @@ async function cachedProviders(directory: string): Promise<string[]> {
 }
 
 describe("openlimiter refresh", () => {
+  it("dates refresh context after acquisition and draws setup after the last prompt", async () => {
+    const state = await temporaryDirectory("openlimiter-state-");
+    const recorder = recordingTransport();
+    const afterLogin = "2026-01-01T00:01:00.000Z";
+    const afterNetwork = "2026-01-01T00:01:10.000Z";
+    const afterPrompts = "2026-01-01T00:02:00.000Z";
+    let clock = NOW;
+    const output: string[] = [];
+    const result = await runCli(["setup"], {
+      ...dependencies(state, await machineWithLogins(), recorder.transport),
+      emit: (line) => output.push(line),
+      now: () => clock,
+      promptChoice: async () => {
+        clock = recorder.sent.length ? afterPrompts : afterLogin;
+        return "s";
+      },
+      acquisitionTransport: async (request) => {
+        clock = afterNetwork;
+        return recorder.transport(request);
+      }
+    });
+    const cache = await readSnapshotCache(state);
+    expect(result.exitCode).toBe(0);
+    expect(clock).toBe(afterPrompts);
+    expect(cache.ok && cache.snapshots.length).toBeGreaterThan(0);
+    expect.soft(output.at(-1)).toBe(renderTable(cache.ok ? cache.snapshots : [], afterPrompts, false));
+    const context = JSON.parse(await readFile(path.join(state, AGENT_CONTEXT_FILE_NAME), "utf8"));
+    expect(context.generated_at).toBe(afterNetwork);
+  });
+
   it("discovers Cursor SQLite, dispatches its request and persists normalized rows", async () => {
     const state = await temporaryDirectory("cursor-cli-state-");
     const home = await temporaryDirectory("cursor-cli-home-");
@@ -1092,6 +1124,22 @@ describe("starting a refresh from a render", () => {
 });
 
 describe("doctor", () => {
+  it("dates both tables after the last login check", async () => {
+    const state = await temporaryDirectory("openlimiter-state-");
+    const options = dependencies(state, await machineWithLogins(), recordingTransport().transport);
+    await runCli(["refresh"], options);
+    let clock = NOW;
+    const result = await runCli(["doctor"], {
+      ...options, now: () => clock,
+      credentialStore: {
+        get: async () => { clock = "2026-01-01T01:00:00.000Z"; return null; },
+        set: async () => undefined
+      }
+    });
+    expect(result.stdout).toContain("codex no stale");
+    expect(result.stdout).toContain("codex yes stale");
+  });
+
   it("keeps the two tables from answering different questions with one word", async () => {
     const state = await temporaryDirectory("openlimiter-state-");
     const home = await machineWithLogins();

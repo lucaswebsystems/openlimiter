@@ -92,6 +92,23 @@ function claudeStatuslinePayload(): Buffer {
 const noIngest = async (): Promise<void> => {};
 
 describe("Claude statusline wrapper", () => {
+  it("prints the original bytes without waiting for ingestion", async () => {
+    const order: string[] = [];
+    let printed: () => void = () => undefined;
+    const shown = new Promise<void>((resolve) => { printed = resolve; });
+    const options = {
+      spawnCommand: fakeSpawn({ stdout: Buffer.from("original\n") }),
+      print: async (bytes: Buffer) => {
+        await Promise.resolve();
+        order.push(bytes.toString());
+        printed();
+      },
+      ingest: async () => { await shown; order.push("ingest"); }
+    };
+    await runStatuslineWrapper(Buffer.alloc(0), "foreign", options);
+    expect(order).toEqual(["original\n", "ingest"]);
+  });
+
   it("round trips Windows and POSIX quoting landmines without shell quoting them", () => {
     const windowsPath = ["C:", "Program Files", "meter", "status.cmd"].join(slash);
     const filePath = ["C:", "Users", "Name", "file"].join(slash);

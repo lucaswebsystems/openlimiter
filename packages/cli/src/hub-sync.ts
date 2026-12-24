@@ -628,6 +628,7 @@ export interface RunSyncOptions {
   readonly environment: Readonly<Record<string, string | undefined>>;
   readonly transport: HubTransport;
   readonly now: string;
+  readonly clock?: () => string;
   readonly token: string;
   readonly deviceId: string;
   readonly snapshots: readonly Snapshot[];
@@ -644,23 +645,30 @@ export type SyncResult =
   | { readonly kind: "sequence_mismatch" }
   | { readonly kind: "unavailable" };
 
-// Only a complete, recent scan can vouch for detected accounts. Switches
-// and pauses are explicit choices and do not expire with the scan.
-async function syncSnapshots({ directory, snapshots, now }: RunSyncOptions): Promise<Snapshot[] | null> {
-  const [disabled, connections, policy] = await Promise.all([
-    syncFile(directory, "provider-switches.json"),
-    syncFile(directory, "connections.json"),
-    syncFile(directory, "detection-policy.json", 65_536)
-  ]);
-  const codes: readonly string[] = PROVIDER_CODES.filter((code) => code !== "MANUAL");
-  const allowed = new Set(codes);
+export async function disabledProviders(directory: string): Promise<Set<string> | null> {
+  const disabled = await syncFile(directory, "provider-switches.json");
+  const result = new Set<string>();
   if (disabled !== undefined) {
     if (!Array.isArray(disabled)) return null;
     for (const id of disabled) {
       if (typeof id !== "string" || !/^[a-z0-9_]+$/u.test(id)) return null;
-      allowed.delete(id.toUpperCase());
+      result.add(id.toUpperCase());
     }
   }
+  return result;
+}
+
+// Only a complete, recent scan can vouch for detected accounts. Switches
+// and pauses are explicit choices and do not expire with the scan.
+async function syncSnapshots({ directory, snapshots, now }: RunSyncOptions): Promise<Snapshot[] | null> {
+  const [disabled, connections, policy] = await Promise.all([
+    disabledProviders(directory),
+    syncFile(directory, "connections.json"),
+    syncFile(directory, "detection-policy.json", 65_536)
+  ]);
+  if (!disabled) return null;
+  const codes: readonly string[] = PROVIDER_CODES.filter((code) => code !== "MANUAL");
+  const allowed = new Set(codes.filter((code) => !disabled.has(code)));
   const active = new Map<string, Set<string>>();
   if (policy !== undefined) {
     if (!isRecord(policy) || !isRecord(policy["accounts"]) || !isSafeSequence(policy["scanned_at"]) ||
@@ -745,7 +753,9 @@ async function runSyncLocked(options: RunSyncOptions): Promise<SyncResult> {
       // Start the request under the settings lock, but never wait for the
       // network there. Off can clear either cursor while a reply is missing.
       const started = await withStateLock(options.directory, async (owned) => {
-        const current = await syncSnapshots(options);
+        // Recheck the latest scan after the lock or a lost reply. Retries
+        // still use the original event and observation time.
+        const current = await syncSnapshots({ ...options, now: options.clock?.() ?? options.now });
         if (current === null) return { kind: "providers_unreadable" } as const;
         if (canonicalJson(current) !== canonicalJson(snapshots)) return { kind: "nothing_to_sync" } as const;
         const choice = await readSyncConsent(options.directory);
