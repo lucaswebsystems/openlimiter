@@ -58,8 +58,14 @@ pub(crate) fn reset_passed(row: &Snapshot, now: i64) -> bool {
 }
 
 pub(crate) fn retained(row: &Snapshot, now: u64) -> bool {
-    crate::native_time::epoch_ms_from_rfc3339(&row.observed_at)
+    current_manual_window(row, now) || crate::native_time::epoch_ms_from_rfc3339(&row.observed_at)
         .is_some_and(|at| at >= now.saturating_sub(RETENTION_MS))
+}
+
+fn current_manual_window(row: &Snapshot, now: u64) -> bool {
+    row.provider == "MANUAL" && row.source == "manual_entry"
+        && row.reset_at.as_deref().and_then(crate::native_time::epoch_ms_from_rfc3339)
+            .is_some_and(|reset| now < reset)
 }
 
 pub(crate) fn freshness_policy(source: &str, observed: i64, now: i64) -> (u64, i64, &'static str) {
@@ -182,6 +188,9 @@ fn held_reason<'a>(row: &Snapshot, reason: Option<&'a str>, now: i64) -> Option<
         return reason;
     }
     if !claude_statusline(row) {
+        if current_manual_window(row, now as u64) {
+            return None;
+        }
         return (now - observed > RETENTION_MS as i64).then_some("stale");
     }
     let reset = row

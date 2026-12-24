@@ -1702,7 +1702,7 @@
           "cache-behaviour": {
             "title": "Cómo se comporta la caché",
             "bullets": {
-              "oneFile": "Un esquema, un archivo, un bloqueo. No hay archivos de estado en competencia que reconciliar.",
+              "oneFile": "Los nuevos proveedores usan un archivo aparte para que las versiones anteriores no borren sus lecturas. Ambos archivos comparten un bloqueo.",
               "readers": "Los lectores nunca toman el bloqueo. Un lector abre el archivo, valida ese descriptor abierto y lee a través de él, así que una ruta cambiada después de la verificación no puede redirigir los bytes.",
               "writers": "Los escritores toman el bloqueo, y la lectura, la combinación y la escritura ocurren todas dentro de él. Un bloqueo con más de cinco segundos se trata como abandonado y se recupera.",
               "atomic": "Cada reemplazo se guarda en almacenamiento estable antes del renombrado, así que un lector observa el contenido anterior o el nuevo, y nunca un archivo parcial."

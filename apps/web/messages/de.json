@@ -1702,7 +1702,7 @@
           "cache-behaviour": {
             "title": "Wie sich der Cache verhält",
             "bullets": {
-              "oneFile": "Ein Schema, eine Datei, ein Lock. Es gibt keine konkurrierenden Statusdateien, die abzugleichen wären.",
+              "oneFile": "Neue Anbieter nutzen eine eigene Datei, damit ältere Versionen ihre Messwerte nicht löschen. Für beide Dateien gilt dieselbe Sperre.",
               "readers": "Reader nehmen den Lock nie. Ein Reader öffnet die Datei, validiert diesen offenen Descriptor, und liest durch ihn hindurch, ein nach der Prüfung getauschter Pfad kann die Bytes also nicht umleiten.",
               "writers": "Writer nehmen den Lock, und das Lesen, das Zusammenführen und das Schreiben passieren alle innerhalb davon. Ein Lock, der älter als fünf Sekunden ist, gilt als aufgegeben und wird zurückerobert.",
               "atomic": "Jeder Austausch wird vor dem Umbenennen auf stabilen Speicher geschrieben, ein Reader sieht also entweder den vorherigen oder den neuen Inhalt, nie eine unvollständige Datei."

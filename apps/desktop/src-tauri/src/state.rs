@@ -3,17 +3,11 @@ use std::path::PathBuf;
 
 /// Where OpenLimiter keeps its state, and how to read the snapshot cache.
 ///
-/// This module deliberately does no thinking about quota. It resolves one path
-/// and reads one file, and everything about what the bytes mean, whether a
-/// reading is still fresh, and what advice comes out of it, is decided by the
-/// same TypeScript engine the command line tool uses, running in the webview.
-/// One implementation of the rules, in one language, is the whole point.
+/// Every surface sees the same view of both provider files and the Claude poll.
 ///
 /// The path convention below mirrors `resolveStateDirectory` in
 /// `packages/core/src/cache.ts`. If that ever changes, this changes with it.
-/// The cache file name is `openlimiter-cache.json`, from the same module.
-const CACHE_FILE_NAME: &str = "openlimiter-cache.json";
-pub(crate) const AUTHORITATIVE_CACHE_FILE_NAME: &str = "openlimiter-authoritative.json";
+pub(crate) use crate::cache_write::{AUTHORITATIVE_CACHE_FILE_NAME, CACHE_FILE_NAME, PROVIDER_CACHE_FILE_NAME};
 
 /// The manual quota document, from `packages/connectors/src/manual.ts`.
 const MANUAL_FILE_NAME: &str = "manual.json";
@@ -131,19 +125,19 @@ pub(crate) fn claude_row_counts(row: &crate::native_snapshot::Snapshot, poll_on:
 /// Claude drift suppression is dropped, because a failed Claude read is a flag
 /// on its ACQUISITION row and never a withdrawal.
 pub fn read_cache() -> Option<String> {
+    read_cache_at(&state_directory()?)
+}
+
+pub(crate) fn read_cache_at(directory: &std::path::Path) -> Option<String> {
     use serde_json::Value;
-    let main = read_state_file(CACHE_FILE_NAME);
-    let authoritative = read_state_file(AUTHORITATIVE_CACHE_FILE_NAME);
+    let main = crate::cache_write::read_shared_cache(directory);
+    let authoritative = crate::fsx::bounded_read(&directory.join(AUTHORITATIVE_CACHE_FILE_NAME));
     if main.is_none() && authoritative.is_none() {
         return None;
     }
-    let poll_on = read_claude_poll(state_directory().as_deref()) == Ok(Some(true));
-    let mut document = match main.as_deref().and_then(|text| serde_json::from_str::<Value>(text).ok()) {
-        Some(document) => document,
-        // A torn document alone reaches the caller as it is: unreadable.
-        None if authoritative.is_none() => return main,
-        None => serde_json::json!({"version": 3, "snapshots": []}),
-    };
+    let poll_on = read_claude_poll(Some(directory)) == Ok(Some(true));
+    let mut document = main.as_deref().and_then(|text| serde_json::from_str::<Value>(text).ok())
+        .unwrap_or_else(|| serde_json::json!({"version": 3, "snapshots": []}));
     let original = document.clone();
     let normalized = |value: &Value| {
         serde_json::from_value::<crate::native_snapshot::Snapshot>(value.clone())
@@ -204,15 +198,15 @@ pub fn read_cache_document() -> Result<Option<String>, String> {
     let Some(directory) = state_directory() else {
         return Ok(None);
     };
-    let main_file = directory.join(CACHE_FILE_NAME);
-    let authoritative_file = directory.join(AUTHORITATIVE_CACHE_FILE_NAME);
-    let Some(text) = read_cache() else {
+    let Some(text) = read_cache_at(&directory) else {
         // Absent only when the path names nothing at all: a link, a folder, a
         // file too large and a file another process holds all exist.
-        return match (std::fs::symlink_metadata(&main_file), std::fs::symlink_metadata(&authoritative_file)) {
-            (Err(main), Err(authoritative))
-                if main.kind() == std::io::ErrorKind::NotFound && authoritative.kind() == std::io::ErrorKind::NotFound => Ok(None),
-            _ => Err(UNREADABLE.into()),
+        return if [CACHE_FILE_NAME, PROVIDER_CACHE_FILE_NAME, AUTHORITATIVE_CACHE_FILE_NAME]
+            .iter().all(|name| std::fs::symlink_metadata(directory.join(name))
+                .is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound)) {
+            Ok(None)
+        } else {
+            Err(UNREADABLE.into())
         };
     };
     // A torn or foreign document is a failed read, never an empty cache.
@@ -225,21 +219,108 @@ pub fn read_cache_document() -> Result<Option<String>, String> {
 /// This is the one connector whose input lives on disk and needs no network,
 /// so it is the one connector the window can run for itself. The parsing and
 /// the validation happen in the engine, exactly as they do in the command line
-/// tool. This function only hands over bytes.
+/// tool. Only the open file can tell the parser when the person edited it.
 pub fn read_manual() -> Option<String> {
-    read_state_file(MANUAL_FILE_NAME)
-}
-
-fn read_state_file(name: &str) -> Option<String> {
-    /* One bounded, link refusing, handle first read exists in this crate,
-    in `fsx`, and every state file goes through it. */
-    let file = state_directory()?.join(name);
-    crate::fsx::bounded_read(&file)
+    let file = state_directory()?.join(MANUAL_FILE_NAME);
+    let (text, metadata) = crate::fsx::bounded_read_with_metadata(&file, 65_536).ok()?;
+    let Ok(mut document) = serde_json::from_str::<serde_json::Value>(&text) else {
+        return Some(text);
+    };
+    let modified = metadata.modified().ok()?.duration_since(std::time::UNIX_EPOCH).ok()?;
+    let at = crate::native_time::iso_from_epoch_ms(modified.as_millis().try_into().ok()?)?;
+    document.as_object_mut()?.insert("observedAt".into(), at.into());
+    Some(document.to_string())
 }
 
 #[cfg(test)]
 mod tests {
     const DOCUMENT: &str = r#"{"version":2,"snapshots":[]}"#;
+
+    #[test]
+    fn provider_cache_keeps_unknown_rows_and_suppressions_private() {
+        use crate::native_snapshot::{display_snapshots, prune_cache, purge_connection_rows};
+        use serde_json::{json, Value};
+        let fixture: Value = serde_json::from_str(include_str!(
+            "../../../../packages/core/fixtures/cache-providers.json"
+        )).unwrap();
+        let directory = super::state_directory().unwrap();
+        assert_eq!(fixture["legacy"], json!(crate::cache_write::LEGACY_PROVIDER_CODES));
+        assert_eq!(fixture["extra"], super::PROVIDER_CACHE_FILE_NAME);
+        let writer = crate::cache_write::CacheWriter::at_state_directory();
+        let main = directory.join(super::CACHE_FILE_NAME);
+        let extra = directory.join(fixture["extra"].as_str().unwrap());
+        let row = &fixture["row"];
+        let opaque = &fixture["opaque"];
+        let hidden = &fixture["hidden"];
+        let mut legacy = row.clone();
+        legacy["provider"] = json!("CODEX");
+        let document = json!({
+            "version": 3, "snapshots": [legacy, row, opaque], "suppressions": [hidden]
+        });
+        let session = writer.begin().unwrap();
+        writer.commit(&document.to_string(), session.generation).unwrap();
+        let read = |file: &std::path::Path| -> Value {
+            serde_json::from_str(&std::fs::read_to_string(file).unwrap()).unwrap()
+        };
+        assert_eq!(read(&main)["snapshots"].as_array().unwrap().len(), 1);
+        assert_eq!(read(&extra)["suppressions"], json!([hidden]));
+        // A stop after the first replacement leaves the old main document in place.
+        std::fs::write(&main, document.to_string()).unwrap();
+        let retry = writer.begin().unwrap();
+        writer.commit(&retry.text.unwrap(), retry.generation).unwrap();
+        assert_eq!(read(&extra)["suppressions"], json!([hidden]));
+        assert_eq!(read(&extra)["snapshots"].as_array().unwrap().len(), 2);
+        let text = super::read_cache().unwrap();
+        assert!(!text.contains("FUTURE_CLI"));
+        assert!(display_snapshots(Some(&text)).iter().any(|s| s.provider == "CODEX"));
+        assert_eq!(purge_connection_rows(&writer, "HERMES", "a").unwrap(), 1);
+        assert_eq!(read(&extra)["snapshots"], json!([opaque]));
+        let at = crate::native_time::epoch_ms_from_rfc3339(row["observedAt"].as_str().unwrap()).unwrap();
+        writer.record_availability("CODEX", Some("a"), "access_denied", None, at).unwrap();
+        assert_eq!(read(&extra)["snapshots"], json!([opaque]));
+        std::fs::write(&main, "{").unwrap();
+        assert!(super::read_cache_document().is_ok());
+        assert_eq!(prune_cache(&writer, at + 8 * 86400000).unwrap(), 1);
+        assert_eq!(read(&extra)["snapshots"], json!([]));
+        assert_eq!(read(&extra)["suppressions"], json!([hidden]));
+        assert_eq!(std::fs::read_to_string(main).unwrap(), "{");
+    }
+
+    #[test]
+    fn provider_cache_manual_time_comes_from_the_open_document() {
+        let path = super::state_directory().unwrap().join(super::MANUAL_FILE_NAME);
+        std::fs::write(&path, r#"{"version":1,"meters":[]}"#).unwrap();
+        let file = std::fs::OpenOptions::new().write(true).open(path).unwrap();
+        let edit = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_767_225_600);
+        file.set_modified(edit).unwrap();
+        let document: serde_json::Value = serde_json::from_str(&super::read_manual().unwrap()).unwrap();
+        assert_eq!(document["observedAt"], "2026-01-01T00:00:00.000Z");
+    }
+
+    #[test]
+    fn provider_cache_failure_leaves_the_other_file_usable() {
+        use crate::native_snapshot::display_snapshots;
+        let directory = super::state_directory().unwrap();
+        let writer = crate::cache_write::CacheWriter::at_state_directory();
+        let extra = directory.join(super::PROVIDER_CACHE_FILE_NAME);
+        let main = directory.join(super::CACHE_FILE_NAME);
+        let now = 1_767_225_600_000;
+        std::fs::write(&extra, "{").unwrap();
+        writer.record_availability("CODEX", None, "access_denied", None, now).unwrap();
+        assert_eq!(display_snapshots(super::read_cache().as_deref()).len(), 1);
+        assert_eq!(std::fs::read_to_string(&extra).unwrap(), "{");
+        std::fs::remove_file(&extra).unwrap();
+        std::fs::create_dir(&extra).unwrap();
+        let unchanged = std::fs::read(&main).unwrap();
+        let session = writer.begin().unwrap();
+        let fixture: serde_json::Value = serde_json::from_str(include_str!(
+            "../../../../packages/core/fixtures/cache-providers.json"
+        )).unwrap();
+        let document = serde_json::json!({"version": 3, "snapshots": [fixture["row"]]});
+        assert!(writer.commit(&document.to_string(), session.generation).is_err());
+        assert_eq!(std::fs::read(&main).unwrap(), unchanged);
+        assert_eq!(display_snapshots(super::read_cache().as_deref()).len(), 1);
+    }
 
     #[test]
     fn an_absent_cache_reads_as_empty_and_an_unusable_one_as_an_error() {

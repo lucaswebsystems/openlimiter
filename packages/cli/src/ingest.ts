@@ -275,7 +275,11 @@ export async function readManualDocument(
     manualFilePath(directory),
     MANUAL_FILE_BYTE_LIMIT
   );
-  return document.ok ? document.value : undefined;
+  if (!document.ok || !Number.isFinite(document.mtimeMs)) return undefined;
+  const payload = document.value;
+  if (typeof payload !== "object" || payload === null || Array.isArray(payload)) return payload;
+  // Use the same open file as the bytes, even if the path has since changed.
+  return { ...payload, observedAt: new Date(document.mtimeMs).toISOString() };
 }
 
 /** Report whether a manual document is present, without reading it. */

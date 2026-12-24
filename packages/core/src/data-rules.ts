@@ -52,8 +52,14 @@ export function resetPassed(row: Pick<Snapshot, "resetAt">, now: string): boolea
   return Number.isFinite(reset) && Date.parse(now) >= reset;
 }
 
+// A person can leave a number in place for the whole window. It still ages.
+export function currentManualWindow(row: Snapshot, now: number): boolean {
+  return row.provider === "MANUAL" && row.source === "manual_entry" &&
+    row.resetAt !== null && now < Date.parse(row.resetAt);
+}
+
 export function retainSnapshots(rows: readonly Snapshot[], now: number): Snapshot[] {
-  return rows.filter(row => Date.parse(row.observedAt) >= now - RETENTION_MILLISECONDS);
+  return rows.filter(row => Date.parse(row.observedAt) >= now - RETENTION_MILLISECONDS || currentManualWindow(row, now));
 }
 
 export type FixKind = "reconnect" | "open_app" | "sign_in" | "switch_on" | "unsupported";
@@ -104,7 +110,7 @@ function heldReason(row: Snapshot, reason: string | null, now: string): string |
   const observed = Date.parse(row.observedAt);
   if (reason !== "stale" || !(observed <= current)) return reason;
   if (claudeStatusline(row)) return current < Date.parse(row.resetAt ?? "") ? null : "awaiting_statusline";
-  return current - observed <= RETENTION_MILLISECONDS ? null : reason;
+  return current - observed <= RETENTION_MILLISECONDS || currentManualWindow(row, current) ? null : reason;
 }
 
 /** Active identities come from credentials or connections, never observation age. */

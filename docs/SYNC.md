@@ -1,6 +1,6 @@
 # Snapshot sync
 
-The local product and the OpenLimiter account are free. The desktop requires sign in before its dashboard opens, while local collection keeps running even when the network is unavailable. A cached session keeps the application usable offline. Sync is free, enabled by default after sign in, and has no entitlement check. It can be turned off from the application menu. Signing out removes only OpenLimiter account material. It never changes `openlimiter-cache.json`, local connectors, the tray, or local advice.
+The local product and the OpenLimiter account are free. The desktop requires sign in before its dashboard opens, while local collection keeps running even when the network is unavailable. A cached session keeps the application usable offline. Sync is free, enabled by default after sign in, and has no entitlement check. It can be turned off from the application menu. Signing out removes only OpenLimiter account material. It never changes `openlimiter-cache.json`, `openlimiter-providers.json`, local connectors, the tray, or local advice.
 
 ## Stored shape
 

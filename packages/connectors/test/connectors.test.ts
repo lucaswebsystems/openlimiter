@@ -366,6 +366,13 @@ describe("connector contracts", () => {
     expect(parsed).toBeNull();
   });
 
+  it("bounds a document time by the read and refuses an unreadable stamp", () => {
+    const payload = manualFixture(FIXTURE_NOW);
+    const future = { ...payload, observedAt: "2026-01-03T00:00:00.000Z" };
+    expect(parseManualPayload(future, FIXTURE_NOW)?.[0]?.observedAt).toBe(FIXTURE_NOW);
+    expect(parseManualPayload({ ...payload, observedAt: "invalid" }, FIXTURE_NOW)).toBeNull();
+  });
+
   it("drops one unusable manual row and keeps the rest", () => {
     const parsed = parseManualPayload({
       meters: [

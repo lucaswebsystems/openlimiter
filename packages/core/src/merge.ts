@@ -3,6 +3,12 @@ import type { Snapshot } from "./types.js";
 /** Hard ceiling on how many snapshots one cache file may carry. */
 export const MAX_CACHE_ENTRIES = 64;
 
+// Frozen at 2.1.14. Its writers discard every other provider on each merge.
+export const LEGACY_PROVIDER_CODES = Object.freeze([
+  "CLAUDE", "OPENROUTER", "CODEX", "ANTIGRAVITY", "GEMINI_CLI",
+  "OPENCODE", "GROK", "KIMI", "CURSOR", "MANUAL"
+]);
+
 /*
  * A provider code, a meter name and an account id are all closed identifiers
  * with no spaces, so joining them with one space cannot collide.
@@ -67,7 +73,7 @@ function scopedClaudeCoversFallback(
 export function mergeSnapshots(
   existing: readonly Snapshot[],
   incoming: readonly Snapshot[],
-  limit = MAX_CACHE_ENTRIES
+  limit?: number
 ): Snapshot[] {
   const byIdentity = new Map<string, Snapshot>();
   for (const snapshot of existing) {
@@ -76,7 +82,11 @@ export function mergeSnapshots(
   for (const snapshot of incoming) {
     if (isClaudePayloadWeekly(snapshot)) continue;
     const previous = byIdentity.get(identity(snapshot));
-    if (previous === undefined || observedMilliseconds(snapshot) >= observedMilliseconds(previous)) {
+    // Older readers stamped the refresh. The document's actual edit can predate it.
+    const document = snapshot.provider === "MANUAL" && snapshot.source === "manual_entry" &&
+      previous?.provenance?.sourceKind === "manual_document" &&
+      (snapshot.provenance === undefined || snapshot.provenance.sourceKind === "manual_document");
+    if (previous === undefined || document || observedMilliseconds(snapshot) >= observedMilliseconds(previous)) {
       byIdentity.set(identity(snapshot), snapshot);
     }
   }
@@ -84,9 +94,12 @@ export function mergeSnapshots(
   const merged = combined.filter(
     (snapshot) => !scopedClaudeCoversFallback(snapshot, combined)
   );
-  if (merged.length <= limit) return merged.sort(compareIdentity);
-  return merged
-    .sort((left, right) => observedMilliseconds(right) - observedMilliseconds(left))
-    .slice(0, limit)
-    .sort(compareIdentity);
+  if (merged.length <= (limit ?? MAX_CACHE_ENTRIES)) return merged.sort(compareIdentity);
+  merged.sort((left, right) => observedMilliseconds(right) - observedMilliseconds(left));
+  if (limit !== undefined) return merged.slice(0, limit).sort(compareIdentity);
+  // Each file has its own bound, including when a surface folds in fresh input.
+  let main = 0, extra = 0;
+  return merged.filter(row =>
+    (LEGACY_PROVIDER_CODES.includes(row.provider) ? ++main : ++extra) <= MAX_CACHE_ENTRIES
+  ).sort(compareIdentity);
 }
