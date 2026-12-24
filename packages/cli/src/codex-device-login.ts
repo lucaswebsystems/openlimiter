@@ -302,19 +302,30 @@ class RunningCodexDeviceLoginSession implements CodexDeviceLoginSession {
 export async function startCodexDeviceLogin(
   runner: DeviceLoginRunner,
   home: string,
-  now: number
+  now: number,
+  signal?: AbortSignal
 ): Promise<{ session: CodexDeviceLoginSession; start: DeviceLoginStart }> {
   await prepareManagedHome(home);
   // A second app instance must not delete a login that is still waiting for the vendor.
   await writeFile(path.join(home, ".openlimiter-login"), "", { flag: "wx", mode: 0o600 });
+  signal?.throwIfAborted();
   const child = await runner.start(home);
+  const stop = (): void => child.stop();
+  signal?.addEventListener("abort", stop, { once: true });
   const startupDeadline = Date.now() + START_TIMEOUT_MILLISECONDS;
   const found: ScannedLine = { code: null, url: null };
-  for (let scanned = 0; scanned < MAX_SCANNED_LINES; scanned += 1) {
-    const line = await child.nextLine(startupDeadline);
-    if (line === null) break;
-    scanLine(line, found);
-    if (found.code !== null && found.url !== null) break;
+  try {
+    if (signal?.aborted) stop();
+    signal?.throwIfAborted();
+    for (let scanned = 0; scanned < MAX_SCANNED_LINES; scanned += 1) {
+      const line = await child.nextLine(startupDeadline);
+      signal?.throwIfAborted();
+      if (line === null) break;
+      scanLine(line, found);
+      if (found.code !== null && found.url !== null) break;
+    }
+  } finally {
+    signal?.removeEventListener("abort", stop);
   }
   if (found.code === null || found.url === null) {
     child.stop();
