@@ -2714,6 +2714,12 @@ pre {
 /* The line a person copies, drawn as the code it is: the darkest ground in
    the sheet, one hairline, and it scrolls sideways rather than wrapping a
    command in half. */
+.first-run-command,
+.first-run-code {
+  -webkit-user-select: text;
+  user-select: text;
+}
+
 .first-run-command {
   overflow-x: auto;
   margin: 0;

@@ -9,9 +9,11 @@ import {
   utimes,
   writeFile
 } from "node:fs/promises";
-import { readFileSync } from "node:fs";
+import { execFile } from "node:child_process";
+import { readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import { promisify } from "node:util";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   AUTHORITATIVE_CACHE_FILE_NAME,
@@ -25,6 +27,7 @@ import {
   readCacheState,
   readSnapshotCache,
   resolveStateDirectory,
+  withStateLock,
   writeSnapshotCache,
   type Snapshot
 } from "../src/index.js";
@@ -287,6 +290,60 @@ describe("snapshot cache", () => {
     }
   );
 
+  it("restores a live owner displaced by a late reclaim", async () => {
+    const directory = await temporaryDirectory();
+    const lockPath = path.join(directory, CACHE_LOCK_NAME);
+    const stamp = path.join(lockPath, "owner.json");
+    await mkdir(lockPath);
+    await writeFile(stamp, JSON.stringify({ pid: 1, startedAt: Date.now(), token: "old" }));
+    const seen: number[] = [];
+    vi.spyOn(process, "kill").mockImplementation((pid) => {
+      seen.push(pid);
+      // A second writer just took the abandoned lock. It exits on the next check.
+      if (pid === 1) writeFileSync(stamp, JSON.stringify({ pid: 2, startedAt: Date.now(), token: "live" }));
+      throw Object.assign(new Error(), { code: "ESRCH" });
+    });
+    await withStateLock(directory, async () => {});
+    expect(seen).toEqual([1, 2]);
+  });
+
+  it("bounds a wait behind another local writer", async () => {
+    const directory = await temporaryDirectory();
+    const entered = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    const first = withStateLock(directory, async () => {
+      entered.resolve();
+      await release.promise;
+    });
+    await entered.promise;
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      const waiting = withStateLock(directory, async () => true).catch(() => false);
+      await vi.advanceTimersByTimeAsync(2 * LOCK_STALE_MILLISECONDS);
+      expect(await Promise.race([waiting, Promise.resolve("still waiting")])).toBe(false);
+    } finally {
+      vi.useRealTimers();
+      release.resolve();
+      await first;
+    }
+  });
+
+  it("waits for an unknown owner until twice the lock age", async () => {
+    const directory = await temporaryDirectory();
+    const lockPath = path.join(directory, CACHE_LOCK_NAME);
+    await mkdir(lockPath);
+    await writeFile(path.join(lockPath, "owner.json"),
+      JSON.stringify({ pid: 1, startedAt: Date.now(), token: "live" }));
+    let elapsed = 0;
+    vi.spyOn(performance, "now").mockImplementation(() => elapsed);
+    vi.spyOn(process, "kill").mockImplementation(() => {
+      elapsed += LOCK_STALE_MILLISECONDS;
+      throw Object.assign(new Error(), { code: elapsed > 120_000 ? "ESRCH" : "EIO" });
+    });
+    await expect(withStateLock(directory, async () => {})).rejects.toThrow(/lock/i);
+    expect(elapsed).toBe(2 * LOCK_STALE_MILLISECONDS);
+  });
+
   it("reclaims a stale lock instead of freezing the cache", async () => {
     const directory = await temporaryDirectory();
     const lockPath = path.join(directory, CACHE_LOCK_NAME);
@@ -322,6 +379,17 @@ describe("snapshot cache", () => {
     expect(result.ok).toBe(true);
     expect(result.ok ? result.snapshots : []).toHaveLength(1);
   });
+
+  it("lets writers of other processes through, and never leaves the lock behind", async () => {
+    const directory = await temporaryDirectory();
+    const script = `
+      const { withStateLock } = await import(process.argv[1]);
+      for (let round = 0; round < 25; round += 1) await withStateLock(process.argv[2], async () => {});`;
+    const module = new URL("../src/index.js", import.meta.url).href;
+    await Promise.all(Array.from({ length: 4 }, () => promisify(execFile)(process.execPath,
+      ["--input-type=module", "-e", script, module, directory], { timeout: 50_000 })));
+    await expect(access(path.join(directory, CACHE_LOCK_NAME))).rejects.toThrow();
+  }, 60_000);
 
   it("keeps every concurrent merge instead of losing rows", async () => {
     const directory = await temporaryDirectory();

@@ -55,22 +55,13 @@ export const ALERTS_EN = Object.freeze({
 
 export const MENU_EN = Object.freeze({ tools: "Tools", preset: "Theme preset", agentAlerts: "Agent alerts" });
 
-const SYNC_COPY = {
-  en: ["Sync usage percentages", "Could not read the sync setting.", "Keep sync off", "An older terminal may still sync."],
-  "pt-BR": ["Sincronizar percentuais de uso", "Não foi possível ler a opção de sincronização.", "Manter desativada", "Um terminal antigo ainda pode sincronizar."],
-  es: ["Sincronizar porcentajes de uso", "No se pudo leer la opción de sincronización.", "Mantener desactivada", "Un terminal antiguo aún podría sincronizar."],
-  de: ["Nutzung in Prozent synchronisieren", "Die Einstellung zur Synchronisierung ist nicht lesbar.", "Ausgeschaltet lassen", "Ein älteres Terminal synchronisiert eventuell noch."],
-  ja: ["使用率を同期", "同期設定を読み取れません。", "同期をオフにする", "古い端末では同期が続く可能性があります。"],
-};
-
-export function paintSyncChoice(input, label, keepOff, status, locale = navigator.language) {
-  const language = locale.split("-")[0];
-  const [normal, warning, off, legacy] = SYNC_COPY[language === "pt" ? "pt-BR" : language] ?? SYNC_COPY.en;
+export function paintSyncChoice(input, label, keepOff, status) {
   const unreadable = status.syncUnreadable === true;
   input.checked = !unreadable && status.syncEnabled === true;
-  label.textContent = status.legacySyncWarning ? legacy : unreadable ? warning : normal;
+  label.textContent = status.legacySyncWarning ? "An older terminal may still sync."
+    : unreadable ? "Could not read the sync setting." : "Sync usage percentages";
   // A person must be able to confirm off without first turning sync on.
-  keepOff.textContent = off;
+  keepOff.textContent = "Keep sync off";
   keepOff.hidden = !unreadable && !status.legacySyncWarning;
 }
 
@@ -228,8 +219,8 @@ export function createDesktopTrial(
       ? { kind: "started" } : desktopTrialState(account, result),
     busy, complete, error,
   });
-  async function refresh(afterStart = false) {
-    if (busy && !afterStart) return;
+  async function refresh() {
+    if (busy) return;
     const request = ++revision;
     const next = await api.accountStatus();
     const hosted = next.ok && next.value?.signedIn === true
@@ -239,11 +230,14 @@ export function createDesktopTrial(
     if (account?.email !== nextAccount?.email) { complete = false; error = null; }
     account = nextAccount;
     result = hosted;
-    if (account?.signedIn !== true) { complete = false; error = null; }
+    if (account?.signedIn !== true) complete = false;
+    if (desktopTrialState(account, result).kind !== "offer") error = null;
     changed(snapshot());
   }
   async function start() {
     if (busy || complete || snapshot().state.kind !== "offer") return;
+    // A focus refresh already in flight must not remove the retry button.
+    revision += 1;
     busy = true;
     error = null;
     changed(snapshot());
@@ -255,6 +249,7 @@ export function createDesktopTrial(
       busy = false;
       changed(snapshot());
     }
+    if (error === null) await refresh();
   }
   return { refresh, start, snapshot };
 }

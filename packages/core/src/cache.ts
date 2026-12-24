@@ -10,6 +10,7 @@ import {
   readFile,
   rename,
   rm,
+  rmdir,
   unlink,
   type FileHandle
 } from "node:fs/promises";
@@ -139,7 +140,7 @@ export async function acquireMachineLease(provider: string, directory = resolveS
     if (!isRecord(value) || !Number.isSafeInteger(value.expiresAt) || !Number.isSafeInteger(value.nextAllowedAt) || !Number.isSafeInteger(value.attempts) || typeof value.token !== "string" || (value.owner !== null && value.owner !== "desktop" && value.owner !== "cli")) throw new Error("Invalid acquisition policy");
     return value;
   };
-  const state = await withCacheLock(directory, async () => {
+  const state = await withCacheLock(directory, async (owned) => {
     const current = await read();
     const decision = leasePolicy({ now: new Date(now).toISOString(), requester: "cli", owner: current.owner, expiresAt: new Date(current.expiresAt).toISOString(), leaseSeconds: 60 });
     /* A refusal names the token it refused (identity.ts credentialRevision, the
@@ -150,15 +151,15 @@ export async function acquireMachineLease(provider: string, directory = resolveS
     if (!decision.acquired || (now < current.nextAllowedAt && !changedRefusal)) return null;
     const released = changedRefusal ? { nextAllowedAt: 0, attempts: 0, refusalRevision: null } : {};
     const next = { ...current, ...released, lastAccount: null, owner: "cli", expiresAt: now + 60_000, token: randomUUID() };
-    await writeFileAtomically(file, canonicalJson(next));
+    await writeFileAtomically(file, canonicalJson(next), owned);
     return next;
   });
   if (state === null) return null;
-  const mutate = async (action: (current: MachinePolicy) => void) => withCacheLock(directory, async () => {
+  const mutate = async (action: (current: MachinePolicy) => void) => withCacheLock(directory, async (owned) => {
     const current = await read();
     if (current.token !== state.token) throw new Error("Acquisition lease lost");
     action(current);
-    await writeFileAtomically(file, canonicalJson(current));
+    await writeFileAtomically(file, canonicalJson(current), owned);
   });
   const started = Date.now();
   const heartbeat = setInterval(() => {
@@ -186,6 +187,7 @@ export const MAX_JSON_FILE_BYTES = 1_048_576;
 
 /** A lock older than this is treated as abandoned and reclaimed. */
 export const LOCK_STALE_MILLISECONDS = 60_000;
+const LOCK_WAIT_MILLISECONDS = 2 * LOCK_STALE_MILLISECONDS;
 
 /** The longest pause between lock acquisition attempts. It is not a deadline. */
 const LOCK_BACKOFF_CEILING_MILLISECONDS = 25;
@@ -582,7 +584,23 @@ async function processIsAlive(pid: number): Promise<boolean> {
     process.kill(pid, 0);
     return true;
   } catch (error) {
-    return errorCode(error) === "EPERM";
+    return errorCode(error) !== "ESRCH";
+  }
+}
+
+/** The stamp inside a lock, or null while there is none to read. */
+async function readLockOwner(lockPath: string): Promise<LockOwner | null> {
+  try {
+    const parsed: unknown = JSON.parse(await readFile(path.join(lockPath, "owner.json"), "utf8"));
+    return isRecord(parsed) &&
+        Number.isSafeInteger(parsed["pid"]) &&
+        typeof parsed["startedAt"] === "number" &&
+        Number.isFinite(parsed["startedAt"]) &&
+        typeof parsed["token"] === "string"
+      ? parsed as unknown as LockOwner
+      : null;
+  } catch {
+    return null;
   }
 }
 
@@ -595,56 +613,35 @@ async function reclaimStaleLock(lockPath: string): Promise<boolean> {
     throw error;
   }
   if (!stat.isDirectory() || stat.isSymbolicLink()) throw new Error("Unsafe state lock");
-  const ownerPath = path.join(lockPath, "owner.json");
-  let owner: LockOwner | null = null;
-  try {
-    const parsed: unknown = JSON.parse(await readFile(ownerPath, "utf8"));
-    if (isRecord(parsed) &&
-        Number.isSafeInteger(parsed["pid"]) &&
-        typeof parsed["startedAt"] === "number" &&
-        Number.isFinite(parsed["startedAt"]) &&
-        typeof parsed["token"] === "string") {
-      owner = {
-        pid: parsed["pid"] as number,
-        startedAt: parsed["startedAt"] as number,
-        token: parsed["token"] as string
-      };
-    }
-  } catch {
-    /* A process can die between mkdir and the owner write. The directory mtime
-       is the only honest signal until the owner stamp exists. */
-  }
+  /* A process can die between mkdir and the owner write. The directory mtime
+     is the only honest signal until the owner stamp exists. */
+  const owner = await readLockOwner(lockPath);
   const now = Date.now();
   const stale = owner === null
     ? now - stat.mtimeMs >= LOCK_STALE_MILLISECONDS
     : now - owner.startedAt >= LOCK_STALE_MILLISECONDS ||
       !(await processIsAlive(owner.pid));
-  if (!stale) return false;
+  return stale && await removeObservedLock(lockPath, owner?.token);
+}
+
+async function removeObservedLock(lockPath: string, token: string | undefined): Promise<boolean> {
   const displaced = lockPath + ".reclaim." + randomUUID();
   try {
-    await rename(lockPath, displaced);
+    await renameWithRetry(lockPath, displaced);
   } catch (error) {
     if (errorCode(error) === "ENOENT") return true;
     return false;
   }
-  let stillObserved = owner === null;
-  if (owner !== null) {
-    try {
-      const parsed: unknown = JSON.parse(await readFile(path.join(displaced, "owner.json"), "utf8"));
-      stillObserved = isRecord(parsed) && parsed["token"] === owner.token;
-    } catch {
-      stillObserved = false;
-    }
-  } else {
-    try {
-      await lstat(path.join(displaced, "owner.json"));
-      stillObserved = false;
-    } catch (error) {
-      stillObserved = errorCode(error) === "ENOENT";
-    }
+  const same = token === undefined
+    ? !await lockPathExists(path.join(displaced, "owner.json")).catch(() => true)
+    : await lockOwned(displaced, token);
+  if (same) {
+    await rm(displaced, { recursive: true, force: true });
+  } else if (!await lockPathExists(lockPath)) {
+    // A live owner took the name between observation and rename.
+    await rename(displaced, lockPath).catch(() => undefined);
   }
-  if (stillObserved) await rm(displaced, { recursive: true, force: true });
-  return true;
+  return same;
 }
 
 const transientLockCodes = new Set(["EEXIST", "EPERM", "EACCES", "EBUSY"]);
@@ -659,12 +656,9 @@ async function lockPathExists(lockPath: string): Promise<boolean> {
   }
 }
 
-async function acquireLock(
-  lockPath: string
-): Promise<{ token: string }> {
-  /* Contention has no deadline. A live owner releases the lock and an
-     abandoned owner becomes stale, so neither case should discard this write. */
+async function acquireLock(lockPath: string, deadline: number): Promise<{ token: string }> {
   for (let attempt = 0; ; attempt += 1) {
+    if (performance.now() >= deadline) throw new Error("Cache lock is busy");
     try {
       await mkdir(lockPath, { mode: 0o700 });
       const token = randomUUID();
@@ -673,15 +667,17 @@ async function acquireLock(
         await writeFileAtomically(path.join(lockPath, "owner.json"), canonicalJson(owner));
         return { token };
       } catch (error) {
-        await rm(lockPath, { recursive: true, force: true }).catch(() => undefined);
+        await rmdir(lockPath).catch(() => undefined);
         throw error;
       }
     } catch (error) {
       const code = errorCode(error);
+      /* A lock that was there a moment ago and is gone now was let go of. Any
+         other refusal with no lock in place is a folder that takes no writes. */
       if (
         code === undefined ||
         !transientLockCodes.has(code) ||
-        !(await lockPathExists(lockPath))
+        (code !== "EEXIST" && !(await lockPathExists(lockPath)))
       ) throw error;
       if (!(await reclaimStaleLock(lockPath))) {
         await delay(backoffMilliseconds(attempt));
@@ -693,17 +689,19 @@ async function acquireLock(
 /* Whether the lock still names this holder. One held past
    LOCK_STALE_MILLISECONDS is reclaimed even from a live owner. */
 async function lockOwned(lockPath: string, token: string): Promise<boolean> {
-  try {
-    const parsed: unknown = JSON.parse(await readFile(path.join(lockPath, "owner.json"), "utf8"));
-    return isRecord(parsed) && parsed["token"] === token;
-  } catch {
-    return false;
-  }
+  return (await readLockOwner(lockPath))?.token === token;
 }
 
+/* Nobody reclaims a young lock from a live owner, so it is deleted in place.
+   Moving it aside first would fail on Windows for as long as a waiter or a
+   virus scanner has the stamp open, and leave the lock behind. */
 async function releaseLock(lockPath: string, token: string): Promise<void> {
-  if (!(await lockOwned(lockPath, token))) return;
-  await rm(lockPath, { recursive: true, force: true }).catch(() => undefined);
+  const owner = await readLockOwner(lockPath);
+  if (owner?.token !== token) return;
+  await (Date.now() - owner.startedAt < LOCK_STALE_MILLISECONDS / 2
+    ? rm(lockPath, { recursive: true, force: true, maxRetries: 10, retryDelay: 10 })
+    : removeObservedLock(lockPath, token)
+  ).catch(() => undefined);
 }
 
 function rejectOutOfBounds(snapshots: readonly Snapshot[]): void {
@@ -744,13 +742,24 @@ export async function withStateLock<Result>(
   const currentTurn = new Promise<void>((resolve) => {
     finishTurn = resolve;
   });
-  processLockQueues.set(queueKey, currentTurn);
-  if (previousTurn !== undefined) await previousTurn;
+  // A timed out waiter must not let the next one jump the queue.
+  const tail = previousTurn?.then(() => currentTurn) ?? currentTurn;
+  processLockQueues.set(queueKey, tail);
+  void tail.then(() => {
+    if (processLockQueues.get(queueKey) === tail) processLockQueues.delete(queueKey);
+  });
+  const deadline = performance.now() + LOCK_WAIT_MILLISECONDS;
   try {
+    if (previousTurn !== undefined) {
+      await new Promise<void>((resolve, reject) => {
+        const timer = setTimeout(() => reject(new Error("Cache lock is busy")), LOCK_WAIT_MILLISECONDS);
+        void previousTurn.then(() => { clearTimeout(timer); resolve(); });
+      });
+    }
     await prepareStateDirectory(absoluteDirectory);
     const lockPath = path.join(absoluteDirectory, CACHE_LOCK_NAME);
     await rejectSymlink(lockPath);
-    const { token } = await acquireLock(lockPath);
+    const { token } = await acquireLock(lockPath, deadline);
     try {
       return await action(() => lockOwned(lockPath, token));
     } finally {
@@ -758,13 +767,12 @@ export async function withStateLock<Result>(
     }
   } finally {
     finishTurn();
-    if (processLockQueues.get(queueKey) === currentTurn) {
-      processLockQueues.delete(queueKey);
-    }
   }
 }
 
-class LostLockError extends Error {}
+class LostLockError extends Error {
+  constructor() { super("The state lock passed to another writer"); }
+}
 
 // A reclaimed writer must read the successor's files before merging again.
 async function withCacheLock<T>(directory: string, action: (owned: () => Promise<boolean>) => Promise<T>): Promise<T> {

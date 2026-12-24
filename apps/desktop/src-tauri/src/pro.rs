@@ -2316,10 +2316,8 @@ impl PortalIntent {
 
 /// A hosted address the window is about to hand to the system browser.
 ///
-/// Both hosted billing surfaces answer with one absolute URL and nothing
-/// else, so both come back through this shape and both are checked the same
-/// way before anything is opened.
-fn hosted_url(response: &Value) -> Result<String, ProFailure> {
+/// Each action must lead to its own Stripe host.
+fn hosted_url(response: &Value, host: &str) -> Result<String, ProFailure> {
     let url = response
         .get("url")
         .and_then(Value::as_str)
@@ -2328,7 +2326,9 @@ fn hosted_url(response: &Value) -> Result<String, ProFailure> {
         return Err(ProFailure::Service);
     }
     let parsed = reqwest::Url::parse(url).map_err(|_| ProFailure::Service)?;
-    if parsed.scheme() != "https" || parsed.username() != "" || parsed.password().is_some() {
+    if parsed.scheme() != "https" || parsed.host_str() != Some(host) || parsed.port().is_some()
+        || !parsed.username().is_empty() || parsed.password().is_some()
+    {
         return Err(ProFailure::Service);
     }
     Ok(url.to_string())
@@ -2423,7 +2423,7 @@ pub async fn pro_checkout_url(
         &json!({ "interval": plan.interval() }),
     )
     .await?;
-    hosted_url(&response)
+    hosted_url(&response, "checkout.stripe.com")
 }
 
 #[tauri::command]
@@ -2438,7 +2438,7 @@ pub async fn pro_portal_url(
         &json!({ "action": intent.action() }),
     )
     .await?;
-    hosted_url(&response)
+    hosted_url(&response, "billing.stripe.com")
 }
 
 #[tauri::command(async)]
@@ -2574,6 +2574,19 @@ mod tests {
 
     const ACCOUNT_ID: &str = "00000000-0000-4000-8000-000000000001";
     const DEVICE_ID: &str = "00000000-0000-4000-8000-000000000003";
+
+    #[test]
+    fn repair_hosted_billing_rejects_the_other_destination() {
+        let checkout = "https://checkout.stripe.com/c/pay/cs_test_one#fid";
+        let portal = "https://billing.stripe.com/p/session/one";
+        for (host, expected, other) in [("checkout.stripe.com", checkout, portal), ("billing.stripe.com", portal, checkout)] {
+            assert_eq!(hosted_url(&json!({"url":expected}), host).unwrap(), expected);
+            for refused in [other, "http://checkout.stripe.com/", "https://checkout.stripe.com:8888/",
+                "https://billing.stripe.com.example.com/", "https://user@billing.stripe.com/"] {
+                assert_eq!(hosted_url(&json!({"url":refused}), host), Err(ProFailure::Service));
+            }
+        }
+    }
 
     fn claims(now: i64) -> EntitlementClaims {
         EntitlementClaims {

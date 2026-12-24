@@ -13,7 +13,7 @@ const NOTES = {
   "2.1.15": [
     { key: "signin", text: "Signing in from the terminal works: openlimiter login opens the approval page, and the terminal is signed in once you approve it." },
     { key: "phone", text: "Pairing a phone works from start to finish. A dropped connection on the way no longer uses up a place for a device or leaves the phone waiting." },
-    { key: "links", text: "Starting the Pro trial, Checkout, Manage billing, Get key and Docs open in your browser. Before, a press did nothing." },
+    { key: "links", text: "OpenLimiter now sends the Pro trial, Checkout, Manage billing, Get key and Docs links to your browser. Before, a press did nothing." },
     { key: "codex", text: "Signing in to a Codex account from the desktop works: OpenLimiter recognizes the page and the code the codex command prints." },
     { key: "sync", text: "Sync off means off, on the desktop and in the terminal. When the setting cannot be read, nothing is uploaded. The terminal has its own switch, openlimiter sync off." },
     { key: "readings", text: "A reading you typed by hand keeps the date you typed it, so an old number no longer looks new." },

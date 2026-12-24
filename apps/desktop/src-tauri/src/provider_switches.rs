@@ -66,7 +66,7 @@ impl ProviderSwitches {
             if !held.owned() {
                 return Err(error());
             }
-            crate::fsx::atomic_write(path, &text).map_err(|_| error())
+            crate::fsx::atomic_write_guarded(path, &text, &|| held.owned()).map_err(|_| error())
         }).map_err(|_| error())??;
         *held = next;
         Ok(())

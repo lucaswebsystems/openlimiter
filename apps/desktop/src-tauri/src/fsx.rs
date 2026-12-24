@@ -204,7 +204,7 @@ fn transient_rename_error(error: &std::io::Error) -> bool {
 
 /// Replace the destination, retrying the transient failures Windows reports,
 /// mirroring `renameWithRetry` in `packages/core/src/cache.ts:185-200`.
-fn rename_with_retry(from: &Path, to: &Path, owned: &dyn Fn() -> bool) -> Result<(), FsFailure> {
+pub(crate) fn rename_with_retry(from: &Path, to: &Path, owned: &dyn Fn() -> bool) -> Result<(), FsFailure> {
     for attempt in 0..=RENAME_ATTEMPT_LIMIT {
         if !owned() {
             return Err(FsFailure::LostLock);

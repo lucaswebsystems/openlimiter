@@ -2,7 +2,7 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::thread;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use serde_json::{Map, Value};
 use uuid::Uuid;
@@ -88,7 +88,7 @@ fn read_owner(path: &Path) -> Option<(u64, u64, String)> {
         .and_then(|text| serde_json::from_str::<Value>(&text).ok())
         .and_then(|value| Some((
             value.get("pid").and_then(Value::as_u64)?,
-            value.get("startedAt").and_then(Value::as_u64)?,
+            value.get("startedAt").or_else(|| value.get("started_at")).and_then(Value::as_u64)?,
             value.get("token").and_then(Value::as_str)?.to_string(),
         )))
 }
@@ -97,12 +97,16 @@ fn pid_alive(pid: u64) -> bool {
     if pid == 0 { return false; }
     #[cfg(unix)]
     {
-        let result = unsafe { libc::kill(pid as libc::pid_t, 0) };
-        return result == 0 || std::io::Error::last_os_error().raw_os_error() == Some(libc::EPERM);
+        let Ok(pid) = libc::pid_t::try_from(pid) else { return true };
+        let result = unsafe { libc::kill(pid, 0) };
+        return result == 0 || std::io::Error::last_os_error().raw_os_error() != Some(libc::ESRCH);
     }
     #[cfg(windows)]
     {
-        return std::process::Command::new("tasklist").args(["/FI", &format!("PID eq {pid}")]).output().map(|output| String::from_utf8_lossy(&output.stdout).contains(&pid.to_string())).unwrap_or(false);
+        // A failed query cannot prove the owner exited. The native probe also
+        // keeps a stalled tasklist process from blocking the lock deadline.
+        use crate::activity::process::{probe, Probe};
+        return !matches!(probe(pid), Probe::Missing);
     }
     #[allow(unreachable_code)]
     true
@@ -120,21 +124,63 @@ impl ConfigLock {
 
 impl Drop for ConfigLock {
     fn drop(&mut self) {
-        if self.owned() { let _ = fs::remove_dir_all(&self.path); }
+        release(&self.path, &self.token);
     }
 }
 
+/// Nobody reclaims a young lock from a live owner, so it is deleted in place.
+/// Moving it aside first would fail on Windows for as long as a waiter or a
+/// virus scanner has the stamp open, and leave the lock behind.
+/// TypeScript twin: cache.ts releaseLock.
+pub(crate) fn release(path: &Path, token: &str) {
+    let Some((_, started, observed)) = read_owner(path) else { return };
+    if observed != token { return; }
+    let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_millis() as u64;
+    if now.saturating_sub(started) >= MAX_LOCK_AGE.as_millis() as u64 / 2 {
+        reclaim(path, Some(token));
+        return;
+    }
+    for attempt in 0..10 {
+        match fs::remove_dir_all(path) {
+            Err(error) if error.kind() != std::io::ErrorKind::NotFound => thread::sleep(crate::fsx::backoff_delay(attempt)),
+            _ => return,
+        }
+    }
+}
+
+/// A second reclaimer may already have taken the lock. Only remove the
+/// directory we observed. Give a displaced owner its name back if still free.
+pub(crate) fn reclaim(path: &Path, observed_token: Option<&str>) -> bool {
+    let displaced = path.with_file_name(format!("{LOCK_DIR_NAME}.reclaim.{}", Uuid::new_v4()));
+    if crate::fsx::rename_with_retry(path, &displaced, &|| true).is_err() { return false; }
+    let same = match observed_token {
+        Some(token) => read_owner(&displaced).is_some_and(|(_, _, observed)| observed == token),
+        None => fs::symlink_metadata(displaced.join("owner.json"))
+            .is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound),
+    };
+    if same {
+        let _ = fs::remove_dir_all(displaced);
+    } else if fs::symlink_metadata(path).is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound) {
+        let _ = fs::rename(displaced, path);
+    }
+    same
+}
+
 fn lock(directory: &Path) -> Result<ConfigLock, String> {
+    lock_until(directory, Instant::now() + MAX_LOCK_AGE * 2)
+}
+
+fn lock_until(directory: &Path, deadline: Instant) -> Result<ConfigLock, String> {
     private_directory(directory)?;
     let path = lock_path(directory);
     crate::fsx::reject_symlink(&path).map_err(|_| "config_refused".to_string())?;
     let token = Uuid::new_v4().to_string();
-    loop {
+    while Instant::now() < deadline {
         match fs::create_dir(&path) {
             Ok(()) => {
                 let stamp = canonical_json(&owner_stamp(&token))?;
                 if crate::fsx::atomic_write(&path.join("owner.json"), &stamp).is_err() {
-                    let _ = fs::remove_dir_all(&path);
+                    let _ = fs::remove_dir(&path);
                     return Err("config_write_failed".to_string());
                 }
                 return Ok(ConfigLock { path, token });
@@ -142,35 +188,29 @@ fn lock(directory: &Path) -> Result<ConfigLock, String> {
             Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
                 let observed_owner = read_owner(&path);
                 if stale_lock(&path) {
-                    let displaced = path.with_file_name(format!("{LOCK_DIR_NAME}.reclaim.{}", Uuid::new_v4()));
-                    if fs::rename(&path, &displaced).is_ok() {
-                        let still_observed = match observed_owner {
-                            Some((_, _, token)) => read_owner(&displaced).is_some_and(|(_, _, observed)| observed == token),
-                            None => !displaced.join("owner.json").exists(),
-                        };
-                        if still_observed { let _ = fs::remove_dir_all(displaced); }
-                    }
+                    reclaim(&path, observed_owner.as_ref().map(|(_, _, token)| token.as_str()));
                 }
                 thread::sleep(Duration::from_millis(50));
             }
             Err(_) => return Err("config_write_failed".to_string()),
         }
     }
+    Err("config_write_failed".to_string())
 }
 
-fn write_document(directory: &Path, value: &Value) -> Result<(), String> {
-    crate::fsx::atomic_write(&config_path(directory), &canonical_json(value)?).map_err(|_| "config_write_failed".to_string())
+fn write_document(directory: &Path, value: &Value, held: &ConfigLock) -> Result<(), String> {
+    crate::fsx::atomic_write_guarded(&config_path(directory), &canonical_json(value)?, &|| held.owned()).map_err(|_| "config_write_failed".to_string())
 }
 
 pub fn write_captions(directory: &Path, captions: &str) -> Result<(), String> {
     if captions != "short" && captions != "tagged" { return Err("invalid_input".to_string()); }
-    let _held = lock(directory)?;
+    let held = lock(directory)?;
     let mut document = read_document(directory)?;
     let object = document.as_object_mut().ok_or_else(|| "config_refused".to_string())?;
     let statusline = object.entry("statusline").or_insert_with(|| Value::Object(Map::new()));
     let statusline = statusline.as_object_mut().ok_or_else(|| "config_refused".to_string())?;
     statusline.insert("captions".to_string(), Value::String(captions.to_string()));
-    write_document(directory, &document)
+    write_document(directory, &document, &held)
 }
 
 /// Run `action` holding the state lock every OpenLimiter writer shares, the
@@ -186,7 +226,7 @@ pub(crate) fn with_lock<R>(directory: &Path, action: impl FnOnce(&ConfigLock) ->
 /// document is left alone: it already reads as no choice, which a 2.1.5
 /// runtime treats as off. The caller holds the lock. TypeScript twin:
 /// config.ts setClaudePoll.
-pub(crate) fn mirror_claude_poll(directory: &Path, enabled: bool) -> Result<(), String> {
+pub(crate) fn mirror_claude_poll(directory: &Path, enabled: bool, held: &ConfigLock) -> Result<(), String> {
     if matches!(
         crate::fsx::bounded_read_result(&config_path(directory), crate::fsx::MAX_STATE_FILE_BYTES),
         Err(crate::fsx::ReadFailure::Missing)
@@ -198,7 +238,7 @@ pub(crate) fn mirror_claude_poll(directory: &Path, enabled: bool) -> Result<(), 
     let providers = object.entry("providers").or_insert_with(|| Value::Object(Map::new()));
     let providers = providers.as_object_mut().ok_or_else(|| "config_refused".to_string())?;
     providers.insert("claude".to_string(), serde_json::json!({ "poll": enabled, "recorded": true }));
-    write_document(directory, &document)
+    write_document(directory, &document, held)
 }
 
 /// Whether the legacy keys record the Claude request on: `poll` true, and
@@ -230,7 +270,7 @@ pub fn terminal_captions() -> Result<Value, String> {
 
 /// Terminal captions are free on every plan; write_captions refuses anything
 /// but the two modes, so no entitlement is read here.
-#[tauri::command]
+#[tauri::command(async)]
 pub fn set_terminal_captions(captions: String) -> Result<Value, String> {
     let directory = crate::state::state_directory().ok_or_else(|| "config_refused".to_string())?;
     write_captions(&directory, &captions)?;
@@ -446,6 +486,57 @@ mod tests {
         }
         assert_eq!(write_captions(dir.path(), "other"), Err("invalid_input".to_string()));
         assert_eq!(read_captions(dir.path()).unwrap(), "short");
+    }
+
+    #[test]
+    fn repair_a_late_reclaimer_restores_the_live_lock() {
+        let dir = TempDir::new();
+        let held = lock(dir.path()).unwrap();
+        reclaim(&held.path, Some("previous"));
+        assert!(held.owned(), "live owner was displaced");
+    }
+
+    #[test]
+    fn a_waiter_reading_the_stamp_does_not_keep_the_lock_in_place() {
+        let dir = TempDir::new();
+        let held = lock(dir.path()).unwrap();
+        let reader = fs::File::open(held.path.join("owner.json")).unwrap();
+        drop(held);
+        assert!(!lock_path(dir.path()).exists());
+        drop(reader);
+    }
+
+    #[test]
+    fn repair_a_displaced_writer_cannot_replace_the_config() {
+        let dir = TempDir::new();
+        let held = lock(dir.path()).unwrap();
+        fs::write(held.path.join("owner.json"), owner_stamp("successor").to_string()).unwrap();
+        fs::write(config_path(dir.path()), r#"{"version":1}"#).unwrap();
+        assert_eq!(write_document(dir.path(), &skeleton(), &held), Err("config_write_failed".into()));
+        assert_eq!(mirror_claude_poll(dir.path(), true, &held), Err("config_write_failed".into()));
+        assert_eq!(fs::read_to_string(config_path(dir.path())).unwrap(), r#"{"version":1}"#);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn repair_unknown_process_status_is_alive() {
+        assert!(pid_alive(u64::MAX), "a failed process query must not evict a live owner");
+        assert!(pid_alive(u64::from(std::process::id())));
+        assert!(!pid_alive(0));
+    }
+
+    #[test]
+    fn repair_expired_lock_wait_refuses_a_save() {
+        let dir = TempDir::new();
+        let held = lock(dir.path()).unwrap();
+        let deadline = Instant::now();
+        let release = thread::spawn(move || {
+            thread::sleep(Duration::from_millis(100));
+            drop(held);
+        });
+        let result = lock_until(dir.path(), deadline);
+        release.join().unwrap();
+        assert_eq!(result.err().as_deref(), Some("config_write_failed"));
     }
 
     #[test]

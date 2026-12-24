@@ -438,7 +438,7 @@ fn discard_desktop_pending(store: &dyn SecretStore) -> Result<(), AccountFailure
 }
 
 // The terminal may be closed. Keep the accepted sequence for its next upload.
-fn check_terminal_cursor(directory: &Path, discard_pending: bool) -> Result<(), AccountFailure> {
+fn check_terminal_cursor(directory: &Path, discard_pending: bool, held: &crate::cli_config::ConfigLock) -> Result<(), AccountFailure> {
     let path = directory.join(CLI_CURSOR_FILE);
     match std::fs::symlink_metadata(&path) {
         Ok(info) if info.is_file() => {}
@@ -456,6 +456,7 @@ fn check_terminal_cursor(directory: &Path, discard_pending: bool) -> Result<(), 
         || !cursor["sequence"].as_u64().is_some_and(|value| value <= 9_007_199_254_740_991)
     {
         // A missing cursor starts at zero and adopts the server's sequence.
+        if !held.owned() { return Err(AccountFailure::Storage); }
         return std::fs::remove_file(path).map_err(|_| AccountFailure::Storage);
     }
     if !discard_pending {
@@ -464,7 +465,7 @@ fn check_terminal_cursor(directory: &Path, discard_pending: bool) -> Result<(), 
     let fields = cursor.as_object_mut().ok_or(AccountFailure::Storage)?;
     fields.retain(|key, _| !matches!(key.as_str(),
         "pendingEventId" | "pendingSequence" | "pendingObservedAt" | "pendingDigest"));
-    crate::fsx::atomic_write(&path, &cursor.to_string()).map_err(|_| AccountFailure::Storage)
+    crate::fsx::atomic_write_guarded(&path, &cursor.to_string(), &|| held.owned()).map_err(|_| AccountFailure::Storage)
 }
 
 // Older terminals read this name without checking consent. Remove the entry
@@ -524,13 +525,13 @@ fn sync_choice(store: &dyn SecretStore, requested: Option<bool>) -> Result<bool,
                 return Err(AccountFailure::Storage);
             }
             let value = serde_json::json!({"version":1, "enabled":enabled, "resetDesktop":pending});
-            crate::fsx::atomic_write(&directory.join(SYNC_CONSENT_FILE), &value.to_string())
+            crate::fsx::atomic_write_guarded(&directory.join(SYNC_CONSENT_FILE), &value.to_string(), &|| held.owned())
                 .map_err(|_| AccountFailure::Storage)
         };
         // Block both writers before cleanup. A terminal that already turned
         // sync on again may have a new pending event of its own.
         if enabled == Some(true) && requested.is_some() {
-            check_terminal_cursor(&directory, reset)?;
+            check_terminal_cursor(&directory, reset, held)?;
         }
         write(reset)?;
         let enabled = enabled.ok_or(AccountFailure::Storage)?;
@@ -538,7 +539,7 @@ fn sync_choice(store: &dyn SecretStore, requested: Option<bool>) -> Result<bool,
         // A downgrade still reads this copy. It never overrides the file.
         let _ = store.store_secret(SYNC_SETTING_CREDENTIAL_ID, if enabled { "true" } else { "false" });
         if !enabled {
-            retired.and(check_terminal_cursor(&directory, true))?;
+            retired.and(check_terminal_cursor(&directory, true, held))?;
         }
         if reset && discard_desktop_pending(store).is_ok() {
             write(false)?;
@@ -2091,7 +2092,7 @@ pub fn account_oauth_reopen(app: AppHandle) -> Result<(), AccountFailure> {
         .map_err(|_| AccountFailure::OauthRejected)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn account_set_sync(
     enabled: bool,
     store: State<'_, KeyringStore>,

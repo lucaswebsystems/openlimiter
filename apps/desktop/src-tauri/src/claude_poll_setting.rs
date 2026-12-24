@@ -36,10 +36,10 @@ struct PollDocument {
     enabled: bool,
 }
 
-fn write_document(directory: &Path, enabled: bool) -> Result<(), String> {
+fn write_document(directory: &Path, enabled: bool, held: &crate::cli_config::ConfigLock) -> Result<(), String> {
     let encoded = serde_json::to_string(&PollDocument { version: DOCUMENT_VERSION, enabled })
         .map_err(|_| storage_error())?;
-    crate::fsx::atomic_write(&directory.join(crate::state::CLAUDE_POLL_FILE_NAME), &encoded)
+    crate::fsx::atomic_write_guarded(&directory.join(crate::state::CLAUDE_POLL_FILE_NAME), &encoded, &|| held.owned())
         .map_err(|_| storage_error())
 }
 
@@ -101,7 +101,7 @@ impl ClaudePollSetting {
             if due() {
                 let _ = crate::cli_config::with_lock(directory, |held| {
                     if due() && held.owned() {
-                        let _ = write_document(directory, true);
+                        let _ = write_document(directory, true, held);
                     }
                 });
             }
@@ -144,10 +144,10 @@ impl ClaudePollSetting {
             if !held.owned() {
                 return Err(storage_error());
             }
-            write_document(directory, enabled)?;
+            write_document(directory, enabled, held)?;
             #[cfg(test)]
             pause("mirror");
-            let mirrored = held.owned() && crate::cli_config::mirror_claude_poll(directory, enabled).is_ok();
+            let mirrored = held.owned() && crate::cli_config::mirror_claude_poll(directory, enabled, held).is_ok();
             Ok::<_, String>((enabled && !was_enabled, mirrored))
         })
         .map_err(|_| storage_error())??;
@@ -183,13 +183,13 @@ fn storage_error() -> String {
 }
 
 /// Read the switch.
-#[tauri::command]
+#[tauri::command(async)]
 pub fn claude_poll_enabled(setting: tauri::State<'_, ClaudePollSetting>) -> PollStatusView {
     setting.view()
 }
 
 /// Set the switch.
-#[tauri::command]
+#[tauri::command(async)]
 pub fn set_claude_poll_enabled(
     enabled: bool,
     setting: tauri::State<'_, ClaudePollSetting>,

@@ -7,7 +7,8 @@ use std::{
 };
 use tauri::Manager;
 
-const MAX_ENTRIES: usize = 4096;
+pub(crate) const LOGIN_MARKER: &str = ".openlimiter-login";
+pub(crate) const MAX_ENTRIES: usize = 4096;
 const STUB: &[u8] = b"{\"stub\":true}";
 
 fn real(root: &Path, path: &Path) -> bool {
@@ -60,6 +61,35 @@ fn resolved_reference(path: &Path) -> Option<PathBuf> {
         }
         Err(_) => None,
     }
+}
+
+/// A stopped login can remove its own marker immediately. At startup allow
+/// well beyond the client deadline for a login in another process.
+pub(crate) fn remove_login_home(home: &Path, startup: Option<SystemTime>) -> bool {
+    let Some(root) = home.ancestors().nth(3) else { return false };
+    let Some(id) = home.file_name().and_then(|name| name.to_str()) else { return false };
+    if id.len() != 32 || !id.bytes().all(|b| b.is_ascii_hexdigit())
+        || home.parent() != Some(root.join("accounts/codex").as_path())
+    {
+        return false;
+    }
+    let marker = home.join(LOGIN_MARKER);
+    if !real(root, &marker) { return false; }
+    let Ok(meta) = fs::symlink_metadata(&marker) else { return false };
+    if !meta.is_file() || meta.len() != 0 { return false; }
+    if let Some(now) = startup {
+        if !meta.modified().ok().and_then(|at| now.duration_since(at).ok())
+            .is_some_and(|age| age > Duration::from_secs(3600))
+        {
+            return false;
+        }
+    }
+    // Never recurse. A credential or any other file keeps its folder.
+    let Ok(mut entries) = fs::read_dir(home) else { return false };
+    entries.next().is_some_and(|entry| entry.is_ok_and(|file| file.path() == marker))
+        && entries.next().is_none()
+        && real(root, &marker) && fs::remove_file(marker).is_ok()
+        && real(root, home) && fs::remove_dir(home).is_ok()
 }
 
 #[derive(Default, Debug)]
@@ -119,6 +149,10 @@ pub fn cleanup(root: &Path, references: &[PathBuf], now: SystemTime) -> Counts {
                     }
                 } else if children.len() == 1 {
                     let file = children[0].path();
+                    if children[0].file_name() == LOGIN_MARKER {
+                        if remove_login_home(&path, Some(now)) { counts.folders += 1; }
+                        continue;
+                    }
                     let Ok(meta) = fs::symlink_metadata(&file) else {
                         continue;
                     };
@@ -329,6 +363,28 @@ mod tests {
         assert_eq!(counts.folders, 2);
         for name in ["real", "extra", "live", "almost"] {
             assert!(accounts.join(name).exists());
+        }
+    }
+
+    #[test]
+    fn repair_only_abandoned_login_markers_are_removed() {
+        let dir = crate::test_support::TempDir::new();
+        let root = dir.path().join("accounts/codex");
+        let now = SystemTime::now();
+        let homes: Vec<_> = (0..5).map(|_| root.join(uuid::Uuid::new_v4().simple().to_string())).collect();
+        for (index, home) in homes.iter().enumerate() {
+            fs::create_dir_all(home).unwrap();
+            let file = fs::File::create(home.join(".openlimiter-login")).unwrap();
+            if index != 1 {
+                file.set_times(fs::FileTimes::new().set_modified(now - Duration::from_secs(3601))).unwrap();
+            }
+        }
+        fs::write(homes[2].join("auth.json"), "preserve").unwrap();
+        fs::write(homes[3].join("other"), "preserve").unwrap();
+        assert_eq!(cleanup(dir.path(), &[homes[4].clone()], now).folders, 1);
+        assert!(!homes[0].exists());
+        for home in &homes[1..] {
+            assert!(home.join(".openlimiter-login").is_file());
         }
     }
 

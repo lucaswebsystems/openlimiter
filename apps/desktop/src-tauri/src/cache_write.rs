@@ -302,24 +302,8 @@ fn reclaim_stale_lock(lock_path: &Path) -> bool {
     if now.saturating_sub(started_at) < LOCK_STALE_MILLISECONDS {
         return false;
     }
-    let displaced = lock_path.with_extension(format!("reclaim.{}", uuid::Uuid::new_v4()));
-    if fs::rename(lock_path, &displaced).is_err() {
-        return false;
-    }
-    let still_observed = if owner.is_none() {
-        !displaced.join("owner.json").exists()
-    } else {
-        fs::read_to_string(displaced.join("owner.json"))
-            .ok()
-            .and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok())
-            .and_then(|value| value.get("token").and_then(serde_json::Value::as_str).map(str::to_owned))
-            .zip(owner.as_ref().and_then(|value| value.get("token").and_then(serde_json::Value::as_str).map(str::to_owned)))
-            .is_some_and(|(observed, expected)| observed == expected)
-    };
-    if still_observed {
-        let _ = fs::remove_dir_all(displaced);
-    }
-    true
+    let token = owner.as_ref().and_then(|value| value.get("token")?.as_str());
+    crate::cli_config::reclaim(lock_path, token)
 }
 
 /// Open the lock file exclusively, keeping every other process out where the
@@ -409,9 +393,7 @@ fn still_possessed(session: &PendingWrite, lock_path: &Path) -> bool {
 /// comparison then keeps a lock that changed hands in that closing instant
 /// strictly alone.
 fn release_session(lock_path: &Path, session: PendingWrite) {
-    if still_possessed(&session, lock_path) {
-        let _ = fs::remove_dir_all(lock_path);
-    }
+    crate::cli_config::release(lock_path, &session.token);
 }
 
 impl CacheWriter {

@@ -12,6 +12,7 @@
         { "url": "https://billing.stripe.com/*" },
         { "url": "https://openrouter.ai/*" },
         { "url": "https://platform.openai.com/*" },
+        { "url": "https://auth.openai.com/codex/device" },
         { "url": "https://console.anthropic.com/*" },
         { "url": "https://console.x.ai" },
         { "url": "https://console.x.ai/*" },
