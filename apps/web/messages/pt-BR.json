@@ -266,7 +266,7 @@
         "identity": "Você pode entrar com GitHub, com Google, com Microsoft ou com um link mágico enviado para o seu email. A escolha é sua e você pode vincular outro depois.",
         "stored": "A conta guarda o seu endereço de email, o identificador que o provedor de login devolve, a hora em que você criou a conta e a hora do seu último acesso.",
         "password": "Não existe senha, então não existe senha para vazar. GitHub e Google também nunca entregam a sua senha, apenas a confirmação de que você é você.",
-        "devices": "Cada aparelho em que você entra recebe um rótulo, uma data de criação e uma data de último uso, para que você veja a lista e revogue qualquer um deles."
+        "devices": "Cada aparelho em que você entra recebe um rótulo, uma data de criação e uma data de último uso, para que você veja a lista e revogue qualquer um deles. No caso de um terminal, o rótulo é o nome do computador dele, enviado quando você entra por ali."
       }
     },
     "sync": {

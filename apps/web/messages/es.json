@@ -266,7 +266,7 @@
         "identity": "Puedes entrar con GitHub, con Google, con Microsoft o con un enlace mágico enviado a tu correo. La elección es tuya y luego puedes vincular otra.",
         "stored": "La cuenta guarda tu dirección de correo, el identificador que devuelve el proveedor de inicio de sesión, la hora en que creaste la cuenta y la hora de tu último acceso.",
         "password": "No hay contraseña, así que no hay contraseña que filtrar. GitHub y Google tampoco entregan tu contraseña, solo la confirmación de que eres tú.",
-        "devices": "Cada dispositivo en el que inicias sesión recibe una etiqueta, una fecha de creación y una fecha de último uso, para que veas la lista y revoques cualquiera de ellos."
+        "devices": "Cada dispositivo en el que inicias sesión recibe una etiqueta, una fecha de creación y una fecha de último uso, para que veas la lista y revoques cualquiera de ellos. En el caso de un terminal, la etiqueta es el nombre de su equipo, que se envía cuando inicias sesión ahí."
       }
     },
     "sync": {

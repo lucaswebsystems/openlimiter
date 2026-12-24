@@ -266,7 +266,7 @@
         "identity": "You can sign in with GitHub, with Google, with Microsoft, or with a magic link sent to your email address. Which one you pick is your choice and you can link another later.",
         "stored": "The account holds your email address, the identifier the sign in provider returns, the time you created the account and the time you last signed in.",
         "password": "There is no password, so there is no password to leak. GitHub and Google never hand over your password either, only a confirmation that you are you.",
-        "devices": "Each device you sign in on gets a label, a creation time and a last seen time, so you can see the list and revoke any device from it."
+        "devices": "Each device you sign in on gets a label, a creation time and a last seen time, so you can see the list and revoke any device from it. For a terminal, the label is the name of its computer, which is sent when you sign in there."
       }
     },
     "sync": {
