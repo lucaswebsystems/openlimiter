@@ -31,6 +31,35 @@ afterEach(() => {
 });
 
 describe("application menu controls", () => {
+  it("lets the first worker cache only the app chunks loaded before it took control", async () => {
+    vi.stubEnv("NODE_ENV", "production");
+    vi.spyOn(document, "readyState", "get").mockReturnValue("complete");
+    Object.defineProperty(window, "isSecureContext", { configurable: true, value: true });
+    const worker = Object.assign(new EventTarget(), {
+      controller: null, register: async () => ({ update: vi.fn() }),
+    });
+    Object.defineProperty(navigator, "serviceWorker", { configurable: true, value: worker });
+    const fetch = vi.fn().mockResolvedValue(new Response());
+    const chunk = "/_next/static/chunks/1234.abc.js";
+    const names = [location.origin + chunk, location.origin + chunk, "https://other.invalid" + chunk,
+      location.origin + "/app/pair/api/read", location.origin + chunk + "?private=1"];
+    const previous = location.href;
+    try {
+      history.replaceState(null, "", "/app");
+      vi.stubGlobal("fetch", fetch);
+      vi.stubGlobal("performance", Object.assign(Object.create(performance), {
+        getEntriesByType: () => names.map((name) => ({ initiatorType: "script", name })),
+      }));
+      mounted = render(createElement(RegisterServiceWorker));
+      worker.dispatchEvent(new Event("controllerchange"));
+      await flush();
+      expect(fetch).toHaveBeenCalledExactlyOnceWith(chunk, { credentials: "omit" });
+    } finally {
+      vi.unstubAllGlobals();
+      history.replaceState(null, "", previous);
+    }
+  });
+
   it("registers the scoped worker and checks for a deployed update", async () => {
     vi.stubEnv("NODE_ENV", "production");
     vi.spyOn(document, "readyState", "get").mockReturnValue("complete");

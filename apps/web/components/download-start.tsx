@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect } from "react";
+import { useEffect, useRef } from "react";
 
 /**
  * Starts the file download once the next steps are on screen.
@@ -9,14 +9,13 @@ import { useEffect } from "react";
  * file starts from here rather than from the button. A file response leaves
  * this page where it is, and the manual link beside the steps covers a browser
  * that blocks it.
- *
- * ponytail: a fixed one second delay, so the reader sees the steps first; make
- * it a prop if a page ever needs another.
  */
 export function DownloadStart({ href }: { href: string }) {
+  const started = useRef<string | null>(null);
   useEffect(() => {
-    const timer = window.setTimeout(() => window.location.assign(href), 1000);
-    return () => window.clearTimeout(timer);
+    if (started.current === href) return;
+    started.current = href;
+    window.location.assign(href);
   }, [href]);
   return null;
 }

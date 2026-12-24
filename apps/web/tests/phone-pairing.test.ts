@@ -1204,11 +1204,10 @@ describe("the pair page", () => {
     await flush();
     /* One logo: the page's own lockup is the only one left once the header is gone. */
     expect(mounted.container.querySelector("main")?.classList.contains("ol-product-shell")).toBe(true);
-    /* The rule the dashboard already relies on, which this page now shares. */
-    const theme = readFileSync("app/app/theme.css", "utf8").replace(/\s+/gu, " ");
-    expect(theme).toContain(
-      "body:has(.ol-product-shell) .announce-bar, body:has(.ol-product-shell) .site-header, body:has(.ol-product-shell) > footer { display: none; }",
-    );
+    /* The product document omits the site chrome even before CSS arrives. */
+    const layout = readFileSync("app/app/layout.tsx", "utf8");
+    expect(layout).toContain("<SiteDocument");
+    expect(layout).not.toMatch(/<(?:AnnouncementBar|Nav|Footer|SiteHtml)\b/u);
   });
 
   it("says pair from the desktop app and offers the code field in a browser tab too", async () => {

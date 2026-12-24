@@ -1,5 +1,6 @@
 import { getTranslations } from "next-intl/server";
 import { BrandLockup } from "./brand";
+import { GitHubLink } from "./github-link";
 import { HeaderLocale } from "./header-locale";
 import { HeaderState } from "./header-state";
 import { NavSheet } from "./nav-sheet";
@@ -7,8 +8,7 @@ import { SiteLink } from "./site-link";
 import { GlobeGlyph } from "./hero";
 import { ThemeToggle } from "./theme-toggle";
 import { GitHubMark, SHELL } from "./ui";
-import { fetchStarCount, formatStarCount } from "@/lib/github";
-import { REPO_URL, SPONSORS_URL } from "@/lib/site";
+import { SPONSORS_URL } from "@/lib/site";
 
 /**
  * The header, the pattern's split personality (founder's order, 2026-08-10).
@@ -46,9 +46,7 @@ import { REPO_URL, SPONSORS_URL } from "@/lib/site";
  * Pro, and the button that opens the rest. The sheet is a fixed overlay, so
  * it works identically over the footage and over the frosted bar.
  *
- * The star count comes from the GitHub API at render time and is cached for
- * an hour. When that request cannot be trusted the chip renders as a plain
- * link with no number: see lib/github.ts.
+ * The GitHub link paints immediately and fills its count after hydration.
  */
 
 /**
@@ -96,10 +94,6 @@ const webAppClass =
 /* `localised` is off on the English only trees, like the footer's language
    column: their pages have no other language to link to. */
 export async function Nav({ localised = true }: { localised?: boolean }) {
-  /* U82: below a hundred, a star count argues against the project, so the
-     chip carries no number until it reaches one. */
-  const fetched = await fetchStarCount();
-  const stars = fetched !== null && fetched >= 100 ? fetched : null;
   const t = await getTranslations("nav");
   const routeLabels = await getTranslations("common.routes");
   const common = await getTranslations("common");
@@ -107,9 +101,6 @@ export async function Nav({ localised = true }: { localised?: boolean }) {
   const links = routes
     .map((route) => ({ key: route.key, label: routeLabels(route.key), href: route.href }))
     .filter((link) => link.key !== "webApp");
-
-  const starsLabel =
-    stars === null ? t("githubAria") : t("githubStarsAria", { count: stars });
 
   return (
     /* suppressHydrationWarning for the same reason the root <html> carries it:
@@ -168,16 +159,9 @@ export async function Nav({ localised = true }: { localised?: boolean }) {
               >
                 {t("sponsor")}
               </a>
-              <a
-                href={REPO_URL}
-                target="_blank"
-                rel="noopener noreferrer"
-                aria-label={starsLabel}
-                className={`${linkClass} inline-flex items-center gap-1.5`}
-              >
+              <GitHubLink className={`${linkClass} inline-flex items-center gap-1.5`}>
                 <GitHubMark className="h-[18px] w-[18px]" />
-                {stars !== null && <span className="text-sm">{formatStarCount(stars)}</span>}
-              </a>
+              </GitHubLink>
               {localised && <HeaderLocale />}
               <ThemeToggle />
               <SiteLink href="/app" className={webAppClass}>
@@ -200,11 +184,6 @@ export async function Nav({ localised = true }: { localised?: boolean }) {
                 links={links}
                 extras={[
                   { label: t("sponsor"), href: SPONSORS_URL, external: true },
-                  {
-                    label: stars === null ? "GitHub" : `GitHub · ${formatStarCount(stars)}`,
-                    href: REPO_URL,
-                    external: true,
-                  },
                 ]}
                 themeToggle={<ThemeToggle />}
               />

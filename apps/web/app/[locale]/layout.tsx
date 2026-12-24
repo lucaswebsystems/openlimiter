@@ -24,6 +24,9 @@ import {
  * and what it buys is written out in components/site-html.tsx.
  */
 
+/* An unknown segment goes straight to global-not-found, as unknown blog slugs do. */
+export const dynamicParams = false;
+
 /**
  * The five pages Next builds for every route beneath this layout.
  *

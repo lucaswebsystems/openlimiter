@@ -30,9 +30,6 @@ export const metadata: Metadata = {
 
 export default function PairPage() {
   return (
-    /* `ol-product-shell` is the dashboard's own surface: theme.css drops the
-       site header, its footer and the announcement around it, in a tab and
-       installed, so this page reads as the app with one logo. */
     <>
       <div className="ol-splash" aria-hidden="true">
         <BrandLockup

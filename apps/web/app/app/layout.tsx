@@ -3,7 +3,7 @@ import { setRequestLocale } from "next-intl/server";
 import type { ReactNode } from "react";
 import { RegisterServiceWorker } from "./register-service-worker";
 import { FollowSystemTheme } from "@/components/follow-system-theme";
-import { SiteHtml } from "@/components/site-html";
+import { SiteDocument } from "@/components/site-document";
 import { DEFAULT_LOCALE } from "@/i18n/locales";
 import { imagePalette } from "@/lib/image-palette";
 import { SITE_URL, TITLE_SUFFIX } from "@/lib/site";
@@ -35,19 +35,6 @@ import "./theme.css";
  *   `viewportFit: cover` is what makes `env(safe-area-inset-*)` report real
  *   numbers, and theme.css spends them on the shell so nothing lands under a
  *   notch or a home indicator.
- *
- * IT IS ALSO A ROOT LAYOUT NOW
- * ----------------------------
- * The site is published in five languages and `html lang` has to say which one,
- * which means the element has to be rendered by a layout that knows the locale,
- * which means `app/layout.tsx` had to go. This route therefore renders its own
- * document, through the same component the localised tree renders, so the shell
- * around the dashboard is byte for byte the one it had before.
- *
- * This surface stays English. Its copy is untouched, the language switcher is
- * suppressed because there is no Portuguese dashboard for it to point at, and
- * the middleware is told to leave `/app` alone rather than rewriting it into the
- * localised tree. See middleware.ts, UNLOCALISED_PREFIXES.
  */
 
 const title = "Quota dashboard";
@@ -123,27 +110,15 @@ export const viewport: Viewport = {
 export default function AppLayout({ children }: Readonly<{ children: ReactNode }>) {
   setRequestLocale(DEFAULT_LOCALE);
 
-  /* `analytics` off: this route is the product, not the website. It runs the
-     engine in the reader's own tab on a document they never upload, and both
-     the download page and the privacy policy promise the web app sends
-     nothing. See components/site-html.tsx. */
+  /* The product never mounts marketing navigation or analytics. */
   return (
-    <SiteHtml
+    <SiteDocument
       locale={DEFAULT_LOCALE}
-      localised={false}
-      analytics={false}
-      /* `hub` is what every dashboard screen reads from, and the marketing
-         default does not carry it. `proFeatures` is the one Pro list the lock
-         card draws, and `proPortal` holds the two plan buttons, the refund
-         line and the plan sentences the hub card and the paired phone's Pro
-         tab share with /pro. `localeSwitcher` does nothing here: only the
-         language column Footer drops when `localised` is off, and the offer
-         banner this tree never mounts, ever call it. */
-      namespaces={["common", "nav", "announce", "signIn", "hub", "proFeatures", "proPortal"]}
+      namespaces={["common", "signIn", "hub", "proFeatures", "proPortal"]}
     >
       <RegisterServiceWorker />
       <FollowSystemTheme />
       {children}
-    </SiteHtml>
+    </SiteDocument>
   );
 }

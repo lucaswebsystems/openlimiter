@@ -52,12 +52,6 @@ export default function AppPage() {
         <AppSurface
           lockup={
             <div className="flex min-w-0 items-center gap-3">
-              {/* One header for every context. The brand rule is the full
-                  lockup on every product surface: mark alone is reserved for
-                  the favicon and the desktop icon. In a browser tab the site
-                  header above also carries the lockup; the divider and the
-                  page name keep this one reading as application chrome rather
-                  than a repeat. */}
               <BrandLockup
                 markClassName="h-7 w-7 flex-none text-brand sm:h-8 sm:w-8"
                 wordClassName="ol-product-wordmark text-lg sm:text-xl"

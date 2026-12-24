@@ -710,11 +710,26 @@ body:has(main[data-quiet-chrome]) .locale-offer {
   display: flex;
   width: max-content;
   gap: var(--ol-space-4);
+}
+
+/* The reverse row starts halfway through the track. Wait for its second half. */
+.strip-track:has(.strip-clone:not(:empty)) {
   animation: strip-slide var(--strip-duration, 46s) linear infinite;
 }
 
-.strip-track-reverse {
+.strip-track-reverse:has(.strip-clone:not(:empty)) {
   animation-direction: reverse;
+}
+
+@media (scripting: none) {
+  .strip {
+    mask-image: none;
+  }
+
+  .strip-track {
+    width: 100%;
+    flex-wrap: wrap;
+  }
 }
 
 .strip:hover .strip-track,

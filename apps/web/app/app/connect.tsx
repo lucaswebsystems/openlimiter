@@ -7,7 +7,7 @@ import { buildProviderDirectory } from "./engine";
 import { BandHorizon } from "./horizon";
 import { ProviderMark } from "./marks";
 import { BROWSER_PROVIDER_STATES, Button, providerMarkCode } from "./pieces";
-import registry from "../../lib/provider-specs.generated.json";
+import registry from "./engine/generated/provider-specs.json";
 import { primaryDownloadHref, type DesktopPlatform } from "@/lib/downloads";
 import { CONNECT_COMMAND } from "@/lib/onboarding";
 
