@@ -128,6 +128,15 @@ pub(crate) fn resolve_connection(
     record: &ConnectionRecord,
     secrets: &(impl SecretStore + ?Sized),
 ) -> PollIdentity {
+    let stored = if record.provider_id == ProviderId::Openrouter || record.codex_account_id.is_some() {
+        None
+    } else {
+        secrets.read_secret(&record.id).ok()
+    };
+    resolve_with_secret(record, stored.as_ref().map(|secret| secret.as_str()))
+}
+
+pub(crate) fn resolve_with_secret(record: &ConnectionRecord, secret: Option<&str>) -> PollIdentity {
     let account_id = if record.provider_id == ProviderId::Openrouter {
         /* OpenRouter keys do not expose a stable provider account identity.
         Each saved connection is therefore the account boundary used by the
@@ -135,8 +144,7 @@ pub(crate) fn resolve_connection(
         record.id.clone()
     } else if record.provider_id == ProviderId::Codex {
         let provider_account_id = record.codex_account_id.clone().or_else(|| {
-            let stored = secrets.read_secret(&record.id).ok()?;
-            parse_codex_session_v1(&stored)
+            parse_codex_session_v1(secret?)
                 .ok()
                 .map(|session| session.account_id.to_string())
         });
@@ -148,10 +156,8 @@ pub(crate) fn resolve_connection(
         )
     } else {
         let detected = detected_provider(record.provider_id);
-        secrets
-            .read_secret(&record.id)
-            .ok()
-            .and_then(|stored| resolved_credential_account_id(detected, &stored))
+        secret
+            .and_then(|stored| resolved_credential_account_id(detected, stored))
             .unwrap_or_else(|| provider_singleton_account_id(detected))
     };
     PollIdentity {

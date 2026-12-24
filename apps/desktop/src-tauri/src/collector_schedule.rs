@@ -151,7 +151,7 @@ mod tests {
     fn schedule_honours_every_reader_cadence() {
         let cases = [
             (ReaderId::OpenrouterKey, Some(300)),
-            (ReaderId::OpenrouterCredits, Some(300)),
+            (ReaderId::OpenrouterCredits, Some(900)),
             (ReaderId::CodexUsage, Some(300)),
             (ReaderId::AntigravityQuota, Some(600)),
             (ReaderId::OpencodeUsage, Some(300)),

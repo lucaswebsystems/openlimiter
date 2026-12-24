@@ -239,28 +239,28 @@
         }
       },
       {
-        "id": "codex-desktop-unchanged",
+        "id": "codex-desktop-poll",
         "provider": "CODEX",
         "writer": "desktop",
         "sourceClass": "internal_payload",
         "observedAt": "2026-10-11T10:00:00.000Z",
         "now": "2026-10-11T10:06:59.999Z",
         "expected": {
-          "ttlSeconds": 420,
-          "expiresAt": "2026-10-11T10:07:00.000Z",
+          "ttlSeconds": 465,
+          "expiresAt": "2026-10-11T10:07:45.000Z",
           "availability": "fresh"
         }
       },
       {
-        "id": "gemini-cli-unchanged",
+        "id": "gemini-cli-poll",
         "provider": "GEMINI_CLI",
         "writer": "cli",
         "sourceClass": "internal_payload",
         "observedAt": "2026-10-11T10:00:00.000Z",
         "now": "2026-10-11T10:18:59.999Z",
         "expected": {
-          "ttlSeconds": 1140,
-          "expiresAt": "2026-10-11T10:19:00.000Z",
+          "ttlSeconds": 1185,
+          "expiresAt": "2026-10-11T10:19:45.000Z",
           "availability": "fresh"
         }
       }

@@ -55,6 +55,20 @@ function usageRows() {
   }));
 }
 
+it("retires saved UUID rows only after the same device reports a resolved account", () => {
+  const old = { ...usageRows()[0], provider: "GROK", window_id: "MONTHLY",
+    account_id: "4689d36f-392f-4f27-9a6b-a54dc8c36565", observed_at: "2026-09-01T12:00:00Z" };
+  const current = { ...old, account_id: "grok-0123456789abcdef12345678", client_version: "3.0.0", observed_at: "2026-09-02T12:00:00Z" };
+  expect(groupLatestSyncedUsage([old, current]).map(row => row.accountId)).toEqual([current.account_id]);
+  expect(groupLatestSyncedUsage([old])).toHaveLength(1);
+  expect(groupLatestSyncedUsage([old, { ...current, client_version: "2.1.14" }])).toHaveLength(2);
+  expect(groupLatestSyncedUsage([old, { ...current, device_id: undefined }])).toHaveLength(2);
+  expect(groupLatestSyncedUsage([old, { ...current, device_id: "another-device" }])).toHaveLength(2);
+  expect(groupLatestSyncedUsage([old, { ...current, observed_at: "2026-08-01T12:00:00Z" }])).toHaveLength(2);
+  expect(groupLatestSyncedUsage([current, { ...current, account_id: "grok-9876543210abcdef12345678" }])).toHaveLength(2);
+  expect(groupLatestSyncedUsage([old, current].map(row => ({ ...row, provider: "OPENROUTER" })))).toHaveLength(2);
+});
+
 const SPEND_ROWS = [
   {
     device_id: "9c1d4f60-2e83-4b17-8a5c-71e0d3f95b46",

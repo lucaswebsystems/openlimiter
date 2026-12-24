@@ -1159,6 +1159,37 @@ async function specFiles() {
  */
 export const COMPILED_FILE = path.join(specsRoot, "provider-specs.json");
 
+const SCHEDULE_FILE = path.join(repositoryRoot, "packages/core/src/contracts/meter-schedules.json");
+
+function compileSchedules(entries) {
+  const desktopSeconds = {
+    CLAUDE: 300, CODEX: 300, CURSOR: 300, GROK: 300, KIMI: 300, OPENCODE: 300,
+    OPENROUTER: 300, ANTIGRAVITY: 600, GEMINI_CLI: 900
+  };
+  const cliSeconds = 900;
+  const providers = {};
+  const freshness = {};
+  for (const entry of entries) {
+    const code = entry.honesty?.connectorId.toUpperCase();
+    if (!code || code === "MANUAL") continue;
+    const desktop = desktopSeconds[code];
+    if (!desktop) fail(entry.id, "missing poll interval");
+    const cli = code === "CLAUDE" ? desktop : cliSeconds;
+    // Dynamic model windows follow the request that reads their provider.
+    const meters = Object.fromEntries(entry.meters.map(({ meterCode }) => [meterCode, desktop]));
+    if (code === "OPENROUTER") {
+      Object.assign(meters, { KEY_LIMIT: desktop, ACCOUNT_BALANCE: 900, CREDITS: 900 });
+    }
+    providers[code] = { desktop, cli, meters };
+    // Stamped at request start, scheduled from completion. Allow maximum jitter,
+    // one late collector tick, both request timeouts and Claude's measured margin.
+    for (const seconds of [desktop, cli, ...Object.values(meters)]) {
+      freshness[seconds] = seconds + Math.floor(seconds / 5) + 60 + 2 * 15 + 15;
+    }
+  }
+  return JSON.stringify({ native: 132, fallback: 1140, cliSeconds, freshness, providers }, null, 2) + "\n";
+}
+
 /*
  * The web app deploys standalone from apps/web, where a path above the app
  * root does not exist at build time, so the artifact is mirrored into the
@@ -1388,9 +1419,9 @@ export async function generateRegistry(args = process.argv.slice(2)) {
   if (problems.length === 0) {
     const wanted = compileRegistry(compiled);
     const desktopWanted = compileDesktopRegistry(wanted);
-    for (const target of [...ARTIFACT_FILES, DESKTOP_ARTIFACT_FILE]) {
-      const isDesktop = target === DESKTOP_ARTIFACT_FILE;
-      const expected = isDesktop ? desktopWanted : wanted;
+    for (const target of [...ARTIFACT_FILES, DESKTOP_ARTIFACT_FILE, SCHEDULE_FILE]) {
+      const expected = target === DESKTOP_ARTIFACT_FILE ? desktopWanted
+        : target === SCHEDULE_FILE ? compileSchedules(compiled) : wanted;
       const destination = path.join(outputRoot, path.relative(repositoryRoot, target));
       const current = await readTarget(destination);
       const shown = path.relative(repositoryRoot, target)

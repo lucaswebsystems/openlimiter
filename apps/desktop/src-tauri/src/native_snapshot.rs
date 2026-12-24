@@ -478,10 +478,43 @@ fn account_matches(existing: Option<&str>, target: Option<&str>) -> bool {
     existing == target
 }
 
+pub(crate) type SavedAliases = BTreeMap<String, crate::poll_identity::PollIdentity>;
+
+// Resolve both sides before comparing drift times. A legacy row must never
+// escape a suppression written under the login, or vice versa.
+fn resolve_saved_ids(
+    rows: &mut Vec<Snapshot>,
+    suppressions: &mut [Suppression],
+    aliases: &SavedAliases,
+) -> bool {
+    let mut changed = false;
+    let mut resolve = |provider: &str, account: &mut Option<String>| {
+        let Some(id) = account.as_mut() else { return };
+        if let Some(login) = aliases.get(id).filter(|login| login.provider_id().code() == provider) {
+            *id = login.account_id().into();
+            changed = true;
+        }
+    };
+    for row in rows.iter_mut() {
+        resolve(&row.provider, &mut row.account_id);
+    }
+    for entry in suppressions {
+        resolve(&entry.provider, &mut entry.account_id);
+    }
+    if changed {
+        let mut seen = std::collections::BTreeSet::new();
+        rows.sort_by(|a, b| b.observed_at.cmp(&a.observed_at));
+        rows.retain(|row| !aliases.values().any(|login| login.provider_id().code() == row.provider
+            && row.account_id.as_deref() == Some(login.account_id())) || seen.insert(identity(row)));
+    }
+    changed
+}
+
 /// Read only display access to the same validated cache rows used by native writers.
 /// A suppression withdraws a reading until that identity has a newer observation.
-pub(crate) fn surface_snapshots(text: Option<&str>) -> Result<Vec<Snapshot>, CacheWriteError> {
-    let (rows, suppressions) = read_document_for_surface(text, true)?;
+pub(crate) fn surface_snapshots(text: Option<&str>, aliases: &SavedAliases) -> Result<Vec<Snapshot>, CacheWriteError> {
+    let (mut rows, mut suppressions) = read_document_for_surface(text, true)?;
+    resolve_saved_ids(&mut rows, &mut suppressions, aliases);
     Ok(rows
         .into_iter()
         .filter(crate::data_rules::display_eligible)
@@ -495,8 +528,9 @@ pub(crate) fn surface_snapshots(text: Option<&str>) -> Result<Vec<Snapshot>, Cac
         .collect())
 }
 
+#[cfg(test)]
 pub(crate) fn display_snapshots(text: Option<&str>) -> Vec<Snapshot> {
-    surface_snapshots(text).unwrap_or_default()
+    surface_snapshots(text, &SavedAliases::new()).unwrap_or_default()
 }
 
 fn identity(row: &Snapshot) -> String {
@@ -524,7 +558,7 @@ fn fold(
     account_id: Option<&str>,
     report: &CacheReport,
 ) -> Result<String, CacheWriteError> {
-    fold_read(text, provider, account_id, report, None)
+    fold_read(text, provider, account_id, report, None, &[])
 }
 
 /// `fold` for a Claude poll read observed at `read_at`, whose session and
@@ -539,8 +573,15 @@ fn fold_read(
     account_id: Option<&str>,
     report: &CacheReport,
     read_at: Option<u64>,
+    retired: &[&str],
 ) -> Result<String, CacheWriteError> {
     let (mut rows, mut suppressions) = read_document(text)?;
+    // Retire the old key and its drift marker in the same cache generation.
+    let keep = |code: &str, id: Option<&str>| {
+        code != provider || id == account_id || id.is_none_or(|id| !retired.contains(&id))
+    };
+    rows.retain(|row| keep(&row.provider, row.account_id.as_deref()));
+    suppressions.retain(|row| keep(&row.provider, row.account_id.as_deref()));
     match report {
         CacheReport::Success(incoming) => {
             let partial = !incoming.is_empty()
@@ -800,6 +841,35 @@ pub fn write_report_with(
     report: CacheReport,
     weekly_complete: bool,
 ) -> Result<(), CacheWriteError> {
+    commit_report(writer, provider, account_id, report, weekly_complete, &[])
+}
+
+pub(crate) fn write_saved_report(
+    writer: &CacheWriter,
+    transaction: &crate::connections::LockedConnectionTransaction<'_>,
+    secrets: &impl crate::credentials::SecretStore,
+    account_id: &str,
+    report: CacheReport,
+    previous: Option<&str>,
+) -> Result<(), CacheWriteError> {
+    let current = transaction.current();
+    let retired: Vec<_> = transaction.records().iter()
+        .filter(|record| record.provider_id == current.provider_id &&
+            (record.id == current.id || crate::poll_identity::resolve_connection(record, secrets).account_id() == account_id))
+        .map(|record| record.id.as_str())
+        .chain(previous)
+        .collect();
+    commit_report(writer, current.provider_id.code(), Some(account_id), report, false, &retired)
+}
+
+fn commit_report(
+    writer: &CacheWriter,
+    provider: &str,
+    account_id: Option<&str>,
+    report: CacheReport,
+    weekly_complete: bool,
+    retired: &[&str],
+) -> Result<(), CacheWriteError> {
     /* The session row joins the weeklies in the authoritative file, where a
     legacy status line payload cannot overwrite it (2.1.7). TypeScript twin:
     cli.ts refreshCommand persist. */
@@ -848,7 +918,7 @@ pub fn write_report_with(
         .map(|observed| (provider, account_id, observed));
     for round in 0..2 {
         let begun = writer.begin()?;
-        let text = match fold_read(begun.text.as_deref(), provider, account_id, &main_report, read_at) {
+        let text = match fold_read(begun.text.as_deref(), provider, account_id, &main_report, read_at, retired) {
             Ok(text) => text,
             Err(error) => {
                 writer.abort(begun.generation);
@@ -942,16 +1012,17 @@ pub fn purge_connection_rows(
     Err(CacheWriteError::Busy)
 }
 
-pub fn prune_cache(writer: &CacheWriter, now: u64) -> Result<usize, CacheWriteError> {
+pub fn prune_cache(writer: &CacheWriter, now: u64, aliases: &SavedAliases) -> Result<usize, CacheWriteError> {
     let (begun, opaque_removed) = writer.begin_retaining(|row| {
         row["observedAt"].as_str().and_then(epoch_ms_from_rfc3339)
             .is_some_and(|at| at >= now.saturating_sub(crate::data_rules::RETENTION_MS))
     })?;
     let result = (|| {
-        let (mut rows, suppressions) = read_document_for_surface(begun.text.as_deref(), true)?;
+        let (mut rows, mut suppressions) = read_document_for_surface(begun.text.as_deref(), true)?;
         let before = rows.len();
+        let migrated = resolve_saved_ids(&mut rows, &mut suppressions, aliases);
         rows.retain(|row| crate::data_rules::retained(row, now));
-        if rows.len() == before && opaque_removed == 0 {
+        if !migrated && rows.len() == before && opaque_removed == 0 {
             writer.abort(begun.generation);
             return Ok(0);
         }

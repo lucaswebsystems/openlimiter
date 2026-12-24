@@ -11,7 +11,7 @@ use crate::commands::{
 use crate::connections::{now_epoch_ms, ConnectionsStore};
 use crate::credentials::SecretStore;
 use crate::native_readers::parse_body;
-use crate::native_snapshot::{iso_from_epoch_ms, write_report, CacheReport};
+use crate::native_snapshot::{iso_from_epoch_ms, write_saved_report, CacheReport};
 use crate::net::Transport;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
@@ -99,19 +99,6 @@ fn probe_failure(failure: ProbeFailure) -> CollectorFailure {
     }
 }
 
-async fn commit_report(
-    writer: Arc<CacheWriter>,
-    provider: String,
-    account_id: String,
-    report: CacheReport,
-) -> bool {
-    tauri::async_runtime::spawn_blocking(move || {
-        write_report(&writer, &provider, Some(&account_id), report)
-    })
-    .await
-    .is_ok_and(|result| result.is_ok())
-}
-
 #[derive(Clone, Copy)]
 pub enum CollectionMode {
     Test,
@@ -126,7 +113,6 @@ pub async fn collect_core<T: Transport>(
     connection_id: String,
     mode: CollectionMode,
 ) -> Result<CollectionOutcome, CommandFailure> {
-    let record = connections.get(&connection_id)?;
     let outcome = commands::probe_core(
         connections,
         secrets,
@@ -136,7 +122,7 @@ pub async fn collect_core<T: Transport>(
         },
     )
     .await?;
-    let (generation, reader, status, body, retry_after) = match outcome {
+    let (generation, reader, account_id, status, body, retry_after) = match outcome {
         ProbeOutcome::TransportFailure {
             attempt_generation: _,
             failure,
@@ -151,6 +137,7 @@ pub async fn collect_core<T: Transport>(
             ));
         }
         ProbeOutcome::Response {
+            account_id,
             attempt_generation,
             reader_id,
             status,
@@ -160,6 +147,7 @@ pub async fn collect_core<T: Transport>(
         } => (
             attempt_generation,
             reader_id,
+            account_id,
             status,
             body,
             retry_after_seconds,
@@ -184,19 +172,23 @@ pub async fn collect_core<T: Transport>(
         ));
     };
     let observed_ms = now_epoch_ms();
-    let Some(snapshots) = parse_body(reader, &body, observed_ms, &record.id) else {
+    let account = account_id.as_str();
+    let commit = |report| -> Result<bool, CommandFailure> {
+        // A pause, disconnect or replacement during the request wins.
+        connections.with_locked_connection(&connection_id, |transaction| {
+            let current = transaction.current();
+            if !current.is_active() {
+                return Err(CommandFailure::Paused);
+            }
+            if current.attempt_generation != generation || current.body_delivered_generation != Some(generation) {
+                return Err(CommandFailure::StaleGeneration);
+            }
+            Ok(write_saved_report(&writer, transaction, secrets, account, report, None).is_ok())
+        })
+    };
+    let Some(snapshots) = parse_body(reader, &body, observed_ms, account) else {
         let observed_at = iso_from_epoch_ms(observed_ms).ok_or(CommandFailure::Protocol)?;
-        let suppressed = if matches!(mode, CollectionMode::Refresh) {
-            commit_report(
-                writer,
-                record.provider_id.code().to_string(),
-                record.id.clone(),
-                CacheReport::Drift { observed_at },
-            )
-            .await
-        } else {
-            true
-        };
+        let suppressed = commit(CacheReport::Drift { observed_at })?;
         commands::complete_attempt_core(
             connections,
             CompleteAttemptInput {
@@ -217,25 +209,7 @@ pub async fn collect_core<T: Transport>(
             retry_after,
         ));
     };
-    if matches!(mode, CollectionMode::Test) {
-        commands::complete_attempt_core(
-            connections,
-            CompleteAttemptInput {
-                connection_id: connection_id.clone(),
-                attempt_generation: generation,
-                disposition: AttemptDisposition::ParsedTest,
-            },
-        )?;
-        schedule_after(connections, &connection_id, true, false, None)?;
-        return Ok(CollectionOutcome::Tested { connection_id });
-    }
-    let committed = commit_report(
-        writer,
-        record.provider_id.code().to_string(),
-        record.id.clone(),
-        CacheReport::Success(snapshots),
-    )
-    .await;
+    let committed = commit(CacheReport::Success(snapshots))?;
     commands::complete_attempt_core(
         connections,
         CompleteAttemptInput {
@@ -256,7 +230,10 @@ pub async fn collect_core<T: Transport>(
         retry_after,
     )?;
     Ok(if committed {
-        CollectionOutcome::CacheCommitted { connection_id }
+        match mode {
+            CollectionMode::Test => CollectionOutcome::Tested { connection_id },
+            CollectionMode::Refresh => CollectionOutcome::CacheCommitted { connection_id },
+        }
     } else {
         CollectionOutcome::failed(
             &connection_id,
@@ -276,8 +253,6 @@ mod tests {
     use crate::commands::{connect_core, ConnectProviderInput};
     use crate::connections::{ConnectionRecord, ConnectionsStore};
     use crate::credentials::SecretStore;
-    use crate::data_rules::ConnectionIdentities;
-    use crate::poll_identity::{detected_provider, resolve_connection};
     use crate::reader_registry::{CredentialKind, ProviderId};
     use crate::test_support::{InMemorySecrets, RecordingTransport, TempDir};
     use tauri::test::mock_builder;
@@ -329,31 +304,6 @@ mod tests {
                 connection_id: record.id.clone()
             }
         );
-    }
-
-    fn active_connection_identities(
-        connections: &ConnectionsStore,
-        secrets: &InMemorySecrets,
-    ) -> std::collections::BTreeMap<String, (String, String)> {
-        connections
-            .list()
-            .expect("saved connections")
-            .into_iter()
-            .filter(|record| record.is_active())
-            .map(|record| {
-                let identity = resolve_connection(&record, secrets);
-                (
-                    record.id,
-                    (
-                        detected_provider(record.provider_id)
-                            .slug()
-                            .to_uppercase()
-                            .replace('-', "_"),
-                        identity.account_id().to_string(),
-                    ),
-                )
-            })
-            .collect()
     }
 
     async fn collect_fixture(
@@ -481,28 +431,16 @@ mod tests {
         );
 
         let cache = fs::read_to_string(dir.path().join(CACHE_FILE_NAME)).expect("fixture cache");
-        let rows = crate::native_snapshot::display_snapshots(Some(&cache));
-        let identity = resolve_connection(&record, &secrets);
-        let identities = std::collections::BTreeMap::from([(
-            record.id.clone(),
-            (
-                detected_provider(record.provider_id)
-                    .slug()
-                    .to_uppercase()
-                    .replace('-', "_"),
-                identity.account_id().to_string(),
-            ),
-        )]);
         let app = mock_builder()
             .manage(connections)
-            .manage(ConnectionIdentities(std::sync::Mutex::new(identities)))
+            .manage(secrets)
             .build(tauri::generate_context!(test = true))
             .expect("mock desktop app");
         let projection = crate::data_rules::for_app(
             app.handle(),
-            rows,
+            Some(&cache),
             crate::connections::now_epoch_ms() as i64,
-        );
+        ).unwrap();
         let window_payload = serde_json::json!({
             "version": 2,
             "snapshots": projection.snapshots,
@@ -542,18 +480,16 @@ mod tests {
         collect_openrouter_record(&dir, &connections, &secrets, &second).await;
 
         let cache = fs::read_to_string(dir.path().join(CACHE_FILE_NAME)).expect("fixture cache");
-        let rows = crate::native_snapshot::display_snapshots(Some(&cache));
-        let identities = active_connection_identities(&connections, &secrets);
         let app = mock_builder()
             .manage(connections)
-            .manage(ConnectionIdentities(std::sync::Mutex::new(identities)))
+            .manage(secrets)
             .build(tauri::generate_context!(test = true))
             .expect("mock desktop app");
         let projection = crate::data_rules::for_app(
             app.handle(),
-            rows,
+            Some(&cache),
             crate::connections::now_epoch_ms() as i64,
-        );
+        ).unwrap();
         let received: std::collections::BTreeSet<_> = projection
             .snapshots
             .iter()
@@ -596,18 +532,16 @@ mod tests {
             .expect("select one Free account");
 
         let cache = fs::read_to_string(dir.path().join(CACHE_FILE_NAME)).expect("fixture cache");
-        let rows = crate::native_snapshot::display_snapshots(Some(&cache));
-        let identities = active_connection_identities(&connections, &secrets);
         let app = mock_builder()
             .manage(connections)
-            .manage(ConnectionIdentities(std::sync::Mutex::new(identities)))
+            .manage(secrets)
             .build(tauri::generate_context!(test = true))
             .expect("mock desktop app");
         let projection = crate::data_rules::for_app(
             app.handle(),
-            rows,
+            Some(&cache),
             crate::connections::now_epoch_ms() as i64,
-        );
+        ).unwrap();
         let received: Vec<_> = projection
             .snapshots
             .iter()

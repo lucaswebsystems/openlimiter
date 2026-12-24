@@ -1170,13 +1170,9 @@ pub fn parse_body(
         ReaderId::KimiUsage => parse_kimi(body, now_ms, account_id),
         ReaderId::CursorUsage => cursor::parse(body, now_ms, account_id),
     }?;
-    // A reading remains live for its provider cadence, not a one minute
-    // repaint budget. Explicit only readers retain their existing expiry.
-    if reader.base_seconds() > 0 {
-        let expires = iso_from_epoch_ms(now_ms.saturating_add(reader.base_seconds() * 1_000))?;
-        for row in &mut rows {
-            row.expires_at = expires.clone();
-        }
+    for row in &mut rows {
+        let ttl = crate::reader_registry::freshness_seconds(&row.provider, &row.meter, "desktop", &row.source);
+        row.expires_at = iso_from_epoch_ms(now_ms.saturating_add(ttl * 1_000))?;
     }
     Some(rows)
 }
@@ -1266,7 +1262,7 @@ mod tests {
             assert!(!rows.is_empty());
             assert!(rows.iter().all(|row| {
                 epoch_ms_from_rfc3339(&row.expires_at)
-                    == Some(now() + reader.base_seconds() * 1_000)
+                    == Some(now() + crate::reader_registry::freshness_seconds(provider, &row.meter, "desktop", &row.source) * 1_000)
             }));
             assert!(rows.iter().all(|row| {
                 row.provider == provider

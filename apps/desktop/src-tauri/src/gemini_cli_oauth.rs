@@ -19,8 +19,9 @@ use crate::provider_detection::{
 };
 use crate::request_policy::{GateRejection, RequestPolicy};
 
-pub const REFRESH_SECONDS: u64 = 900;
-const SNAPSHOT_TTL_SECONDS: u64 = 1_200;
+fn refresh_seconds() -> u64 {
+    crate::reader_registry::desktop_seconds("GEMINI_CLI", "")
+}
 const BLOCKED_BACKOFF_SECONDS: u64 = 86_400;
 const MAX_RESET_HORIZON_SECONDS: u64 = 2_678_400 + 3_600;
 const MAX_THROTTLE_ENTRIES: usize = 128;
@@ -143,7 +144,7 @@ impl GeminiCliOauthRuntime {
         }
         inner.next_allowed.insert(
             account_id.to_string(),
-            now_ms.saturating_add(REFRESH_SECONDS.saturating_mul(1_000)),
+            now_ms.saturating_add(refresh_seconds().saturating_mul(1_000)),
         );
         Ok(inner
             .projects
@@ -246,8 +247,6 @@ fn quota_snapshots(body: &str, now_ms: u64, account_id: &str) -> Option<Vec<Snap
     let root: Value = serde_json::from_str(body).ok()?;
     let buckets = root.get("buckets")?.as_array()?;
     let observed_at = iso_from_epoch_ms(now_ms)?;
-    let expires_at =
-        iso_from_epoch_ms(now_ms.saturating_add(SNAPSHOT_TTL_SECONDS.saturating_mul(1_000)))?;
     let mut seen = BTreeSet::new();
     let mut snapshots = Vec::new();
     for entry in buckets {
@@ -278,6 +277,7 @@ fn quota_snapshots(body: &str, now_ms: u64, account_id: &str) -> Option<Vec<Snap
             MAX_RESET_HORIZON_SECONDS,
         )?;
         let value = ((1.0 - remaining).clamp(0.0, 1.0) * 1_000.0).round() / 10.0;
+        let ttl = crate::reader_registry::freshness_seconds("GEMINI_CLI", &meter, "desktop", "internal_payload");
         snapshots.push(Snapshot {
             provider: "GEMINI_CLI".to_string(),
             meter,
@@ -291,7 +291,7 @@ fn quota_snapshots(body: &str, now_ms: u64, account_id: &str) -> Option<Vec<Snap
             source: "internal_payload".to_string(),
             precision: "estimated".to_string(),
             observed_at: observed_at.clone(),
-            expires_at: expires_at.clone(),
+            expires_at: iso_from_epoch_ms(now_ms.saturating_add(ttl * 1_000))?,
             labels: ConnectorLabels {
                 credential_origin: "official-local-tool".to_string(),
                 data_interface_status: "internal-endpoint".to_string(),
@@ -602,7 +602,7 @@ fn complete_outcome(
                 DetectedProviderId::GeminiCli,
                 &account_id,
                 now_ms,
-                REFRESH_SECONDS,
+                refresh_seconds(),
             );
             false
         }
@@ -628,7 +628,7 @@ fn complete_outcome(
                 DetectedProviderId::GeminiCli,
                 &account_id,
                 now_ms,
-                REFRESH_SECONDS,
+                refresh_seconds(),
             );
             false
         }
@@ -839,6 +839,11 @@ mod tests {
         let detection = detection(&dir);
         let account_ids = detection.account_ids(DetectedProviderId::GeminiCli);
         assert_eq!(account_ids.len(), 1);
+        let body = String::from_utf8(quota_body()).unwrap();
+        for row in quota_snapshots(&body, NOW, &account_ids[0]).unwrap() {
+            let ttl = crate::reader_registry::freshness_seconds(&row.provider, &row.meter, "desktop", &row.source);
+            assert_eq!(row.expires_at, iso_from_epoch_ms(NOW + ttl * 1_000).unwrap());
+        }
         let runtime = GeminiCliOauthRuntime::default();
         let transport = ScriptedTransport::new(vec![
             (200, load_body(), None),
@@ -873,7 +878,7 @@ mod tests {
             &transport,
             Arc::clone(&cache_writer),
             account_ids[0].clone(),
-            NOW + REFRESH_SECONDS * 1_000,
+            NOW + refresh_seconds() * 1_000,
         )
         .await;
         assert!(matches!(due, GeminiCliOutcome::CacheCommitted { .. }));

@@ -55,6 +55,8 @@ export type SyncedApiSpendResult =
   | { ok: false; reason: "unconfigured" | "signed_out" | "unavailable" };
 
 interface UsageRow {
+  device_id: string | null;
+  client_version: string | null;
   provider: string;
   account_id: string;
   window_id: string;
@@ -157,6 +159,8 @@ function rowOf(value: unknown): UsageRow | null {
     return null;
   }
   return {
+    device_id: typeof row.device_id === "string" && ACCOUNT_PATTERN.test(row.device_id) ? row.device_id : null,
+    client_version: typeof row.client_version === "string" ? row.client_version : null,
     provider,
     account_id: accountId,
     window_id: windowId,
@@ -171,9 +175,25 @@ function rowOf(value: unknown): UsageRow | null {
 
 export function groupLatestSyncedUsage(values: unknown[]): SyncedProviderUsage[] {
   const latest = new Map<string, UsageRow>();
+  const resolved = new Map<string, string>();
+  const rows: UsageRow[] = [];
   for (const value of values) {
     const row = rowOf(value);
     if (row === null) continue;
+    rows.push(row);
+    // A 2.x device can still report both saved and detected accounts. Only a
+    // complete 3.x snapshot retires its own earlier connection identifiers.
+    if (row.device_id && Number(row.client_version?.split(".")[0]) >= 3 &&
+        /^(CODEX|OPENCODE|GROK|KIMI|CURSOR)$/u.test(row.provider) &&
+        row.account_id.startsWith(row.provider.toLowerCase() + "-") &&
+        /-[a-f0-9]{24}$/u.test(row.account_id)) {
+      const key = row.device_id + "/" + row.provider;
+      if ((resolved.get(key) ?? "") < row.observed_at) resolved.set(key, row.observed_at);
+    }
+  }
+  for (const row of rows) {
+    if (row.device_id && /^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/u.test(row.account_id) &&
+        (resolved.get(row.device_id + "/" + row.provider) ?? "") >= row.observed_at) continue;
     const key = `${row.provider}${row.account_id}${row.window_id}`;
     const previous = latest.get(key);
     if (previous === undefined || Date.parse(row.observed_at) > Date.parse(previous.observed_at)) {

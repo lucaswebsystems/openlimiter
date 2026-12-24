@@ -23,7 +23,11 @@ const CONNECTOR_PROVIDERS: Readonly<Record<string, ProviderCode | undefined>> = 
 
 /** A numeric quota row, identified by its contract rather than its meter name. */
 export function isKnownQuotaMeter(snapshot: Snapshot): boolean {
-  if (!providerMeterVisible(snapshot.provider, snapshot.meter)) return false;
+  // The sync envelope omits verification labels. The desktop already excluded
+  // legacy Cursor meters before uploading the resolved account.
+  const syncedCursor = snapshot.provider === "CURSOR" && snapshot.provenance?.observedVia === "remote_http" &&
+    /^cursor-[a-f0-9]{24}$/u.test(snapshot.accountId ?? "");
+  if (!syncedCursor && !providerMeterVisible(snapshot.provider, snapshot.meter)) return false;
   const presentation = providerMeterPresentation(snapshot.provider, snapshot.meter);
   if (snapshot.availability !== undefined) return presentation?.displayAvailability === true;
   if (presentation?.valueSemantics === "balance") {
@@ -42,12 +46,14 @@ function safeAccountLabel(label: string | undefined, accountId: string): string 
 }
 
 function providerExpiry(snapshot: Snapshot, now: string): string {
+  if (snapshot.expiresAt === snapshot.observedAt) return snapshot.expiresAt;
   return freshnessPolicy({
     sourceClass: snapshot.source,
     observedAt: snapshot.observedAt,
     now,
     provider: snapshot.provider,
-    writer: "desktop",
+    meter: snapshot.meter,
+    writer: snapshot.writer ?? "desktop",
   }).expiresAt;
 }
 
@@ -67,11 +73,8 @@ function heldExpiry(snapshot: Snapshot, now: string): string | null {
 /**
  * The readings the web app may draw.
  *
- * Every reading follows the shared stale rule by `heldExpiry`, with the
- * provider poll policy as its refresh horizon: Codex is seven minutes, Claude
- * seven minutes and forty five seconds, Antigravity thirteen minutes and the
- * conservative fallback nineteen minutes. Every account with a reading in
- * those seven days shows, as on the
+ * Each meter follows its own poll policy. Every account with a reading in
+ * the last seven days shows, as on the
  * desktop, so a quiet second login stays beside a current one, stale. Legacy
  * default identities lose whenever an identified account for the same
  * provider exists.
@@ -144,11 +147,13 @@ export function snapshotsFromSyncedUsage(
       source: "documented_api",
       precision: "exact",
       observedAt: window.observedAt,
-      expiresAt: freshnessPolicy({
+      // An already stale reading has no remaining fresh time.
+      expiresAt: window.stale ? window.observedAt : freshnessPolicy({
         sourceClass: "documented_api",
         observedAt: window.observedAt,
         now,
         provider: provider.provider,
+        meter: window.windowName,
         writer: "desktop",
       }).expiresAt,
       accountId: provider.accountId,

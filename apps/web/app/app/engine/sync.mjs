@@ -61,6 +61,7 @@ const MIRROR = {
       "policy.ts",
       "provider-presentation.ts",
       "contracts/claude-presentation.json",
+      "contracts/meter-schedules.json",
       "schedule.ts",
       "acquire/antigravity-meters.ts",
     ],

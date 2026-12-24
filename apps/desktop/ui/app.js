@@ -725,7 +725,7 @@ window.setInterval(tickDesktopTrial, 60_000);
 async function collect(now) {
   const cacheRead = await readCache();
   if (!cacheRead.ok && cacheRead.reason !== BACKEND_ABSENT) {
-    throw new Error("The cached readings could not be read.");
+    throw new Error(cacheRead.message === "cache_invalid" ? "cache_invalid" : "cache_unreadable");
   }
   const manualRead = await readManual();
   return projectReadings(cacheRead.ok ? cacheRead.value : null, manualRead.ok ? manualRead.value : null, now);
@@ -747,6 +747,7 @@ let selectedHomeProviders = [];
 /* The rows on screen, held so a failed read can age them out by the one
    freshness policy rather than leave them frozen. */
 let heldSnapshots = [];
+let cacheError = null;
 /* Everything else the list was last drawn from, so a failed read redraws the
    same tools with only the readings aged. */
 let inventory = { flags: [], detections: null, connections: [], removed: [] };
@@ -826,11 +827,13 @@ async function repaintHome() {
     );
 
     heldSnapshots = visible;
+    cacheError = collected.cacheError;
     inventory = { flags: collected.flags, detections, connections, removed };
     spendStatus = spendResult.ok ? spendResult.value : null;
     paintTools(visible, now);
     paintKeys(now);
-    if (elements.refreshStatus?.textContent === say("cacheUnreadable")) elements.refreshStatus.textContent = "";
+    if (cacheError && elements.refreshStatus) elements.refreshStatus.textContent = say("cacheUnreadable");
+    else if (elements.refreshStatus?.textContent === say("cacheUnreadable")) elements.refreshStatus.textContent = "";
     paintFailures(visibleFailures);
 
     const notificationSamples = alertSamples(visible, now);
@@ -851,6 +854,7 @@ async function repaintHome() {
        on screen (fresh, or stale with its age), and says why in one sentence. */
     const now = new Date().toISOString();
     heldSnapshots = holdReadings(heldSnapshots, now, claudePoll === true);
+    cacheError = error?.message === "cache_invalid" ? "cache_invalid" : "cache_unreadable";
     paintTools(heldSnapshots, now);
     if (elements.refreshStatus) elements.refreshStatus.textContent = say("cacheUnreadable");
     await setTrayStatus({ providers: [], trialOffered });
@@ -942,7 +946,7 @@ function paintTools(snapshots, now) {
   } else {
     patchLimits(elements.usageRows, usage);
   }
-  if (elements.usageEmpty !== null) elements.usageEmpty.hidden = usage.length !== 0;
+  if (elements.usageEmpty !== null) elements.usageEmpty.hidden = cacheError !== null || usage.length !== 0;
   const key = limitsKey(tools);
   if (key !== drawnTools) {
     drawnTools = key;

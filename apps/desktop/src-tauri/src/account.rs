@@ -1366,9 +1366,10 @@ fn usage_samples_from_cache_text(
     envelope_observed_at: &str,
     now: time::OffsetDateTime,
 ) -> Result<Vec<UsageSample>, AccountFailure> {
-    serde_json::from_str::<serde_json::Value>(raw).map_err(|_| AccountFailure::Storage)?;
-    let snapshots = crate::native_snapshot::surface_snapshots(Some(raw))
-        .map_err(|_| AccountFailure::Storage)?;
+    let document = serde_json::from_str::<serde_json::Value>(raw).map_err(|_| AccountFailure::Storage)?;
+    if document.get("cacheError").is_some() {
+        return Err(AccountFailure::Storage);
+    }
     // Use the same account witnesses and hidden meters as the window. A
     // removed connection can still have readings in either cache.
     let directory = crate::state::state_directory().ok_or(AccountFailure::Storage)?;
@@ -1378,22 +1379,11 @@ fn usage_samples_from_cache_text(
     for provider in configured_providers {
         active.entry(provider.clone()).or_default();
     }
-    for record in crate::connections::ConnectionsStore::at_state_directory()
-        .list().map_err(|_| AccountFailure::Storage)?
-    {
-        let accounts = active.entry(record.provider_id.code().to_string()).or_default();
-        // The collector stores readings under the record's own id, and every
-        // failure and detected login under the identity the poller resolved.
-        let resolved = crate::poll_identity::resolve_connection(&record, store).account_id().to_string();
-        for id in [record.id, resolved] {
-            match record.pause_reason {
-                None => { accounts.insert(id); }
-                // Only a person's own pause outranks a login found on this computer.
-                Some(crate::connections::PauseReason::PausedByUser) => { accounts.remove(&id); }
-                Some(_) => {}
-            }
-        }
-    }
+    let records = crate::connections::ConnectionsStore::at_state_directory()
+        .list().map_err(|_| AccountFailure::Storage)?;
+    let aliases = crate::data_rules::saved_policy(&records, store, &mut active);
+    let snapshots = crate::native_snapshot::surface_snapshots(Some(raw), &aliases)
+        .map_err(|_| AccountFailure::Storage)?;
     let snapshots = crate::data_rules::project(snapshots, now_ms as i64, &active, &Default::default()).snapshots;
     usage_samples_from_cache(
         &serde_json::json!({ "snapshots": snapshots }),
@@ -1413,7 +1403,7 @@ fn sync_rows(
     };
     let mut usage = Vec::new();
     if !configured.is_empty() {
-        if let Some(raw) = crate::state::read_cache() {
+        if let Some(raw) = crate::state::read_cache_document().map_err(|_| AccountFailure::Storage)? {
             usage = usage_samples_from_cache_text(
                 store, &raw, &configured, observed_at, time::OffsetDateTime::now_utc(),
             )?;
@@ -2619,7 +2609,7 @@ mod tests {
     }
 
     #[test]
-    fn sync_consent_uploads_a_connected_account_under_either_id_its_readings_carry() {
+    fn sync_consent_uploads_legacy_and_current_readings_under_one_resolved_id() {
         use crate::connections::{ConnectionRecord, ConnectionsStore};
         let store = InMemorySecrets::new();
         cache_sync_reading(&store);
@@ -2649,11 +2639,35 @@ mod tests {
             "base_seconds": crate::reader_registry::ReaderId::GrokUsage.base_seconds(), "status": "READY_TO_ENABLE", "legacy_grandfathered": false
         })).unwrap();
         connections.insert(record).unwrap();
-        let mut both = vec![account, "grok-connection".to_string()];
-        both.sort();
-        assert_eq!(uploaded_usage_accounts(&store), both);
+        assert_eq!(uploaded_usage_accounts(&store), [account.clone()]);
+        document["snapshots"].as_array_mut().unwrap().remove(0);
+        std::fs::write(&cache, document.to_string()).unwrap();
+        assert_eq!(uploaded_usage_accounts(&store), [account.clone()]);
+        document["suppressions"] = serde_json::json!([{
+            "provider": "GROK", "accountId": account, "reason": "drift",
+            "suppressedAt": document["snapshots"][0]["observedAt"]
+        }]);
+        std::fs::write(&cache, document.to_string()).unwrap();
+        assert!(uploaded_usage_accounts(&store).is_empty(), "drift under the resolved id must hide the old row");
+        let aliases = crate::data_rules::saved_policy(&connections.list().unwrap(), &store, &mut Default::default());
+        let writer = crate::cache_write::CacheWriter::at_state_directory();
+        crate::native_snapshot::prune_cache(&writer, crate::connections::now_epoch_ms(), &aliases).unwrap();
+        let migrated = std::fs::read_to_string(&cache).unwrap();
+        assert!(!migrated.contains("grok-connection"));
+        assert!(migrated.contains(&account));
+        assert!(uploaded_usage_accounts(&store).is_empty());
+        document["suppressions"] = serde_json::json!([]);
+        std::fs::write(&cache, document.to_string()).unwrap();
         connections.set_user_paused("grok-connection", true, true).unwrap();
         assert!(uploaded_usage_accounts(&store).is_empty(), "a paused account was uploaded");
+    }
+
+    #[test]
+    fn sync_refuses_an_invalid_cache_instead_of_uploading_an_empty_account() {
+        let store = InMemorySecrets::new();
+        cache_sync_reading(&store);
+        std::fs::write(crate::state::state_directory().unwrap().join("openlimiter-cache.json"), "{").unwrap();
+        assert!(matches!(sync_rows(&store, &now_rfc3339().unwrap(), false), Err(AccountFailure::Storage)));
     }
 
     #[test]

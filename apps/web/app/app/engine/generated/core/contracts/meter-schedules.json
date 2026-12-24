@@ -1,0 +1,88 @@
+{
+  "native": 132,
+  "fallback": 1140,
+  "cliSeconds": 900,
+  "freshness": {
+    "300": 465,
+    "600": 825,
+    "900": 1185
+  },
+  "providers": {
+    "CLAUDE": {
+      "desktop": 300,
+      "cli": 300,
+      "meters": {
+        "FIVE_HOUR": 300,
+        "SEVEN_DAY": 300
+      }
+    },
+    "CURSOR": {
+      "desktop": 300,
+      "cli": 900,
+      "meters": {
+        "AUTO": 300,
+        "API": 300,
+        "INCLUDED": 300
+      }
+    },
+    "ANTIGRAVITY": {
+      "desktop": 600,
+      "cli": 900,
+      "meters": {
+        "FIVE_HOUR": 600,
+        "SEVEN_DAY": 600,
+        "THIRD_PARTY_SESSION": 600,
+        "THIRD_PARTY_WEEKLY": 600
+      }
+    },
+    "GEMINI_CLI": {
+      "desktop": 900,
+      "cli": 900,
+      "meters": {
+        "GEMINI_3_1_PRO_PREVIEW": 900,
+        "GEMINI_3_FLASH_PREVIEW": 900
+      }
+    },
+    "KIMI": {
+      "desktop": 300,
+      "cli": 900,
+      "meters": {
+        "WEEKLY": 300,
+        "FIVE_HOUR": 300
+      }
+    },
+    "CODEX": {
+      "desktop": 300,
+      "cli": 900,
+      "meters": {
+        "PRIMARY": 300
+      }
+    },
+    "OPENCODE": {
+      "desktop": 300,
+      "cli": 900,
+      "meters": {
+        "FIVE_HOUR": 300,
+        "SEVEN_DAY": 300,
+        "MONTHLY": 300
+      }
+    },
+    "OPENROUTER": {
+      "desktop": 300,
+      "cli": 900,
+      "meters": {
+        "CREDITS": 900,
+        "KEY_LIMIT": 300,
+        "ACCOUNT_BALANCE": 900
+      }
+    },
+    "GROK": {
+      "desktop": 300,
+      "cli": 900,
+      "meters": {
+        "WEEKLY": 300,
+        "ON_DEMAND_MONTHLY": 300
+      }
+    }
+  }
+}

@@ -15,5 +15,5 @@ export function freshness(
   const current = parseInstant(now);
   if (observed === null || expires === null || current === null) return "unknown";
   if (expires < observed || observed > current) return "unknown";
-  return current <= expires ? "fresh" : "stale";
+  return current < expires ? "fresh" : "stale";
 }

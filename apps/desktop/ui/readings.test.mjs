@@ -17,6 +17,16 @@ const now = new Date(NOW).toISOString();
 const fixtures = messyFixtures(NOW);
 const read = (file) => readFileSync(new URL(file, import.meta.url), "utf8");
 
+test("an absent cache and a failed cache stay distinct through the window", () => {
+  assert.equal(projectReadings(null, null, now).cacheError, null);
+  assert.equal(projectReadings("{", null, now).cacheError, "cache_invalid");
+  for (const cacheError of ["cache_invalid", "cache_unreadable"]) {
+    const partial = projectReadings(JSON.stringify({ ...fixtures.projected, cacheError }), null, now);
+    assert.equal(partial.cacheError, cacheError);
+    assert.ok(partial.snapshots.length > 0);
+  }
+});
+
 test("splitInventory keeps measured bars separate and strips Usage actions", () => {
   const measured = { code: "CLAUDE", windows: [{ label: "Weekly" }], action: { label: "Connect" }, note: "old", extra: ["detail"] };
   const setup = { code: "KIMI", windows: [], action: { label: "Connect" }, note: null, extra: [] };
@@ -253,20 +263,20 @@ test("the list holds what is measured, detected, keyed or flagged, never a switc
 test("rows already on screen stay when a read fails, fresh or held stale by the one projection", () => {
   const rows = fixtures.projected.snapshots;
   assert.equal(holdReadings(rows, now, true).length, rows.length);
-  // Seven minutes after the reads (the fixtures read two minutes ago), the
-  // desktop Codex row expired at its 420 seconds: it stays, stale, beside the
-  // rest; Claude rows keep their own 465 seconds (hotfix 2.1.5).
-  const later = new Date(NOW + 5 * 60_000 + 1_000).toISOString();
+  // Claude and desktop Codex now share the 465 second poll lifetime.
+  const later = new Date(NOW + 345_000).toISOString();
   const held = holdReadings(rows, later, true);
   assert.equal(held.length, rows.length);
-  assert.deepEqual(held.filter((row) => freshness(row.observedAt, row.expiresAt, later) === "stale").map((row) => row.provider), ["CODEX"]);
+  assert.deepEqual(held.filter((row) => freshness(row.observedAt, row.expiresAt, later) === "stale").map((row) => row.provider), ["CLAUDE", "CLAUDE", "CLAUDE", "CODEX"]);
   // A week on, the cache has let go of every one of them.
   assert.deepEqual(holdReadings(rows, new Date(NOW + 7 * 86_400_000).toISOString(), true), []);
 });
 
 test("alerts read fresh percentages only: a stale reading never raises one", () => {
   // The window samples what the projection drew, with the policy expiry it stamped.
-  const rows = fixtures.projected.snapshots;
+  // Stagger Codex so this still exercises fresh and stale percentages together.
+  const rows = fixtures.projected.snapshots.map((row) => row.provider === "CODEX"
+    ? { ...row, observedAt: new Date(NOW - 165_000).toISOString() } : row);
   assert.deepEqual(alertSamples(holdReadings(rows, now, true), now).map((sample) => sample.provider), rows.map((row) => row.provider));
   const later = new Date(NOW + 5 * 60_000 + 1_000).toISOString();
   const drawn = holdReadings(rows, later, true);

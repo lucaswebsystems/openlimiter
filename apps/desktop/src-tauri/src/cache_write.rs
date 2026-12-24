@@ -250,8 +250,23 @@ impl CacheFiles {
     }
 }
 
-pub(crate) fn read_shared_cache(directory: &Path) -> Option<String> {
-    CacheFiles::default().read(directory)
+pub(crate) struct SharedCache {
+    pub main: Option<String>,
+    pub authoritative: Option<Value>,
+    pub failure: Option<&'static str>,
+}
+
+pub(crate) fn read_shared_cache(directory: &Path) -> SharedCache {
+    let mut files = CacheFiles::default();
+    let main = files.read(directory);
+    let mut poll = CacheFile::default();
+    poll.read(&directory.join(AUTHORITATIVE_CACHE_FILE_NAME), false);
+    let failure = [files.main.error, files.extra.error, poll.error]
+        .into_iter().flatten().next().map(|error| match error {
+            CacheWriteError::NotJson => "cache_invalid",
+            _ => "cache_unreadable",
+        });
+    SharedCache { main, authoritative: poll.original, failure }
 }
 
 /// One account's weekly set a successful poll read in full: the provider,
@@ -814,6 +829,7 @@ impl CacheWriter {
                 {
                     let (_, expires, _) = crate::data_rules::freshness_for(
                         row.get("provider").and_then(|v| v.as_str()).unwrap_or(""),
+                        row.get("meter").and_then(|v| v.as_str()).unwrap_or(""),
                         row.get("writer").and_then(|v| v.as_str()).unwrap_or(""),
                         source,
                         observed.timestamp_millis(),

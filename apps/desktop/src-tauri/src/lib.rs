@@ -97,25 +97,34 @@ use tauri::{AppHandle, Manager, WindowEvent};
 /// now rejects, so the window keeps what it holds instead of drawing nothing.
 #[tauri::command(async)]
 async fn read_cache(app: AppHandle) -> Result<String, String> {
-    tauri::async_runtime::spawn_blocking(move || {
-        let text = state::read_cache_document()?;
-        let rows = native_snapshot::display_snapshots(text.as_deref());
-        let projection = data_rules::for_app(&app, rows, chrono::Utc::now().timestamp_millis());
-        serde_json::to_string(&serde_json::json!({ "version": 2, "snapshots": projection.snapshots, "flags": projection.flags }))
-            .map_err(|error| error.to_string())
-    }).await.map_err(|e| e.to_string())?
+    tauri::async_runtime::spawn_blocking(move || window_cache(&app)).await.map_err(|e| e.to_string())?
+}
+
+fn window_cache<R: tauri::Runtime>(app: &tauri::AppHandle<R>) -> Result<String, String> {
+    let text = state::read_cache_document()?;
+    let failure = text.as_deref().and_then(|raw| serde_json::from_str::<serde_json::Value>(raw).ok())
+        .and_then(|doc| doc.get("cacheError").cloned());
+    let projection = data_rules::for_app(app, text.as_deref(), chrono::Utc::now().timestamp_millis())?;
+    if projection.snapshots.is_empty() {
+        if let Some(reason) = failure.as_ref().and_then(serde_json::Value::as_str) {
+            return Err(reason.into());
+        }
+    }
+    serde_json::to_string(&serde_json::json!({
+        "version": 2, "snapshots": projection.snapshots, "flags": projection.flags, "cacheError": failure,
+    })).map_err(|_| "cache_invalid".to_string())
 }
 
 #[tauri::command(async)]
 async fn connection_flags(app: AppHandle) -> Result<Vec<data_rules::ConnectionFlag>, String> {
     tauri::async_runtime::spawn_blocking(move || {
-        data_rules::for_app(
+        Ok(data_rules::for_app(
             &app,
-            native_snapshot::display_snapshots(state::read_cache().as_deref()),
+            state::read_cache_document()?.as_deref(),
             chrono::Utc::now().timestamp_millis(),
-        )
-        .flags
-    }).await.map_err(|e| e.to_string())
+        )?
+        .flags)
+    }).await.map_err(|e| e.to_string())?
 }
 
 /// The manual quota document as text, for the one connector that reads a file.
@@ -153,9 +162,9 @@ async fn set_tray_status(
         let now = chrono::Utc::now().timestamp_millis();
         let projection = data_rules::for_app(
             &app,
-            native_snapshot::display_snapshots(state::read_cache().as_deref()),
+            state::read_cache_document()?.as_deref(),
             now,
-        );
+        )?;
         let mut values = std::collections::BTreeMap::<String, f64>::new();
         // A stale reading draws flat grey everywhere, so it never colours the
         // tray; it only keeps the tooltip from saying there is no reading.
@@ -248,7 +257,6 @@ pub fn run() {
         .manage(opencode_oauth::OpencodeOauthRuntime::default())
         .manage(gemini_cli_oauth::GeminiCliOauthRuntime::default())
         .manage(collector_runtime::CollectorRuntime::default())
-        .manage(data_rules::ConnectionIdentities::default())
         .manage(request_policy::RequestPolicy::at_state_directory())
         .manage(updates::PendingUpdate::default())
         .manage(notifications::NotificationState::default())

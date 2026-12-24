@@ -14,7 +14,9 @@ use crate::provider_detection::{DetectedCredentialError, DetectedProviderId, Det
 use crate::reader_registry::{ProviderId, ReaderId};
 use crate::request_policy::{GateRejection, RequestPolicy};
 
-pub const REFRESH_SECONDS: u64 = 300;
+fn refresh_seconds() -> u64 {
+    crate::reader_registry::desktop_seconds("CODEX", "")
+}
 const BLOCKED_BACKOFF_SECONDS: u64 = 86_400;
 const MAX_THROTTLE_ENTRIES: usize = 128;
 
@@ -150,7 +152,7 @@ impl CodexOauthRuntime {
         }
         entries.insert(
             account_id.to_string(),
-            now_ms.saturating_add(REFRESH_SECONDS.saturating_mul(1_000)),
+            now_ms.saturating_add(refresh_seconds().saturating_mul(1_000)),
         );
         Ok(())
     }
@@ -460,7 +462,7 @@ fn complete_outcome(
                 DetectedProviderId::Codex,
                 &account_id,
                 now_ms,
-                REFRESH_SECONDS,
+                refresh_seconds(),
             );
             false
         }

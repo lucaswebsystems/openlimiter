@@ -2976,7 +2976,7 @@ pub(crate) fn codex_runtime_for_test_home(
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::test_support::TempDir;
 
@@ -3159,6 +3159,10 @@ mod tests {
         );
         let _gate = store.scan_gate.lock().unwrap();
         assert_eq!(store.rescan().scanned_at, before);
+    }
+
+    pub(crate) fn cursor_home(home: &Path, now_ms: u64) -> rusqlite::Connection {
+        cursor_database(&DetectionStore::for_test_home(home, now_ms).context)
     }
 
     fn cursor_database(context: &DiscoveryContext) -> rusqlite::Connection {

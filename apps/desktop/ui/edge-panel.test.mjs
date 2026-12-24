@@ -108,7 +108,10 @@ test("honest states: loading, nothing measurable yet, and unavailable", async ()
 });
 
 test("a failed read keeps the rows it drew, stale once they expire, and only an empty hand reads as unavailable", async () => {
-  const { view, scheduled, source, stop } = panel();
+  const cache = messyFixtures(NOW).projected;
+  // Codex and Claude share a lifetime, so stagger their observations.
+  cache.snapshots.find(row => row.provider === "CODEX").observedAt = new Date(NOW - 165_000).toISOString();
+  const { view, scheduled, source, stop } = panel({ cache });
   await flush();
   const providers = () => view("panel-limits").all((node) => "providerCard" in node.dataset).map((card) => card.dataset.provider);
   const bands = () => view("panel-limits").all((node) => node.className === "q-row").map((row) => row.dataset.band);
@@ -119,8 +122,7 @@ test("a failed read keeps the rows it drew, stale once they expire, and only an 
   assert.deepEqual(providers(), ["CODEX", "CLAUDE", "OPENROUTER"], "nothing drawn is dropped while it is still fresh");
   assert.equal(view("panel-limits").hidden, false);
   assert.equal(view("panel-state").hidden, true);
-  // Seven minutes after the reads the desktop Codex row has expired at its 420
-  // seconds: it stays, flat grey, beside the fresh rows, Claude at 465 seconds.
+  // The older Codex row stays grey beside the fresh rows.
   source.at = NOW + 5 * 60_000 + 1_000;
   await scheduled.at(-1)();
   assert.deepEqual(providers(), ["CODEX", "CLAUDE", "OPENROUTER"]);

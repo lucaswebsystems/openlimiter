@@ -1,4 +1,6 @@
+use std::collections::BTreeMap;
 use std::fmt;
+use std::sync::LazyLock;
 
 use serde::{Deserialize, Serialize};
 
@@ -142,7 +144,7 @@ pub enum CollectionSource {
 }
 
 impl CollectionSource {
-    pub const fn schedule_policy(self) -> SchedulePolicy {
+    pub fn schedule_policy(self) -> SchedulePolicy {
         match self {
             CollectionSource::ClaudeStatusline => SchedulePolicy::EventDriven,
             CollectionSource::Reader(reader) => SchedulePolicy::Interval {
@@ -183,21 +185,51 @@ impl ReaderId {
         }
     }
 
-    /// The trusted background cadence for this reader, in seconds. Local
-    /// Claude observations do not have a `ReaderId` or a connection record at
-    /// all: they arrive through the statusline event.
-    pub const fn base_seconds(self) -> u64 {
-        match self {
-            ReaderId::OpenrouterKey
-            | ReaderId::OpenrouterCredits
-            | ReaderId::CodexUsage
-            | ReaderId::GrokUsage
-            | ReaderId::KimiUsage
-            | ReaderId::OpencodeUsage
-            | ReaderId::CursorUsage => 300,
-            ReaderId::AntigravityQuota => 600,
-        }
+    pub fn base_seconds(self) -> u64 {
+        let meter = match self {
+            ReaderId::OpenrouterCredits => "ACCOUNT_BALANCE",
+            ReaderId::OpenrouterKey => "KEY_LIMIT",
+            ReaderId::CodexUsage | ReaderId::AntigravityQuota | ReaderId::OpencodeUsage
+            | ReaderId::GrokUsage | ReaderId::KimiUsage | ReaderId::CursorUsage => "",
+        };
+        desktop_seconds(self.provider().code(), meter)
     }
+}
+
+#[derive(Deserialize)]
+struct ProviderSchedule {
+    desktop: u64,
+    cli: u64,
+    meters: BTreeMap<String, u64>,
+}
+
+#[derive(Deserialize)]
+struct Schedules {
+    native: u64,
+    fallback: u64,
+    freshness: BTreeMap<u64, u64>,
+    providers: BTreeMap<String, ProviderSchedule>,
+}
+
+static SCHEDULES: LazyLock<Schedules> = LazyLock::new(|| {
+    serde_json::from_str(include_str!("../../../../packages/core/src/contracts/meter-schedules.json"))
+        .expect("generated meter schedules")
+});
+
+pub(crate) fn desktop_seconds(provider: &str, meter: &str) -> u64 {
+    let schedule = &SCHEDULES.providers[provider];
+    schedule.meters.get(meter).copied().unwrap_or(schedule.desktop)
+}
+
+pub(crate) fn freshness_seconds(provider: &str, meter: &str, writer: &str, source: &str) -> u64 {
+    if source == "native_payload" {
+        return SCHEDULES.native;
+    }
+    let Some(schedule) = SCHEDULES.providers.get(provider) else {
+        return SCHEDULES.fallback;
+    };
+    let seconds = if writer == "desktop" { desktop_seconds(provider, meter) } else { schedule.cli };
+    SCHEDULES.freshness[&seconds]
 }
 
 /// Largest key shaped secret accepted, in bytes. Real provider keys and access
@@ -593,7 +625,7 @@ mod tests {
     fn every_reader_has_the_frozen_cadence() {
         let expected = [
             (ReaderId::OpenrouterKey, 300),
-            (ReaderId::OpenrouterCredits, 300),
+            (ReaderId::OpenrouterCredits, 900),
             (ReaderId::CodexUsage, 300),
             (ReaderId::AntigravityQuota, 600),
             (ReaderId::OpencodeUsage, 300),

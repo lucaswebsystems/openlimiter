@@ -128,7 +128,7 @@ export function recordsFor(code) {
   return session.connections.filter((entry) => providerCode(entry.provider) === code);
 }
 
-/** Probe and parse once, without committing: proves a stored credential reads. */
+/** One read proves the credential and fills the cache. */
 async function runTest(record) {
   const result = await backend.testProvider({ connectionId: record.id });
   if (!result.ok) return { succeeded: false, note: result.reason === backend.BACKEND_ABSENT ? SETUP_EN.noBackend : result.message };

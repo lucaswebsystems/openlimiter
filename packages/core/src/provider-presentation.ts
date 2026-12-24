@@ -370,7 +370,7 @@ export function providerMeterLabel(
     );
   }
   const found = providerMeterPresentation(provider, code);
-  if (found === null) return null;
+  if (found === null || !found.visible) return null;
   const localized = copy[found.labelKey];
   const repeated = provider.toUpperCase() === "KIMI"
     ? code.toUpperCase().match(/^(?:WEEKLY|FIVE_HOUR|FIVE_MINUTE|DAILY|SEVEN_DAY)_([1-9]\d*)$/u)
