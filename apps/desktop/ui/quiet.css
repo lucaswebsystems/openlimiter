@@ -985,8 +985,10 @@ button.q-addrow:focus-visible {
   text-align: left;
 }
 
-button.q-flow-choice {
+.q-flow button.q-flow-choice {
   justify-content: flex-start;
+  padding-inline: 0;
+  border-inline: 0;
   white-space: normal;
   border-color: transparent;
   background: transparent;
@@ -1007,9 +1009,17 @@ button.q-flow-choice:focus-visible {
   overflow-wrap: anywhere;
 }
 
+.q-flow button.q-btn {
+  min-height: max(32px, 2rem);
+  padding-block: 0;
+}
+
+.q-flow .q-fstatus {
+  min-height: 1lh;
+}
+
 .q-flow .q-fstatus:empty {
   display: block;
-  height: 0;
 }
 
 /* Both insets leave less room than the full Usage card. */

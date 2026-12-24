@@ -498,8 +498,8 @@ test("the Codex device flow can be cancelled, and the backend is told", async ()
   assert.deepEqual(cancelled, ["session one"]);
 });
 
-test("the Codex device flow stops at three minutes", async () => {
-  assert.equal(CODEX_SIGN_IN_TIMEOUT_MILLISECONDS, 180_000);
+test("the Codex device flow stops at fifteen minutes", async () => {
+  assert.equal(CODEX_SIGN_IN_TIMEOUT_MILLISECONDS, 900_000);
   const cancelled = [];
   let clock = 0;
   const outcome = await runCodexSignIn({
@@ -516,12 +516,13 @@ test("the Codex device flow stops at three minutes", async () => {
     now: () => clock,
   });
 
+  assert.equal(clock, 900_000);
   assert.equal(outcome.kind, "timed_out");
   assert.equal(outcome.sentence, "The sign in ran out of time, and nothing changed.");
   assert.deepEqual(cancelled, ["session one"]);
 });
 
-test("the Codex flow counts down from the lifetime Rust reports, not a fresh three minutes", async () => {
+test("the Codex flow counts down from the lifetime Rust reports, not a fresh fifteen minutes", async () => {
   /* Rust started its deadline before the code was printed, so by the time
      the start answers, part of the lifetime is gone. */
   let clock = 0;
@@ -542,7 +543,7 @@ test("the Codex flow counts down from the lifetime Rust reports, not a fresh thr
   assert.equal(started.endsAt, 150_000, "the window did not take the remaining lifetime");
   assert.equal(outcome.kind, "timed_out");
   assert.equal(polls, 3, "the flow ran past the lifetime Rust reported");
-  /* A start that states no lifetime keeps the three minutes it always had. */
+  /* Without a reported lifetime the window uses the full fifteen minutes. */
   let fallback = null;
   await runCodexSignIn({
     start: async () => ({ ok: true, value: { sessionId: "two", userCode: "A", verificationUrl: "https://auth.openai.com/codex/device" } }),
@@ -553,12 +554,18 @@ test("the Codex flow counts down from the lifetime Rust reports, not a fresh thr
     now: () => 1_000,
   });
   assert.equal(fallback.endsAt, 1_000 + CODEX_SIGN_IN_TIMEOUT_MILLISECONDS);
+  await runCodexSignIn({
+    start: async () => ({ ok: true, value: { sessionId: "three", userCode: "A", verificationUrl: "https://auth.openai.com/codex/device", expiresInSeconds: 9999 } }),
+    poll: async () => ({ ok: true, value: { kind: "complete" } }),
+    onStarted: (value) => { assert.equal(value.endsAt, 900_000); },
+    now: () => 0,
+  });
 });
 
 test("the Codex code counts down in minutes and seconds, never below zero", () => {
   const { codexCountdown } = firstRun;
   assert.equal(typeof codexCountdown, "function", "no countdown for the Codex code");
-  assert.equal(codexCountdown(CODEX_SIGN_IN_TIMEOUT_MILLISECONDS), "Code expires in 3:00");
+  assert.equal(codexCountdown(CODEX_SIGN_IN_TIMEOUT_MILLISECONDS), "Code expires in 15:00");
   assert.equal(codexCountdown(179_001), "Code expires in 3:00", "a part second rounds up");
   assert.equal(codexCountdown(65_000), "Code expires in 1:05");
   assert.equal(codexCountdown(9_000), "Code expires in 0:09");
@@ -938,10 +945,25 @@ test("first run reads immediately and adds real Usage bars independently", async
   await h.publish([codex]);
   assert.equal(h.providers.querySelectorAll(".q-row").length, 1);
   assert.match(h.providers.textContent, /70%/u);
+  assert.equal(h.status.textContent, "Codex is ready.");
   assert.equal(h.providers.textContent.match(/Reading/gu)?.length, 1);
   await h.publish([codex, { ...codex, provider: "KIMI" }]);
   assert.equal(h.providers.querySelectorAll(".q-row").length, 2);
+  assert.equal(h.status.textContent, "Kimi is ready.");
   assert.deepEqual(h.reads, ["CODEX", "KIMI"]);
+});
+
+test("first run names two and three arrivals as one English list", async () => {
+  const { messyFixtures } = await import("./messy-fixtures.mjs");
+  const codex = messyFixtures().projected.snapshots.find((row) => row.provider === "CODEX");
+  for (const [providers, message] of [
+    [["CODEX", "CLAUDE"], "Codex and Claude Code are ready."],
+    [["CODEX", "CLAUDE", "KIMI"], "Codex, Claude Code, and Kimi are ready."],
+  ]) {
+    const h = firstScreen(providers.map((provider_id) => ({ provider_id, state: "present" })));
+    await h.publish(providers.map((provider) => ({ ...codex, provider })));
+    assert.equal(h.status.textContent, message);
+  }
 });
 
 test("first run forwards a signed out tool to the shared dialog", async () => {
@@ -957,6 +979,7 @@ test("a successful empty scan has marked choices, a retry and an API key path", 
   await h.publish();
   assert.match(h.status.textContent, /did not find|could not find/u);
   assert.equal(h.providers.querySelectorAll(".first-run-mark").length, 8);
+  assert.equal(h.providers.querySelector("button").textContent, "Check again");
   assert.match(h.screen.textContent, /Check again/u);
   await h.screen.querySelectorAll("button").find((button) => button.textContent === "Add a key").fire("click");
   assert.equal(h.opened[0].keysOnly, true);

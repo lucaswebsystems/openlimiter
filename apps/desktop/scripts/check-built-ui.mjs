@@ -101,7 +101,7 @@ function installCaptureStub({ providers = 0 } = {}) {
   window.__TAURI__ = {
     core: { invoke: async (name, args) => {
       if (["read_cache", "set_tray_status", "evaluate_notifications", "check_for_update", "install_update", "set_provider_order", "plugin:rail|rail_card_height", "plugin:rail|rail_card_hold",
-        "plugin:rail|rail_card_close", "refresh_home"].includes(name)) {
+        "plugin:rail|rail_card_close", "refresh_home", "codex_device_login_start", "codex_device_login_cancel", "plugin:opener|open_url"].includes(name)) {
         window.__calls.push([name, args]);
       }
       if (name === "install_update") throw { kind: "update_install_failed" };
@@ -165,7 +165,7 @@ function installCaptureStub({ providers = 0 } = {}) {
         if (desk.unscanned) return { version: 1, scanned_at: "", providers: [] };
         return { providers: desk.detected ?? [] };
       }
-      if (name === "codex_device_login_start") return { sessionId: "capture-session", userCode: "ABCD-1234", verificationUrl: "https://auth.openai.com/codex/device", expiresInSeconds: 150 };
+      if (name === "codex_device_login_start") return { sessionId: "capture-session", userCode: "ABCD-1234", verificationUrl: "https://auth.openai.com/codex/device", expiresInSeconds: 900 };
       if (name === "codex_device_login_status") return { kind: "pending" };
       if (name === "codex_device_login_cancel") return null;
       if (["list_connections", "disabled_providers", "notification_events"].includes(name)) return [];
@@ -283,6 +283,9 @@ async function inspectTab(page, id, width, height, shots) {
     await antigravity.click();
     const setup = page.locator("#tool-flow");
     await setup.waitFor({ state: "visible" });
+    const status = setup.locator(".q-fstatus");
+    await status.waitFor();
+    assert.ok(await status.evaluate((line) => line.getBoundingClientRect().height > 0), "empty status lost its line");
     await setup.locator("summary").click();
     const setupBox = await setup.boundingBox();
     if (!setupBox || setupBox.y < -1 || setupBox.y + setupBox.height > height + 1) throw new Error("Antigravity setup is not in the viewport");
@@ -1017,7 +1020,7 @@ try {
     await page.waitForLoadState("networkidle");
     const screen = page.locator("#first-run");
     await screen.waitFor({ state: "visible" });
-    await page.locator("#first-run-status", { hasText: "Scan complete." }).waitFor();
+    await page.locator("#first-run-status", { hasText: "are ready." }).waitFor();
     const findings = [];
     const exit = await page.locator("#first-run-continue").boundingBox();
     if (!exit || exit.y < 0 || exit.y + exit.height > height + 1) findings.push(`Show my bars is off screen at ${width}x${height}`);
@@ -1037,13 +1040,44 @@ try {
     const codex = page.locator('#first-run-providers [data-provider="CODEX"]');
     await codex.locator("button", { hasText: "Sign in" }).click();
     const flow = page.locator("#tool-flow");
-    await flow.getByRole("button", { name: "Sign in", exact: true }).click();
-    await flow.locator(".first-run-countdown", { hasText: /^Code expires in 2:(?:30|29|28)$/u }).waitFor();
+    await flow.locator(".first-run-countdown", { hasText: /^Code expires in (?:15:00|14:5[0-9])$/u }).waitFor();
     if (await flow.locator(".first-run-countdown").evaluate((node) => node.closest('[aria-live]:not([aria-live="off"]), [role="status"], [role="alert"], [role="timer"]') !== null)) {
       findings.push("the countdown ticks inside a live region");
     }
-    if (await flow.locator('[role="status"]').textContent() !== "Open this page and enter the code.") findings.push("the dialog did not say a code is waiting");
+    const copy = flow.getByRole("button", { name: "Copy code and open the page" });
+    await copy.waitFor();
+    const controls = await flow.evaluate((panel) => {
+      const box = (selector) => panel.querySelector(selector).getBoundingClientRect();
+      const status = box(".q-fstatus");
+      return {
+        ordered: status.top >= box(".q-flow-choice").bottom && status.bottom <= box(".first-run-code").top &&
+          box(".first-run-code").bottom <= box(".q-btn-primary").top && box(".q-btn-primary").bottom <= box(".first-run-countdown").top,
+        close: box(".q-setup-header button").height,
+        primary: box(".q-btn-primary").height,
+      };
+    });
+    if (!controls.ordered || controls.close < 32 || controls.close > controls.primary) findings.push("code or dialog controls out of place");
+    assert.equal(await flow.getByText("https://auth.openai.com/codex/device").count(), 0);
     if (shots) await page.screenshot({ path: path.join(shots, `firstrun-codex-${width}x${height}${suffix}.png`) });
+    await page.evaluate(() => {
+      Object.defineProperty(navigator, "clipboard", {
+        configurable: true, value: { writeText: async (code) => { window.__copied = code; } },
+      });
+    });
+    await copy.click();
+    await flow.getByText("Code copied. Paste it on the page.").waitFor();
+    assert.equal(await page.evaluate(() => window.__copied), "ABCD-1234");
+    assert.deepEqual(await page.evaluate(() => window.__calls.filter(([name]) => name === "plugin:opener|open_url")),
+      [["plugin:opener|open_url", { url: "https://auth.openai.com/codex/device" }]]);
+    await page.keyboard.press("Escape");
+    await flow.waitFor({ state: "detached" });
+    assert.match(await codex.innerText(), /Waiting for sign in/u);
+    if (shots) await page.screenshot({ path: path.join(shots, `firstrun-waiting-${width}x${height}${suffix}.png`) });
+    await codex.getByRole("button", { name: /Show code/u }).click();
+    await flow.getByText("ABCD-1234").waitFor();
+    assert.deepEqual(await page.evaluate(() => window.__calls.map(([name]) => name).filter((name) => ["codex_device_login_start", "codex_device_login_cancel"].includes(name))),
+      ["codex_device_login_start"]);
+    if (shots) await page.screenshot({ path: path.join(shots, `firstrun-resumed-${width}x${height}${suffix}.png`) });
     await flow.locator("button", { hasText: "Cancel" }).click();
     await flow.locator("button", { hasText: "Try again" }).waitFor();
     if (await flow.locator(".first-run-countdown").count()) findings.push("the countdown outlived its flow");
@@ -1087,7 +1121,7 @@ try {
       window.__desk.detected = [{ provider_id: "codex", state: "present", accounts: [] }];
       for (const handler of window.__listeners?.["collector-updated"] ?? []) handler({ payload: null });
     });
-    await page.locator("#first-run-status", { hasText: "Scan complete." }).waitFor();
+    await page.locator("#first-run-status", { hasText: "Codex is ready." }).waitFor();
     const rows = await page.locator("#first-run-providers .first-run-row").evaluateAll((nodes) => nodes.map((node) => node.dataset.provider));
     if (rows.join() !== "CODEX") findings.push(`the landed scan drew ${rows.join()}`);
     assert.deepEqual(errors, [], "unscanned first run browser errors");
@@ -1108,6 +1142,12 @@ try {
     page.on("pageerror", (error) => errors.push(error.message));
     await page.goto(`${origin}/index.html`);
     await page.locator("#first-run-status", { hasText: "did not find" }).waitFor();
+    assert.ok(await page.evaluate(() => {
+      const box = (selector) => document.querySelector(selector).getBoundingClientRect();
+      const note = box("#first-run-status");
+      const actions = box(".first-run-empty-actions button");
+      return note.left === box("#first-run-intro").left && actions.left === note.left && actions.top > note.bottom;
+    }), "first run status and actions should align with the intro");
     assert.equal(await page.locator(".first-run-row .first-run-mark").count(), 8);
     const exit = page.locator("#first-run-continue");
     const box = await exit.boundingBox();
@@ -1132,10 +1172,18 @@ try {
     await page.locator('#tool-rows [data-provider-card][data-provider="CODEX"]').waitFor();
     await page.locator("#add-tool").click();
     assert.equal(await dialog.evaluate((node) => node.querySelector("input") === document.activeElement), true);
+    assert.ok(await dialog.evaluate((panel) => {
+      const left = panel.querySelector("input").getBoundingClientRect().left;
+      return [...panel.querySelectorAll("h3, .q-flow-choice .q-mark")].every((item) => Math.abs(item.getBoundingClientRect().left - left) < 1);
+    }), "the chooser marks must line up with the headings and search");
+    await dialog.getByText("OpenRouter balance", { exact: true }).waitFor();
+    if (shots) await page.screenshot({ path: path.join(shots, "connect-chooser.png") });
     await dialog.locator("input").fill("Codex");
     await dialog.locator('.q-flow-choice[data-provider="CODEX"]').click();
-    await dialog.getByRole("button", { name: "Read now" }).click();
+    assert.equal(await dialog.getByRole("button", { name: "Read now" }).count(), 0);
+    assert.equal(await dialog.getByRole("button", { name: "Check now" }).count(), 0);
     await dialog.getByText("Reading", { exact: true }).waitFor();
+    if (shots) await page.screenshot({ path: path.join(shots, "connect-reading.png") });
     assert.equal(await dialog.getByText("Done").count(), 0);
     assert.deepEqual(await page.evaluate(() => window.__calls.map(([name]) => name)
       .filter((name) => ["connect_provider", "test_provider", "refresh_home"].includes(name))), ["connect_provider", "test_provider"]);
@@ -1146,6 +1194,7 @@ try {
     });
     await dialog.locator('[data-provider-card][data-provider="CODEX"] .q-row', { hasText: "68%" }).waitFor();
     await dialog.getByRole("button", { name: "Add another" }).waitFor();
+    if (shots) await page.screenshot({ path: path.join(shots, "connect-bar.png") });
     for (const key of ["Tab", "Tab", "Tab", "Shift+Tab"]) {
       await page.keyboard.press(key);
       assert.ok(await dialog.evaluate((node) => node.contains(document.activeElement)), "focus left the dialog");

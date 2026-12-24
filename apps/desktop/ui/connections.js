@@ -8,6 +8,7 @@ import { connectionView, limitsModel, markNode, officialMark, renderLimits, usag
 import { KEY_CONSENT, KEYS_EN, OPENCODE_KEY, keyError, keyRows, renderKeys } from "./pro.js";
 import { version as APP_VERSION } from "./whats-new-data.js";
 
+const CHECK_DELAY_MS = 5000;
 const TERMINAL = new Set(["CLAUDE", "ANTIGRAVITY"]);
 const SETUP_EN = {
   copied: "Copied",
@@ -123,18 +124,21 @@ function runtimeInstallCommand(host) {
    has its own installer, so the setup shows both commands, in this order. */
 const CLAUDE_HOOK_INSTALL_COMMAND = `npx -y openlimiter@${APP_VERSION} hooks install claude`;
 
+function selectText(block) {
+  const selection = window.getSelection?.();
+  if (!selection || !block) return;
+  const range = document.createRange();
+  range.selectNodeContents(block);
+  selection.removeAllRanges();
+  selection.addRange(range);
+}
+
 async function copyCommand(command, note, block) {
   try {
     await window.navigator.clipboard.writeText(command);
     setNote(note, SETUP_EN.copied, "ok");
   } catch {
-    const selection = window.getSelection?.();
-    if (selection !== null && selection !== undefined && block) {
-      const range = document.createRange();
-      range.selectNodeContents(block);
-      selection.removeAllRanges();
-      selection.addRange(range);
-    }
+    selectText(block);
     setNote(note, SETUP_EN.copyRefused, "bad");
   }
 }
@@ -174,7 +178,8 @@ export function initConnections({ api = backend, onMetersChanged, repaint, now =
   let claude = null;
   let runtime = null;
   let current = null;
-  let dialog, body, live, title;
+  let dialog, body, lead, live, title;
+  let countdownTimer, checkTimer;
   let multi = false;
   let scanning = null;
   let installer = null;
@@ -182,7 +187,8 @@ export function initConnections({ api = backend, onMetersChanged, repaint, now =
   const attempts = new Map();
   const records = (code) => view.connections.filter((record) => providerCode(record.provider) === code);
   const detect = (code) => view.detections?.providers?.find((entry) => providerCode(entry.provider_id ?? entry.provider) === code);
-  const decision = (code) => connectionView(code, { ...view, claude }, view.snapshots.some((row) => row.provider === code));
+  const decision = (code) => connectionView(code, { ...view, claude, progress }, view.snapshots.some((row) => row.provider === code));
+  const checksForTool = (step) => step.action?.kind === "check" && step.usage !== "signin";
   const active = (task) => current === task && dialog?.open;
   const primary = (label, press) => button(label, press, "q-btn q-btn-primary");
   const line = (text) => element("p", "q-setup-line", text);
@@ -192,9 +198,15 @@ export function initConnections({ api = backend, onMetersChanged, repaint, now =
     if (live.textContent !== text) live.textContent = text;
   }
 
-  function open({ code, key, trigger = document.activeElement, keysOnly = false } = {}) {
+  /* Only the visible panel owns timers. Native login and collection continue. */
+  function clearPanelTimers() {
+    clearInterval(countdownTimer);
+    clearTimeout(checkTimer);
+  }
+
+  function open({ code, key, trigger = document.activeElement, keysOnly = false, check = false } = {}) {
     if (dialog?.open) return;
-    current?.cancel?.();
+    clearPanelTimers();
     const fromFirstRun = trigger?.closest?.(".first-run");
     const fromUsage = trigger?.closest?.("#tab-panel-usage");
     const fallback = fromFirstRun ? "first-run-continue"
@@ -207,18 +219,19 @@ export function initConnections({ api = backend, onMetersChanged, repaint, now =
     title.id = "tool-flow-title";
     title.tabIndex = -1;
     header.append(title, button("Close", () => dialog.close()));
+    lead = element("div");
     body = element("div", "q-setup-body");
     live = element("p", "q-fstatus");
     live.setAttribute("role", "status");
     live.setAttribute("aria-live", "polite");
     live.setAttribute("aria-atomic", "true");
-    dialog.append(header, body, live);
+    dialog.append(header, lead, live, body);
     const root = dialog;
     root.addEventListener("close", () => {
       for (const field of root.querySelectorAll("input")) field.value = "";
       root.remove();
       if (root !== dialog) return;
-      current?.cancel?.();
+      clearPanelTimers();
       current = null;
       dialog = null;
       let target = trigger;
@@ -241,7 +254,7 @@ export function initConnections({ api = backend, onMetersChanged, repaint, now =
     });
     document.body.append(root);
     root.showModal();
-    if (code || key) choose(code ?? key.mark, key);
+    if (code || key) choose(code ?? key.mark, key, { check });
     else chooser(keysOnly);
   }
 
@@ -250,6 +263,8 @@ export function initConnections({ api = backend, onMetersChanged, repaint, now =
     multi = false;
     let choices;
     title.textContent = keysOnly ? "Add a key" : "Add a tool";
+    live.hidden = lead.hidden = true;
+    lead.className = "";
     announce();
     const search = element("input", "q-kfield");
     search.type = "search";
@@ -260,9 +275,9 @@ export function initConnections({ api = backend, onMetersChanged, repaint, now =
     const draw = () => {
       const groups = [[], [], []];
       const query = (search.value ?? "").trim().toLowerCase();
-      const add = (index, code, name, hint, key, another) => {
+      const add = (index, code, name, hint, key, options) => {
         if (!(name + " " + hint).toLowerCase().includes(query)) return;
-        const pick = button("", () => choose(code, key, another), "q-flow-choice");
+        const pick = button("", () => { if (active(task)) choose(code, key, options); }, "q-flow-choice");
         pick.dataset.provider = code;
         const words = element("span", "first-run-identity-copy");
         words.append(element("strong", "q-pname", name), element("span", "q-setup-line", hint));
@@ -271,21 +286,28 @@ export function initConnections({ api = backend, onMetersChanged, repaint, now =
       };
       if (!keysOnly) for (const tool of CONNECT_PROVIDERS) {
         const { code, name } = tool;
-        const { state } = decision(code);
-        if (state === "connected" && code === "CODEX" && multi) add(0, code, name, "Sign in to another Codex account.", null, true);
+        const step = decision(code);
+        const { state } = step;
+        if (state === "signingIn") {
+          add(0, code, name, "Show your sign in code.");
+          continue;
+        }
+        if (state === "connected" && code === "CODEX" && multi) add(0, code, name, "Sign in to another Codex account.", null, { another: true });
         if (state === "connected" || state === "paused") continue;
         const other = state === "missing" || state === "off";
-        const hint = state === "off" ? "Turn this tool back on." : other ? "Check for " + name + " on this computer."
-          : state === "setup" ? "Set up the status line." : state === "signedOut" ? "Sign in to " + name + "."
+        const check = checksForTool(step);
+        const hint = state === "off" ? "Turn this tool back on." : check ? "Check for " + name + " on this computer."
+          : state === "setup" || attempts.get(code)?.setupFailed ? "Set up the status line." : state === "signedOut" ? "Sign in to " + name + "."
           : state === "waiting" ? usageTrigger(code) : "Read limits with your current login.";
-        add(other ? 1 : 0, code, name, hint);
+        add(other ? 1 : 0, code, name, hint, null, { check });
       }
       for (const key of [...keyRows(), OPENCODE_KEY]) {
         const existing = key.kind === "spend" ? view.status?.sources?.some((source) => source.provider === key.provider)
           : records(key.mark).some((r) => r.active !== false && (r.credentialKind === key.credentialKind ||
             (key.mark === "OPENROUTER" && (r.readerId === "openrouter_credits") === (key.credentialKind === "openrouter_management_key"))));
         if (existing && !multi) continue;
-        add(2, key.mark, key.name, keyPurpose(key), key);
+        const name = key.credentialKind === "openrouter_management_key" ? "OpenRouter balance" : key.name;
+        add(2, key.mark, name, keyPurpose(key), key);
       }
       const next = JSON.stringify(groups.map((group) => group.map((item) => item.textContent)));
       if (choices === next) return;
@@ -310,7 +332,7 @@ export function initConnections({ api = backend, onMetersChanged, repaint, now =
     });
   }
 
-  function choose(code, key = null, another = false) {
+  function choose(code, key = null, { another = false, check = false } = {}) {
     if (!key && code === "OPENROUTER") {
       const saved = keyRows({ openrouter: { records: records(code) } }, stamp());
       key = saved.find((row) => row.state === "error") ?? saved.find((row) => row.recordId) ?? saved[0];
@@ -319,7 +341,8 @@ export function initConnections({ api = backend, onMetersChanged, repaint, now =
     if (key?.kind === "spend") code = key.provider;
     const tool = CONNECT_PROVIDERS.find((entry) => entry.code === code);
     const previous = attempts.get(code);
-    const task = current = { code, tool, key, since: now(), state: key ? "key" : decision(code).state };
+    const step = key ? { state: "key" } : decision(code);
+    const task = current = { code, tool, key, since: now(), state: step.state };
     if (another) {
       task.state = "signedOut";
       task.excluded = new Set([
@@ -332,17 +355,22 @@ export function initConnections({ api = backend, onMetersChanged, repaint, now =
     const sameKey = previous?.key?.provider === key?.provider &&
       previous?.key?.credentialKind === key?.credentialKind &&
       previous?.key?.sourceId === key?.sourceId && previous?.key?.recordId === key?.recordId;
-    if (previous?.busy && sameKey) {
+    if (previous && sameKey && (previous.busy || !key && !another &&
+        (previous.waiting || previous.setupFailed || previous.retryRead || previous.rejected && code !== "CODEX"))) {
       current = previous;
-      paint(previous);
-      return;
-    }
-    if (!key && !another && previous && sameKey && (previous.waiting || previous.setupFailed || previous.retryRead || previous.rejected)) {
-      current = previous;
-      paint(previous);
+      if (previous.retryRead) void run(previous, "read");
+      else paint(previous);
       return;
     }
     task.importLogin = code === "CODEX" && task.state === "found" && !records(code).length;
+    /* Only a press on a named action starts it. A scan can discover a
+       different next step, which present() shows without starting it. */
+    if (!key) {
+      if (check || checksForTool(step)) return void run(task, "scan");
+      if (task.state === "off") return void run(task, "enable");
+      if (task.state === "signedOut" && code === "CODEX") return void run(task, "device");
+      if (task.state === "found" || task.state === "failed" && step.action) return void run(task, "read");
+    }
     present(task);
   }
 
@@ -360,6 +388,7 @@ export function initConnections({ api = backend, onMetersChanged, repaint, now =
     if (!key && task.state === "signedOut" && code !== "CODEX") task.watching = true;
     if (!key && task.state === "waiting") {
       task.waiting = true;
+      task.checkAt = now() + CHECK_DELAY_MS;
       task.note = (task.found ?? "") + usageTrigger(code);
       attempts.set(code, task);
     }
@@ -402,11 +431,63 @@ export function initConnections({ api = backend, onMetersChanged, repaint, now =
     body.append(link(KEYS_EN.getKey, key.url), save);
   }
 
+  function showDevice(task) {
+    const device = task.device;
+    const { verificationUrl, userCode, endsAt } = device;
+    const code = element("p", "first-run-code mono", userCode);
+    const address = element("p", "q-device-address mono", verificationUrl);
+    for (const text of [code, address]) {
+      text.tabIndex = 0;
+      text.addEventListener("focus", () => selectText(text));
+    }
+    const countdown = element("p", "first-run-countdown");
+    const tick = () => { countdown.textContent = codexCountdown(endsAt - now()); };
+    tick();
+    countdownTimer = setInterval(tick, 1000);
+    countdownTimer.unref?.();
+
+    const submit = primary("Copy code and open the page", async () => {
+      if (device.opening || !active(task) || task.device !== device) return;
+      device.opening = true;
+      submit.setAttribute("aria-busy", "true");
+      let copied = false;
+      try {
+        try {
+          await window.navigator.clipboard.writeText(userCode);
+          copied = true;
+        } catch {
+          if (active(task) && body.contains(code)) selectText(code);
+        }
+        if (task.device !== device) return;
+        const result = await api.openLink(verificationUrl);
+        if (!active(task) || task.device !== device || !body.contains(submit)) return;
+        device.showAddress = !result.ok;
+        if (result.ok) {
+          address.remove();
+          task.note = copied ? "Code copied. Paste it on the page." : "Code selected. Copy it and paste it on the page.";
+        } else {
+          body.insertBefore(address, countdown);
+          task.note = copied ? "Code copied. Open this address in your browser." : "Copy the code and open this address.";
+        }
+        announce(task.note);
+      } finally {
+        device.opening = false;
+        submit.removeAttribute("aria-busy");
+      }
+    });
+    body.append(code, submit);
+    if (device.showAddress) body.append(address);
+    body.append(countdown, button("Cancel", () => task.cancel()));
+  }
+
   function paint(task) {
     if (!active(task)) return;
     const { code, tool, state, key } = task;
     const name = key?.name ?? tool.name;
+    clearPanelTimers();
     title.textContent = name;
+    live.hidden = false;
+    lead.hidden = Boolean(task.done);
     body.replaceChildren();
     const add = (label, kind) => body.append(primary(label, () => void run(task, kind)));
     const host = code.toLowerCase();
@@ -431,27 +512,30 @@ export function initConnections({ api = backend, onMetersChanged, repaint, now =
       else renderLimits(document, bars, task.done);
       body.append(bars, primary("Done", () => dialog.close()), button("Add another", () => chooser()));
     } else {
-      const lead = element("div", "q-flow-choice");
-      lead.append(markNode(document, key?.mark ?? code), line(key ? keyPurpose(key) : tool.line));
-      body.append(lead);
+      lead.className = "q-flow-choice";
+      lead.replaceChildren(markNode(document, key?.mark ?? code), line(key ? keyPurpose(key) : tool.line));
       if (task.device) {
-        const countdown = element("p", "first-run-countdown");
-        const { verificationUrl, userCode, endsAt } = task.device;
-        const tick = () => { countdown.textContent = codexCountdown(endsAt - now()); };
-        tick();
-        task.timer = setInterval(tick, 1000);
-        task.timer.unref?.();
-        body.append(link(verificationUrl, verificationUrl), element("p", "first-run-code mono", userCode), countdown,
-          button("Cancel", () => task.cancel()));
+        showDevice(task);
       } else if (task.busy || task.preflight) {
         if (task.cancel) body.append(button("Cancel", () => task.cancel()));
-      } else if (task.waiting || task.retryRead) {
-        body.append(button(task.retryRead ? "Try again" : "Check now", () => void run(task, "read"),
-          task.retryRead ? "q-btn q-btn-primary" : "q-btn q-btn-ghost"));
+      } else if (task.retryRead) {
+        add("Try again", "read");
+      } else if (task.waiting) {
+        const reveal = () => {
+          if (active(task) && task.waiting && !task.done) body.append(button("Check now", () => void run(task, "read")));
+        };
+        const remaining = task.checkAt - now();
+        if (remaining <= 0) reveal();
+        else {
+          checkTimer = setTimeout(reveal, remaining);
+          checkTimer.unref?.();
+        }
       } else if (key) {
         keyForm(task);
+      } else if (task.scanFailed && state !== "missing" && state !== "disabled") {
+        add("Check again", "scan");
       } else if (state === "off") {
-        add("Turn on", "scan");
+        add("Turn on", "enable");
       } else if (state === "missing" || state === "disabled") {
         const unknown = !view.detections?.providers || view.detections.scanned_at === "";
         if (state === "disabled") body.append(line(say("antigravityStatusLineDisabled")));
@@ -468,7 +552,7 @@ export function initConnections({ api = backend, onMetersChanged, repaint, now =
         add("Set up", "setup");
         manual();
       } else if (state === "signedOut") {
-        if (code === "CODEX") add(task.note ? "Try again" : "Sign in", "device");
+        if (code === "CODEX") add(task.note && !task.found ? "Try again" : "Sign in", "device");
         else {
           body.append(line("Run this command and sign in. We will check for your login."), commandBox(tool.command, live));
           add("Check again", "scan");
@@ -571,7 +655,7 @@ export function initConnections({ api = backend, onMetersChanged, repaint, now =
       return api.codexDeviceLoginCancel(id);
     };
     const clear = () => {
-      clearInterval(task.timer);
+      if (active(task)) clearPanelTimers();
       task.device = null;
       task.cancel = null;
     };
@@ -598,8 +682,10 @@ export function initConnections({ api = backend, onMetersChanged, repaint, now =
       onStarted: (device) => {
         if (stopped) return;
         task.device = device;
-        task.note = "Open this page and enter the code.";
+        task.note = "Enter this code on the Codex sign in page.";
+        progress.set(task.code, { state: "signingIn", note: "Waiting for sign in." });
         paint(task);
+        repaint();
       },
     }).finally(clear);
   }
@@ -684,8 +770,11 @@ export function initConnections({ api = backend, onMetersChanged, repaint, now =
       return;
     }
     if (kind === "setup") installer = task;
+    const enable = kind === "enable";
+    if (enable) kind = "scan";
+    const started = now();
     let waitingNote = (task.found ?? "") + "Reading";
-    if (!task.waiting) task.since = now();
+    if (!task.waiting) task.since = started;
     if (key?.kind === "spend" && kind === "save") {
       task.before = new Set(view.status?.samples?.filter((row) => row.sourceId === key.sourceId)
         .map((row) => row.id ?? row.observedAt));
@@ -704,23 +793,27 @@ export function initConnections({ api = backend, onMetersChanged, repaint, now =
     track("reading");
     try {
       const local = key?.kind !== "spend";
-      if (local && (task.state === "off" || readRemovedProviders().includes(code))) {
+      if (local && (enable || kind !== "scan" && readRemovedProviders().includes(code))) {
         const enabled = await api.setProviderEnabled(code, true);
         if (!enabled.ok) throw enabled;
         configureProvider(code);
       }
       if (kind === "scan") {
         const ok = await scan();
-        const found = decision(code);
         task.busy = false;
         progress.delete(code);
         attempts.delete(code);
+        task.scanFailed = !ok;
         if (!ok) task.note = SCAN_FAILED;
         else {
+          const found = decision(code);
           task.state = found.state;
           const name = task.tool.name;
           task.found = found.state === "missing" ? "" : "Found " + name + ". ";
-          task.note = task.found.trim() || name + " is still missing. Install it and check again.";
+          task.note = task.found.trim() || name + (task.checked ? " is still missing." : " is not on this computer.") +
+            " Install it and check again.";
+          if (found.state === "off") task.note = found.note;
+          task.checked = true;
           if (["found", "connected"].includes(found.state)) {
             if (active(task)) return run(task, "read");
           }
@@ -768,6 +861,7 @@ export function initConnections({ api = backend, onMetersChanged, repaint, now =
       }
       task.busy = false;
       task.waiting = true;
+      task.checkAt = (kind === "read" ? started : now()) + CHECK_DELAY_MS;
       task.note = kind === "setup" || TERMINAL.has(code) && !key ? usageTrigger(code) : waitingNote;
       finish(task);
       if (!task.done) track("waiting");
@@ -788,7 +882,7 @@ export function initConnections({ api = backend, onMetersChanged, repaint, now =
           : error?.message === "setup_busy" ? "Set up is already running. Try again when it finishes."
           : "Set up did not finish. Run the commands below in a terminal."
         : failure(error, key, task.saved);
-      track("failed");
+      track(task.rejected && code === "CODEX" ? "signedOut" : "failed");
     } finally {
       if (installer === task) installer = null;
       if (kind !== "scan") void onMetersChanged();

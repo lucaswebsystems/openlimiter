@@ -538,11 +538,11 @@ export function renderKeys(doc, mount, rows, handlers, { readOnly = false } = {}
     const name = element(doc, "span", "q-kname", row.name);
     if (row.label) name.append(element(doc, "span", "q-klabel", row.label));
     const status = element(doc, "p", "q-kerror");
-    status.setAttribute("role", "status");
     if (row.error) status.textContent = row.error;
     const body = row.state === "error" ? element(doc, "div", "q-kvalue") : keyValue(doc, row);
     const tail = element(doc, "div", "q-kact");
     if (!readOnly) {
+      status.setAttribute("role", "status");
       const refresh = iconButton(doc, "refresh", fill(KEYS_EN.refresh, { name: row.name }), REFRESH_ICON);
       refresh.addEventListener("click", async () => {
         if (refresh.disabled) return;

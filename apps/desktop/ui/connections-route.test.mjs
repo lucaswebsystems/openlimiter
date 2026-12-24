@@ -60,7 +60,7 @@ test("an OpenRouter key row's refresh reads its own connection and no other acco
 });
 
 const { messyFixtures, ACCOUNTS } = await import("./messy-fixtures.mjs");
-const { inventoryModel } = await import("./dist/readings.js");
+const { inventoryModel, splitInventory } = await import("./dist/readings.js");
 const NOW = Date.parse("2026-12-24T15:00:00.525Z");
 const rowAt = (provider, offset = 1, accountId = ACCOUNTS.codex) => ({
   ...messyFixtures(NOW).projected.snapshots.find((row) => row.provider === "CODEX"),
@@ -122,7 +122,7 @@ function windowWith(providers, overrides = {}) {
     return dialog;
   };
   const callsFor = (name) => events.filter(([method]) => method === name);
-  return { flow, doc, opener, publish, view, callsFor, open };
+  return { flow, doc, opener, publish, view, callsFor, open, advance: (ms) => { clock += ms; } };
 }
 
 test("Add a tool finds a login, reads once and finishes only on its new published bar", async () => {
@@ -135,11 +135,11 @@ test("Add a tool finds a login, reads once and finishes only on its new publishe
   search.value = "KiMi";
   await search.fire("input");
   assert.doesNotMatch(panel.textContent, /Other tools|OpenAI/u);
-  await panel.querySelector(".q-flow-choice").fire("click");
-  const read = btn(panel, "Read now");
-  assert.ok(read);
+  const read = panel.querySelector(".q-flow-choice");
+  assert.equal(h.callsFor("refreshHome").length, 0);
   void read.fire("click");
   void read.fire("click");
+  assert.equal(btn(panel, "Read now"), undefined, "choosing a login asked for a second press");
   assert.match(panel.textContent, /Reading/u);
   await settle();
   assert.deepEqual(h.callsFor("refreshHome"), [["refreshHome", ["KIMI"]]]);
@@ -164,7 +164,7 @@ test("device login counts down quietly and waits for publication without a secon
     codexDeviceLoginStatus: () => poll.promise,
   });
   const panel = await h.open("CODEX");
-  await click(panel, "Sign in");
+  assert.equal(h.callsFor("codexDeviceLoginStart").length, 1, "choosing Codex must start sign in");
   const countdown = panel.querySelector(".first-run-countdown");
   assert.equal(countdown.textContent, "Code expires in 2:30");
   assert.equal(panel.querySelector(".q-fstatus").contains(countdown), false);
@@ -176,27 +176,27 @@ test("device login counts down quietly and waits for publication without a secon
   assert.ok(btn(panel, "Done"));
 });
 
-test("Escape cancels a running Codex login once and its late result cannot reach another tool", async () => {
+test("closing keeps Codex running and its late result cannot reach another tool", async () => {
   const poll = deferred();
   const h = windowWith(signedOut, {
     codexDeviceLoginStart: () => ({ ok: true, value: device }),
     codexDeviceLoginStatus: () => poll.promise,
   });
   const panel = await h.open("CODEX");
-  await click(panel, "Sign in");
+  assert.equal(h.callsFor("codexDeviceLoginStart").length, 1, "choosing Codex must start sign in");
   panel.close();
   assert.equal(h.doc.activeElement, h.opener);
   const other = await h.open("KIMI");
   poll.resolve({ ok: true, value: { kind: "complete" } });
   await settle();
-  assert.deepEqual(h.callsFor("codexDeviceLoginCancel"), [["codexDeviceLoginCancel", "one"]]);
+  assert.equal(h.callsFor("codexDeviceLoginCancel").length, 0);
   assert.doesNotMatch(other.textContent, /Codex|ABCD|Done/u);
 });
 
 test("even a successful device start cannot display a foreign address", async () => {
   const h = windowWith(signedOut, { codexDeviceLoginStart: () => ({ ok: true, value: { ...device, verificationUrl: "https://example.invalid/device" } }) });
   const panel = await h.open("CODEX");
-  await click(panel, "Sign in");
+  assert.equal(h.callsFor("codexDeviceLoginStart").length, 1, "choosing Codex must start sign in");
   assert.doesNotMatch(panel.textContent, /example|ABCD/u);
   assert.equal(h.callsFor("codexDeviceLoginStatus").length, 0);
   assert.equal(h.callsFor("codexDeviceLoginCancel").length, 1);
@@ -211,6 +211,7 @@ test("setup failure opens both pinned commands, then setup waits for a bar witho
   assert.match(panel.textContent, /Your own status line.*backup/su);
   assert.match(panel.textContent, /older than this app/u);
   assert.equal(panel.querySelector("details").open, false);
+  assert.equal(h.callsFor("runTerminalSetup").length, 0);
   await click(panel, "Set up");
   assert.match(panel.textContent, /Node.js/u);
   assert.equal(panel.querySelector("details").open, true);
@@ -253,6 +254,7 @@ test("a signed out OpenCode offers its own command and key, then notices a worki
 test("missing tool says what a repeated scan found, including no change", async () => {
   const h = windowWith([]);
   const panel = await h.open("KIMI");
+  assert.equal(h.callsFor("rescanDetectedProviders").length, 1, "checking a missing tool required a second press");
   assert.match(panel.textContent, /not on this computer/u);
   await click(panel, "Check again");
   assert.match(panel.textContent, /still|Still/u);
@@ -318,6 +320,7 @@ test("spend success needs that source in the same view as Usage, including a fir
   assert.equal(btn(panel, "Done"), undefined);
   publish(source.id);
   assert.equal(panel.querySelector(".q-kamount").textContent, "$25.00");
+  assert.equal(panel.all((node) => node.getAttribute("role") === "status").length, 1, "the saved amount added another live region");
   assert.ok(btn(panel, "Done"));
 });
 
@@ -361,7 +364,7 @@ test("an API spend key and a local login never share a pending operation or prog
   await click(keys, "Save");
   keys.close();
   const panel = await h.open("CODEX");
-  assert.ok(btn(panel, "Read now"), "a pending API key took over the Codex login panel");
+  assert.equal(h.callsFor("connectProvider").length, 1, "a pending API key took over the Codex login panel");
   held.resolve({ ok: false, kind: "invalid_input", message: "private" });
   await settle();
   assert.doesNotMatch(panel.textContent, /private|key|API/u);
@@ -373,7 +376,6 @@ test("refused Codex with a working local login repairs the original record witho
   });
   h.publish({ connections: [{ provider: "CODEX", state: "NEEDS_AUTH", id: "one" }] });
   const panel = await h.open("CODEX");
-  await click(panel, "Read now");
   assert.deepEqual(h.callsFor("repairCodexConnection"), [["repairCodexConnection", "one"]]);
   assert.equal(h.callsFor("connectProvider").length, 0);
   assert.match(panel.textContent, /another account/u);
@@ -393,7 +395,8 @@ test("a second Codex login requires the plan and cannot finish on the first acco
     assert.equal(Boolean(second), multi_account);
     if (!second) continue;
     await second.fire("click");
-    await click(panel, "Sign in");
+    await settle();
+    assert.equal(h.callsFor("codexDeviceLoginStart").length, 1, "choosing Codex must start sign in");
     h.publish({ snapshots: [rowAt("CODEX", 15, "old")] });
     assert.equal(btn(panel, "Done"), undefined);
     h.publish({ snapshots: [rowAt("CODEX", 25, "new")] });
@@ -431,7 +434,7 @@ test("OpenRouter and OpenCode replacements stay on the selected connection and n
 test("the native device failure kind is explained without copying backend text", async () => {
   const h = windowWith(signedOut, { codexDeviceLoginStart: () => ({ ok: false, message: "too_old" }) });
   const panel = await h.open("CODEX");
-  await click(panel, "Sign in");
+  assert.equal(h.callsFor("codexDeviceLoginStart").length, 1, "choosing Codex must start sign in");
   assert.match(panel.textContent, /Update Codex/u);
   assert.doesNotMatch(panel.textContent, /too_old/u);
 });
@@ -462,7 +465,6 @@ test("a press to read a found Codex login imports it once and tests only the new
     testProvider: () => ({ ok: true, value: { kind: "cache_committed", connection_id: "own" } }),
   });
   const panel = await h.open("CODEX");
-  await click(panel, "Read now");
   assert.equal(h.callsFor("connectProvider")[0]?.[1].credentialKind, "codex_session");
   assert.deepEqual(h.callsFor("testProvider"), [["testProvider", { connectionId: "own" }]]);
   assert.equal(h.callsFor("refreshHome").length, 0);
@@ -485,11 +487,13 @@ test("first run and a missing login found by a scan both read immediately withou
   assert.deepEqual(h.callsFor("refreshHome").map((call) => call[1]), [["CODEX"], ["KIMI"]]);
 });
 
-test("Check now cannot discard a reading taken after setup while the view was publishing", async () => {
+test("Check now cannot discard a reading taken after setup while the view was publishing", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
   const h = windowWith([{ provider_id: "antigravity", state: "present" }]);
   const panel = await h.open("ANTIGRAVITY");
   await click(panel, "Set up");
   h.publish({ snapshots: [rowAt("KIMI")] });
+  t.mock.timers.tick(5000);
   await click(panel, "Check now");
   h.publish({ snapshots: [rowAt("ANTIGRAVITY")] });
   assert.ok(btn(panel, "Done"));
@@ -554,12 +558,12 @@ test("Free permits the other OpenRouter reader and ignores paused keys without a
   assert.match(panel.textContent, /plan.*Pause/u);
 });
 
-test("a device start landing after close is cancelled before any poll", async () => {
+test("a device start landing after Cancel is stopped before any poll", async () => {
   const held = deferred();
   const h = windowWith(signedOut, { codexDeviceLoginStart: () => held.promise });
   const panel = await h.open("CODEX");
-  await click(panel, "Sign in");
-  panel.close();
+  assert.equal(h.callsFor("codexDeviceLoginStart").length, 1, "choosing Codex must start sign in");
+  await click(panel, "Cancel");
   held.resolve({ ok: true, value: device });
   await settle();
   assert.equal(h.callsFor("codexDeviceLoginStatus").length, 0);
@@ -574,7 +578,7 @@ test("the pending quota reason is bounded and a later bar still wins", async () 
     } } }),
   });
   const panel = await h.open("CODEX");
-  await click(panel, "Sign in");
+  assert.equal(h.callsFor("codexDeviceLoginStart").length, 1, "choosing Codex must start sign in");
   assert.match(panel.textContent, /asked us to wait/u);
   assert.doesNotMatch(panel.textContent, /OpenLimiter to wait|Done/u);
   h.publish({ snapshots: [rowAt("CODEX")] });
@@ -600,10 +604,13 @@ test("a closed installer reports failure on its row and retry opens the commands
   assert.deepEqual(await copiedCommands(reopened), ["npx -y openlimiter@" + BUILD + " terminal install antigravity"]);
 });
 
-test("returning to a waiting setup still finishes without a press", async () => {
+test("returning to a waiting setup still finishes without a press", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
   const h = windowWith([{ provider_id: "antigravity", state: "present", statusline_configured: true }]);
   const panel = await h.open("ANTIGRAVITY");
   assert.match(panel.textContent, /Run \/usage/u);
+  assert.equal(btn(panel, "Check now"), undefined);
+  t.mock.timers.tick(5000);
   assert.ok(btn(panel, "Check now"));
   h.publish({ snapshots: [rowAt("ANTIGRAVITY")] });
   assert.ok(btn(panel, "Done"));
@@ -658,7 +665,6 @@ test("a key with an older sample in the same second can be replaced and read in 
 test("a refused credential on a local tool can recover via a new sign in", async () => {
   const h = windowWith([{ provider_id: "kimi", state: "present" }], { refreshHome: () => ({ ok: false, kind: "expired_credentials" }) });
   const panel = await h.open("KIMI");
-  await click(panel, "Read now");
   assert.match(panel.textContent, /sign in/iu);
   assert.deepEqual(await copiedCommands(panel), ["kimi login"]);
   h.publish({ snapshots: [] });
@@ -693,9 +699,9 @@ test("a disabled tool is only enabled on request, then scanned and read once", a
   });
   h.publish({ removed: ["GROK"] });
   const panel = await h.open();
-  await panel.querySelectorAll(".q-flow-choice").find((n) => n.dataset.provider === "GROK").fire("click");
   assert.equal(h.callsFor("setProviderEnabled").length, 0);
-  await click(panel, "Turn on");
+  await panel.querySelectorAll(".q-flow-choice").find((n) => n.dataset.provider === "GROK").fire("click");
+  await settle();
   assert.deepEqual(h.callsFor("setProviderEnabled"), [["setProviderEnabled", "GROK", true]]);
   assert.equal(h.callsFor("rescanDetectedProviders").length, 1);
   assert.deepEqual(h.callsFor("refreshHome"), [["refreshHome", ["GROK"]]]);
@@ -706,7 +712,7 @@ test("a scan can distinguish a failure from an absent tool and overlapping scans
   const held = deferred();
   const h = windowWith([], { rescanDetectedProviders: () => held.promise });
   const panel = await h.open("KIMI");
-  await click(panel, "Check again");
+  assert.equal(h.callsFor("rescanDetectedProviders").length, 1);
   const concurrent = h.flow.scan();
   held.resolve({ ok: false, message: "private" });
   assert.equal(await concurrent, false);
@@ -752,7 +758,7 @@ test("a first run that sees a login change while device sign in is open waits fo
     codexDeviceLoginStatus: () => held.promise,
   });
   const panel = await h.open("CODEX");
-  await click(panel, "Sign in");
+  assert.equal(h.callsFor("codexDeviceLoginStart").length, 1, "choosing Codex must start sign in");
   h.publish({ detections: { providers: [{ provider_id: "codex", state: "present" }] }, snapshots: [rowAt("CODEX")] });
   h.flow.read("CODEX");
   assert.ok(panel.querySelector(".first-run-countdown"));
@@ -771,4 +777,223 @@ test("a bad terminal result cannot put backend detail into the dialog", async ()
   assert.match(panel.textContent, /did not finish/u);
   assert.doesNotMatch(panel.textContent, /private/u);
   assert.equal(panel.querySelector("details").open, true);
+});
+
+const copyAndOpen = "Copy code and open the page";
+function pendingLogin(overrides = {}) {
+  const poll = deferred();
+  const h = windowWith(signedOut, {
+    codexDeviceLoginStart: () => ({ ok: true, value: { ...device, expiresInSeconds: 900 } }),
+    codexDeviceLoginStatus: () => poll.promise,
+    ...overrides,
+  });
+  return { ...h, poll };
+}
+
+test("the chooser starts Codex once, and the code button copies before opening only the trusted page", async () => {
+  const held = deferred();
+  const h = pendingLogin({ openLink: () => held.promise });
+  const panel = await h.open();
+  const pick = panel.querySelectorAll(".q-flow-choice").find((row) => row.textContent.includes("Sign in to Codex"));
+  assert.equal(h.callsFor("codexDeviceLoginStart").length, 0);
+  void pick.fire("click");
+  void pick.fire("click");
+  await settle();
+  assert.equal(h.callsFor("codexDeviceLoginStart").length, 1);
+  assert.equal(h.callsFor("openLink").length, 0);
+  assert.ok(!panel.textContent.includes(device.verificationUrl));
+  const submit = btn(panel, copyAndOpen);
+  assert.ok(submit?.classList.contains("q-btn-primary"), "missing primary code button");
+  assert.equal(h.doc.activeElement, submit);
+  const body = panel.querySelector(".q-setup-body");
+  const order = [body.querySelector(".first-run-code"), submit, body.querySelector(".first-run-countdown"), btn(body, "Cancel")];
+  assert.deepEqual(body.children.slice(-4).map((node) => node.textContent), [device.userCode, copyAndOpen, "Code expires in 15:00", "Cancel"]);
+  assert.ok(order.every((node, i) => node === body.children.at(i - 4)));
+  copied.length = 0;
+  void submit.fire("click");
+  void submit.fire("click");
+  await settle();
+  assert.deepEqual(copied, [device.userCode]);
+  assert.deepEqual(h.callsFor("openLink"), [["openLink", device.verificationUrl]]);
+  held.resolve({ ok: true });
+  await settle();
+  assert.equal(panel.querySelector(".q-fstatus").textContent, "Code copied. Paste it on the page.");
+  assert.ok(!panel.textContent.includes(device.verificationUrl));
+  await click(panel, "Cancel");
+  assert.deepEqual(h.callsFor("codexDeviceLoginCancel"), [["codexDeviceLoginCancel", "one"]]);
+  assert.equal(panel.querySelector(".first-run-countdown"), null);
+  assert.ok(btn(panel, "Try again"));
+});
+
+test("a blocked clipboard selects the code and still opens the page", async (t) => {
+  const h = pendingLogin();
+  let selected;
+  t.mock.method(window.navigator.clipboard, "writeText", async () => { throw new Error("private"); });
+  window.getSelection = () => ({ removeAllRanges() {}, addRange(range) { selected = range.target; } });
+  t.after(() => { delete window.getSelection; });
+  h.doc.createRange = () => ({ selectNodeContents(node) { this.target = node; } });
+  const panel = await h.open("CODEX");
+  await click(panel, copyAndOpen);
+  assert.equal(selected, panel.querySelector(".first-run-code"));
+  assert.equal(selected.textContent, device.userCode);
+  assert.deepEqual(h.callsFor("openLink"), [["openLink", device.verificationUrl]]);
+  assert.doesNotMatch(panel.textContent, /private|Code copied|https:/u);
+  await click(panel, "Cancel");
+});
+
+test("a blocked opener shows the one selectable address and keeps the code available", async () => {
+  const h = pendingLogin({ openLink: () => ({ ok: false, message: "private" }) });
+  const panel = await h.open("CODEX");
+  await click(panel, copyAndOpen);
+  assert.equal(panel.querySelector(".q-device-address")?.textContent, device.verificationUrl);
+  assert.equal(panel.querySelector(".first-run-code").textContent, device.userCode);
+  assert.doesNotMatch(panel.textContent, /private|Paste it on the page/u);
+  await click(panel, "Cancel");
+});
+
+test("close while starting, then return from the waiting row to the same countdown and poll", async () => {
+  const start = deferred();
+  const h = pendingLogin({ codexDeviceLoginStart: () => start.promise });
+  const first = await h.open("CODEX");
+  first.close();
+  start.resolve({ ok: true, value: device });
+  await settle();
+  assert.equal(h.callsFor("codexDeviceLoginCancel").length, 0);
+  const rows = () => splitInventory(inventoryModel({ ...h.view, progress: h.flow.progress }, new Date(NOW).toISOString()));
+  for (const row of [rows().usage[0], rows().tools[0]]) {
+    assert.equal(row.note, "Waiting for sign in.");
+    assert.equal(row.action?.label, "Show code");
+  }
+  assert.equal(h.callsFor("codexDeviceLoginStatus").length, 1);
+  h.advance(10_000);
+  const resumed = await h.open("CODEX");
+  assert.equal(resumed.querySelector(".first-run-countdown")?.textContent, "Code expires in 2:20");
+  assert.equal(h.callsFor("codexDeviceLoginStart").length, 1);
+  assert.equal(h.callsFor("codexDeviceLoginStatus").length, 1);
+  await click(resumed, "Cancel");
+  assert.equal(h.callsFor("codexDeviceLoginCancel").length, 1);
+  assert.equal(h.flow.progress.has("CODEX"), false);
+});
+
+test("a check that discovers signed out Codex cannot start a login until the person asks", async () => {
+  const h = windowWith([], { codexDeviceLoginStart: () => ({ ok: false, message: "too_old" }) });
+  const panel = await h.open();
+  h.view.detections = { providers: signedOut };
+  await panel.querySelectorAll(".q-flow-choice").find((row) => row.textContent.includes("Check for Codex")).fire("click");
+  await settle();
+  assert.equal(h.callsFor("rescanDetectedProviders").length, 1);
+  assert.equal(h.callsFor("codexDeviceLoginStart").length, 0);
+  await click(panel, "Sign in");
+  assert.equal(h.callsFor("codexDeviceLoginStart").length, 1);
+});
+
+test("a check stays quiet for five seconds and cannot appear after a bar or on another tool", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const h = windowWith([{ provider_id: "kimi", state: "present" }]);
+  const panel = await h.open("KIMI");
+  assert.equal(h.callsFor("refreshHome").length, 1);
+  t.mock.timers.tick(4999);
+  assert.equal(btn(panel, "Check now"), undefined, "Check now appeared before five seconds");
+  t.mock.timers.tick(1);
+  assert.ok(btn(panel, "Check now"));
+  await click(panel, "Check now");
+  assert.equal(btn(panel, "Check now"), undefined);
+  h.publish({ snapshots: [rowAt("KIMI")] });
+  t.mock.timers.tick(5000);
+  assert.ok(btn(panel, "Done"));
+  assert.equal(btn(panel, "Check now"), undefined);
+  panel.close();
+  const next = windowWith([{ provider_id: "kimi", state: "present" }]);
+  (await next.open("KIMI")).close();
+  const other = await next.open("ANTIGRAVITY");
+  t.mock.timers.tick(5000);
+  assert.equal(btn(other, "Check now"), undefined);
+});
+
+test("the chooser names the two OpenRouter readers and never submits a key on selection", async () => {
+  const h = windowWith([]);
+  const panel = await h.open(null, "add-key");
+  const names = panel.querySelectorAll(".q-pname").map((item) => item.textContent).filter((name) => name.startsWith("OpenRouter"));
+  assert.deepEqual(names, ["OpenRouter", "OpenRouter balance"]);
+  await keyChoice(panel, "OpenRouter balance");
+  assert.equal(h.callsFor("connectProvider").length, 0);
+  assert.equal(h.callsFor("apiSpendSaveSource").length, 0);
+});
+
+test("the one polite status is under the tool description and before any controls", async () => {
+  const h = windowWith([{ provider_id: "antigravity", state: "present" }]);
+  const panel = await h.open("ANTIGRAVITY");
+  for (const action of [null, "Set up"]) {
+    if (action) await click(panel, action);
+    const nodes = panel.all(() => true);
+    const live = nodes.filter((n) => n.getAttribute("aria-live") === "polite");
+    assert.equal(live.length, 1);
+    assert.ok(nodes.indexOf(panel.querySelector(".q-flow-choice")) < nodes.indexOf(live[0]));
+    assert.ok(nodes.indexOf(live[0]) < nodes.indexOf(panel.querySelector(".q-setup-body")), "status follows the controls");
+  }
+});
+
+test("an unresolved account offers a check and never starts device login on a check or its retry", async () => {
+  const h = windowWith(signedOut, {
+    rescanDetectedProviders: () => ({ ok: false }),
+    codexDeviceLoginStart: () => ({ ok: false, message: "too_old" }),
+  });
+  h.publish({ flags: [{ provider: "CODEX", reason: "account_unresolved", fixKind: "sign_in" }] });
+  assert.equal(inventoryModel(h.view, NOW)[0].action.label, "Check again");
+  const panel = await h.open("CODEX");
+  assert.equal(h.callsFor("codexDeviceLoginStart").length, 0, "Check again started device login");
+  assert.match(panel.textContent, /could not scan/u);
+  await click(panel, "Check again");
+  assert.equal(h.callsFor("rescanDetectedProviders").length, 2);
+  assert.equal(h.callsFor("codexDeviceLoginStart").length, 0);
+  panel.close();
+  const choice = (await h.open()).querySelectorAll(".q-flow-choice").find((node) => node.dataset.provider === "CODEX");
+  assert.match(choice.textContent, /Check for Codex/u);
+});
+
+test("the five seconds include time already spent reading and reopening does not restart the clock", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const request = deferred();
+  const h = windowWith([{ provider_id: "kimi", state: "present" }], { refreshHome: () => request.promise });
+  const panel = await h.open("KIMI");
+  h.advance(4000);
+  request.resolve({ ok: true });
+  await settle();
+  panel.close();
+  h.advance(500);
+  const resumed = await h.open("KIMI");
+  assert.equal(h.callsFor("refreshHome").length, 1);
+  t.mock.timers.tick(499);
+  assert.equal(btn(resumed, "Check now"), undefined);
+  t.mock.timers.tick(1);
+  assert.ok(btn(resumed, "Check now"), "reading restarted the five second wait");
+});
+
+test("a refused Codex login offers sign in on the row and in the chooser without another prompt", async () => {
+  const h = windowWith([{ provider_id: "codex", state: "present" }], {
+    connectProvider: () => ({ ok: false, kind: "expired_credentials" }),
+    codexDeviceLoginStart: () => ({ ok: false, message: "too_old" }),
+  });
+  const panel = await h.open("CODEX");
+  assert.match(panel.textContent, /Sign in again/u);
+  panel.close();
+  const row = inventoryModel({ ...h.view, progress: h.flow.progress }, NOW)[0];
+  assert.equal(row.action.label, "Sign in again");
+  const chooser = await h.open();
+  const choice = chooser.querySelectorAll(".q-flow-choice").find((node) => node.dataset.provider === "CODEX");
+  assert.match(choice.textContent, /Sign in to Codex/u);
+  await choice.fire("click");
+  await settle();
+  assert.equal(h.callsFor("codexDeviceLoginStart").length, 1);
+  assert.equal(h.callsFor("connectProvider").length, 1);
+});
+
+test("checking an empty first run row does not turn a removed tool back on", async () => {
+  const h = windowWith([]);
+  h.publish({ removed: ["KIMI"] });
+  h.flow.open({ code: "KIMI", check: true, trigger: h.opener });
+  await settle();
+  assert.equal(h.callsFor("rescanDetectedProviders").length, 1);
+  assert.equal(h.callsFor("setProviderEnabled").length, 0, "a check switched on the tool");
+  assert.ok(btn(h.doc.body.querySelector("dialog"), "Turn on"));
 });

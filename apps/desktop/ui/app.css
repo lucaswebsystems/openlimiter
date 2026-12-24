@@ -184,7 +184,7 @@ html[data-first-run="complete"] .first-run {
 
 .first-run-empty-actions {
   display: flex;
-  justify-content: center;
+  justify-content: flex-start;
   gap: var(--ol-space-2);
   margin-block: var(--ol-space-2);
 }
@@ -1632,7 +1632,7 @@ button.first-run-install {
 
 .first-run-status {
   min-height: 1rem;
-  margin: var(--ol-space-2) var(--ol-space-1) 0;
+  margin: var(--ol-space-2) 0 var(--ol-space-4);
 }
 
 button.first-run-continue {
@@ -2261,8 +2261,14 @@ pre {
 
 /* The device code, read off the screen and typed into a browser, so it is
    given the size of something that has to be read across a desk. */
-.first-run-code {
+.first-run-code,
+.q-device-address {
   margin: 0;
+  user-select: text;
+  overflow-wrap: anywhere;
+}
+
+.first-run-code {
   color: var(--ol-heading);
   font-size: var(--ol-text-title);
   font-weight: var(--ol-weight-semibold);

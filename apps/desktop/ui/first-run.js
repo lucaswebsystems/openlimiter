@@ -182,7 +182,7 @@ export function markStep(root, current) {
  * The command line tool prints a code and waits. This window does the same
  * thing without ever raising a console: the backend starts the flow, hands
  * back a code and a page, and this loop asks the backend what happened until
- * it has a terminal answer, the person cancels, or three minutes are gone.
+ * it has a terminal answer, the person cancels, or the code expires.
  * A flow that is abandoned is cancelled on the backend as well, so nothing
  * is left waiting on a device code that no one is going to type.
  *
@@ -190,7 +190,7 @@ export function markStep(root, current) {
  * cancel and the timeout be checked without a webview, a clock, or the
  * compiled engine anywhere near it.
  */
-export const CODEX_SIGN_IN_TIMEOUT_MILLISECONDS = 180_000;
+export const CODEX_SIGN_IN_TIMEOUT_MILLISECONDS = 15 * 60_000;
 export const CODEX_SIGN_IN_POLL_MILLISECONDS = 2_000;
 export const CODEX_DEVICE_LINK_FALLBACK =
   "Open the link Codex printed in the terminal";
@@ -249,7 +249,7 @@ export async function runCodexSignIn(deps) {
     return { kind: "failed", sentence: codexSentence("untrusted_url") };
   }
   /* Rust started the deadline before the client printed its code, so it says
-     how much is left; a start that says nothing keeps the three minutes. */
+     how much is left; a start that says nothing uses the full lifetime. */
   const lifetime = Number.isFinite(value.expiresInSeconds) && value.expiresInSeconds > 0
     ? Math.min(value.expiresInSeconds * 1000, CODEX_SIGN_IN_TIMEOUT_MILLISECONDS)
     : CODEX_SIGN_IN_TIMEOUT_MILLISECONDS;
@@ -411,14 +411,14 @@ export function initFirstRun(input = {}) {
     const action = element("div", "first-run-action");
     row.append(identity, action);
     const reading = tool?.state === "found" || tool?.state === "reading";
-    const label = empty ? "Connect" : reading ? null : tool?.action?.label;
+    const label = empty ? "Check again" : reading ? null : tool?.action?.label;
     const line = empty ? provider.line : reading ? "Reading" : tool?.note;
     if (line) words.append(element("span", "first-run-subtitle", line));
     if (label) {
       const button = element("button", "first-run-install", label);
       button.type = "button";
       button.setAttribute("aria-label", label + ", " + name);
-      button.addEventListener("click", () => options.open({ code, trigger: button }));
+      button.addEventListener("click", () => options.open({ code, trigger: button, check: empty }));
       action.append(button);
     } else if (tool && tool.state !== "paused") {
       action.append(homeSelectionControl(code, options.changed, document, options.setProviderEnabled, name));
@@ -467,7 +467,8 @@ export function initFirstRun(input = {}) {
     list.hidden = false;
     if (prior !== message) note.textContent = prior = message;
     if (arrived.length && prior === "Scan complete." && !document.querySelector?.("#tool-flow[open]")) {
-      note.textContent = "Scan complete. " + arrived.join(", ") + " usage is ready.";
+      const names = new Intl.ListFormat("en", { type: "conjunction" }).format(arrived);
+      note.textContent = names + (arrived.length === 1 ? " is ready." : " are ready.");
     }
     for (const code of start) options.read(code);
   }

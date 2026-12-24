@@ -48,25 +48,17 @@ use crate::net::ReqwestTransport;
 use crate::provider_detection::DetectionStore;
 use crate::request_policy::RequestPolicy;
 
-/// The client release that first carried `--device-auth`.
-///
-/// Measured on this machine on 2026-09-07 against 0.153.3. Below this the
-/// subcommand is not there, and a spawn would end in an unreadable error a
-/// person cannot act on, so the row offers an upgrade instead.
-pub const MINIMUM_CODEX_VERSION: (u64, u64, u64) = (0, 153, 3);
+/// We support device login from 0.100.0. The same option and prompt
+/// already existed in 0.80.0.
+pub const MINIMUM_CODEX_VERSION: (u64, u64, u64) = (0, 100, 0);
 
-/// How long a login may stay open before it is abandoned.
-pub const LOGIN_TIMEOUT_SECONDS: u64 = 180;
+/// Codex gives the person fifteen minutes to enter the code and sign in.
+pub const LOGIN_TIMEOUT_SECONDS: u64 = 15 * 60;
 
-/// How long the client has to print its code before it is given up on.
-///
-/// Much shorter than the login's own deadline, and a different question. The
-/// three minutes are for the person walking to another device; this is for the
-/// client, which prints its code within a second of starting. Waiting longer
-/// only means the command that started it waits longer.
+/// A silent client must give up its startup worker much sooner.
 pub const START_TIMEOUT_SECONDS: u64 = 20;
 
-/// The one page Codex sends a person to, the same in its source from 0.100.0
+/// The one page Codex sends a person to, the same in its source from 0.80.0
 /// to 0.177.4. The child's text is untrusted and must not choose a browser
 /// destination, so nothing but this exact address is taken from it.
 const CODEX_DEVICE_LOGIN_URL: &str = "https://auth.openai.com/codex/device";
@@ -443,8 +435,7 @@ impl DeviceLoginSession {
     /// `start`, with the deadline itself an argument.
     ///
     /// Tests shrink it to observe, in milliseconds, the backend timer that
-    /// enforces it; the public `start` above always passes the real three
-    /// minutes.
+    /// enforces it; the public `start` above uses the full login deadline.
     fn start_with_timeout<R: DeviceLoginRunner>(
         runner: &R,
         session_id: &str,
@@ -480,8 +471,7 @@ impl DeviceLoginSession {
         /* A separate, much shorter deadline than the login's own. The client
         prints its code within a second of starting, so twenty is generous, and
         the alternative is the command that started it waiting on a child that
-        will never speak. The three minute deadline is for the person at the
-        other device, not for this. */
+        will never speak. */
         let startup = Instant::now() + startup_timeout;
         let mut code = None;
         let mut url = None;
@@ -514,11 +504,9 @@ impl DeviceLoginSession {
             deadline,
             cancelled: Mutex::new(false),
         });
-        /* The deadline began before the client printed its code, so what the
-        window counts down from, and what the timer waits for, is what is left
-        of it now, rounded up to whole seconds. */
+        // Startup uses part of the same deadline the window counts down.
         let left = deadline.saturating_duration_since(Instant::now());
-        arm_deadline_timer(&session, left);
+        arm_deadline_timer(&session);
         Ok((
             session,
             DeviceLoginStart {
@@ -643,26 +631,16 @@ fn quota_state(outcome: &crate::codex_oauth::CodexOutcome) -> DeviceLoginQuotaSt
     }
 }
 
-/// End a login on its own once its deadline passes, whether or not the
-/// webview ever asks this session how it is going again.
-///
-/// The deadline used to fire only as a side effect of `codex_device_login_status`
-/// being polled: close the window, or lose the tab, and nothing was left
-/// checking the clock, so the client kept running past its own three minutes.
-/// One thread, parked for exactly as long as the deadline allows, holding
-/// only a weak reference so a login that already ended cannot be kept alive
-/// by its own timer. Calling `state` is enough: it already knows how to tell
-/// a credential that arrived in time from one that never did, and how to stop
-/// the client either way.
-fn arm_deadline_timer(
-    session: &Arc<DeviceLoginSession>,
-    timeout: Duration,
-) -> std::thread::JoinHandle<()> {
+/// Enforce the deadline even if the window stops polling. Sleep on the
+/// runtime clock so each attempt does not park a thread for fifteen minutes.
+/// Only the final file and process check needs a blocking worker.
+fn arm_deadline_timer(session: &Arc<DeviceLoginSession>) -> tauri::async_runtime::JoinHandle<()> {
+    let deadline = session.deadline;
     let session = Arc::downgrade(session);
-    std::thread::spawn(move || {
-        std::thread::sleep(timeout);
+    tauri::async_runtime::spawn(async move {
+        tokio::time::sleep_until(deadline.into()).await;
         if let Some(session) = session.upgrade() {
-            let _ = session.state(Instant::now());
+            let _ = tauri::async_runtime::spawn_blocking(move || session.state(Instant::now())).await;
         }
     })
 }
@@ -754,7 +732,7 @@ impl DeviceLoginRunner for SystemDeviceLoginRunner {
          * "block on stdout until it closes". A client that prints its code to
          * stderr and holds stdout open while it waits, which is what waiting
          * for a login looks like, would never have its code read: the command
-         * that started it would sit there, and the three minute deadline would
+         * that started it would sit there, and the login deadline would
          * never get a chance to fire, because nothing was checking it.
          *
          * One thread per stream, one channel, whoever speaks first is heard.
@@ -835,10 +813,7 @@ pub async fn codex_device_login_start(
     let executable = detection
         .client_executable(DetectedProviderId::Codex)
         .ok_or(DeviceLoginFailure::NotInstalled)?;
-    /* A client that will not say its version reads as too old, because the
-    subcommand is not there in every build and an action that fails with
-    another product's error message is worse than an action that is not
-    offered. */
+    // A client with no version cannot establish support for this prompt.
     let stated = detection.client_version(DetectedProviderId::Codex);
     if !stated.as_deref().is_some_and(version_is_supported) {
         return Err(DeviceLoginFailure::TooOld);
@@ -1065,9 +1040,13 @@ mod tests {
         );
         tokio::pin!(login);
         tokio::pin!(second);
-        let second_result = tokio::time::timeout(Duration::from_millis(100), &mut second)
-            .await
-            .expect("the second command was not blocked");
+        // Poll the silent login first so the other command runs alongside it.
+        let second_result = tokio::select! {
+            biased;
+            _ = &mut login => panic!("the silent client ended before the second command"),
+            result = tokio::time::timeout(Duration::from_millis(100), &mut second) => result,
+        }
+        .expect("the second command was not blocked");
         assert!(second_result.is_ok());
         assert_eq!(login.await.err(), Some(DeviceLoginFailure::NoCode));
     }
@@ -1084,13 +1063,16 @@ mod tests {
     }
 
     #[test]
-    fn only_a_client_new_enough_to_have_the_subcommand_is_offered_it() {
-        for supported in ["0.153.3", "0.153.4", "0.154.0", "1.0.0", "v0.153.3"] {
+    fn device_login_accepts_the_supported_version_range() {
+        for supported in [
+            "0.100.0", "v0.100.0", "0.152.9", "0.153.2", "0.153.3", "0.153.4", "0.154.0", "1.0.0",
+            "v0.153.3",
+        ] {
             assert!(version_is_supported(supported), "{supported} was refused");
         }
         for refused in [
-            "0.153.2",
-            "0.152.9",
+            "0.99.99",
+            "0.80.0",
             "0.1.0",
             "",
             "0.153",
@@ -1221,7 +1203,7 @@ mod tests {
 
     /// A client that starts and says nothing must not hold the caller.
     ///
-    /// The startup deadline is separate from the login's own three minutes,
+    /// The startup deadline is separate from the login deadline,
     /// and it exists because the command that starts a login delegates its
     /// blocking child work to a worker: waiting on a silent child must not
     /// hold the window dispatcher, and the deadline must still end the child.
@@ -1234,9 +1216,9 @@ mod tests {
             .expect("a silent client is a failure");
         assert_eq!(error, DeviceLoginFailure::NoCode);
         assert!(stopped.load(Ordering::SeqCst));
-        /* Twenty seconds for the client, three minutes for the person. */
+        /* Twenty seconds for the client, fifteen minutes for the person. */
         assert_eq!(START_TIMEOUT_SECONDS, 20);
-        assert_eq!(LOGIN_TIMEOUT_SECONDS, 180);
+        assert_eq!(LOGIN_TIMEOUT_SECONDS, 900);
     }
 
     /// Spawning a child can be slow; the 20 second startup timer starts after
@@ -1536,7 +1518,7 @@ mod tests {
 
     /// The window counts down from what is actually left. The deadline began
     /// before the client printed its code, so the start reports the remainder
-    /// rather than the whole three minutes.
+    /// rather than the whole fifteen minutes.
     #[test]
     fn the_start_reports_the_lifetime_that_is_left_not_the_whole_timeout() {
         let stub = runner(
@@ -1552,7 +1534,7 @@ mod tests {
         let (session, start) = DeviceLoginSession::start(&stub, &session_id(), began)
             .expect("a started login");
         assert!(
-            (154..=155).contains(&start.expires_in_seconds),
+            (874..=875).contains(&start.expires_in_seconds),
             "reported {} seconds left",
             start.expires_in_seconds
         );
@@ -1590,10 +1572,15 @@ mod tests {
         let started = Instant::now();
         let (session, _) =
             DeviceLoginSession::start(&stub, &session_id(), started).expect("a started login");
+        let waiting = started + Duration::from_secs(899);
+        assert_eq!(session.state(waiting), DeviceLoginState::Pending);
+        assert!(!stopped.load(Ordering::SeqCst));
+        assert!(session.child.try_lock().is_ok());
+        assert!(session.cancelled.try_lock().is_ok());
         let after = started + Duration::from_secs(LOGIN_TIMEOUT_SECONDS + 1);
         assert_eq!(session.state(after), DeviceLoginState::TimedOut);
         assert!(stopped.load(Ordering::SeqCst));
-        assert_eq!(LOGIN_TIMEOUT_SECONDS, 180);
+        assert_eq!(LOGIN_TIMEOUT_SECONDS, 900);
     }
 
     /// A credential that arrives right on the deadline still counts. The
@@ -1651,8 +1638,8 @@ mod tests {
     /// A credential that beat the timer to it is still a success: the timer
     /// calls the same `state` a poll would, and `state` checks the file
     /// before it ever checks the clock.
-    #[test]
-    fn the_backend_timer_leaves_a_completed_login_completed() {
+    #[tokio::test]
+    async fn the_backend_timer_leaves_a_completed_login_completed() {
         let dir = TempDir::new();
         let stub = runner(
             &[
@@ -1675,8 +1662,8 @@ mod tests {
             session.state(Instant::now()),
             DeviceLoginState::Complete { .. }
         ));
-        arm_deadline_timer(&session, Duration::ZERO)
-            .join()
+        arm_deadline_timer(&session)
+            .await
             .expect("the backend timer completed");
         assert!(matches!(
             session.state(Instant::now()),

@@ -496,7 +496,8 @@ export function splitInventory(model = []) {
   for (const tool of model) {
     if (tool.windows.length > 0) {
       /* A failed read is said beside the readings it left, and on the tool. */
-      usage.push({ ...tool, action: null, note: tool.failure ?? null, extra: [] });
+      usage.push(tool.state === "signingIn" ? { ...tool, extra: [] }
+        : { ...tool, action: null, note: tool.failure ?? null, extra: [] });
       tools.push({ ...tool, windows: [], note: tool.failure ?? tool.note ?? (tool.state === "connected" ? say("connected") : null) });
     } else {
       tools.push(tool);
@@ -546,6 +547,8 @@ export function connectionView(code, view = {}, hasReading = false) {
   const check = (label = say("fixOpenAppAction"), title = null) => ({ kind: "check", label, title });
   const pending = progress?.get(code);
   if (removed.includes(code) || own.some((flag) => flag.fixKind === "switch_on")) return result("off", say("toolOff"));
+  if (pending?.state === "signedOut") return result("signedOut", pending.note, connect(say("fixSignInAgainIssue")), "waiting");
+  if (pending?.state === "signingIn") return result("signingIn", pending.note, connect("Show code"), "waiting");
   if (pending) return result(pending.state, pending.note, pending.state === "failed" ? connect("Try again") : null, "waiting");
   if (records.length && !active.length && !hasReading && !detection?.accounts?.length) return result("paused", "Paused");
   const login = loginState(detection);
