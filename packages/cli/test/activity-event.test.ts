@@ -7,6 +7,7 @@ import { spawn } from "node:child_process";
 import { eventCommand, mapHookActivity, readEventInput, EVENT_INPUT_MAX_BYTES } from "../src/activity/event.js";
 import { readActivitySpool } from "../../core/src/activity/spool.js";
 import { runCli } from "../src/cli.js";
+import "./fixtures/launcher.js";
 
 // The root harness relocates tests to .test-dist and aliases package imports.
 // Give Node's resolver the real CLI package location, as an installed CLI has.

@@ -25,21 +25,15 @@ import {
   encodeWrappedStatuslineCommand
 } from "./statusline-wrapper.js";
 
-import { PROVIDER_SHORT_TAGS } from "./statusline.js";
+import { PROVIDER_SHORT_TAGS, STATUSLINE_HOSTS } from "./statusline.js";
 import { MONEY_TAGS } from "./api-spend.js";
 
 import { parseToml, editToml, restoreToml, tomlValue } from "./terminal-toml.js";
-import { installLauncher } from "./terminal-launcher.js";
+import { installLauncher, launcherDirectory } from "./terminal-launcher.js";
 import { fallbackLauncherCommand, type FallbackLauncherOptions } from "./terminal-fallback.js";
 import { classifyInstallOwnership, driftedOriginal, isOwned, originalConfiguration, readOptional, restoreOwned, writeDriftedOwned, writeOwned } from "./terminal-backup.js";
 
-export const TERMINAL_HOST_NAMES: readonly string[] = [
-  "claude",
-  "antigravity",
-  "grok",
-  "codex",
-  "shell"
-];
+export const TERMINAL_HOST_NAMES: readonly string[] = STATUSLINE_HOSTS;
 
 export const UNSUPPORTED_HOST_ALTERNATIVE =
   "No status line support, use the shell prompt";
@@ -241,7 +235,7 @@ function fallbackLauncherOptions(context: TerminalHostContext): FallbackLauncher
 }
 
 async function durableCommand(context: TerminalHostContext, shell: "posix" | "cmd" | "powershell", original: string | null): Promise<string> {
-  const runtime = await installLauncher(context.stateDirectory ?? path.join(context.homeDirectory, ".openlimiter"));
+  const runtime = await installLauncher(launcherDirectory(context));
   return await fallbackLauncherCommand(runtime, shell, original, fallbackLauncherOptions(context));
 }
 
@@ -656,7 +650,7 @@ export async function installShell(context: TerminalHostContext): Promise<Termin
   try {
     const target = await shellTarget(context);
     const original = await readOptional(target.file);
-    const runtime = await installLauncher(context.stateDirectory ?? path.join(context.homeDirectory, ".openlimiter"));
+    const runtime = await installLauncher(launcherDirectory(context));
     const options = fallbackLauncherOptions(context);
     const posixCommand = await fallbackLauncherCommand(runtime, "posix", null, options);
     const powerShellCommand = await fallbackLauncherCommand(runtime, "powershell", null, options);

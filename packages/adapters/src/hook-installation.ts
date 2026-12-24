@@ -33,6 +33,8 @@ export interface HookInstallOptions {
   projectDirectory?: string;
   openLimiterScript: string;
   nodeExecutable?: string;
+  /** Automatic repairs never opt a user into another event. */
+  existingOnly?: boolean;
   detectedVersion?: string | null;
   agentExecutable?: string;
   agentFileSize?: number;
@@ -408,19 +410,20 @@ function managedArgv(argv: readonly string[], agent: AgentId): boolean {
  * grammars, because the string on disk was written by whichever platform ran
  * the installation and a removal cannot assume it is the same one.
  */
-function managedHandler(value: unknown, agent: AgentId): boolean {
+function handlerArgv(value: unknown, matches: (argv: string[]) => boolean): string[] | null {
   const handler = record(value);
-  if (handler === null) return false;
+  if (handler === null) return null;
   const command = handler["command"];
-  if (typeof command !== "string" || command === "") return false;
+  if (typeof command !== "string" || command === "") return null;
+  if (handler["commandWindows"] !== undefined && handler["commandWindows"] !== command) return null;
   const args = handler["args"];
-  if (args !== undefined) {
-    return Array.isArray(args) &&
-      args.every((entry) => typeof entry === "string") &&
-      managedArgv([command, ...args as string[]], agent);
-  }
-  return [splitWindowsCommand(command), splitPosixCommand(command)]
-    .some((argv) => argv !== null && managedArgv(argv, agent));
+  const candidates = args === undefined ? [splitWindowsCommand(command), splitPosixCommand(command)] :
+    Array.isArray(args) && args.every((entry) => typeof entry === "string") ? [[command, ...args]] : [];
+  return candidates.find(argv => argv !== null && matches(argv)) ?? null;
+}
+
+function managedHandler(value: unknown, agent: AgentId): string[] | null {
+  return handlerArgv(value, argv => managedArgv(argv, agent));
 }
 
 export const ACTIVITY_HOOK_EVENTS: Readonly<Partial<Record<AgentId, readonly string[]>>> = {
@@ -442,15 +445,8 @@ function activityHandler(agent: AgentId, event: string, options: HookInstallOpti
 }
 
 /** Exact command grammar; a quoted marker or a changed Windows command is not owned. */
-function managedActivityHandler(value: unknown, agent: AgentId, event: string): boolean {
-  const handler = record(value);
-  if (!handler || typeof handler["command"] !== "string") return false;
-  if (handler["commandWindows"] !== undefined && handler["commandWindows"] !== handler["command"]) return false;
-  const command = handler["command"];
-  const args = handler["args"];
-  const candidates = args === undefined ? [splitWindowsCommand(command), splitPosixCommand(command)] :
-    Array.isArray(args) && args.every((value) => typeof value === "string") ? [[command, ...args as string[]]] : [];
-  return candidates.some((argv) => argv !== null && argv.length === 9 && absoluteArgument(argv[0]) && absoluteArgument(argv[1]) &&
+function managedActivityHandler(value: unknown, agent: AgentId, event: string): string[] | null {
+  return handlerArgv(value, argv => argv.length === 9 && absoluteArgument(argv[0]) && absoluteArgument(argv[1]) &&
     argv[2] === "event" && argv[3] === "--agent" && argv[4] === agent && argv[5] === "--event" && argv[6] === event &&
     argv[7] === "--managed-hook" && argv[8] === "openlimiter-activity-v1");
 }
@@ -459,6 +455,7 @@ function activityJson(original: string | null, agent: AgentId, action: "install"
   const lifecycle = ACTIVITY_HOOK_EVENTS[agent];
   if (!lifecycle || (original === null && action === "uninstall")) return original;
   const root = parseRoot(original);
+  if (options.existingOnly && root["hooks"] === undefined) return original;
   if (root["hooks"] !== undefined && record(root["hooks"]) === null) throw new Error("Invalid hooks object");
   if (agent === "cursor" && root["version"] !== undefined && root["version"] !== 1) throw new Error("Unknown Cursor hooks version");
   const hooks = record(root["hooks"]) ?? {};
@@ -475,11 +472,11 @@ function activityJson(original: string | null, agent: AgentId, action: "install"
     });
     const updated = agent === "cursor" ? update(entries) : entries.flatMap((entry): unknown[] => {
       const group = record(entry);
-      if (!group || !Array.isArray(group["hooks"])) return [entry];
+      if (!group || !Array.isArray(group["hooks"]) || !group["hooks"].length) return [entry];
       const handlers = update(group["hooks"] as unknown[]);
       return handlers.length ? [{ ...group, hooks: handlers }] : [];
     });
-    if (action === "install" && !found) {
+    if (action === "install" && !found && !options.existingOnly) {
       const budgetGroup = agent === "cursor" ? undefined : updated.map(record).find((group) =>
         group !== null && group["matcher"] === undefined && Array.isArray(group["hooks"]) &&
         (group["hooks"] as unknown[]).some((handler) => managedHandler(handler, agent)));
@@ -489,7 +486,7 @@ function activityJson(original: string | null, agent: AgentId, action: "install"
     if (updated.length > 0 || hooks[event] !== undefined) hooks[event] = updated;
   }
   root["hooks"] = hooks;
-  if (agent === "cursor" && action === "install") root["version"] = 1;
+  if (agent === "cursor" && action === "install" && !options.existingOnly) root["version"] = 1;
   return original !== null && canonicalJson(parseRoot(original)) === canonicalJson(root) ? original : canonicalJson(root) + "\n";
 }
 
@@ -530,18 +527,21 @@ function jsonInstall(
   agent: AgentId,
   target: AgentTarget,
   command: { command: string; argv: string[] },
-  platform: NodeJS.Platform
-): string {
+  platform: NodeJS.Platform,
+  existingOnly = false
+): string | null {
   const root = parseRoot(original);
+  if (root["hooks"] !== undefined && !record(root["hooks"])) throw new Error("Invalid hooks object");
   const hooks = record(root["hooks"]) ?? {};
   const event = target.event!;
+  if (hooks[event] !== undefined && !Array.isArray(hooks[event])) throw new Error("Invalid event configuration");
   const groups = Array.isArray(hooks[event]) ? [...hooks[event] as unknown[]] : [];
   const desired = jsonHandler(agent, target, command, platform);
   let found = false;
   let changed = false;
   const updated = groups.flatMap((candidate): unknown[] => {
     const group = record(candidate);
-    if (group === null || !Array.isArray(group["hooks"])) return [candidate];
+    if (group === null || !Array.isArray(group["hooks"]) || !group["hooks"].length) return [candidate];
     const handlers: unknown[] = [];
     for (const handler of group["hooks"] as unknown[]) {
       if (!managedHandler(handler, agent)) {
@@ -556,7 +556,7 @@ function jsonInstall(
     }
     return handlers.length === 0 ? [] : [{ ...group, hooks: handlers }];
   });
-  if (found && !changed && original !== null) return original;
+  if (!changed && (found || existingOnly)) return original;
   if (!found) updated.push({ hooks: [desired] });
   root["hooks"] = { ...hooks, [event]: updated };
   return canonicalJson(root) + "\n";
@@ -687,6 +687,14 @@ function opencodePlugin(command: { command: string; argv: string[] }): string {
   ].join("\n");
 }
 
+function pluginArgv(text: string): string[] | null {
+  const line = /^      cmd: (\[.*\]),$/mu.exec(text);
+  if (!line) return null;
+  const argv: unknown = JSON.parse(line[1]!);
+  return Array.isArray(argv) && argv.every(arg => typeof arg === "string") &&
+    managedArgv(argv, "opencode") && text === opencodePlugin({ command: "", argv }) ? argv : null;
+}
+
 async function backup(file: string, original: string | null): Promise<string | null> {
   if (original === null) return null;
   const backupPath = file + ".openlimiter.bak";
@@ -716,6 +724,7 @@ async function mutate(
     await rejectReparsePath(target.path, scope);
   }
   const original = await readBounded(target.path);
+  if (options.existingOnly && original === null) return { changed: false, backupPath: null };
   const command = hookCommand(agent, version, options);
   let next: string | null;
   if (target.format === "json") {
@@ -725,7 +734,8 @@ async function mutate(
           agent,
           target,
           command,
-          options.platform ?? process.platform
+          options.platform ?? process.platform,
+          options.existingOnly
         )
       : jsonUninstall(original, agent, target);
     next = activityJson(next, agent, action, options);
@@ -738,6 +748,9 @@ async function mutate(
       ? kimiInstall(original, command.command)
       : kimiUninstall(original);
   } else {
+    if (options.existingOnly && (original === null || !pluginArgv(original))) {
+      return { changed: false, backupPath: null };
+    }
     if (
       action === "install" &&
       original !== null &&
@@ -1237,19 +1250,23 @@ export async function changeAgentHookFixture(
 
 export async function readAgentHookStatus(
   agent: AgentId,
-  options: Pick<HookInstallOptions, "homeDirectory" | "projectDirectory">
-): Promise<{ configPath: string | null; installed: boolean }> {
+  options: Pick<HookInstallOptions, "homeDirectory" | "projectDirectory"> & {
+    launcher?: { node: string; entry: string };
+  }
+): Promise<{ configPath: string | null; installed: boolean; needsRepair?: boolean }> {
   const target = targetFor(agent, options.homeDirectory, options.projectDirectory);
   if (target === null) return { configPath: null, installed: false };
   try {
     await rejectReparsePath(target.path, agent === "muse" ? options.projectDirectory ?? options.homeDirectory : options.homeDirectory);
     const text = await readBounded(target.path);
     if (text === null) return { configPath: target.path, installed: false };
+    const commands: string[][] = [];
     let installed = false;
     if (target.format === "kimi") {
       installed = text.includes(KIMI_BEGIN) && text.includes(KIMI_END);
     } else if (target.format === "opencode") {
-      installed = text.startsWith(OPENCODE_MARKER);
+      const argv = text.startsWith(OPENCODE_MARKER) && pluginArgv(text);
+      if (argv) commands.push(argv);
     } else if (target.format === "antigravity") {
       const root = parseRoot(text);
       const definition = record(root[ANTIGRAVITY_KEY]);
@@ -1260,20 +1277,35 @@ export async function readAgentHookStatus(
     } else {
       const root = parseRoot(text);
       const hooks = record(root["hooks"]);
-      const groups = target.event === undefined ? null : hooks?.[target.event];
-      installed = Array.isArray(groups) && groups.some((candidate) => {
-        if (agent === "cursor") return managedActivityHandler(candidate, agent, target.event!);
-        const group = record(candidate);
-        return Array.isArray(group?.["hooks"]) &&
-          (group["hooks"] as unknown[]).some(
-            (entry) => managedHandler(entry, agent) || managedActivityHandler(entry, agent, target.event!)
-          );
-      });
+      for (const event of ACTIVITY_HOOK_EVENTS[agent] ?? []) {
+        const groups = hooks?.[event];
+        if (!Array.isArray(groups)) continue;
+        for (const group of groups) {
+          const entries = agent === "cursor" ? [group] : record(group)?.["hooks"];
+          if (!Array.isArray(entries)) continue;
+          for (const entry of entries) {
+            const argv = managedActivityHandler(entry, agent, event) ??
+              (event === target.event && agent !== "cursor" && agent !== "muse" && managedHandler(entry, agent));
+            if (argv) commands.push(argv);
+          }
+        }
+      }
     }
-    return {
-      configPath: target.path,
-      installed
-    };
+    const launcher = options.launcher;
+    if (commands.length && launcher) {
+      // Compare untrusted settings as data. Only inspect our own expected files.
+      let needsRepair = commands.some(argv => argv[0] !== launcher.node || argv[1] !== launcher.entry);
+      if (!needsRepair) {
+        try {
+          await rejectExecutable(launcher.node, [options.homeDirectory]);
+          await rejectExecutable(launcher.entry, [options.homeDirectory]);
+        } catch {
+          needsRepair = true;
+        }
+      }
+      return { configPath: target.path, installed: true, needsRepair };
+    }
+    return { configPath: target.path, installed: installed || commands.length > 0 };
   } catch {
     return { configPath: target.path, installed: false };
   }

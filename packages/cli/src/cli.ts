@@ -13,7 +13,6 @@ import {
   readRefreshSpawnFailure,
   buildAdvice,
   canonicalJson,
-  claudeRowCounts,
   claudeSpec,
   codexSpec,
   cursorSpec,
@@ -26,7 +25,6 @@ import {
   isProviderDue,
   kimiSpec,
   mergeSnapshotCache,
-  mergeSnapshots,
   normalizeMeters,
   normalizeMetersReport,
   openrouterSpec,
@@ -157,9 +155,11 @@ import {
   detectTerminalColumns,
   isStatuslineHost,
   HOST_PROVIDER,
+  STATUSLINE_HOSTS,
   renderPlainStatusline,
   renderStatuslineLayout,
-  resolveProviderOrder,
+  statuslineProviders,
+  windowVisible,
   statuslineColor,
   statuslineUnicode,
   statuslineWide,
@@ -168,31 +168,14 @@ import {
 } from "./statusline.js";
 import { parseStatuslineSession } from "./statusline-ingest.js";
 import { readApiSpend } from "./api-spend.js";
-import {
-  TERMINAL_HOST_NAMES,
-  installHost,
-  repairAntigravityCommand,
-  terminalHide,
-  terminalShow,
-  terminalStatusTable,
-  uninstallHost,
-  hostStatus,
-  type TerminalHostContext
-} from "./terminal.js";
-import { installLauncher } from "./terminal-launcher.js";
+import type { TerminalHostContext } from "./terminal.js";
+import type { Launcher } from "./terminal-launcher.js";
 import {
   createFetchHubTransport,
   hubConfigured,
   type HubTransport
 } from "./hub.js";
-import {
-  DELIVERY_UNCONFIRMED_SENTENCE,
-  REVOKED_SENTENCE,
-  ensureFreshSession,
-  isAborted,
-  runDeviceLogin
-} from "./hub-auth.js";
-import { readSyncConsent, recordSyncAttempt, runSync, setSyncConsent, syncIsDue } from "./hub-sync.js";
+import { disabledProviders, readSyncConsent, recordSyncAttempt, runSync, setSyncConsent, syncIsDue } from "./hub-sync.js";
 import {
   deleteSession,
   readSession,
@@ -603,8 +586,8 @@ function withFailures(
   return [body, ...failureLines(dedupeFailures(failures), color)].join("\n");
 }
 
-async function cachedSnapshots(directory?: string, pollOn?: boolean): Promise<Snapshot[]> {
-  const cached = await readSnapshotCache(directory, pollOn);
+async function cachedSnapshots(directory?: string): Promise<Snapshot[]> {
+  const cached = await readSnapshotCache(directory);
   return cached.ok ? cached.snapshots : [];
 }
 
@@ -636,10 +619,7 @@ export interface RefreshResult {
  * the human surfaces ever claim went wrong, because they are the only two this
  * code can actually tell apart.
  */
-async function refresh(
-  dependencies: CliDependencies,
-  now: string
-): Promise<RefreshResult> {
+async function refresh(dependencies: CliDependencies): Promise<RefreshResult> {
   const supplied = dependencies.payloads["manual"];
   const manual = supplied === undefined
     ? await readManualDocument(dependencies.stateDirectory)
@@ -660,7 +640,7 @@ async function refresh(
     const payload = connector.id === "manual"
       ? manual
       : dependencies.payloads[connector.id];
-    const result = await connector.read({ payload, now, environment });
+    const result = await connector.read({ payload, now: dependencies.now(), environment });
     if (result.ok) {
       const provenance = connector.id === "manual" && manualFromDisk
         ? MANUAL_PROVENANCE
@@ -682,7 +662,7 @@ async function refresh(
   const persisted = await persistSnapshots(
     report.snapshots,
     dependencies.stateDirectory,
-    now
+    dependencies.now()
   );
   return { snapshots: persisted.merged, failures };
 }
@@ -829,13 +809,13 @@ function acquisitionStamp(
  * four states a person cares about, which are "not set up here", "waiting out a
  * backoff", "set up and current" and "set up and something is wrong".
  */
-async function acquisitionStatusRow(
+function acquisitionStatusRow(
   spec: AcquisitionSpec,
   schedule: AcquisitionSchedule,
-  readCredential: (provider: AcquisitionProvider) => Promise<CredentialResult>,
+  credential: CredentialResult | null,
   snapshots: readonly Snapshot[],
   now: string
-): Promise<AcquisitionRow> {
+): AcquisitionRow {
   const entry = schedule[spec.provider];
   const nextAttemptAt = entry?.nextAttemptAt ?? null;
   /* The same sentence the round itself printed. A provider that says something
@@ -843,7 +823,7 @@ async function acquisitionStatusRow(
      quietly contradicts the command a person just ran. */
   const sentence = (outcome: NonNullable<typeof entry>["outcome"]): string =>
     spec.outcomeSentence?.[outcome] ?? ACQUISITION_OUTCOME_SENTENCE[outcome];
-  if (spec.enabled === false) {
+  if (credential === null) {
     return {
       provider: spec.provider,
       detected: false,
@@ -853,7 +833,6 @@ async function acquisitionStatusRow(
       disclosure: spec.disclosure
     };
   }
-  const credential = await readCredential(spec.credentialProvider);
   if (!credential.ok) {
     const absent = credential.reason === "absent";
     return {
@@ -905,33 +884,33 @@ const STATUSLINE_FAILURE_SENTENCE: Readonly<Record<StatuslineFailureStage, strin
   agent_context: "the last status line reading was saved, the agent context file could not be written"
 };
 
-/** The acquisition block doctor prints under the connector block. */
-async function acquisitionDoctorRows(
+async function doctorTables(
   dependencies: CliDependencies,
   snapshots: readonly Snapshot[],
-  now: string
+  environment: Readonly<Record<string, string | undefined>>
 ): Promise<string> {
   const claudePoll = await readClaudePoll(dependencies.stateDirectory);
   const schedule = await readAcquisitionSchedule(dependencies.stateDirectory);
   const readCredential = credentialReader(dependencies);
-  const rows: string[] = [];
+  const checks = [];
   for (const spec of acquisitionSpecs(claudePoll)) {
-    rows.push(acquisitionLine(
-      await acquisitionStatusRow(spec, schedule, readCredential, snapshots, now),
-      snapshots
-    ));
+    const credential = spec.enabled === false ? null : await readCredential(spec.credentialProvider);
+    checks.push({ spec, credential });
   }
   const failedAt = await readRefreshSpawnFailure(dependencies.stateDirectory);
+  const statusline = await readStatuslineFailure(dependencies.stateDirectory);
+  const now = dependencies.now();
+  const rows = checks.map(({ spec, credential }) =>
+    acquisitionLine(acquisitionStatusRow(spec, schedule, credential, snapshots, now), snapshots));
   if (failedAt !== null) {
     rows.push("REFRESH SPAWN FAILED " + failedAt +
       " the background refresh could not be started on this machine");
   }
-  const statusline = await readStatuslineFailure(dependencies.stateDirectory);
   if (statusline !== null) {
     rows.push(["STATUSLINE WRITE FAILED", statusline.at, statusline.stage, statusline.errorClass,
       STATUSLINE_FAILURE_SENTENCE[statusline.stage]].join(" "));
   }
-  return [ACQUISITION_HEADER, ...rows].join(NEWLINE);
+  return [doctorRows(snapshots, environment, now), ACQUISITION_HEADER, ...rows].join(NEWLINE);
 }
 
 /** One row of the refresh report, in the space separated grammar doctor uses. */
@@ -961,10 +940,7 @@ const ACQUISITION_HEADER = "PROVIDER DETECTED STATUS NEXT NOTE";
  * Successful reads replace observations. Expiry and rate limits record
  * availability while preserving the original observation time.
  */
-async function refreshCommand(
-  dependencies: CliDependencies,
-  now: string
-): Promise<CliResult> {
+async function refreshCommand(dependencies: CliDependencies): Promise<CliResult> {
   const lock = await acquireRefreshLock(dependencies.stateDirectory);
   if (!lock.ok) {
     if (lock.reason === "unavailable") return fail(EXIT_FAILURE, "openlimiter refresh: the refresh did not complete.");
@@ -975,7 +951,8 @@ async function refreshCommand(
   }
   try {
     const claudePoll = await readClaudePoll(dependencies.stateDirectory);
-    const settled = await readSnapshotCache(dependencies.stateDirectory);
+    const settled = await readSnapshotCache(dependencies.stateDirectory, claudePoll);
+    const now = dependencies.now();
     /* No desktop row stands this tool down for Claude: the shared lease and its
        persisted deadline, which both processes honour, decide who asks and
        when, so a desktop that exited is taken over at its deadline. */
@@ -983,7 +960,7 @@ async function refreshCommand(
       settled.ok ? settled.snapshots.filter((row) => row.provider === spec.provider) : [], now
     ));
     if (specs.length === 0) {
-      const notices = await triggerSyncAfterRefresh(dependencies, now);
+      const notices = await triggerSyncAfterRefresh(dependencies);
       return succeed([
         ACQUISITION_HEADER,
         "SKIPPED the desktop app refreshed this cache inside the last interval",
@@ -1018,7 +995,7 @@ async function refreshCommand(
       }
       if (!report.ok) return;
       try {
-        await persistAcquiredReport(report, dependencies.stateDirectory, now);
+        await persistAcquiredReport(report, dependencies.stateDirectory, dependencies.now());
       } catch {
         /* One provider's write failing is that provider's problem. The rest of
            the round still has readings worth keeping. */
@@ -1028,7 +1005,7 @@ async function refreshCommand(
       stateDirectory: dependencies.stateDirectory ?? resolveStateDirectory(),
       clock: () => Date.parse(dependencies.now()),
       transport: dependencies.acquisitionTransport,
-      now,
+      now: dependencies.now(),
       schedule,
       readCredential: credentialReader(dependencies),
       stamp: acquisitionStamp,
@@ -1045,7 +1022,7 @@ async function refreshCommand(
     await writeAgentContextSnapshot(
       merged,
       dependencies.stateDirectory,
-      now,
+      dependencies.now(),
       PROVIDER_CODES
     ).catch(() => undefined);
     /*
@@ -1053,7 +1030,7 @@ async function refreshCommand(
      * already runs off the status line's own path (`startRefreshBehind` spawns
      * it detached and never waits), so nothing here can add to a render.
      */
-    const notices = await triggerSyncAfterRefresh(dependencies, now);
+    const notices = await triggerSyncAfterRefresh(dependencies);
     return succeed([
       ACQUISITION_HEADER,
       ...result.rows.map((row) => acquisitionLine(row, merged)),
@@ -1076,15 +1053,16 @@ async function refreshCommand(
 async function startRefreshBehind(
   dependencies: CliDependencies,
   snapshots: readonly Snapshot[],
-  now: string
+  selected?: boolean
 ): Promise<void> {
   try {
     const directory = dependencies.stateDirectory ?? resolveStateDirectory();
-    const syncDue = await readSession(directory) !== null && await syncIsDue(directory, now);
+    const syncDue = await readSession(directory) !== null && await syncIsDue(directory, dependencies.now());
+    const claudePoll = selected ?? await readClaudePoll(directory);
     await spawnDetachedRefresh({
       snapshots: syncDue ? [] : snapshots,
-      now,
-      claudePoll: await readClaudePoll(dependencies.stateDirectory),
+      now: dependencies.now(),
+      claudePoll,
       ...(dependencies.stateDirectory === undefined
         ? {}
         : { stateDirectory: dependencies.stateDirectory }),
@@ -1179,7 +1157,7 @@ const help = [
   "",
   "statusline keys: " + STATUSLINE_KEYS.join(", ") + ".",
   "providers keys: " + PROVIDER_KEYS.join(", ") + ".",
-  "terminal hosts: " + TERMINAL_HOST_NAMES.join(", ") + ".",
+  "terminal hosts: " + STATUSLINE_HOSTS.join(", ") + ".",
   "statusline and ingest read JSON from standard input when it is piped in.",
   "openlimiter with no arguments runs setup: sign in, connect, show bars in.",
   "login opens the device code sign in; sync uploads one round to the hub when",
@@ -1193,12 +1171,8 @@ const help = [
 ].join("\n");
 
 /**
- * Parse a status line host's payload from standard input and cache it.
- *
- * This is the path that gives the tool something to meter. It performs no
- * network access at all: it validates the JSON the host already wrote to this
- * process. Unusable quota readings leave snapshots null so the caller can
- * fall back to the cache while retaining display metadata from valid JSON.
+ * Keep only this call's input in memory. Even a diagnostic write has to
+ * wait until the host has its line.
  *
  * Which parser runs, and which provenance the reading is stamped with, are
  * decided by the host. Codex names no scripting interface at all (its status
@@ -1207,17 +1181,20 @@ const help = [
  */
 async function ingestStandardInput(
   dependencies: CliDependencies,
-  now: string,
   host: StatuslineHost,
   pollOn: boolean
-): Promise<{ snapshots: Snapshot[] | null; payload: unknown } | null> {
-  if (host === "codex" || host === "shell") return null;
+): Promise<{ incoming: Snapshot[]; payload?: unknown; now: string; error?: unknown }> {
+  if (host === "codex" || host === "shell") return { incoming: [], now: dependencies.now() };
   try {
-    const accountIdBeforePayload = host === "antigravity" ? null : await captureStatuslineAccount(host === "grok" ? "GROK" : "CLAUDE", {
-      environment: dependencies.environment, homeDirectory: dependencies.homeDirectory, platform: dependencies.platform, ...(dependencies.stateDirectory ? { stateDirectory: dependencies.stateDirectory } : {}), now
+    const pollOnly = host === "claude" && pollOn;
+    const accountIdBeforePayload = host === "antigravity" || pollOnly ? null : await captureStatuslineAccount(host === "grok" ? "GROK" : "CLAUDE", {
+      environment: dependencies.environment, homeDirectory: dependencies.homeDirectory, platform: dependencies.platform,
+      ...(dependencies.stateDirectory ? { stateDirectory: dependencies.stateDirectory } : {}), now: dependencies.now()
     });
     const document = parseJsonText(await dependencies.readStandardInput());
-    if (!document.ok) return null;
+    const now = dependencies.now();
+    if (!document.ok) return { incoming: [], now };
+    if (pollOnly) return { incoming: [], payload: document.value, now };
     const accountId = host === "antigravity"
       ? antigravityStatuslineAccount(document.value)
       : accountIdBeforePayload;
@@ -1226,11 +1203,6 @@ async function ingestStandardInput(
       : host === "grok"
         ? parseGrokStatuslinePayload(document.value, now)
         : parseClaudePayload(document.value, now);
-    /* While the direct request is on it is the only source of every Claude
-       row, so Claude's payload writes nothing and draws nothing. */
-    if (host === "claude" && pollOn) {
-      return { snapshots: null, payload: document.value };
-    }
     const provenance = host === "antigravity"
       ? ANTIGRAVITY_STATUSLINE_PROVENANCE
       : host === "grok"
@@ -1246,30 +1218,12 @@ async function ingestStandardInput(
          keeps its last reading, and the next readable payload clears it. */
       const quota = host === "antigravity" ? (document.value as { quota?: unknown } | null)?.quota : undefined;
       if (typeof quota === "object" && quota !== null && !Array.isArray(quota) && Object.keys(quota).length > 0) {
-        await recordStatuslineFailure(dependencies.stateDirectory, now, "ingest", Object.assign(new Error(), { name: "SchemaDriftError" }));
+        return { incoming, payload: document.value, now, error: Object.assign(new Error(), { name: "SchemaDriftError" }) };
       }
-      return { snapshots: null, payload: document.value };
     }
-    /* The render still draws when a write fails, so each failure is kept for
-       doctor by its stage, and the next full success clears it. */
-    let merged: Snapshot[];
-    try {
-      merged = (await mergeSnapshotCache(incoming, dependencies.stateDirectory ?? resolveStateDirectory(), Date.parse(now))).merged;
-    } catch (error) {
-      await recordStatuslineFailure(dependencies.stateDirectory, now, "cache_write", error);
-      const existing = await cachedSnapshots(dependencies.stateDirectory, pollOn);
-      return { snapshots: mergeSnapshots(existing, incoming), payload: document.value };
-    }
-    try {
-      await writeAgentContextSnapshot(merged, dependencies.stateDirectory, now);
-      await clearStatuslineFailure(dependencies.stateDirectory);
-    } catch (error) {
-      await recordStatuslineFailure(dependencies.stateDirectory, now, "agent_context", error);
-    }
-    return { snapshots: merged, payload: document.value };
+    return { incoming, payload: document.value, now };
   } catch (error) {
-    await recordStatuslineFailure(dependencies.stateDirectory, now, "ingest", error);
-    return null;
+    return { incoming: [], now: dependencies.now(), error };
   }
 }
 
@@ -1302,13 +1256,12 @@ async function initCommand(dependencies: CliDependencies): Promise<CliResult> {
 
 async function snapshotCommand(
   dependencies: CliDependencies,
-  argumentsList: readonly string[],
-  now: string
+  argumentsList: readonly string[]
 ): Promise<CliResult> {
   let failures: readonly ProviderFailure[] = [];
   if (argumentsList.includes("--refresh")) {
     try {
-      failures = (await refresh(dependencies, now)).failures;
+      failures = (await refresh(dependencies)).failures;
     } catch {
       return fail(EXIT_FAILURE, "openlimiter snapshot: the cache could not be written.");
     }
@@ -1318,27 +1271,27 @@ async function snapshotCommand(
     await writeAgentContextSnapshot(
       [],
       dependencies.stateDirectory,
-      now,
+      dependencies.now(),
       PROVIDER_CODES
     ).catch(() => undefined);
     return fail(EXIT_FAILURE, "openlimiter snapshot: quota state could not be read.");
   }
   const snapshots = cached.ok ? cached.snapshots : [];
   if (argumentsList.includes("--refresh")) {
-    await startRefreshBehind(dependencies, snapshots, now);
+    await startRefreshBehind(dependencies, snapshots);
   }
   try {
     await writeAgentContextSnapshot(
       snapshots,
       dependencies.stateDirectory,
-      now,
+      dependencies.now(),
       PROVIDER_CODES
     );
   } catch {
     return fail(EXIT_FAILURE, "openlimiter snapshot: agent context could not be written.");
   }
   const stdout = withFailures(
-    renderTable(snapshots, now, dependencies.colorOutput),
+    renderTable(snapshots, dependencies.now(), dependencies.colorOutput),
     failures,
     dependencies.colorOutput
   );
@@ -1389,10 +1342,7 @@ function cacheFailureCategory(
   return cached.dropped === 0 ? null : "VALIDATION_REJECTED";
 }
 
-async function doctorCommand(
-  dependencies: CliDependencies,
-  now: string
-): Promise<CliResult> {
+async function doctorCommand(dependencies: CliDependencies): Promise<CliResult> {
   const environment = await environmentWithLocalMarkers(
     dependencies.environment,
     dependencies.stateDirectory
@@ -1401,9 +1351,10 @@ async function doctorCommand(
   const snapshots = cached.ok ? cached.snapshots : [];
   const status = cached.ok ? "ok" : cached.reason;
   const dropped = cached.ok ? cached.dropped : 0;
+  const hooks = await checkInstalledHooks(dependencies, false);
   const lines = [
-    doctorRows(snapshots, environment, now),
-    await acquisitionDoctorRows(dependencies, snapshots, now),
+    await doctorTables(dependencies, snapshots, environment),
+    ...hooks,
     "CACHE " + status + " DROPPED " + String(dropped)
   ];
   const category = cacheFailureCategory(cached);
@@ -1427,8 +1378,7 @@ async function doctorCommand(
  */
 async function ingestCommand(
   dependencies: CliDependencies,
-  argumentsList: readonly string[],
-  now: string
+  argumentsList: readonly string[]
 ): Promise<CliResult> {
   const provider = flagValue(argumentsList, "--provider");
   const inline = flagValue(argumentsList, "--payload");
@@ -1439,6 +1389,7 @@ async function ingestCommand(
     return fail(EXIT_USAGE, "openlimiter ingest: the payload flag needs a value.");
   }
   const text = inline ?? await dependencies.readStandardInput();
+  const now = dependencies.now();
   if (text === null || text.trim() === "") {
     return fail(EXIT_USAGE, "openlimiter ingest: no input was supplied on standard input.");
   }
@@ -1508,75 +1459,57 @@ async function ingestCommand(
  */
 async function statuslineCommand(
   dependencies: CliDependencies,
-  argumentsList: readonly string[],
-  now: string
+  argumentsList: readonly string[]
 ): Promise<CliResult> {
   const hostFlag = flagValue(argumentsList, "--host");
   const host: StatuslineHost = hostFlag !== undefined && isStatuslineHost(hostFlag)
     ? (hostFlag.toLowerCase() as StatuslineHost)
     : "claude";
-  /* One read of the Claude request switch per render. What is ingested, the
-     cache read, the rows ingestion hands back (the unguarded main cache, write
-     failure fallback included) and the weekly hint all follow this one value,
-     so a switch flip while the render runs never draws the source it did not
-     select. */
+  // One switch and one view for the whole render, including unsaved input.
   const directory = dependencies.stateDirectory ?? resolveStateDirectory();
   const pollOn = await readClaudePoll(directory);
-  const ingested = await ingestStandardInput(dependencies, now, host, pollOn);
-  const cached = await cachedSnapshots(dependencies.stateDirectory, pollOn);
-  const snapshots = ingested?.snapshots === null || ingested === null
-    ? cached
-    : mergeSnapshots(cached, ingested.snapshots.filter((row) => claudeRowCounts(row, pollOn)));
-  /*
-   * The refresh that keeps the other providers current starts here and is never
-   * waited for. This render draws whatever the cache already holds, the child
-   * outlives this process, and the next render shows what it found. That is the
-   * whole reason a terminal person needs no background service.
-   */
-  await startRefreshBehind(dependencies, snapshots, now);
-  if (ingested?.snapshots == null) {
-    await writeAgentContextSnapshot(
-      snapshots,
-      dependencies.stateDirectory,
-      now,
-      PROVIDER_CODES
-    ).catch(() => undefined);
-  }
-  const advice = buildAdvice(snapshots, now, PROVIDER_CODES);
-  const stored = await readStatuslineConfig(dependencies.stateDirectory);
-  const config = { ...stored, width: statuslineWidth(stored.width, dependencies.terminalColumns?.() ?? null) };
-  const pollHint = host === "claude"
+  const { incoming, payload, now, error } = await ingestStandardInput(dependencies, host, pollOn);
+  const [cached, stored, disabled, apiSpend] = await Promise.all([
+    readSnapshotCache(directory, pollOn, incoming), readStatuslineConfig(directory),
+    disabledProviders(directory), readApiSpend(directory)
+  ]);
+  const rows = cached.ok ? cached.snapshots : [];
+  const visibility = { ...stored.visibility };
+  // An unreadable list must not blank the line. Uploads refuse it on their own.
+  for (const code of disabled ?? []) visibility[code.toLowerCase()] = false;
+  const config = { ...stored, visibility, width: statuslineWidth(stored.width, dependencies.terminalColumns?.() ?? null) };
+  const providers = statuslineProviders(config);
+  const snapshots = rows.filter(row => providers.includes(row.provider) && windowVisible(row, visibility));
+  const advice = buildAdvice(snapshots, now, PROVIDER_CODES.filter(code => providers.includes(code)));
+  const pollHint = host === "claude" && visibility["7d"] !== false
     ? await claudeWeeklyHint(snapshots, now, directory, pollOn)
     : undefined;
-  if (!config.bars) {
-    return succeed(renderPlainStatusline(
-      advice,
-      snapshots,
-      now,
-      resolveProviderOrder(config.order),
-      config.meters,
-      pollHint,
-      HOST_PROVIDER[host]
-    ));
+  const line = !config.bars
+    ? renderPlainStatusline(advice, snapshots, now, providers, config.meters, pollHint, HOST_PROVIDER[host])
+    : renderStatuslineLayout({
+      advice, snapshots, now, config, apiSpend, host,
+      session: parseStatuslineSession(payload),
+      color: statuslineColor(config.color, dependencies.environment, dependencies.colorOutput, host),
+      wide: statuslineWide(dependencies.environment),
+      unicode: statuslineUnicode(dependencies.environment),
+      ...(pollHint === undefined ? {} : { pollHint })
+    });
+  await dependencies.emit(line);
+
+  // The host can stop us here. No write or refresh decides what it saw.
+  let stage: StatuslineFailureStage = "cache_write";
+  try {
+    if (error) await recordStatuslineFailure(directory, now, "ingest", error);
+    if (incoming.length) await mergeSnapshotCache(incoming, directory, Date.parse(now), "statusline");
+    stage = "agent_context";
+    await writeAgentContextSnapshot(rows, directory, now);
+    if (payload !== undefined && !error) await clearStatuslineFailure(directory);
+  } catch (failure) {
+    // Only a host that sent something can clear this record again.
+    if (payload !== undefined) await recordStatuslineFailure(directory, now, stage, failure);
   }
-  return succeed(renderStatuslineLayout({
-    advice,
-    snapshots,
-    now,
-    config,
-    session: parseStatuslineSession(ingested?.payload),
-    apiSpend: await readApiSpend(dependencies.stateDirectory ?? resolveStateDirectory()),
-    color: statuslineColor(
-      config.color,
-      dependencies.environment,
-      dependencies.colorOutput,
-      host
-    ),
-    wide: statuslineWide(dependencies.environment),
-    unicode: statuslineUnicode(dependencies.environment),
-    host,
-    ...(pollHint === undefined ? {} : { pollHint })
-  }));
+  await startRefreshBehind(dependencies, rows, pollOn);
+  return succeed("");
 }
 
 const agentAliases: Readonly<Record<string, AgentId>> = {
@@ -1599,11 +1532,11 @@ function agentArgument(value: string | undefined): AgentId | null {
 
 async function hookProtocolCommand(
   dependencies: CliDependencies,
-  argumentsList: readonly string[],
-  now: string
+  argumentsList: readonly string[]
 ): Promise<CliResult> {
   const agentFlag = flagValue(argumentsList, "--agent");
   if (agentFlag === undefined) {
+    const now = dependencies.now();
     const hostedTrust = await resolvedHostedTrust(dependencies, now);
     return succeed(await agentContextFromCache(
       dependencies.stateDirectory,
@@ -1651,6 +1584,7 @@ async function hookProtocolCommand(
     }
     const rawInput = await dependencies.readStandardInput(deadline.signal);
     if (deadline.signal.aborted) return fallback();
+    const now = dependencies.now();
     const hostedTrust = await resolvedHostedTrust(dependencies, now, deadline.signal);
     if (deadline.signal.aborted) return fallback();
     const context = await agentContextFromCache(
@@ -1723,14 +1657,35 @@ async function hooksCommand(
         : [])
     ].join("\n"));
   }
+  const result = await updateHook(dependencies, agent, action);
+  const preview = [
+    "agent=" + result.agent,
+    "action=" + result.action,
+    "changed=" + (result.changed ? "yes" : "no"),
+    "config=" + (result.configPath ?? "NONE"),
+    "backup=" + (result.backupPath ?? "NONE"),
+    "version=" + (result.version ?? "NONE")
+  ].join("\n");
+  return result.supported
+    ? succeed(preview)
+    : fail(EXIT_FAILURE, "openlimiter hooks: " + result.message, preview);
+}
+
+async function updateHook(
+  dependencies: CliDependencies, agent: AgentId, action: "install" | "uninstall", repair?: Launcher
+) {
+  const { installLauncher, launcherDirectory, launcherPaths } = await import("./terminal-launcher.js");
+  const directory = launcherDirectory(dependencies);
+  const launcher = repair ?? (action === "install" ? await installLauncher(directory) : launcherPaths(directory));
   const knownInstallation = Object.prototype.hasOwnProperty.call(
     dependencies.detectedAgentInstallations,
     agent
   ) ? dependencies.detectedAgentInstallations[agent] : undefined;
-  const result = await changeAgentHook(agent, action, {
+  return changeAgentHook(agent, action, {
     homeDirectory: dependencies.homeDirectory,
-    openLimiterScript: dependencies.openLimiterScript,
-    nodeExecutable: dependencies.nodeExecutable,
+    openLimiterScript: launcher.entry,
+    nodeExecutable: launcher.node,
+    existingOnly: repair !== undefined,
     environment: dependencies.environment,
     platform: dependencies.platform,
     ...(knownInstallation === undefined
@@ -1744,17 +1699,31 @@ async function hooksCommand(
             agentMtimeMilliseconds: knownInstallation.mtimeMilliseconds
           })
   });
-  const preview = [
-    "agent=" + result.agent,
-    "action=" + result.action,
-    "changed=" + (result.changed ? "yes" : "no"),
-    "config=" + (result.configPath ?? "NONE"),
-    "backup=" + (result.backupPath ?? "NONE"),
-    "version=" + (result.version ?? "NONE")
-  ].join("\n");
-  return result.supported
-    ? succeed(preview)
-    : fail(EXIT_FAILURE, "openlimiter hooks: " + result.message, preview);
+}
+
+async function checkInstalledHooks(dependencies: CliDependencies, repair: boolean): Promise<string[]> {
+  const { installLauncher, launcherDirectory, launcherPaths } = await import("./terminal-launcher.js");
+  const directory = launcherDirectory(dependencies);
+  const launcher = launcherPaths(directory);
+  const { homeDirectory, environment } = dependencies;
+  const messages: string[] = [];
+  let runtime: Launcher | undefined;
+  for (const agent of Object.keys(AGENT_COMPATIBILITY) as AgentId[]) {
+    const gate = AGENT_COMPATIBILITY[agent].launchState;
+    if (gate !== "included" && !(gate === "experimental" && environment["OPENLIMITER_EXPERIMENTAL_OPENCODE"] === "1")) continue;
+    const status = await readAgentHookStatus(agent, { homeDirectory, launcher });
+    if (!status.installed) continue;
+    if (repair) {
+      try {
+        runtime ??= await installLauncher(directory);
+        if (!status.needsRepair || (await updateHook(dependencies, agent, "install", runtime)).supported) continue;
+      } catch {
+        // A failed repair must not prevent the remaining status lines from being installed.
+      }
+    } else if (!status.needsRepair) continue;
+    messages.push(`Hook needs repair (${agent}). Run openlimiter hooks repair ${agent}`);
+  }
+  return messages;
 }
 
 async function explicitStatusCommand(
@@ -1964,7 +1933,7 @@ const terminalUsage = [
   "openlimiter terminal show <segment|provider|window ...>",
   "openlimiter terminal hide <segment|provider|window ...>",
   "",
-  "hosts: " + TERMINAL_HOST_NAMES.join(", ") + "."
+  "hosts: " + STATUSLINE_HOSTS.join(", ") + "."
 ].join("\n");
 
 /** The provider ids this machine has a login or a key for, right now. */
@@ -2021,11 +1990,19 @@ async function terminalCommand(
   dependencies: CliDependencies,
   argumentsList: readonly string[]
 ): Promise<CliResult> {
+  const { TERMINAL_HOST_NAMES, installHost, uninstallHost, terminalStatusTable, terminalShow, terminalHide } =
+    await import("./terminal.js");
   const action = argumentsList[1];
   const detected = await detectedProviderIds(dependencies);
   const context = { ...terminalContext(dependencies, detected), wrap: argumentsList.includes("--wrap") };
   const knownHost = (value: string | undefined): value is string =>
     value !== undefined && TERMINAL_HOST_NAMES.includes(value.toLowerCase());
+  const install = async (host: string): Promise<CliResult> => {
+    const warnings = await checkInstalledHooks(dependencies, true);
+    const result = await installHost(host, context);
+    const message = [result.message, ...warnings].join(NEWLINE);
+    return result.ok ? succeed(message) : fail(EXIT_FAILURE, message);
+  };
 
   if (action === "status") {
     return succeed(await terminalStatusTable(context));
@@ -2049,9 +2026,8 @@ async function terminalCommand(
           TERMINAL_HOST_NAMES.join(", ") + "."
       );
     }
-    const result = action === "install"
-      ? await installHost(host, context)
-      : await uninstallHost(host, context);
+    if (action === "install") return install(host);
+    const result = await uninstallHost(host, context);
     return result.ok ? succeed(result.message) : fail(EXIT_FAILURE, result.message);
   }
 
@@ -2079,11 +2055,10 @@ async function terminalCommand(
       );
     }
     if (knownHost(hostFlag)) {
-      const result = await installHost(hostFlag, context);
-      return result.ok ? succeed(result.message) : fail(EXIT_FAILURE, result.message);
+      return install(hostFlag);
     }
     if (argumentsList.includes("--yes")) {
-      const lines: string[] = [];
+      const lines = await checkInstalledHooks(dependencies, true);
       let allOk = true;
       for (const host of TERMINAL_HOST_NAMES) {
         const result = await installHost(host, context);
@@ -2129,6 +2104,7 @@ async function loginCommand(
   dependencies: CliDependencies,
   argumentsList: readonly string[]
 ): Promise<CliResult> {
+  const { runDeviceLogin, DELIVERY_UNCONFIRMED_SENTENCE } = await import("./hub-auth.js");
   const outcome = await runDeviceLogin({
     environment: dependencies.environment,
     transport: dependencies.hubTransport,
@@ -2201,7 +2177,7 @@ const SYNC_SAVE_FAILED = "Could not save the sync setting.";
  * is refreshed first, and a hub side revocation ends the session rather than
  * being treated as an ordinary network failure.
  */
-async function syncCommand(dependencies: CliDependencies, now: string, args: readonly string[] = []): Promise<CliResult> {
+async function syncCommand(dependencies: CliDependencies, args: readonly string[] = []): Promise<CliResult> {
   const directory = dependencies.stateDirectory ?? resolveStateDirectory();
   if (args.length !== 0) {
     if (args.length !== 1 || (args[0] !== "on" && args[0] !== "off")) return fail(EXIT_USAGE, "openlimiter sync [on|off]");
@@ -2212,20 +2188,21 @@ async function syncCommand(dependencies: CliDependencies, now: string, args: rea
       return fail(EXIT_FAILURE, SYNC_SAVE_FAILED);
     }
   }
-  return await withSessionLock(directory, async () => await syncCommandLocked(dependencies, now));
+  return await withSessionLock(directory, () => syncCommandLocked(dependencies));
 }
 
-async function syncCommandLocked(dependencies: CliDependencies, now: string): Promise<CliResult> {
+async function syncCommandLocked(dependencies: CliDependencies): Promise<CliResult> {
+  const { ensureFreshSession, REVOKED_SENTENCE } = await import("./hub-auth.js");
   const directory = dependencies.stateDirectory ?? resolveStateDirectory();
   const choice = await readSyncConsent(directory);
   if (choice === false) return succeed(SYNC_OFF);
   if (choice === null) return fail(EXIT_FAILURE, SYNC_UNREADABLE);
-  await recordSyncAttempt(directory, now);
+  await recordSyncAttempt(directory, dependencies.now());
   const session = await readSession(directory);
   if (session === null) {
     return fail(EXIT_FAILURE, "openlimiter sync: not signed in, run openlimiter login.");
   }
-  const renewal = await ensureFreshSession(session, now, dependencies.environment, dependencies.hubTransport);
+  const renewal = await ensureFreshSession(session, dependencies.now(), dependencies.environment, dependencies.hubTransport);
   if (renewal.kind === "revoked") {
     await deleteSession(directory);
     return fail(EXIT_FAILURE, REVOKED_SENTENCE);
@@ -2240,7 +2217,8 @@ async function syncCommandLocked(dependencies: CliDependencies, now: string): Pr
     directory,
     environment: dependencies.environment,
     transport: dependencies.hubTransport,
-    now,
+    now: dependencies.now(),
+    clock: dependencies.now,
     token: active.token,
     deviceId: active.deviceId,
     snapshots,
@@ -2277,12 +2255,9 @@ async function syncCommandLocked(dependencies: CliDependencies, now: string): Pr
  * can add to the milliseconds a render takes. Report unreadable local choices
  * without failing the refresh or printing a hub error.
  */
-async function triggerSyncAfterRefresh(
-  dependencies: CliDependencies,
-  now: string
-): Promise<string[]> {
+async function triggerSyncAfterRefresh(dependencies: CliDependencies): Promise<string[]> {
   try {
-    const result = await syncCommand(dependencies, now);
+    const result = await syncCommand(dependencies);
     if (result.stderr === SYNC_UNREADABLE || result.stderr === PROVIDERS_UNREADABLE) return [result.stderr];
   } catch {
     /* A refresh that could not sync still refreshed. */
@@ -2322,6 +2297,7 @@ async function setupSignInStep(dependencies: CliDependencies): Promise<string[]>
     add("Skipped.");
     return lines;
   }
+  const { runDeviceLogin, DELIVERY_UNCONFIRMED_SENTENCE } = await import("./hub-auth.js");
   const outcome = await runDeviceLogin({
     environment: dependencies.environment,
     transport: dependencies.hubTransport,
@@ -2428,7 +2404,7 @@ async function runCodexDeviceSignIn(
   dependencies.emit("Codex at: " + start.verificationUrl);
   const deadline = Date.now() + LOGIN_TIMEOUT_MILLISECONDS;
   for (;;) {
-    if (isAborted(dependencies.interruptSignal)) {
+    if (dependencies.interruptSignal?.aborted) {
       session.cancel();
       return "Codex: sign in cancelled.";
     }
@@ -2506,14 +2482,16 @@ const CONNECT_AGENT_IDS: readonly AgentId[] = [
 
 /** Step three: show the checklist and install each host the person selects. */
 async function setupShowBarsStep(dependencies: CliDependencies): Promise<string[]> {
+  const { installHost, repairAntigravityCommand, hostStatus, TERMINAL_HOST_NAMES } = await import("./terminal.js");
+  const { installLauncher, launcherDirectory } = await import("./terminal-launcher.js");
   const result = await terminalCommand(dependencies, ["terminal"]);
-  const lines = ["3. Show bars in", result.stdout];
+  const lines = ["3. Show bars in", result.stdout, ...await checkInstalledHooks(dependencies, true)];
   lines.forEach(dependencies.emit);
   const detected = await detectedProviderIds(dependencies);
   const context = terminalContext(dependencies, detected);
   for (const host of TERMINAL_HOST_NAMES) {
     if (host !== "codex" && await hostStatus(host, context) === "Wired") {
-      await installLauncher(context.stateDirectory ?? path.join(context.homeDirectory, ".openlimiter"));
+      await installLauncher(launcherDirectory(context));
       // Rewrite the managed prompt block so an old hook picks up hook fixes.
       const shell = host === "shell" ? await installHost("shell", context) : null;
       const repaired = host === "antigravity" ? await repairAntigravityCommand(context)
@@ -2524,8 +2502,8 @@ async function setupShowBarsStep(dependencies: CliDependencies): Promise<string[
       continue;
     }
     if (await promptOrSkip(dependencies, host + ": Enter to install, S to skip: ")) {
-      const installed = await terminalCommand(dependencies, ["terminal", "install", host]);
-      lines.push(installed.stdout || installed.stderr);
+      const installed = await installHost(host, context);
+      lines.push(installed.message);
       dependencies.emit(lines[lines.length - 1]!);
     }
   }
@@ -2536,14 +2514,14 @@ async function setupShowBarsStep(dependencies: CliDependencies): Promise<string[
  * The three step first run: sign in, connect, show bars in, then the bars
  * themselves, once.
  */
-async function setupCommand(dependencies: CliDependencies, now: string): Promise<CliResult> {
+async function setupCommand(dependencies: CliDependencies): Promise<CliResult> {
   await setupSignInStep(dependencies);
   await setupConnectStep(dependencies);
-  const collected = await refreshCommand(dependencies, now);
+  const collected = await refreshCommand(dependencies);
   if (collected.exitCode !== 0 && collected.stderr !== "") dependencies.emit(collected.stderr);
   await setupShowBarsStep(dependencies);
   const snapshots = await cachedSnapshots(dependencies.stateDirectory);
-  dependencies.emit(renderTable(snapshots, now, dependencies.colorOutput));
+  dependencies.emit(renderTable(snapshots, dependencies.now(), dependencies.colorOutput));
   return succeed("");
 }
 
@@ -2551,44 +2529,39 @@ export async function runCli(
   argumentsList: readonly string[],
   overrides: Partial<CliDependencies> = {}
 ): Promise<CliResult> {
-  const setupOutput: string[] = [];
+  const capturedOutput: string[] = [];
   const hasOutputSink = overrides.emit !== undefined;
   const interactive = overrides.interactive ?? overrides.promptChoice !== undefined;
   const dependencies = {
     ...defaults(),
     ...overrides,
     interactive,
-    ...(hasOutputSink ? {} : { emit: (line: string) => setupOutput.push(line) })
+    ...(hasOutputSink ? {} : { emit: (line: string) => capturedOutput.push(line) })
   };
   const command = argumentsList[0] ?? "setup";
-  const now = dependencies.now();
   try {
-    /* The first 2.1.7 run moves a recorded legacy on into the one store of
-       truth, before anything reads the switch or the cache. */
-    if (["setup", "sync", "snapshot", "statusline", "config", "hook", "status", "refresh", "doctor", "export"].includes(command)) {
+    // Only quota commands and the detached refresh maintain the cache.
+    if (["setup", "sync", "snapshot", "config", "hooks", "terminal", "status",
+      "refresh", "doctor", "export", "ingest", "init"].includes(command)) {
       await migrateLegacyClaudePoll(dependencies.stateDirectory).catch(() => undefined);
-    }
-    if (["snapshot", "statusline", "refresh", "status"].includes(command)) {
-      await pruneSnapshotCache(dependencies.stateDirectory, Date.parse(now)).catch(() => 0);
+      await pruneSnapshotCache(dependencies.stateDirectory, Date.parse(dependencies.now())).catch(() => 0);
     }
     if (command === "--version" || command === "-v" || command === "version") {
       return succeed(packageJson.version);
     }
-    if (command === "setup") {
-      const result = await setupCommand(dependencies, now);
-      if (hasOutputSink || setupOutput.length === 0) return result;
-      return { ...result, stdout: [setupOutput.join(NEWLINE), result.stdout].filter(Boolean).join(NEWLINE) };
+    if (command === "setup" || command === "statusline") {
+      const result = command === "setup" ? await setupCommand(dependencies)
+        : await statuslineCommand(dependencies, argumentsList);
+      if (hasOutputSink || capturedOutput.length === 0) return result;
+      return { ...result, stdout: [capturedOutput.join(NEWLINE), result.stdout].filter(Boolean).join(NEWLINE) };
     }
     if (command === "login") return await loginCommand(dependencies, argumentsList);
     if (command === "logout") return await logoutCommand(dependencies);
     if (command === "whoami") return await whoamiCommand(dependencies);
-    if (command === "sync") return await syncCommand(dependencies, now, argumentsList.slice(1));
+    if (command === "sync") return await syncCommand(dependencies, argumentsList.slice(1));
     if (command === "init") return await initCommand(dependencies);
     if (command === "snapshot") {
-      return await snapshotCommand(dependencies, argumentsList, now);
-    }
-    if (command === "statusline") {
-      return await statuslineCommand(dependencies, argumentsList, now);
+      return await snapshotCommand(dependencies, argumentsList);
     }
     if (command === "terminal") {
       return await terminalCommand(dependencies, argumentsList);
@@ -2597,7 +2570,7 @@ export async function runCli(
       return await configCommand(dependencies, argumentsList);
     }
     if (command === "hook") {
-      return await hookProtocolCommand(dependencies, argumentsList, now);
+      return await hookProtocolCommand(dependencies, argumentsList);
     }
     if (command === "event") {
       const { eventCommand } = await import("./activity/event.js");
@@ -2608,18 +2581,19 @@ export async function runCli(
     }
     if (command === "hooks") return await hooksCommand(dependencies, argumentsList);
     if (command === "status") {
-      return await explicitStatusCommand(dependencies, argumentsList, now);
+      return await explicitStatusCommand(dependencies, argumentsList, dependencies.now());
     }
-    if (command === "refresh") return await refreshCommand(dependencies, now);
-    if (command === "doctor") return await doctorCommand(dependencies, now);
+    if (command === "refresh") return await refreshCommand(dependencies);
+    if (command === "doctor") return await doctorCommand(dependencies);
     if (command === "demo") {
+      const now = dependencies.now();
       return succeed(
         renderTable(demoSnapshots(now), now, dependencies.colorOutput)
       );
     }
     if (command === "export") return await exportCommand(dependencies);
     if (command === "ingest") {
-      return await ingestCommand(dependencies, argumentsList, now);
+      return await ingestCommand(dependencies, argumentsList);
     }
     if (command === "help" || command === "--help" || command === "-h") {
       return succeed(help);

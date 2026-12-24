@@ -343,6 +343,24 @@ describe("sync consent", () => {
     return { directory, cli, sent, options, file: path.join(directory, "sync-consent.json") };
   }
 
+  it("dates an upload after a slow session renewal", async () => {
+    const { cli } = await signedIn();
+    const later = "2026-09-07T12:01:00.000Z";
+    let clock = NOW;
+    const { sent, transport } = recordingTransport(() => {
+      if (clock === later) return accepted(1);
+      clock = later;
+      return { status: 200, body: JSON.stringify({
+        token: TOKEN, expires_at: "2026-09-07T13:00:00.000Z",
+        refresh_credential: "r".repeat(32), refresh_expires_at: "2026-10-07T12:00:00.000Z"
+      }) };
+    });
+    const result = await runCli(["sync"], { ...cli, hubTransport: transport, now: () => clock });
+    expect(result.exitCode).toBe(0);
+    expect(sent).toHaveLength(2);
+    expect(JSON.parse(sent[1]!.body).observed_at).toBe(later);
+  });
+
   it("honours desktop off before renewal, explicit sync and automatic refresh", async () => {
     const { cli, directory, file, sent } = await signedIn();
     await writeFile(file, JSON.stringify({ version: 1, enabled: false }));
@@ -465,6 +483,21 @@ describe("sync consent", () => {
     await runSync({ ...options, transport });
     expect(sent).toHaveLength(1);
     expect((await readCursor(directory))["pendingEventId"]).toBeUndefined();
+  });
+
+  it("dates the policy check after waiting for the first upload", async () => {
+    const { cli, directory } = await signedIn("2026-09-07T14:00:00.000Z");
+    let clock = NOW;
+    const { transport, sent } = recordingTransport(async () => {
+      clock = "2026-09-07T12:01:00.000Z";
+      await writeFile(path.join(directory, "detection-policy.json"), JSON.stringify({
+        scanned_at: Date.parse(clock), accounts: { ...detected, CLAUDE: [] }
+      }));
+      throw new Error("lost");
+    });
+    await runCli(["sync"], { ...cli, hubTransport: transport, now: () => clock });
+    expect(JSON.parse(sent[0]!.body).observed_at).toBe(NOW);
+    expect(sent).toHaveLength(1);
   });
 
   it("can stop a live sync without waiting for the session lock or replaying its event", async () => {

@@ -500,7 +500,11 @@ export async function writeAgentContextSnapshot(
     const stamp = agentContextCacheStamp(committed);
     const existing = await currentDocument(file, now);
     if (supersedes(existing, stamp, Date.parse(now))) return;
-    await replaceContext(file, contextFor(committed, now, expectedProviders), stamp);
+    const view = contextFor(committed, now, expectedProviders);
+    // A later generation time alone does not improve a still valid context.
+    if (existing?.source === "cli_snapshot" && existing.cache_stamp?.digest === stamp.digest &&
+        existing.context === view?.context && Date.parse(existing.expires_at) <= view.expires) return;
+    await replaceContext(file, view, stamp);
   });
 }
 

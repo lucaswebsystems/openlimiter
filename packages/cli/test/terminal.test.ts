@@ -1,4 +1,4 @@
-import { cp, mkdir, mkdtemp, readdir, readFile, realpath, rm, stat, writeFile } from "node:fs/promises";
+import { cp, mkdir, mkdtemp, readdir, readFile, realpath, rm, stat, symlink, writeFile } from "node:fs/promises";
 import { spawn } from "node:child_process";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -704,6 +704,18 @@ describe("openlimiter terminal (CLI dispatch)", () => {
     expect(statusAfter.stdout).toContain("Claude: " + STATUS_NOT_WIRED);
   });
 
+  it("refuses to install a hook runtime through a linked state directory", async () => {
+    const home = await temporaryDirectory("openlimiter-terminal-");
+    const other = await temporaryDirectory("openlimiter-other-");
+    const state = path.join(home, ".openlimiter");
+    await symlink(other, state, process.platform === "win32" ? "junction" : "dir");
+    const result = await runCli(["hooks", "install", "cursor"], {
+      homeDirectory: home, stateDirectory: state, environment: {}
+    });
+    expect(result.exitCode).toBe(1);
+    expect(await readdir(other)).toEqual([]);
+  });
+
   it("the desktop's two Claude commands, in order, wire the status line and the prompt hook", async () => {
     const home = await temporaryDirectory("openlimiter-terminal-");
     /* The hook installer pins the node, script and agent it writes into the
@@ -727,6 +739,11 @@ describe("openlimiter terminal (CLI dispatch)", () => {
     const settings = JSON.parse(await readFile(path.join(home, ".claude", "settings.json"), "utf8"));
     expect(settings.statusLine.command).toContain("statusline --host claude");
     expect(JSON.stringify(settings.hooks.UserPromptSubmit)).toContain('"hook","--agent","claude"');
+    const runtime = path.join(home, ".openlimiter", "terminal-runtime");
+    for (const handler of settings.hooks.UserPromptSubmit[0].hooks) {
+      expect(handler.command).toBe(path.join(runtime, process.platform === "win32" ? "node.exe" : "node"));
+      expect(handler.args[0]).toBe(path.join(runtime, "openlimiter.cjs"));
+    }
   });
 
   it("refuses an unknown host with a usage exit code", async () => {
