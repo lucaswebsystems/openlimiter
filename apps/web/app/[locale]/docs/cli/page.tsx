@@ -81,9 +81,10 @@ login opens the device code sign in; sync uploads one round to the hub when
 signed in with sync on. Refresh also syncs unless you run openlimiter sync off.
 refresh reads the logins your provider tools already stored on this machine
 and asks each provider for its own usage, at most once every 15 minutes, or
-about every 5 minutes for the Claude usage request once it is on. It stands
-down while the desktop app is running. statusline and snapshot start it in
-the background when the cache is older than a minute.
+about every 5 minutes for the Claude usage request once it is on. While the
+desktop app is running it leaves every provider but Claude to it. statusline
+starts it in the background when the cache is older than a minute, and so
+does snapshot --refresh.
 Exit codes: 0 success, 1 failure, 2 usage, 3 no bounded quota data.`}
               />
               <P>{t.rich("overview.install", { code })}</P>

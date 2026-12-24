@@ -1162,7 +1162,7 @@
             },
             "truncated-not-rounded": {
               "title": "Percentages stay short",
-              "body": "The desktop window shows whole percentages and drops the decimals, so 99.9 reads as 99. The status line and the agent block round to the nearest whole number, so there the same reading shows as 100. The state <code>AT_CAP</code> is only ever claimed once the cap has actually been reached."
+              "body": "Every surface rounds to the nearest whole percent, so 99.9 reads as 100 in the desktop window, the status line and the agent block alike. The state <code>AT_CAP</code> is only ever claimed once the cap has actually been reached."
             },
             "one-bad-row": {
               "title": "One bad row does not lose a provider",

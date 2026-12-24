@@ -934,3 +934,16 @@ test("inventory and first run agree when an installation is reported through a d
   assert.equal(tool.state, "found");
   assert.equal(tool.action.label, "Read now");
 });
+
+test("a percentage reads the same in the window as on every other surface", async () => {
+  const { limitsModel } = await import("./dist/readings.js");
+  const { buildProviderAccountRows } = await import("./dist/engine/ui/provider-row.js");
+  const row = messyFixtures(Date.now()).projected.snapshots.find((one) => one.provider === "CODEX" && one.unit === "PERCENT");
+  for (const value of [13.4, 13.6, 99.6]) {
+    const snapshots = [{ ...row, value }];
+    const now = new Date().toISOString();
+    const [shown] = limitsModel(snapshots, now)[0].windows;
+    const [shared] = buildProviderAccountRows(snapshots, now).flatMap((provider) => provider.windows).filter((one) => one.usedPercent !== null);
+    assert.equal(shown.value, shared.readout.match(/\d+%/u)[0]);
+  }
+});

@@ -1162,7 +1162,7 @@
             },
             "truncated-not-rounded": {
               "title": "Los porcentajes se muestran cortos",
-              "body": "La ventana de escritorio muestra porcentajes enteros y descarta los decimales, así que 99.9 se lee como 99. La línea de estado y el bloque del agente redondean al entero más cercano, así que allí la misma lectura aparece como 100. El estado <code>AT_CAP</code> solo se declara una vez que el límite realmente se alcanzó."
+              "body": "Todas las superficies redondean al porcentaje entero más cercano, así que 99.9 se lee como 100 por igual en la ventana de escritorio, en la línea de estado y en el bloque del agente. El estado <code>AT_CAP</code> solo se declara una vez que el límite realmente se alcanzó."
             },
             "one-bad-row": {
               "title": "Una fila mala no hace perder un proveedor",

@@ -1162,7 +1162,7 @@
             },
             "truncated-not-rounded": {
               "title": "As porcentagens aparecem curtas",
-              "body": "A janela do aplicativo de desktop mostra porcentagens inteiras e descarta as casas decimais, então 99,9 aparece como 99. A linha de status e o bloco do agente arredondam para o inteiro mais próximo, então ali a mesma leitura aparece como 100. O estado <code>AT_CAP</code> só é declarado depois que o limite foi realmente alcançado."
+              "body": "Todas as superfícies arredondam para a porcentagem inteira mais próxima, então 99,9 aparece como 100 na janela do aplicativo de desktop, na linha de status e no bloco do agente. O estado <code>AT_CAP</code> só é declarado depois que o limite foi realmente alcançado."
             },
             "one-bad-row": {
               "title": "Uma linha ruim não derruba um provedor",

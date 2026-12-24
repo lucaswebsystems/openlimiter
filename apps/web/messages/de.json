@@ -1162,7 +1162,7 @@
             },
             "truncated-not-rounded": {
               "title": "Prozentwerte bleiben kurz",
-              "body": "Das Fenster der Desktopanwendung zeigt ganze Prozent und lässt die Nachkommastellen weg, aus 99,9 wird also 99. Die Statuszeile und der Agentenblock runden auf die nächste ganze Zahl, dort steht für denselben Wert also 100. Der Zustand <code>AT_CAP</code> wird erst gemeldet, wenn die Grenze tatsächlich erreicht ist."
+              "body": "Jede Oberfläche rundet auf das nächste ganze Prozent, aus 99,9 wird also im Fenster der Desktopanwendung, in der Statuszeile und im Agentenblock gleichermaßen 100. Der Zustand <code>AT_CAP</code> wird erst gemeldet, wenn die Grenze tatsächlich erreicht ist."
             },
             "one-bad-row": {
               "title": "Eine schlechte Zeile kostet nicht den ganzen Provider",

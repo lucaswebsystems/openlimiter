@@ -160,7 +160,7 @@ function windowView(row, now) {
       : balance ? balanceText(row)
       : hasMoney ? money(row.usedAmount, row.currency)
       : unbounded ? String(Math.floor(row.value * 100) / 100)
-      : `${Math.floor(usedPercent)}%`,
+      : `${Math.round(usedPercent)}%`,
     limit: balance && hasMoney ? say("accountBalanceDetail", {
       purchased: money(row.limitAmount, row.currency),
       used: money(row.usedAmount, row.currency),
@@ -302,7 +302,7 @@ export function limitRow(doc, window, compact = false) {
     bar.setAttribute("aria-label", window.label);
     if (!window.neutral) bar.setAttribute("aria-valuemin", "0");
     if (!window.neutral) bar.setAttribute("aria-valuemax", "100");
-    bar.setAttribute("aria-valuenow", String(Math.floor(window.usedPercent)));
+    bar.setAttribute("aria-valuenow", String(Math.round(window.usedPercent)));
     bar.setAttribute("aria-valuetext", window.neutral
       ? [window.value, window.limit].filter(Boolean).join(", ")
       : window.unbounded ? `${window.value} ${say("creditsSpent")}` : say("usedValue", { value: window.value }));
