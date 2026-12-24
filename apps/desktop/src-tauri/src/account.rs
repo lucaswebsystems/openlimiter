@@ -1382,13 +1382,16 @@ fn usage_samples_from_cache_text(
         .list().map_err(|_| AccountFailure::Storage)?
     {
         let accounts = active.entry(record.provider_id.code().to_string()).or_default();
-        // Readings carry the identity the poller resolved, not the record's own id.
-        let id = crate::poll_identity::resolve_connection(&record, store).account_id().to_string();
-        match record.pause_reason {
-            None => { accounts.insert(id); }
-            // Only a person's own pause outranks a login found on this computer.
-            Some(crate::connections::PauseReason::PausedByUser) => { accounts.remove(&id); }
-            Some(_) => {}
+        // The collector stores readings under the record's own id, and every
+        // failure and detected login under the identity the poller resolved.
+        let resolved = crate::poll_identity::resolve_connection(&record, store).account_id().to_string();
+        for id in [record.id, resolved] {
+            match record.pause_reason {
+                None => { accounts.insert(id); }
+                // Only a person's own pause outranks a login found on this computer.
+                Some(crate::connections::PauseReason::PausedByUser) => { accounts.remove(&id); }
+                Some(_) => {}
+            }
         }
     }
     let snapshots = crate::data_rules::project(snapshots, now_ms as i64, &active, &Default::default()).snapshots;
@@ -2616,7 +2619,7 @@ mod tests {
     }
 
     #[test]
-    fn sync_consent_uploads_a_connected_account_under_the_id_its_readings_carry() {
+    fn sync_consent_uploads_a_connected_account_under_either_id_its_readings_carry() {
         use crate::connections::{ConnectionRecord, ConnectionsStore};
         let store = InMemorySecrets::new();
         cache_sync_reading(&store);
@@ -2625,12 +2628,16 @@ mod tests {
         let account = crate::provider_detection::provider_singleton_account_id(
             crate::provider_detection::DetectedProviderId::Grok);
         let mut document: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&cache).unwrap()).unwrap();
-        let row = &mut document["snapshots"][0];
+        let mut stored = document["snapshots"][0].clone();
+        let row = &mut stored;
         row["provider"] = "GROK".into();
         row["meter"] = "WEEKLY".into();
         row["window"]["durationSeconds"] = 604800.into();
         row["accountId"] = account.clone().into();
         row["provenance"] = serde_json::json!({ "sourceKind": "provider_api", "observedVia": "grok_billing" });
+        let mut collected = stored.clone();
+        collected["accountId"] = "grok-connection".into();
+        document["snapshots"] = serde_json::json!([stored, collected]);
         std::fs::write(&cache, document.to_string()).unwrap();
         save_configured_providers(&store, vec!["grok".into()]).unwrap();
         assert!(uploaded_usage_accounts(&store).is_empty(), "nothing vouches for this account yet");
@@ -2642,7 +2649,9 @@ mod tests {
             "base_seconds": crate::reader_registry::ReaderId::GrokUsage.base_seconds(), "status": "READY_TO_ENABLE", "legacy_grandfathered": false
         })).unwrap();
         connections.insert(record).unwrap();
-        assert_eq!(uploaded_usage_accounts(&store), [account.clone()]);
+        let mut both = vec![account, "grok-connection".to_string()];
+        both.sort();
+        assert_eq!(uploaded_usage_accounts(&store), both);
         connections.set_user_paused("grok-connection", true, true).unwrap();
         assert!(uploaded_usage_accounts(&store).is_empty(), "a paused account was uploaded");
     }
