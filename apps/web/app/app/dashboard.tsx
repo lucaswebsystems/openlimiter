@@ -43,7 +43,7 @@ import {
 } from "@/lib/onboarding";
 import { SyncedSpendRows } from "./synced-spend-rows";
 import { clearIntent, pendingIntent, rememberIntent } from "@/lib/pending-intent";
-import { proAccessState } from "@/lib/pro";
+import { callProFunction, proAccessState } from "@/lib/pro";
 import { locksPro, offersTrial } from "@/lib/pro-trial";
 import type { AccountSessionRuntime } from "@/lib/session-runtime";
 import { clearAccountBars, openingAccountState } from "@/lib/account-bars";
@@ -62,6 +62,7 @@ const CloudSpendRows = lazy(() => import("./cloud-meter-panel").then(m => ({ def
 const HeaderTrial = lazy(() => import("./trial").then(m => ({ default: m.HeaderTrial })));
 const ProLockCard = lazy(() => import("./trial").then(m => ({ default: m.ProLockCard })));
 const TrialWizard = lazy(() => import("./trial").then(m => ({ default: m.TrialWizard })));
+const UsageHistory = lazy(() => import("./usage-history").then(m => ({ default: m.UsageHistory })));
 
 const IS_DEV = process.env.NODE_ENV !== "production";
 
@@ -486,6 +487,27 @@ export function Dashboard({ lockup }: { lockup: ReactNode }) {
     void markRun(user.id);
   }, [markRun, session, syncClient]);
 
+  /**
+   * The account whose server can answer for its history.
+   *
+   * A server from before 3.0 does not know the action, and then the menu never
+   * offers the place. So the smallest question is asked once per account, and
+   * any other answer, a refusal included, is for the screen itself to explain.
+   */
+  const [historyOwner, setHistoryOwner] = useState<string | null>(null);
+  const accountId = session?.user.id;
+  useEffect(() => {
+    if (!syncClient || !accountId) return;
+    let active = true;
+    void callProFunction(syncClient, "pro-service", { action: "history_daily", days: 1, time_zone: "UTC" })
+      .then((answer) => { if (active && (answer.ok || answer.code !== "unknown action")) setHistoryOwner(accountId); });
+    return () => { active = false; };
+  }, [syncClient, accountId]);
+  const historyUnsupported = useCallback(() => {
+    setHistoryOwner(null);
+    setView("bars");
+  }, []);
+
   const syncedSnapshots = useMemo(
     () => (syncedUsage?.ok === true
       ? snapshotsFromSyncedUsage(
@@ -707,6 +729,9 @@ export function Dashboard({ lockup }: { lockup: ReactNode }) {
               showSettings={view !== "onboarding"}
               settingsSelected={view === "configuration"}
               onSettings={() => setView(view === "configuration" ? "bars" : "configuration")}
+              historySelected={view === "history"}
+              onHistory={accountId && historyOwner === accountId && view !== "onboarding" && !demo && !isDevPreview
+                ? () => setView(view === "history" ? "bars" : "history") : undefined}
               onPhone={(returnFocus) => phoneControl.current?.open(returnFocus)}
               onInstall={(returnFocus) => installControl.current?.activate(returnFocus)}
               onLogout={() => {
@@ -788,6 +813,25 @@ export function Dashboard({ lockup }: { lockup: ReactNode }) {
               onClose={() => setView("bars")}
             />
           </Suspense>
+        </div>
+      )}
+
+      {view === "history" && syncClient !== null && accountId && (
+        <div className="ol-panel">
+          <Suspense fallback={<SkeletonRows />}>
+            {/* One screen for each account and plan: neither keeps the other's answer. */}
+            <UsageHistory
+              key={`${accountId} ${planState}`}
+              client={syncClient}
+              now={now}
+              shown={shown}
+              revision={syncedUsage}
+              trialOffered={canStartTrial}
+              onStartTrial={() => setView("trial")}
+              onUnsupported={historyUnsupported}
+            />
+          </Suspense>
+          <BackToBars label={t("backToBars")} onClick={() => setView("bars")} />
         </div>
       )}
 

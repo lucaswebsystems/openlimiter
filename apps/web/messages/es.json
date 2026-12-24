@@ -2169,6 +2169,27 @@
       "ember": "el tema Ember"
     }
   },
+  "usageHistory": {
+    "title": "Historial",
+    "lead": "Cada barra es el porcentaje más alto de ese día.",
+    "range": "Días que se muestran",
+    "days": "{count} días",
+    "loading": "Cargando tu historial",
+    "empty": "No hay lecturas en estos días.",
+    "firstReadings": "Aún no hay lecturas. Las primeras llegan con la próxima sincronización.",
+    "since": "Se recopila desde el {date}.",
+    "utc": "Los días se cuentan en UTC.",
+    "chart": "{meter}: porcentaje más alto de cada día, últimos {count} días",
+    "highest": "Máximo: {value} el {day}.",
+    "table": "Mostrar como tabla",
+    "day": "Día",
+    "value": "Máximo",
+    "full": "A este ritmo se llena antes de reiniciarse: {day}, {time}.",
+    "lasts": "A este ritmo dura hasta que se reinicie.",
+    "plan": "Noventa días de historial, con un pronóstico, son parte de Pro.",
+    "signIn": "Inicia sesión de nuevo para ver tu historial.",
+    "unavailable": "Tu historial no se cargó. Revisa tu conexión e inténtalo de nuevo."
+  },
   "hub": {
     "meta": {
       "title": "Panel de cuotas",
@@ -2347,6 +2368,7 @@
       "sync": "Sincronizar porcentajes de uso",
       "theme": "Tema",
       "settings": "Configuración",
+      "history": "Historial",
       "phone": "Abrir en tu teléfono",
       "install": "Instalar aplicación",
       "installed": "Instalada",
