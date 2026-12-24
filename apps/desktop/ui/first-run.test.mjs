@@ -310,7 +310,7 @@ test("a scan that lands during a Codex sign in waits for the sign in to end", as
   initFirstRun({
     detectProviders: async () => ({ ok: true, value: payload }),
     onScanUpdate: (handler) => { landed = handler; return () => {}; },
-    codexSignIn: async () => ({ ok: true, value: { sessionId: "one", userCode: "ABCD", verificationUrl: "https://auth.openai.com/device", expiresInSeconds: 180 } }),
+    codexSignIn: async () => ({ ok: true, value: { sessionId: "one", userCode: "ABCD", verificationUrl: "https://auth.openai.com/codex/device", expiresInSeconds: 180 } }),
     codexSignInPoll: async () => ({ ok: true, value: { kind: "pending" } }),
     codexSignInCancel: async () => ({ ok: true }),
     now: () => 0,
@@ -726,7 +726,7 @@ test("the Codex device flow finishes inside our own window", async () => {
         value: {
           sessionId: "session one",
           userCode: "ABCD1234",
-          verificationUrl: "https://auth.openai.com/device",
+          verificationUrl: "https://auth.openai.com/codex/device",
         },
       };
     },
@@ -750,7 +750,7 @@ test("the Codex device flow finishes inside our own window", async () => {
   assert.equal(outcome.sentence, "Codex is connected.");
   /* The code and the page are handed to the window, never to a console. */
   assert.equal(started.userCode, "ABCD1234");
-  assert.equal(started.verificationUrl, "https://auth.openai.com/device");
+  assert.equal(started.verificationUrl, "https://auth.openai.com/codex/device");
   assert.equal(seen.filter((entry) => entry.startsWith("cancel")).length, 0);
   assert.equal(polls, 3);
 });
@@ -887,7 +887,7 @@ test("a Codex sign in that runs out of time counts down quietly, says what happe
     }),
     codexSignIn: async () => {
       starts += 1;
-      return { ok: true, value: { sessionId: "one", userCode: "ABCD", verificationUrl: "https://auth.openai.com/device", expiresInSeconds: 150 } };
+      return { ok: true, value: { sessionId: "one", userCode: "ABCD", verificationUrl: "https://auth.openai.com/codex/device", expiresInSeconds: 150 } };
     },
     codexSignInPoll: async () => {
       const ticking = harness.providers.children[0].all((node) => node.className === "first-run-countdown")[0];

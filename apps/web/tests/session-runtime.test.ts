@@ -415,7 +415,7 @@ describe("account persistence and isolation", () => {
     window.history.replaceState(null, "", destination);
     const client = createAccountClient(true)!;
     const answer = await client.auth.signInWithOAuth({ provider: "github", options: { redirectTo: `${window.location.origin}/app`, skipBrowserRedirect: true } });
-    expect(new URL(answer.data.url!).searchParams.get("redirect_to")).toBe(window.location.origin + destination);
+    expect(new URL(answer.data.url!).searchParams.get("redirect_to")).toBe(window.location.origin + destination.replace("?code=", "?user_code="));
     await client.auth.stopAutoRefresh();
   });
 
@@ -430,7 +430,7 @@ describe("account persistence and isolation", () => {
     const answer = await client.auth.signInWithOAuth({ provider: "github", options: {
       redirectTo: `${window.location.origin}/app/cli?code=ABCD2345`, skipBrowserRedirect: true,
     } });
-    expect(new URL(answer.data.url!).searchParams.get("redirect_to")).toBe(`${window.location.origin}/app/cli?code=ABCD2345`);
+    expect(new URL(answer.data.url!).searchParams.get("redirect_to")).toBe(`${window.location.origin}/app/cli?user_code=ABCD2345`);
     await client.auth.stopAutoRefresh();
   });
 

@@ -26,6 +26,7 @@ import {
   installUpdate,
   notificationSettings,
   openDownloadPage,
+  openLink,
   proStatus,
   proService,
   setAutostart,
@@ -84,11 +85,6 @@ export const TRIAL_EN = Object.freeze({
 });
 
 export const TRIAL_URL = "https://openlimiter.com/app?trial=1";
-
-/** Open the fixed web trial flow with the desktop's existing safe link shape. */
-export function openTrialInBrowser(url = TRIAL_URL) {
-  return window.open(url, "_blank", "noopener,noreferrer");
-}
 
 /** Where a platform with no installer in the release manifest gets the release. */
 export const DOWNLOAD_URL = "https://openlimiter.com/download";
@@ -210,7 +206,7 @@ export function desktopTrialMarkup(state, { busy = false, complete = false, erro
 export function createDesktopTrial(
   api = { accountStatus, proService },
   changed = () => {},
-  openBrowser = openTrialInBrowser,
+  openBrowser = openLink,
 ) {
   let account = null;
   let result = null;
@@ -243,7 +239,7 @@ export function createDesktopTrial(
     error = null;
     changed(snapshot());
     try {
-      if (openBrowser(TRIAL_URL) === null) error = TRIAL_EN.unavailable;
+      if (!(await openBrowser(TRIAL_URL)).ok) error = TRIAL_EN.unavailable;
     } catch {
       error = TRIAL_EN.unavailable;
     } finally {
