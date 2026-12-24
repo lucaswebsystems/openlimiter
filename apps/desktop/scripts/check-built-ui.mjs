@@ -13,7 +13,7 @@ const dist = path.join(desktop, "ui", "dist");
 const config = JSON.parse(await readFile(path.join(desktop, "src-tauri", "tauri.conf.json"), "utf8"));
 const csp = config.app.security.csp;
 assert.equal(typeof csp, "string");
-checkImportGraph(dist, ["index.html", "tray.html", "edge-tab.html", "edge-panel.html"]);
+checkImportGraph(dist, ["index.html", "edge-tab.html", "edge-panel.html"]);
 
 function loadPlaywright() {
   const roots = [import.meta.url, new URL("../../web/package.json", import.meta.url)];
@@ -882,7 +882,7 @@ try {
   const shots = shotsArgument ? path.resolve(shotsArgument.slice("--shots=".length)) : null;
   if (shots) await mkdir(shots, { recursive: true });
 
-  for (const entry of ["tray.html", "edge-tab.html", "edge-panel.html"]) {
+  for (const entry of ["edge-tab.html", "edge-panel.html"]) {
     const context = await browser.newContext({ viewport: { width: 720, height: 800 }, serviceWorkers: "block" });
     await context.addInitScript(installCaptureStub);
     const page = await context.newPage();

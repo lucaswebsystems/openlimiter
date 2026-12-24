@@ -289,9 +289,8 @@ const WINDOW_FILES = [
   /* The failure card, built out of nodes because every value on it came off a
      file this window did not write. */
   "failure-rows.js",
-  /* The signature meter, the four screens built on the connection and
-     entitlement contract, and the tray popover, which is its own document
-     because Rust gives it its own window. */
+  /* The signature meter and the four screens built on the connection and
+     entitlement contract. */
   "home-refresh.js",
   "header-popovers.js",
   "surfaces.css",
@@ -307,10 +306,6 @@ const WINDOW_FILES = [
      card can say, in a module that imports nothing. */
   "sign-in-states.js",
   "qr.js",
-  "tray.html",
-  "tray.css",
-  "tray.js",
-  "tray-countdown.js",
 ];
 
 for (const file of WINDOW_FILES) {
