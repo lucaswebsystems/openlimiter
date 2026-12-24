@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { useTranslations } from "next-intl";
+import { useFormatter, useTranslations } from "next-intl";
 import {
   type ChangeEvent,
   type FormEvent,
@@ -17,12 +17,14 @@ import { BrandLockup } from "@/components/brand";
 import { SignInCard } from "@/components/sign-in-card";
 import { readKeepSignedIn, writeKeepSignedIn } from "@/lib/account-storage";
 import { useAccountStart } from "../use-account-start";
-import { stripQueryParam } from "@/lib/browser-history";
+import { stripQueryParam, stripQueryParams } from "@/lib/browser-history";
 import { clearIntent, pendingIntent, rememberIntent } from "@/lib/pending-intent";
 import {
   callCliLogin,
   cleanCliCode,
   type CliLoginErrorCode,
+  type CliLoginOutcome,
+  terminalCode,
   validateCliCode,
 } from "@/lib/cli-login";
 
@@ -95,26 +97,11 @@ export function CliPageView({
     return () => { active = false; };
   }, [deferred, propClient, keepSignedIn]);
 
-  const [code, setCode] = useState<string>(() => {
-    if (initialCode) return cleanCliCode(initialCode);
-    if (typeof window !== "undefined") {
-      const param = new URLSearchParams(window.location.search).get("code");
-      if (param) return cleanCliCode(param);
-    }
-    return "";
-  });
-
-  const [deviceLabel, setDeviceLabel] = useState<string | null>(() => {
-    if (typeof window !== "undefined") {
-      const params = new URLSearchParams(window.location.search);
-      return params.get("device_label") ?? params.get("label") ?? params.get("device");
-    }
-    return null;
-  });
+  const [code, setCode] = useState(() => cleanCliCode(initialCode ?? ""));
 
   const [busy, setBusy] = useState<"approve" | "deny" | null>(null);
   const [phase, setPhase] = useState<"idle" | "approved" | "denied">("idle");
-  const [error, setError] = useState<CliLoginErrorCode | "unavailable" | null>(null);
+  const [actionError, setError] = useState<CliLoginErrorCode | "unavailable" | null>(null);
   const pendingCode = useRef<string | null>(null);
   const authenticatedUserId = useRef<string | null>(null);
 
@@ -164,16 +151,19 @@ export function CliPageView({
   }, [propSession, syncClient]);
 
   useEffect(() => {
+    stripQueryParams(["device_label", "label", "device"]);
     if (initialCode) {
       setCode(cleanCliCode(initialCode));
       return;
     }
     if (typeof window !== "undefined") {
-      const param = new URLSearchParams(window.location.search).get("code");
-      if (param) {
-        setCode(cleanCliCode(param));
-        if (validateCliCode(cleanCliCode(param)).valid && rememberIntent({ kind: "cli", code: cleanCliCode(param) }, session?.user.id ?? null)) {
-          stripQueryParam("code");
+      const params = new URLSearchParams(window.location.search);
+      const param = params.has("user_code") ? "user_code" : "code";
+      const incoming = terminalCode(params.get(param));
+      if (incoming) {
+        setCode(incoming);
+        if (rememberIntent({ kind: "cli", code: incoming }, session?.user.id ?? null)) {
+          stripQueryParam(param);
         }
       } else {
         if (session === undefined) return;
@@ -195,7 +185,7 @@ export function CliPageView({
         clearIntent();
         pendingCode.current = null;
       }
-      stripQueryParam("code");
+      stripQueryParams(["user_code", "code"]);
     }
   }, [session, code]);
 
@@ -225,6 +215,35 @@ export function CliPageView({
   };
 
   const validation = useMemo(() => validateCliCode(code), [code]);
+  const userId = session?.user.id;
+  const [preview, setPreview] = useState<(CliLoginOutcome & { userId: string; code: string }) | null>(null);
+  const [attempt, setAttempt] = useState(0);
+  const [now, setNow] = useState(0);
+  useEffect(() => {
+    if (phase !== "idle") return;
+    setPreview(null);
+    if (!syncClient || !userId || !validation.valid) return;
+    let active = true;
+    let timer: number | undefined;
+    void callCliLogin(syncClient, "preview", code).then(outcome => {
+      if (!active) return;
+      setPreview({ ...outcome, code, userId });
+      if (outcome.createdAt !== undefined) {
+        // A static page's render time can predate this request.
+        setNow(Date.now());
+        timer = window.setInterval(() => setNow(Date.now()), 10_000);
+      }
+    });
+    return () => { active = false; window.clearInterval(timer); };
+  }, [attempt, code, phase, syncClient, userId, validation.valid]);
+
+  // Never show or approve a previous request while the next one is being checked.
+  const current = preview?.code === code && preview.userId === userId ? preview : null;
+  const deviceLabel = current?.ok ? current.deviceLabel : null;
+  // One lost request must not leave a page with no working button.
+  const unanswered = current?.error === "unavailable";
+  const error = actionError ?? current?.error;
+  const format = useFormatter();
 
   const validationMessage = useMemo(() => {
     if (code.length === 0) return null;
@@ -255,15 +274,11 @@ export function CliPageView({
   }, [error, t]);
 
   const submitAction = async (action: "approve" | "deny") => {
-    if (!syncClient || !validation.valid || busy !== null) return;
+    if (!syncClient || !validation.valid || !current?.ok || busy !== null) return;
     setBusy(action);
     setError(null);
     const outcome = await callCliLogin(syncClient, action, code);
     setBusy(null);
-
-    if (outcome.deviceLabel) {
-      setDeviceLabel(outcome.deviceLabel);
-    }
 
     if (outcome.ok) {
       setPhase(action === "approve" ? "approved" : "denied");
@@ -274,7 +289,8 @@ export function CliPageView({
 
   const onSubmitApprove = (event: FormEvent) => {
     event.preventDefault();
-    void submitAction("approve");
+    if (unanswered) setAttempt((count) => count + 1);
+    else void submitAction("approve");
   };
 
   const handleDeny = () => {
@@ -381,13 +397,7 @@ export function CliPageView({
         />
       </div>
       <Card title={t("cliPage.title")}>
-        <p>{t("cliPage.lead")}</p>
-        <p>{t("cliPage.access")}</p>
-        {deviceLabel && (
-          <p className="rounded-xl border border-hairline bg-raised px-4 py-2 text-center text-sm font-medium text-heading">
-            {t("cliPage.deviceLabel", { label: deviceLabel })}
-          </p>
-        )}
+        <p className="text-base font-medium text-heading">{t(validation.valid ? "cliPage.compare" : "cliPage.lead")}</p>
         {errorSentence && (
           <p role="alert" className="rounded-lg border border-hairline bg-raised p-3 text-sm text-heading">
             {errorSentence}
@@ -408,7 +418,7 @@ export function CliPageView({
               autoCapitalize="characters"
               spellCheck="false"
               disabled={busy !== null}
-              className="focus-ring w-full rounded-xl border border-hairline bg-code px-4 py-3 text-center font-mono text-xl tracking-widest text-heading uppercase placeholder:text-muted disabled:opacity-50"
+              className="focus-ring w-full rounded-xl border border-hairline bg-code px-4 py-3 text-center font-mono text-2xl tracking-widest text-heading uppercase placeholder:text-muted disabled:opacity-50 sm:text-3xl"
             />
             {validationMessage && (
               <p role="alert" className="mt-2 text-xs font-medium text-amber-500">
@@ -416,17 +426,26 @@ export function CliPageView({
               </p>
             )}
           </div>
+          {deviceLabel && current?.createdAt !== undefined && (
+            <div className="rounded-xl border border-hairline bg-raised px-4 py-2 text-center">
+              <p className="break-words font-medium text-heading">{t("cliPage.deviceLabel", { label: deviceLabel })}</p>
+              <time dateTime={new Date(current.createdAt).toISOString()}>
+                {t("cliPage.requested", { age: format.relativeTime(Math.min(current.createdAt, now), now) })}
+              </time>
+            </div>
+          )}
+          <p>{t("cliPage.access")}</p>
           <div className="grid grid-cols-2 gap-3 pt-2">
             <button
               type="submit"
-              disabled={!validation.valid || busy !== null}
+              disabled={!(current?.ok || unanswered) || busy !== null}
               className={BUTTON_PRIMARY}
             >
-              {busy === "approve" ? t("cliPage.approving") : t("cliPage.approve")}
+              {unanswered ? t("syncFailed.retry") : busy === "approve" ? t("cliPage.approving") : t("cliPage.approve")}
             </button>
             <button
               type="button"
-              disabled={!validation.valid || busy !== null}
+              disabled={!current?.ok || busy !== null}
               onClick={handleDeny}
               className={BUTTON_GHOST}
             >

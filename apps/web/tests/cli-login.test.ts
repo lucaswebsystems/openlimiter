@@ -62,6 +62,13 @@ describe("parseCliLoginResponse", () => {
     ).toEqual({ ok: true, deviceLabel: "My terminal" });
   });
 
+  it("strips control and direction characters from every returned label", () => {
+    for (const key of ["device_label", "device", "label"]) {
+      expect(parseCliLoginResponse({ [key]: "  A\u0000\n\u0085\u202eB\u2066\u200f\u200b\u034f\u2028  " }, null)
+        .deviceLabel).toBe("AB");
+    }
+  });
+
   it("succeeds on a plain ok answer with no error and no explicit failure", () => {
     expect(parseCliLoginResponse({ ok: true }, null)).toEqual({ ok: true, deviceLabel: null });
   });

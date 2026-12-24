@@ -289,7 +289,7 @@ export function createAccountSessionRuntime(): AccountSessionRuntime {
       // Invalidate phone reads now, but leave the account token for Supabase's revocation.
       void endPhoneSession();
       try {
-        await state.client?.auth.signOut();
+        await state.client?.auth.signOut({ scope: "local" });
       } catch {
         // An unreachable auth server must not prevent local logout.
       } finally {
