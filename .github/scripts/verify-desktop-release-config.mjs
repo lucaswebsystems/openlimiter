@@ -97,7 +97,7 @@ function base64(value, label) {
   return Buffer.from(value, "base64");
 }
 
-function verifySignature(signature, pubkey, asset, name) {
+function verifySignature(signature, pubkey, asset, name, filename) {
   const keyLines = base64(pubkey, "updater public key").toString("utf8").trimEnd().split(/\r?\n/u);
   const lines = base64(signature, `${name} signature`).toString("utf8").trimEnd().split(/\r?\n/u);
   requireCondition(keyLines.length === 2 && keyLines[0].startsWith("untrusted comment: "), "Invalid minisign public key");
@@ -120,6 +120,8 @@ function verifySignature(signature, pubkey, asset, name) {
   requireCondition(verify(null, bytes, publicKey, detached), `Invalid asset signature for ${name}`);
   const comment = Buffer.from(lines[2].slice("trusted comment: ".length), "utf8");
   requireCondition(verify(null, Buffer.concat([detached, comment]), publicKey, globalSignature), `Invalid trusted comment signature for ${name}`);
+  // From 3.0 the app installs only what was signed under the offered file name (updates.rs, names_the_offer).
+  requireCondition(comment.toString().split("\t").includes(`file:${filename}`), `The signature for ${name} was made for another file`);
 }
 
 export function verifyManifest(manifest, { config, workflow, assetsDir, tag }) {
@@ -157,9 +159,13 @@ export function verifyManifest(manifest, { config, workflow, assetsDir, tag }) {
     );
     const filename = decodeURIComponent(new URL(entry.url).pathname.split("/").at(-1));
     requireCondition(filename && filename !== "." && filename !== ".." && !/[\\/]/u.test(filename) && basename(filename) === filename, `Invalid updater asset filename for ${name}`);
+    requireCondition(
+      filename.includes(`_${manifest.version}_`) || filename.includes(`-${manifest.version}-1.`),
+      `Installed apps refuse ${filename}: its name does not carry version ${manifest.version}`,
+    );
     const assetPath = resolve(assetsDir, filename);
     requireCondition(statSync(assetPath, { throwIfNoEntry: false })?.isFile(), `Updater asset does not exist: ${filename}`);
-    verifySignature(entry.signature, config.plugins.updater.pubkey, readFileSync(assetPath), name);
+    verifySignature(entry.signature, config.plugins.updater.pubkey, readFileSync(assetPath), name, filename);
   }
 }
 

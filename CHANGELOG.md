@@ -44,6 +44,8 @@ Sync off means off. The choice now holds on the desktop and in the terminal, dow
 
 The terminal starts faster. The command is now one file instead of about eighty, so the status line and every agent hook begin in roughly two thirds of the time on Windows.
 
+The app checks what an update says it is. It installs a new version only when the signed file carries that version and is meant for your system, so an old installer can never pass as a new one.
+
 The status line and the shell prompt install on a Mac that has Node from nodejs.org. OpenLimiter now keeps its own copy of Node instead of a link to the one the system owns.
 
 A reading you typed by hand keeps the date you typed it, so an old number no longer looks new or steers advice.

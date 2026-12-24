@@ -201,12 +201,12 @@ function fixture(t, algorithm = "ED") {
   ]);
   const pubkey = Buffer.from(`untrusted comment: synthetic test key\n${keyPacket.toString("base64")}\n`).toString("base64");
   const config = { version: "2.0.0", plugins: { updater: { pubkey } } };
-  function signFile(filename) {
+  function signFile(filename, signedName = filename) {
     const bytes = Buffer.from(`synthetic installer for ${filename}`);
     writeFileSync(join(assetsDir, filename), bytes);
     const data = algorithm === "ED" ? createHash("blake2b512").update(bytes).digest() : bytes;
     const detached = sign(null, data, privateKey);
-    const comment = `timestamp:1 file:${filename}`;
+    const comment = `timestamp:1\tfile:${signedName}`;
     const packet = Buffer.concat([Buffer.from(algorithm), id, detached]);
     const globalSignature = sign(null, Buffer.concat([detached, Buffer.from(comment)]), privateKey);
     const signature = Buffer.from([
@@ -220,7 +220,7 @@ function fixture(t, algorithm = "ED") {
   }
   const platforms = {};
   for (const name of updaterPlatforms(workflow)) {
-    const filename = `${name}.bin`;
+    const filename = `OpenLimiter_2.0.0_${name}.bin`;
     platforms[name] = {
       url: `https://github.com/lucaswebsystems/openlimiter/releases/download/v2.0.0/${filename}`,
       signature: signFile(filename),
@@ -333,7 +333,7 @@ test("rejects an asset filename that is not present", (t) => {
 
 test("rejects a tampered asset", (t) => {
   const { manifest, options } = fixture(t);
-  writeFileSync(join(options.assetsDir, "linux-x86_64.bin"), "changed installer bytes");
+  writeFileSync(join(options.assetsDir, "OpenLimiter_2.0.0_linux-x86_64.bin"), "changed installer bytes");
   assert.throws(() => verifyManifest(manifest, options), /Invalid asset signature/u);
 });
 
@@ -361,6 +361,16 @@ test("rejects a tampered trusted comment", (t) => {
   const { manifest, options } = fixture(t);
   changeSignature(manifest.platforms["linux-x86_64"], (lines) => { lines[2] += " changed"; });
   assert.throws(() => verifyManifest(manifest, options), /Invalid trusted comment signature/u);
+});
+
+test("rejects a signature made for another file, and a file without the version in its name", (t) => {
+  const { manifest, options, signFile } = fixture(t);
+  const entry = manifest.platforms["linux-x86_64"];
+  entry.signature = signFile("OpenLimiter_2.0.0_linux-x86_64.bin", "OpenLimiter_1.9.0_linux-x86_64.bin");
+  assert.throws(() => verifyManifest(manifest, options), /made for another file/u);
+  entry.signature = signFile("OpenLimiter.AppImage");
+  entry.url = entry.url.replace(/[^/]+$/u, "OpenLimiter.AppImage");
+  assert.throws(() => verifyManifest(manifest, options), /does not carry version 2\.0\.0/u);
 });
 
 test("derives additional updater targets from the build matrix", (t) => {

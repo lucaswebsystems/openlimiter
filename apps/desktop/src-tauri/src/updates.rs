@@ -152,6 +152,33 @@ fn without_installer(
     }
 }
 
+/// Whether the signature was made for the offered version on this system.
+/// Signing seals the installer's file name with its bytes, and the plugin
+/// checks that seal before it installs. The feed around it is not signed, so
+/// without this an old installer could be offered as a new version.
+fn names_the_offer(signature: &str, version: &str, os: &str) -> bool {
+    use base64::Engine as _;
+    let text = base64::engine::general_purpose::STANDARD
+        .decode(signature)
+        .ok()
+        .and_then(|bytes| String::from_utf8(bytes).ok())
+        .unwrap_or_default();
+    let file = text
+        .lines()
+        .nth(2)
+        .and_then(|line| line.strip_prefix("trusted comment: "))
+        .and_then(|comment| comment.split('\t').find_map(|part| part.strip_prefix("file:")))
+        .unwrap_or_default();
+    let kinds: &[&str] = match os {
+        "windows" => &[".exe", ".msi"],
+        "macos" => &[".app.tar.gz"],
+        _ => &[".AppImage", ".deb", ".rpm"],
+    };
+    // OpenLimiter_3.0.0_x64-setup.exe, and OpenLimiter-3.0.0-1.x86_64.rpm.
+    kinds.iter().any(|kind| file.ends_with(kind))
+        && (file.contains(&format!("_{version}_")) || file.contains(&format!("-{version}-1.")))
+}
+
 #[tauri::command]
 pub async fn check_for_update(
     app: AppHandle,
@@ -197,6 +224,9 @@ async fn check_now(app: &AppHandle, pending: &PendingUpdate) -> Result<Option<Up
         .check()
         .await;
     let update = match checked {
+        Ok(Some(update)) if !names_the_offer(&update.signature, &update.version, std::env::consts::OS) => {
+            return Err(UpdateFailure::UpdateCheckFailed);
+        }
         Ok(update) => update,
         Err(error) => {
             let seen = seen.lock().ok().and_then(|slot| slot.clone());
@@ -297,6 +327,38 @@ async fn install_with<T: Clone, E, F: std::future::Future<Output = Result<(), E>
 
 #[cfg(test)]
 mod tests {
+    /// The signature 2.1.14 shipped with for its Windows installer.
+    const SHIPPED: &str = "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVSQlgzYy9BVW55MVY2RXJGQkRJTEJGanNKL2Ywd1Z0d1hacVNZazA0ejJmSzQ1dlYweTNmNXpJWUZNV295b2hQSWRCQW4vaXZPNnpJbXNWZ2lKdnZpeVplM05URnV3SEFvPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk4MTA3MzI0CWZpbGU6T3BlbkxpbWl0ZXJfMi4xLjE0X3g2NC1zZXR1cC5leGUKaDNTRklWMlg1UU8xVW9wdlp5M1lESWpTMitlYUV6bE0rZ0I2TmpkUU1MUUFybVlkTjBRK3JnZ1hQVFJnY1hZMnZjRkR6NjZocTNmc2Z5NDFUZzhJQUE9PQo=";
+
+    #[test]
+    fn an_offer_must_be_the_file_that_was_signed() {
+        use base64::Engine as _;
+        assert!(names_the_offer(SHIPPED, "2.1.14", "windows"));
+        for version in ["3.0.0", "2.1.140", "1.14", "2.1.14_x64-setup", ""] {
+            assert!(!names_the_offer(SHIPPED, version, "windows"), "{version}");
+        }
+        assert!(!names_the_offer(SHIPPED, "2.1.14", "linux"), "another system's installer");
+
+        let signed = |comment: &str| {
+            base64::engine::general_purpose::STANDARD
+                .encode(format!("untrusted comment: file:OpenLimiter_3.0.0_x64-setup.exe\nAAAA\n{comment}\nAAAA\n"))
+        };
+        for (file, os) in [
+            ("OpenLimiter_3.0.0_x64_en-US.msi", "windows"),
+            ("OpenLimiter_3.0.0_amd64.AppImage", "linux"),
+            ("OpenLimiter_3.0.0_amd64.deb", "linux"),
+            ("OpenLimiter-3.0.0-1.x86_64.rpm", "linux"),
+        ] {
+            assert!(names_the_offer(&signed(&format!("trusted comment: timestamp:1\tfile:{file}")), "3.0.0", os), "{file}");
+        }
+        let beta = signed("trusted comment: timestamp:1\tfile:OpenLimiter-3.0.0-1-1.x86_64.rpm");
+        assert!(names_the_offer(&beta, "3.0.0-1", "linux"));
+        assert!(!names_the_offer(&beta, "3.0.0", "linux"), "a beta under the final version");
+        for nameless in [signed("trusted comment: timestamp:1"), signed("file:OpenLimiter_3.0.0_x64-setup.exe"), "no base64".into(), String::new()] {
+            assert!(!names_the_offer(&nameless, "3.0.0", "windows"));
+        }
+    }
+
     #[test]
     fn one_install_and_one_check_at_a_time() {
         static FLAG: AtomicBool = AtomicBool::new(false);
