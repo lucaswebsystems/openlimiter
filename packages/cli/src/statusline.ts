@@ -5,6 +5,7 @@ import {
   PROVIDER_CODES,
   RETENTION_MILLISECONDS,
   claudeMeterPresentation,
+  currentManualWindow,
   floorFixed,
   freshness,
   providerMeterPresentation,
@@ -20,7 +21,7 @@ import {
   type Snapshot,
   type SnapshotAvailability
 } from "@openlimiter/core";
-import { STATUSLINE_BAR_SEGMENTS, bandCode, meterBar, pressureOf, supports256Color } from "./render.js";
+import { STATUSLINE_BAR_SEGMENTS, bandCode, manualAge, meterBar, pressureOf, supports256Color } from "./render.js";
 import { DEFAULT_STATUSLINE, type StatuslineColor, type StatuslineConfig, type StatuslineCaptions } from "./config.js";
 import type { StatuslineSession } from "./statusline-ingest.js";
 import { MONEY_TAGS, moneyCells } from "./api-spend.js";
@@ -300,13 +301,14 @@ function buildCell(
   label: string,
   snapshot: Snapshot,
   state: "fresh" | "stale",
+  now: string,
   color: boolean,
   wide?: boolean,
   bars = true
 ): StatuslineCell {
   // The legacy styles mark no estimate. A reading that could not be refreshed
   // is grey here as in the bars, or keeps its tilde where nothing is painted.
-  const percent = staleTilde(false, state === "stale", color && bars) + Math.round(snapshot.value) + "%";
+  const percent = staleTilde(false, state === "stale", color && bars) + Math.round(snapshot.value) + "%" + manualAge(snapshot, state, now);
   if (!bars) {
     const text = label + " " + percent;
     return { plain: text, painted: text, percent: snapshot.value };
@@ -372,14 +374,13 @@ function readingsFor(
     return age <= ONE_DAY * 1000 ||
       (latestAccount.get(accountId) === newest && age <= RETENTION_MILLISECONDS);
   };
-  // Each reading keeps its own seven days, however recent its account is,
-  // and none outlives its window's reset, even when the next read failed.
+  // The manual document can still describe its window after seven days.
   const readings = providerRows
     .filter((snapshot) => (snapshot.unit === "PERCENT" ||
       isBalanceSnapshot(snapshot) ||
       isAvailabilitySnapshot(snapshot)) &&
-      shownAccount(snapshot.accountId) &&
-      Date.parse(now) - Date.parse(snapshot.observedAt) <= RETENTION_MILLISECONDS &&
+      (currentManualWindow(snapshot, Date.parse(now)) || (shownAccount(snapshot.accountId) &&
+        Date.parse(now) - Date.parse(snapshot.observedAt) <= RETENTION_MILLISECONDS)) &&
       !resetPassed(snapshot, now))
     .map((snapshot) => ({
       snapshot,
@@ -502,6 +503,7 @@ export function statuslineCells(
           meterTag,
           reading.snapshot,
           reading.state,
+          now,
           color,
           wide,
           bars
@@ -519,7 +521,7 @@ export function statuslineCells(
         cells.push(balanceCell(label, worst.snapshot, staleTilde(false, worst.state === "stale", color), worst.state === "stale", color));
         continue;
       }
-      cells.push(buildCell(label, worst.snapshot, worst.state, color, wide, bars));
+      cells.push(buildCell(label, worst.snapshot, worst.state, now, color, wide, bars));
     }
   }
   return cells;
@@ -1036,7 +1038,7 @@ export function barStyleCells(
       const tag = captionFor(snapshot, hostProvider, inputCaptions, claudeFamilyCodesFor(snapshot, snapshots));
 
       const bar = tenBlockBar(snapshot.value, unicode);
-      const percentStr = mark + Math.round(snapshot.value) + "%" + bandMark(snapshot.value, state);
+      const percentStr = mark + Math.round(snapshot.value) + "%" + bandMark(snapshot.value, state) + manualAge(snapshot, state, now);
       const resetStr = formatResetTime(snapshot.resetAt, now).replace("↻", unicode ? "· " : "resets ");
 
       const label = tag;

@@ -54,12 +54,10 @@ impl Inner {
 
 struct RailMenu<R: Runtime>(Mutex<Option<tauri::menu::MenuItem<R>>>);
 
-const SNAPSHOT_CACHE_FILE_NAME: &str = "openlimiter-cache.json";
-
 fn read_snapshot_cache(state: &RailState) -> Option<String> {
     let root = state.snapshot_state_root.lock().ok()?.clone();
     match root {
-        Some(path) => crate::fsx::bounded_read(&path.join(SNAPSHOT_CACHE_FILE_NAME)),
+        Some(path) => crate::state::read_cache_at(&path),
         None => {
             #[cfg(test)]
             {

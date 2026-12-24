@@ -114,6 +114,11 @@ pub fn bounded_read_up_to(file: &Path, maximum: u64) -> Option<String> {
 
 /// Read a bounded text document without collapsing absence into refusal.
 pub fn bounded_read_result(file: &Path, maximum: u64) -> Result<String, ReadFailure> {
+    bounded_read_with_metadata(file, maximum).map(|(text, _)| text)
+}
+
+/// A document and its edit time must come from the same handle.
+pub(crate) fn bounded_read_with_metadata(file: &Path, maximum: u64) -> Result<(String, fs::Metadata), ReadFailure> {
     let handle = open_no_follow(file).map_err(|error| {
         match fs::symlink_metadata(file) {
             Ok(metadata) if metadata.file_type().is_symlink() || !metadata.is_file() => {
@@ -147,7 +152,7 @@ pub fn bounded_read_result(file: &Path, maximum: u64) -> Result<String, ReadFail
         .take(maximum)
         .read_to_string(&mut text)
         .map_err(|_| ReadFailure::Io)?;
-    Ok(text)
+    Ok((text, opened))
 }
 
 /// How many times a rename is retried, mirroring `RENAME_ATTEMPT_LIMIT` in

@@ -294,6 +294,12 @@ export function timeToReset(resetAt: string | null, now: string): string {
     String(Math.floor((remaining % DAY) / HOUR)) + "h";
 }
 
+export function manualAge(snapshot: Snapshot, state: SnapshotState, now: string): string {
+  return snapshot.provider === "MANUAL" && state === "stale"
+    ? " " + timeToReset(now, snapshot.observedAt)
+    : "";
+}
+
 /**
  * Money, when the reading carries it.
  *
@@ -428,7 +434,7 @@ function buildRow(
       : balance ? "NONE"
       : floorFixed(snapshot.value, 2) + snapshot.unit + (snapshot.provider === "KIMI" ? " USED" : ""),
     amount: availability !== undefined ? "NONE" : balance ? balanceAmount : amountField(snapshot),
-    state,
+    state: state + manualAge(snapshot, state, now),
     reset: snapshot.resetAt ?? "NONE",
     remaining: timeToReset(snapshot.resetAt, now),
     chip: provenanceChip(snapshot.provenance)

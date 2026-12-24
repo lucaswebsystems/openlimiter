@@ -1702,7 +1702,7 @@
           "cache-behaviour": {
             "title": "Como o cache se comporta",
             "bullets": {
-              "oneFile": "Um schema, um arquivo, um lock. Não há arquivos de estado concorrentes para reconciliar.",
+              "oneFile": "Os novos provedores usam um arquivo separado para que versões antigas não apaguem suas leituras. Os dois arquivos usam o mesmo bloqueio.",
               "readers": "Leitores nunca tomam o lock. Um leitor abre o arquivo, valida esse descritor aberto, e lê por meio dele, então um caminho trocado depois da checagem não consegue redirecionar os bytes.",
               "writers": "Escritores tomam o lock, e a leitura, a fusão, e a escrita acontecem todas dentro dele. Um lock com mais de cinco segundos é tratado como abandonado e retomado.",
               "atomic": "Toda substituição é gravada em armazenamento estável antes da renomeação, então um leitor observa o conteúdo anterior ou o conteúdo novo, e nunca um arquivo parcial."

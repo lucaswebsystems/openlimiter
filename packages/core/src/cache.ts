@@ -1,4 +1,4 @@
-import { freshnessPolicy, isSnapshotDisplayEligible, retainSnapshots } from "./data-rules.js";
+import { freshnessPolicy, RETENTION_MILLISECONDS, retainSnapshots } from "./data-rules.js";
 export { freshnessPolicy } from "./data-rules.js";
 import { randomUUID } from "node:crypto";
 import { constants } from "node:fs";
@@ -25,11 +25,13 @@ import {
   type CacheSuppression,
   type CollectionReport
 } from "./collection.js";
-import { MAX_CACHE_ENTRIES, mergeSnapshots, snapshotIdentity } from "./merge.js";
-import { canonicalJson, normalizeMeter, normalizeMeters } from "./normalizer.js";
+import { LEGACY_PROVIDER_CODES, MAX_CACHE_ENTRIES, mergeSnapshots, snapshotIdentity } from "./merge.js";
+import { canonicalJson, normalizeMeter } from "./normalizer.js";
+import { ACCOUNT_ID_PATTERN, PROVIDER_CODES } from "./types.js";
 import type { ProviderCode, RawMeter, Snapshot } from "./types.js";
 
 export const CACHE_FILE_NAME = "openlimiter-cache.json";
+const PROVIDER_CACHE_FILE_NAME = "openlimiter-providers.json";
 export const AUTHORITATIVE_CACHE_FILE_NAME = "openlimiter-authoritative.json";
 /** The one store of truth for the direct Claude usage request. Rust twin: state.rs CLAUDE_POLL_FILE_NAME. */
 export const CLAUDE_POLL_FILE_NAME = "claude-poll.json";
@@ -81,9 +83,8 @@ export function withPolicyFreshness(snapshot: Snapshot): Snapshot {
 
 export async function recordAcquisitionAvailability(provider: ProviderCode, availability: "expired_credentials" | "access_denied" | "quota_unavailable" | "rate_limited" | "schema_drift", now: string, retryAt: string | undefined, directory = resolveStateDirectory(), accountId?: string): Promise<void> {
   await withCacheLock(directory, async () => {
-    const state = await readCacheState(directory);
-    if (!state.ok && state.reason !== "missing") throw new Error("Unreadable snapshot cache");
-    const rows = retainSnapshots(state.ok ? state.state.snapshots : [], Date.parse(now));
+    const cached = await readParts(directory);
+    const rows = retainSnapshots(cached.state.snapshots, Date.parse(now));
     /* A failed Claude read is a flag on its ACQUISITION row alone: the
        request's readings stay and age, never withdrawn. Rust twin:
        cache_write.rs record_availability. */
@@ -101,7 +102,7 @@ export async function recordAcquisitionAvailability(provider: ProviderCode, avai
       const { retryAt: _oldRetry, ...rest } = row;
       return { ...rest, availability, ...(availability === "rate_limited" && retryAt ? { retryAt } : {}) };
     })];
-    await replaceCache(directory, snapshots, state.ok ? state.state.suppressions : []);
+    await replaceCache(directory, cached, { snapshots, suppressions: cached.state.suppressions }, Date.parse(now));
   });
 }
 
@@ -238,7 +239,7 @@ export async function prepareStateDirectory(directory: string): Promise<void> {
 }
 
 export type JsonFileResult =
-  | { ok: true; value: unknown }
+  | { ok: true; value: unknown; mtimeMs: number }
   | { ok: false; reason: "missing" | "corrupt" | "unsafe" };
 
 /*
@@ -281,7 +282,7 @@ export async function readJsonFileSafely(
     }
     const text = await handle.readFile("utf8");
     try {
-      return { ok: true, value: JSON.parse(text) as unknown };
+      return { ok: true, value: JSON.parse(text) as unknown, mtimeMs: opened.mtimeMs };
     } catch {
       return { ok: false, reason: "corrupt" };
     }
@@ -340,71 +341,142 @@ export async function readSnapshotCache(
   } catch {
     return { ok: false, reason: "unsafe" };
   }
-  const pollOn = selected ?? await readClaudePoll(directory);
+  const [pollOn, { main, extra, state }, authoritative] = await Promise.all([
+    selected ?? readClaudePoll(directory),
+    readParts(directory),
+    readPart(directory, AUTHORITATIVE_CACHE_FILE_NAME)
+  ]);
+  const failure = cacheFailure(main, extra);
+  if (failure && !main.blocked && !extra.blocked && (main.reason !== "missing" || authoritative.reason)) {
+    if (failure.reason === "missing" && authoritative.reason) return { ok: false, reason: authoritative.reason };
+    return failure;
+  }
   const counts = (row: Snapshot) => claudeRowCounts(row, pollOn);
-  const document = await readJsonFileSafely(path.join(directory, CACHE_FILE_NAME));
-  if (!document.ok) {
-    if (document.reason !== "missing") return document;
-    const authoritative = await readJsonFileSafely(path.join(directory, AUTHORITATIVE_CACHE_FILE_NAME));
-    if (!authoritative.ok) return authoritative.reason === "missing" ? document : authoritative;
-    if (!isRecord(authoritative.value) || !Array.isArray(authoritative.value["snapshots"])) {
-      return { ok: false, reason: "corrupt" };
-    }
-    const snapshots = normalizeMeters(authoritative.value["snapshots"] as RawMeter[]);
-    return { ok: true, snapshots: snapshots.filter(isSnapshotDisplayEligible).filter(counts), dropped: authoritative.value["snapshots"].length - snapshots.length, suppressed: 0, suppressions: [] };
-  }
-  const authoritative = await readJsonFileSafely(path.join(directory, AUTHORITATIVE_CACHE_FILE_NAME));
-  if (!authoritative.ok && authoritative.reason !== "missing") return authoritative;
-  if (!isRecord(document.value)) return { ok: false, reason: "corrupt" };
-  const rawSnapshots = document.value["snapshots"];
-  if (!Array.isArray(rawSnapshots)) return { ok: false, reason: "corrupt" };
-  if (rawSnapshots.length > MAX_CACHE_ENTRIES) return { ok: false, reason: "corrupt" };
-  const version = document.value["version"];
-  /* Absent is version 1, which predates the field. A version this build does
-     not know is refused rather than read with today's meanings. */
-  if (version !== undefined && version !== 1 && version !== 2 && version !== CACHE_DOCUMENT_VERSION) {
-    return { ok: false, reason: "corrupt" };
-  }
-  const migrated = migrateLegacyMeterIdentities(rawSnapshots, version);
-  const mainValidated = normalizeMeters(migrated as RawMeter[]);
-  const authoritativeRows = authoritative.ok && isRecord(authoritative.value) &&
-    Array.isArray(authoritative.value["snapshots"]) && authoritative.value["snapshots"].length <= MAX_CACHE_ENTRIES
-    ? normalizeMeters(authoritative.value["snapshots"] as RawMeter[]).filter(counts)
-    : [];
-  const mainCounted = mainValidated.filter(counts);
-  /* Newest observation wins, a tie going to the authoritative row. */
-  const validated = authoritativeRows.length > 0
-    ? mergeSnapshots(mainCounted, authoritativeRows)
-    : mainCounted;
-  const dropped = rawSnapshots.length - mainValidated.length;
-  const read = readSuppressions(document.value["suppressions"]);
-  if (!read.ok) {
-    /* Unreadable suppressions make every identity in the document unknown.
-       Nothing is repaired, and nothing is shown on the strength of a list we
-       could not parse. */
-    return { ok: true, snapshots: [], dropped, suppressed: validated.length, suppressions: [] };
-  }
+  const primary = state.snapshots.filter(counts);
+  // A bad suppression list withdraws only its own document, including poll rows.
+  const poll = main.reason && main.reason !== "missing" ? [] : authoritative.state.snapshots.filter(counts);
+  const rows = poll.length ? mergeSnapshots(primary, poll) : primary;
+  const { suppressions } = state;
   const snapshots = visibleSnapshots({
-    snapshots: validated,
-    suppressions: read.suppressions.filter((entry) => entry.provider !== "CLAUDE")
+    snapshots: rows,
+    suppressions: suppressions.filter((entry) => entry.provider !== "CLAUDE")
   });
   return {
-    ok: true,
-    snapshots,
-    dropped,
-    suppressed: validated.length - snapshots.length,
-    suppressions: read.suppressions
+    ok: true, snapshots, suppressions,
+    dropped: main.dropped + extra.dropped + authoritative.dropped,
+    suppressed: rows.length - snapshots.length + main.blocked + extra.blocked
   };
 }
 
-/**
- * The cache document as stored, suppressions included and unfiltered.
- *
- * `readSnapshotCache` above is what a surface uses, and it hides suppressed
- * rows. A writer needs the other thing: the rows exactly as they are on disk,
- * so a fold can remove them properly instead of merging around a filtered view
- * and quietly resurrecting what it could not see.
- */
+type OpaqueEntry = Record<string, unknown> & { provider: string };
+interface CachePart {
+  state: CacheState;
+  opaqueRows: OpaqueEntry[];
+  opaqueSuppressions: OpaqueEntry[];
+  dropped: number;
+  blocked: number;
+  reason?: "missing" | "corrupt" | "unsafe";
+}
+
+function legacy(entry: { provider: string }): boolean {
+  return LEGACY_PROVIDER_CODES.includes(entry.provider);
+}
+
+// Check the bounded envelope only. Fields from a later reader stay untouched.
+function opaque(entry: unknown, stamp: "observedAt" | "suppressedAt"): entry is OpaqueEntry {
+  if (!isRecord(entry)) return false;
+  const provider = entry["provider"];
+  const account = entry["accountId"];
+  const at = entry[stamp];
+  if (typeof provider !== "string" || !/^[A-Z][A-Z0-9_]{0,31}$/u.test(provider) ||
+      PROVIDER_CODES.some(code => code === provider) ||
+      (account !== undefined && (typeof account !== "string" || !ACCOUNT_ID_PATTERN.test(account))) ||
+      typeof at !== "string" || !Number.isFinite(Date.parse(at)) || new Date(at).toISOString() !== at) return false;
+  const value = entry["value"];
+  if (stamp === "observedAt" && (typeof entry["meter"] !== "string" ||
+      !/^[A-Z][A-Z0-9_]{0,31}$/u.test(entry["meter"]) || typeof value !== "number" ||
+      !Number.isFinite(value) || value < 0 || value > (entry["unit"] === "PERCENT" ? 100 : 1_000_000_000_000))) return false;
+  if (stamp === "suppressedAt" && entry["reason"] !== "drift") return false;
+  try {
+    return Buffer.byteLength(canonicalJson(entry)) <= 16_384;
+  } catch {
+    return false;
+  }
+}
+
+async function readPart(directory: string, name: string): Promise<CachePart> {
+  const empty: CachePart = {
+    state: { snapshots: [], suppressions: [] }, opaqueRows: [], opaqueSuppressions: [],
+    dropped: 0, blocked: 0
+  };
+  const file = path.join(directory, name);
+  if (name === PROVIDER_CACHE_FILE_NAME) {
+    // Discover a file a different process may have just added, without opening an absent one.
+    try {
+      if (!(await lstat(file)).isFile()) return { ...empty, reason: "unsafe" };
+    } catch (error) {
+      return { ...empty, reason: errorCode(error) === "ENOENT" ? "missing" : "unsafe" };
+    }
+  }
+  const document = await readJsonFileSafely(file);
+  if (!document.ok) return { ...empty, reason: document.reason };
+  const invalid = { ...empty, reason: "corrupt" } as const;
+  if (!isRecord(document.value)) return invalid;
+  const { snapshots: raw, version, suppressions } = document.value;
+  if (!Array.isArray(raw) || raw.length > MAX_CACHE_ENTRIES ||
+      (version !== undefined && version !== 1 && version !== 2 && version !== CACHE_DOCUMENT_VERSION)) return invalid;
+  const rows = migrateLegacyMeterIdentities(raw, version);
+  const snapshots: Snapshot[] = [];
+  const opaqueRows: OpaqueEntry[] = [];
+  for (const entry of rows) {
+    const row = normalizeMeter(entry);
+    if (row) snapshots.push(row);
+    else if (opaque(entry, "observedAt")) opaqueRows.push(entry);
+  }
+  const opaqueSuppressions: OpaqueEntry[] = [];
+  if (Array.isArray(suppressions) && suppressions.length > MAX_CACHE_ENTRIES) return invalid;
+  const read = readSuppressions(Array.isArray(suppressions) ? suppressions.filter(entry => {
+    if (!opaque(entry, "suppressedAt")) return true;
+    opaqueSuppressions.push(entry);
+    return false;
+  }) : suppressions);
+  if (!read.ok) return { ...invalid, blocked: snapshots.length };
+  // Never let a misplaced row in the extra file shadow a legacy provider.
+  if (name === PROVIDER_CACHE_FILE_NAME && (snapshots.some(legacy) || read.suppressions.some(legacy))) return invalid;
+  return {
+    state: { snapshots, suppressions: read.suppressions }, opaqueRows, opaqueSuppressions,
+    dropped: raw.length - snapshots.length - opaqueRows.length, blocked: 0
+  };
+}
+
+// An interrupted migration can leave the exact same entry in both files.
+function combine<T extends { provider: string }>(main: readonly T[], extra: readonly T[]): T[] {
+  if (!extra.length || main.every(legacy)) return [...main, ...extra];
+  const moved = new Set(extra.map(canonicalJson));
+  return [...main.filter(row => legacy(row) || !moved.has(canonicalJson(row))), ...extra];
+}
+
+async function readParts(directory: string) {
+  const [main, extra] = await Promise.all([
+    readPart(directory, CACHE_FILE_NAME), readPart(directory, PROVIDER_CACHE_FILE_NAME)
+  ]);
+  const state = {
+    snapshots: combine(main.state.snapshots, extra.state.snapshots),
+    suppressions: combine(main.state.suppressions, extra.state.suppressions)
+  };
+  return {
+    main, extra, state,
+    opaqueRows: combine(main.opaqueRows, extra.opaqueRows),
+    opaqueSuppressions: combine(main.opaqueSuppressions, extra.opaqueSuppressions)
+  };
+}
+
+function cacheFailure(main: CachePart, extra: CachePart) {
+  if (!main.reason || !extra.reason) return null;
+  return { ok: false, reason: main.reason === "missing" ? extra.reason : main.reason } as const;
+}
+
+/** Writers see suppressed rows, but never entries this build cannot interpret. */
 export async function readCacheState(
   directory = resolveStateDirectory(),
   fileName = CACHE_FILE_NAME
@@ -414,25 +486,12 @@ export async function readCacheState(
   } catch {
     return { ok: false, reason: "unsafe" };
   }
-  const document = await readJsonFileSafely(path.join(directory, fileName));
-  if (!document.ok) return document;
-  if (!isRecord(document.value)) return { ok: false, reason: "corrupt" };
-  const rawSnapshots = document.value["snapshots"];
-  if (!Array.isArray(rawSnapshots)) return { ok: false, reason: "corrupt" };
-  if (rawSnapshots.length > MAX_CACHE_ENTRIES) return { ok: false, reason: "corrupt" };
-  const version = document.value["version"];
-  if (version !== undefined && version !== 1 && version !== 2 && version !== CACHE_DOCUMENT_VERSION) {
-    return { ok: false, reason: "corrupt" };
+  if (fileName !== CACHE_FILE_NAME) {
+    const part = await readPart(directory, fileName);
+    return part.reason ? { ok: false, reason: part.reason } : { ok: true, state: part.state };
   }
-  const read = readSuppressions(document.value["suppressions"]);
-  if (!read.ok) return { ok: false, reason: "corrupt" };
-  return {
-    ok: true,
-    state: {
-      snapshots: normalizeMeters(migrateLegacyMeterIdentities(rawSnapshots, version) as RawMeter[]),
-      suppressions: read.suppressions
-    }
-  };
+  const { main, extra, state } = await readParts(directory);
+  return cacheFailure(main, extra) ?? { ok: true, state };
 }
 
 function delay(milliseconds: number): Promise<void> {
@@ -646,7 +705,10 @@ async function releaseLock(lockPath: string, token: string): Promise<void> {
 }
 
 function rejectOutOfBounds(snapshots: readonly Snapshot[]): void {
-  if (snapshots.length > MAX_CACHE_ENTRIES) throw new Error("Snapshot bounds rejected");
+  if (snapshots.length > MAX_CACHE_ENTRIES) {
+    const main = snapshots.filter(legacy).length;
+    if (main > MAX_CACHE_ENTRIES || snapshots.length - main > MAX_CACHE_ENTRIES) throw new Error("Snapshot bounds rejected");
+  }
   if (
     snapshots.some(
       (snapshot) => normalizeMeter(snapshot as unknown as RawMeter) === null
@@ -737,19 +799,64 @@ function migrateLegacyMeterIdentities(
   });
 }
 
-async function replaceCache(
-  directory: string,
-  snapshots: readonly Snapshot[],
-  suppressions: readonly CacheSuppression[] = []
-): Promise<void> {
-  const file = path.join(directory, CACHE_FILE_NAME);
+async function writePart(
+  file: string, before: CachePart, state: CacheState,
+  opaqueRows: OpaqueEntry[], opaqueSuppressions: OpaqueEntry[], force = false
+): Promise<boolean> {
+  const same = (a: OpaqueEntry[], b: OpaqueEntry[]) => a.length === b.length && a.every((row, i) => row === b[i]);
+  if (!force && canonicalJson(state) === canonicalJson(before.state) &&
+      same(opaqueRows, before.opaqueRows) && same(opaqueSuppressions, before.opaqueSuppressions)) return false;
+  // Readings come back on the next read, so a torn document is replaced. A link never is.
+  if (before.reason === "unsafe") throw new Error("Unreadable snapshot cache");
+  const snapshots = [...state.snapshots, ...opaqueRows];
+  const suppressions = [...state.suppressions, ...opaqueSuppressions];
+  if (snapshots.length > MAX_CACHE_ENTRIES || suppressions.length > MAX_CACHE_ENTRIES) {
+    throw new Error("Snapshot bounds rejected");
+  }
   await rejectSymlink(file);
-  /* The suppressions key is written only when there is something to say, so a
-     machine that has never drifted keeps writing the document it always did. */
-  const document = suppressions.length === 0
-    ? { snapshots, version: CACHE_DOCUMENT_VERSION }
-    : { snapshots, suppressions, version: CACHE_DOCUMENT_VERSION };
-  await writeFileAtomically(file, canonicalJson(document));
+  if (path.basename(file) === PROVIDER_CACHE_FILE_NAME && !snapshots.length && !suppressions.length) {
+    await unlink(file);
+    return true;
+  }
+  const contents = canonicalJson({
+    snapshots, ...(suppressions.length ? { suppressions } : {}), version: CACHE_DOCUMENT_VERSION
+  });
+  if (Buffer.byteLength(contents) > MAX_JSON_FILE_BYTES) throw new Error("Snapshot bounds rejected");
+  await writeFileAtomically(file, contents);
+  return true;
+}
+
+type CacheParts = Awaited<ReturnType<typeof readParts>>;
+
+function partition(state: CacheState, main: boolean): CacheState {
+  return {
+    snapshots: state.snapshots.filter(row => legacy(row) === main),
+    suppressions: state.suppressions.filter(row => legacy(row) === main)
+  };
+}
+
+function foldReport(state: CacheState, report: CollectionReport): CacheState {
+  const now = Date.parse(report.observedAt);
+  if (!Number.isFinite(now)) return state;
+  const changed = applyCollectionReport(partition(state, legacy(report)), report);
+  const other = partition(state, !legacy(report));
+  return {
+    snapshots: [...changed.snapshots, ...retainSnapshots(other.snapshots, now)],
+    suppressions: [...changed.suppressions, ...other.suppressions]
+  };
+}
+
+// Move misplaced rows to safety before rewriting the file an old writer opens.
+// Each provider and its suppressions move in one atomic replacement.
+async function replaceCache(
+  directory: string, { main, extra, opaqueRows, opaqueSuppressions }: CacheParts, state: CacheState, now?: number, reset = false
+): Promise<boolean> {
+  const retained = reset ? [] : opaqueRows.filter(row =>
+    now === undefined || !Number.isFinite(now) || Date.parse(String(row["observedAt"])) >= now - RETENTION_MILLISECONDS);
+  const changed = await writePart(path.join(directory, PROVIDER_CACHE_FILE_NAME), extra,
+    partition(state, false), retained, reset ? [] : opaqueSuppressions);
+  return await writePart(path.join(directory, CACHE_FILE_NAME), main, partition(state, true),
+    [], [], reset && main.reason === "missing") || changed;
 }
 
 /**
@@ -765,7 +872,7 @@ export async function writeSnapshotCache(
 ): Promise<void> {
   rejectOutOfBounds(snapshots);
   await withCacheLock(directory, async () => {
-    await replaceCache(directory, snapshots);
+    await replaceCache(directory, await readParts(directory), { snapshots, suppressions: [] }, undefined, snapshots.length === 0);
   });
 }
 
@@ -791,9 +898,13 @@ export async function mergeAuthoritativeSnapshotCache(
 ): Promise<Snapshot[]> {
   rejectOutOfBounds(incoming);
   return withStateLock(directory, async () => {
-    const cached = await readCacheState(directory, AUTHORITATIVE_CACHE_FILE_NAME);
+    const cached = await readPart(directory, AUTHORITATIVE_CACHE_FILE_NAME);
+    // Older poll writers also normalise their own file against the frozen registry.
+    const shared = [...incoming, ...cached.state.snapshots].some(row => !legacy(row)) || (weeklySet && !legacy(weeklySet))
+      ? await readParts(directory) : undefined;
     const reported = new Set(incoming.map(snapshotIdentity));
-    const existing = (cached.ok ? cached.state.snapshots : []).filter((row) => weeklySet === undefined ||
+    const previousRows = [...cached.state.snapshots, ...(shared?.extra.state.snapshots ?? [])];
+    const existing = previousRows.filter((row) => weeklySet === undefined ||
       !(row.provider === weeklySet.provider && row.accountId === weeklySet.accountId &&
         row.meter.startsWith("SEVEN_DAY") && !reported.has(snapshotIdentity(row)) &&
         Date.parse(row.observedAt) <= Date.parse(weeklySet.observedAt)));
@@ -812,9 +923,14 @@ export async function mergeAuthoritativeSnapshotCache(
       : Date.parse(now);
     const rows = retainSnapshots([...byIdentity.values()], retentionNow);
     rejectOutOfBounds(rows);
-    const target = path.join(directory, AUTHORITATIVE_CACHE_FILE_NAME);
-    await rejectSymlink(target);
-    await writeFileAtomically(target, canonicalJson({ snapshots: rows, version: CACHE_DOCUMENT_VERSION }));
+    if (shared) {
+      await replaceCache(directory, shared, {
+        snapshots: [...shared.main.state.snapshots, ...rows.filter(row => !legacy(row))],
+        suppressions: shared.state.suppressions
+      }, retentionNow);
+    }
+    await writePart(path.join(directory, AUTHORITATIVE_CACHE_FILE_NAME), cached,
+      { snapshots: rows.filter(legacy), suppressions: cached.state.suppressions }, cached.opaqueRows, cached.opaqueSuppressions);
     return rows;
   });
 }
@@ -866,17 +982,12 @@ export async function mergeSnapshotCache(
 ): Promise<CacheMergeResult> {
   rejectOutOfBounds(incoming);
   return await withCacheLock(directory, async () => {
-    const cached = await readCacheState(directory);
-    const state: CacheState = cached.ok
-      ? cached.state
-      : { snapshots: [], suppressions: [] };
-    const merged = retainSnapshots(mergeSnapshots(state.snapshots, incoming), now);
-    if (canonicalJson(merged) === canonicalJson(state.snapshots)) {
-      return { merged, written: false };
-    }
+    const cached = await readParts(directory);
+    const { snapshots, suppressions } = cached.state;
+    const merged = retainSnapshots(mergeSnapshots(snapshots, incoming), now);
     rejectOutOfBounds(merged);
-    await replaceCache(directory, merged, state.suppressions);
-    return { merged, written: true };
+    const written = await replaceCache(directory, cached, { snapshots: merged, suppressions }, now);
+    return { merged: visibleSnapshots({ snapshots: merged, suppressions: suppressions.filter(s => s.provider !== "CLAUDE") }), written };
   });
 }
 
@@ -907,8 +1018,9 @@ export async function mergeAcquiredSnapshots(
 ): Promise<{ written: boolean; taken: number; deferred: number }> {
   rejectOutOfBounds(report.snapshots);
   return await withCacheLock(directory, async () => {
-    const cached = await readCacheState(directory);
-    const stored: CacheState = cached.ok ? cached.state : { snapshots: [], suppressions: [] };
+    const cached = await readParts(directory);
+    const stored = cached.state;
+    const now = Date.parse(report.observedAt);
     /* This read clears its own older failure flag, and clearing it is a
        change worth writing even when it is the only one. */
     const before: CacheState = { ...stored, snapshots: stored.snapshots.filter((row) => !(row.provider === report.provider && row.accountId === report.accountId && row.meter === "ACQUISITION" && row.availability !== undefined && row.observedAt <= report.observedAt)) };
@@ -959,12 +1071,9 @@ export async function mergeAcquiredSnapshots(
       const merged = retainSnapshots(mergeSnapshots(stored.snapshots.filter((row) => !replaced(row)), taken), readAt);
       const suppressions = stored.suppressions.filter((entry) =>
         !(entry.provider === "CLAUDE" && entry.accountId === report.accountId && Date.parse(entry.suppressedAt) < readAt));
-      if (canonicalJson({ merged, suppressions }) === canonicalJson({ merged: stored.snapshots, suppressions: stored.suppressions })) {
-        return { written: false, taken: taken.length, deferred };
-      }
       rejectOutOfBounds(merged);
-      await replaceCache(directory, merged, suppressions);
-      return { written: true, taken: taken.length, deferred };
+      const written = await replaceCache(directory, cached, { snapshots: merged, suppressions }, now);
+      return { written, taken: taken.length, deferred };
     }
     const foreign = before.snapshots.filter(
       (snapshot) =>
@@ -973,21 +1082,15 @@ export async function mergeAcquiredSnapshots(
         !incomingIdentities.has(snapshotIdentity(snapshot))
     ).length;
     if (deferred === 0 && foreign === 0) {
-      const after = applyCollectionReport(before, report);
-      if (canonicalJson(after) === canonicalJson(stored)) {
-        return { written: false, taken: taken.length, deferred };
-      }
+      const after = foldReport(before, report);
       rejectOutOfBounds(after.snapshots);
-      await replaceCache(directory, after.snapshots, after.suppressions);
-      return { written: true, taken: taken.length, deferred };
+      const written = await replaceCache(directory, cached, after, now);
+      return { written, taken: taken.length, deferred };
     }
-    const merged = retainSnapshots(mergeSnapshots(before.snapshots, taken), Date.parse(report.observedAt));
-    if (canonicalJson(merged) === canonicalJson(stored.snapshots)) {
-      return { written: false, taken: taken.length, deferred };
-    }
+    const merged = retainSnapshots(mergeSnapshots(before.snapshots, taken), now);
     rejectOutOfBounds(merged);
-    await replaceCache(directory, merged, before.suppressions);
-    return { written: true, taken: taken.length, deferred };
+    const written = await replaceCache(directory, cached, { snapshots: merged, suppressions: before.suppressions }, now);
+    return { written, taken: taken.length, deferred };
   });
 }
 
@@ -1008,30 +1111,32 @@ export async function applyCollectionReportToCache(
 ): Promise<{ state: CacheState; written: boolean }> {
   if (report.ok) rejectOutOfBounds(report.snapshots);
   return await withCacheLock(directory, async () => {
-    const cached = await readCacheState(directory);
-    const before: CacheState = cached.ok
-      ? cached.state
-      : { snapshots: [], suppressions: [] };
-    const after = applyCollectionReport(before, report);
-    if (canonicalJson(after) === canonicalJson(before)) {
-      return { state: after, written: false };
-    }
+    const cached = await readParts(directory);
+    const after = foldReport(cached.state, report);
     rejectOutOfBounds(after.snapshots);
-    await replaceCache(directory, after.snapshots, after.suppressions);
-    return { state: after, written: true };
+    const written = await replaceCache(directory, cached, after, Date.parse(report.observedAt));
+    return { state: after, written };
   });
 }
 
 /** Startup maintenance uses the same lock as all writers and never repairs unreadable state. */
 export async function pruneSnapshotCache(directory = resolveStateDirectory(), now = Date.now()): Promise<number> {
-  const existing = await readCacheState(directory);
-  if (!existing.ok) return 0;
+  const expired = ({ state, opaqueRows }: CacheParts) =>
+    state.snapshots.length - retainSnapshots(state.snapshots, now).length +
+    opaqueRows.filter(row =>
+      Date.parse(String(row["observedAt"])) < now - RETENTION_MILLISECONDS).length;
+  try {
+    await rejectSymlink(directory);
+  } catch {
+    return 0;
+  }
+  if (!expired(await readParts(directory))) return 0;
   return withCacheLock(directory, async () => {
-    const cached = await readCacheState(directory);
-    if (!cached.ok) return 0;
-    const snapshots = retainSnapshots(cached.state.snapshots, now);
-    const count = cached.state.snapshots.length - snapshots.length;
-    if (count) await replaceCache(directory, snapshots, cached.state.suppressions);
+    const cached = await readParts(directory);
+    const count = expired(cached);
+    if (count) await replaceCache(directory, cached, {
+      ...cached.state, snapshots: retainSnapshots(cached.state.snapshots, now)
+    }, now);
     return count;
   });
 }

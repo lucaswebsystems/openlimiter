@@ -27,6 +27,10 @@ jobs:
       - name: Check out source
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
+      # The shared cache test runs the released reader against today's files.
+      - name: Fetch the released sources the cache test reads
+        run: git fetch --no-tags --depth=1 origin refs/tags/v2.1.14:refs/tags/v2.1.14
+
       - name: Install Linux system dependencies
         if: runner.os == 'Linux'
         run: |

@@ -1702,7 +1702,7 @@
           "cache-behaviour": {
             "title": "How the cache behaves",
             "bullets": {
-              "oneFile": "One schema, one file, one lock. There are no competing state files to reconcile.",
+              "oneFile": "New providers use a separate file so older versions cannot erase their readings. Both files share one lock.",
               "readers": "Readers never take the lock. A reader opens the file, validates that open descriptor, and reads through it, so a path swapped after the check cannot redirect the bytes.",
               "writers": "Writers take the lock, and the read, the merge, and the write all happen inside it. A lock older than five seconds is treated as abandoned and reclaimed.",
               "atomic": "Every replacement flushes to stable storage before the rename, so a reader observes either the previous content or the new content and never a partial file."

@@ -25,6 +25,7 @@ coverage/
 *.cookie
 *.token
 openlimiter-cache.json
+openlimiter-providers.json
 openlimiter.lock
 *.tmp
 vendor/offline-seed/
