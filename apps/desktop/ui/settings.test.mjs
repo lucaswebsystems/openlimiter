@@ -12,6 +12,19 @@ const tokens = readFileSync(new URL("../../../packages/ui/src/tokens.css", impor
 const webUi = readFileSync(new URL("../../web/components/ui.tsx", import.meta.url), "utf8");
 const hero = readFileSync(new URL("../../web/components/hero.tsx", import.meta.url), "utf8");
 
+test("a legacy terminal warning stays visible with a way to retry off in five languages", () => {
+  const label = {};
+  const keepOff = {};
+  const sentences = new Set();
+  for (const locale of ["en", "pt-BR", "es", "de", "ja"]) {
+    settingsModule.paintSyncChoice({}, label, keepOff, { syncEnabled: false, legacySyncWarning: true }, locale);
+    if (locale === "en") assert.match(label.textContent, /an older terminal may still sync/iu);
+    assert.equal(keepOff.hidden, false);
+    sentences.add(label.textContent);
+  }
+  assert.equal(sentences.size, 5);
+});
+
 test("unreadable sync offers an explicit off choice beside the switch in five languages", () => {
   const input = {};
   const label = {};

@@ -83,7 +83,7 @@ export function withPolicyFreshness(snapshot: Snapshot): Snapshot {
 }
 
 export async function recordAcquisitionAvailability(provider: ProviderCode, availability: "expired_credentials" | "access_denied" | "quota_unavailable" | "rate_limited" | "schema_drift", now: string, retryAt: string | undefined, directory = resolveStateDirectory(), accountId?: string): Promise<void> {
-  await withCacheLock(directory, async () => {
+  await withCacheLock(directory, async (owned) => {
     const cached = await readParts(directory);
     const rows = retainSnapshots(cached.state.snapshots, Date.parse(now));
     /* A failed Claude read is a flag on its ACQUISITION row alone: the
@@ -103,7 +103,7 @@ export async function recordAcquisitionAvailability(provider: ProviderCode, avai
       const { retryAt: _oldRetry, ...rest } = row;
       return { ...rest, availability, ...(availability === "rate_limited" && retryAt ? { retryAt } : {}) };
     })];
-    await replaceCache(directory, cached, { snapshots, suppressions: cached.state.suppressions }, Date.parse(now));
+    await replaceCache(owned, directory, cached, { snapshots, suppressions: cached.state.suppressions }, Date.parse(now));
   });
 }
 
@@ -521,8 +521,9 @@ const transientRenameCodes = new Set(["EPERM", "EACCES", "EBUSY"]);
  * clears on its own, so a bounded retry is the difference between a durable
  * write and a lost one. Every other failure is raised immediately.
  */
-async function renameWithRetry(from: string, to: string): Promise<void> {
+async function renameWithRetry(from: string, to: string, owned?: () => Promise<boolean>): Promise<void> {
   for (let attempt = 0; ; attempt += 1) {
+    if (owned && !await owned()) throw new LostLockError();
     try {
       await rename(from, to);
       return;
@@ -547,7 +548,8 @@ async function renameWithRetry(from: string, to: string): Promise<void> {
  */
 export async function writeFileAtomically(
   target: string,
-  contents: string
+  contents: string,
+  owned?: () => Promise<boolean>
 ): Promise<void> {
   const tempPath = target + "." + process.pid + "." + randomUUID() + ".tmp";
   try {
@@ -559,7 +561,7 @@ export async function writeFileAtomically(
       await temporary.close();
     }
     if (process.platform !== "win32") await chmod(tempPath, 0o600);
-    await renameWithRetry(tempPath, target);
+    await renameWithRetry(tempPath, target, owned);
     if (process.platform !== "win32") await chmod(target, 0o600);
   } finally {
     await unlink(tempPath).catch(() => undefined);
@@ -770,8 +772,17 @@ export async function withStateLock<Result>(
   }
 }
 
-/* Snapshot and configuration writers share one state directory lock. */
-const withCacheLock = withStateLock;
+class LostLockError extends Error {}
+
+// A reclaimed writer must read the successor's files before merging again.
+async function withCacheLock<T>(directory: string, action: (owned: () => Promise<boolean>) => Promise<T>, wait = true): Promise<T> {
+  try {
+    return await withStateLock(directory, action, wait);
+  } catch (error) {
+    if (!(error instanceof LostLockError)) throw error;
+    return await withStateLock(directory, action, wait);
+  }
+}
 
 /**
  * Document version of the snapshot cache.
@@ -808,11 +819,12 @@ function migrateLegacyMeterIdentities(
 }
 
 async function writePart(
+  owned: () => Promise<boolean>,
   file: string, before: CachePart, state: CacheState,
   opaqueRows: OpaqueEntry[], opaqueSuppressions: OpaqueEntry[], force = false
 ): Promise<boolean> {
   const same = (a: OpaqueEntry[], b: OpaqueEntry[]) => a.length === b.length && a.every((row, i) => row === b[i]);
-  if (!force && canonicalJson(state) === canonicalJson(before.state) &&
+  if (!force && before.reason !== "corrupt" && canonicalJson(state) === canonicalJson(before.state) &&
       same(opaqueRows, before.opaqueRows) && same(opaqueSuppressions, before.opaqueSuppressions)) return false;
   // Readings come back on the next read, so a torn document is replaced. A link never is.
   if (before.reason === "unsafe") throw new Error("Unreadable snapshot cache");
@@ -823,6 +835,7 @@ async function writePart(
   }
   await rejectSymlink(file);
   if (path.basename(file) === PROVIDER_CACHE_FILE_NAME && !snapshots.length && !suppressions.length) {
+    if (!await owned()) throw new LostLockError();
     await unlink(file);
     return true;
   }
@@ -830,7 +843,7 @@ async function writePart(
     snapshots, ...(suppressions.length ? { suppressions } : {}), version: CACHE_DOCUMENT_VERSION
   });
   if (Buffer.byteLength(contents) > MAX_JSON_FILE_BYTES) throw new Error("Snapshot bounds rejected");
-  await writeFileAtomically(file, contents);
+  await writeFileAtomically(file, contents, owned);
   return true;
 }
 
@@ -857,13 +870,14 @@ function foldReport(state: CacheState, report: CollectionReport): CacheState {
 // Move misplaced rows to safety before rewriting the file an old writer opens.
 // Each provider and its suppressions move in one atomic replacement.
 async function replaceCache(
+  owned: () => Promise<boolean>,
   directory: string, { main, extra, opaqueRows, opaqueSuppressions }: CacheParts, state: CacheState, now?: number, reset = false
 ): Promise<boolean> {
   const retained = reset ? [] : opaqueRows.filter(row =>
     now === undefined || !Number.isFinite(now) || Date.parse(String(row["observedAt"])) >= now - RETENTION_MILLISECONDS);
-  const changed = await writePart(path.join(directory, PROVIDER_CACHE_FILE_NAME), extra,
+  const changed = await writePart(owned, path.join(directory, PROVIDER_CACHE_FILE_NAME), extra,
     partition(state, false), retained, reset ? [] : opaqueSuppressions);
-  return await writePart(path.join(directory, CACHE_FILE_NAME), main, partition(state, true),
+  return await writePart(owned, path.join(directory, CACHE_FILE_NAME), main, partition(state, true),
     [], [], reset && main.reason === "missing") || changed;
 }
 
@@ -879,8 +893,8 @@ export async function writeSnapshotCache(
   directory = resolveStateDirectory()
 ): Promise<void> {
   rejectOutOfBounds(snapshots);
-  await withCacheLock(directory, async () => {
-    await replaceCache(directory, await readParts(directory), { snapshots, suppressions: [] }, undefined, snapshots.length === 0);
+  await withCacheLock(directory, async (owned) => {
+    await replaceCache(owned, directory, await readParts(directory), { snapshots, suppressions: [] }, undefined, snapshots.length === 0);
   });
 }
 
@@ -905,7 +919,7 @@ export async function mergeAuthoritativeSnapshotCache(
   weeklySet?: WeeklySet,
 ): Promise<Snapshot[]> {
   rejectOutOfBounds(incoming);
-  return withStateLock(directory, async () => {
+  return withCacheLock(directory, async (owned) => {
     const cached = await readPart(directory, AUTHORITATIVE_CACHE_FILE_NAME);
     // Older poll writers also normalise their own file against the frozen registry.
     const shared = [...incoming, ...cached.state.snapshots].some(row => !legacy(row)) || (weeklySet && !legacy(weeklySet))
@@ -932,12 +946,12 @@ export async function mergeAuthoritativeSnapshotCache(
     const rows = retainSnapshots([...byIdentity.values()], retentionNow);
     rejectOutOfBounds(rows);
     if (shared) {
-      await replaceCache(directory, shared, {
+      await replaceCache(owned, directory, shared, {
         snapshots: [...shared.main.state.snapshots, ...rows.filter(row => !legacy(row))],
         suppressions: shared.state.suppressions
       }, retentionNow);
     }
-    await writePart(path.join(directory, AUTHORITATIVE_CACHE_FILE_NAME), cached,
+    await writePart(owned, path.join(directory, AUTHORITATIVE_CACHE_FILE_NAME), cached,
       { snapshots: rows.filter(legacy), suppressions: cached.state.suppressions }, cached.opaqueRows, cached.opaqueSuppressions);
     return rows;
   });
@@ -987,10 +1001,11 @@ export async function mergeSnapshotCache(
   incoming: readonly Snapshot[],
   directory = resolveStateDirectory(),
   now = Date.now(),
-  mode: "normal" | "statusline" = "normal"
+  mode: "normal" | "statusline" = "normal",
+  manualStillCurrent?: () => Promise<boolean>
 ): Promise<CacheMergeResult> {
   rejectOutOfBounds(incoming);
-  return await withCacheLock(directory, async () => {
+  return await withCacheLock(directory, async (owned) => {
     // A prompt only updates the host's file. Leave retention and moving
     // misplaced rows to maintenance, and never queue behind another writer.
     if (mode === "statusline" && incoming.every(legacy)) {
@@ -998,15 +1013,28 @@ export async function mergeSnapshotCache(
       // A damaged file takes the ordinary path below, which repairs it.
       if (!main.reason || main.reason === "missing") {
         const state = { ...main.state, snapshots: mergeSnapshots(main.state.snapshots, incoming) };
-        const written = await writePart(path.join(directory, CACHE_FILE_NAME), main, state, main.opaqueRows, main.opaqueSuppressions);
+        const written = await writePart(owned, path.join(directory, CACHE_FILE_NAME), main, state, main.opaqueRows, main.opaqueSuppressions);
         return { written, merged: visibleSnapshots(state) };
       }
     }
     const cached = await readParts(directory);
     const { snapshots, suppressions } = cached.state;
-    const merged = retainSnapshots(mergeSnapshots(snapshots, incoming), now);
+    // A legacy refresh stamp looks just like an edit. Only the current
+    // document can correct it, and a superseded read must not win even a tie.
+    const manual = (row: Snapshot) => row.provider === "MANUAL" && row.provenance?.sourceKind === "manual_document";
+    let previous = snapshots;
+    let next = incoming;
+    if (manualStillCurrent && incoming.some(manual)) {
+      if (await manualStillCurrent()) {
+        const edited = new Set(incoming.filter(manual).map(snapshotIdentity));
+        previous = snapshots.filter(row => !manual(row) || !edited.has(snapshotIdentity(row)));
+      } else {
+        next = incoming.filter(row => !manual(row));
+      }
+    }
+    const merged = retainSnapshots(mergeSnapshots(previous, next), now);
     rejectOutOfBounds(merged);
-    const written = await replaceCache(directory, cached, { snapshots: merged, suppressions }, now);
+    const written = await replaceCache(owned, directory, cached, { snapshots: merged, suppressions }, now);
     return { merged: visibleSnapshots({ snapshots: merged, suppressions: suppressions.filter(s => s.provider !== "CLAUDE") }), written };
   }, mode !== "statusline");
 }
@@ -1037,7 +1065,7 @@ export async function mergeAcquiredSnapshots(
   directory = resolveStateDirectory()
 ): Promise<{ written: boolean; taken: number; deferred: number }> {
   rejectOutOfBounds(report.snapshots);
-  return await withCacheLock(directory, async () => {
+  return await withCacheLock(directory, async (owned) => {
     const cached = await readParts(directory);
     const stored = cached.state;
     const now = Date.parse(report.observedAt);
@@ -1092,7 +1120,7 @@ export async function mergeAcquiredSnapshots(
       const suppressions = stored.suppressions.filter((entry) =>
         !(entry.provider === "CLAUDE" && entry.accountId === report.accountId && Date.parse(entry.suppressedAt) < readAt));
       rejectOutOfBounds(merged);
-      const written = await replaceCache(directory, cached, { snapshots: merged, suppressions }, now);
+      const written = await replaceCache(owned, directory, cached, { snapshots: merged, suppressions }, now);
       return { written, taken: taken.length, deferred };
     }
     const foreign = before.snapshots.filter(
@@ -1104,12 +1132,12 @@ export async function mergeAcquiredSnapshots(
     if (deferred === 0 && foreign === 0) {
       const after = foldReport(before, report);
       rejectOutOfBounds(after.snapshots);
-      const written = await replaceCache(directory, cached, after, now);
+      const written = await replaceCache(owned, directory, cached, after, now);
       return { written, taken: taken.length, deferred };
     }
     const merged = retainSnapshots(mergeSnapshots(before.snapshots, taken), now);
     rejectOutOfBounds(merged);
-    const written = await replaceCache(directory, cached, { snapshots: merged, suppressions: before.suppressions }, now);
+    const written = await replaceCache(owned, directory, cached, { snapshots: merged, suppressions: before.suppressions }, now);
     return { written, taken: taken.length, deferred };
   });
 }
@@ -1130,11 +1158,11 @@ export async function applyCollectionReportToCache(
   directory = resolveStateDirectory()
 ): Promise<{ state: CacheState; written: boolean }> {
   if (report.ok) rejectOutOfBounds(report.snapshots);
-  return await withCacheLock(directory, async () => {
+  return await withCacheLock(directory, async (owned) => {
     const cached = await readParts(directory);
     const after = foldReport(cached.state, report);
     rejectOutOfBounds(after.snapshots);
-    const written = await replaceCache(directory, cached, after, Date.parse(report.observedAt));
+    const written = await replaceCache(owned, directory, cached, after, Date.parse(report.observedAt));
     return { state: after, written };
   });
 }
@@ -1171,10 +1199,10 @@ export async function pruneSnapshotCache(directory = resolveStateDirectory(), no
     }
   }
   if (!expired(await readParts(directory))) return 0;
-  return withCacheLock(directory, async () => {
+  return withCacheLock(directory, async (owned) => {
     const cached = await readParts(directory);
     const count = expired(cached);
-    if (count) await replaceCache(directory, cached, {
+    if (count) await replaceCache(owned, directory, cached, {
       ...cached.state, snapshots: retainSnapshots(cached.state.snapshots, now)
     }, now);
     return count;

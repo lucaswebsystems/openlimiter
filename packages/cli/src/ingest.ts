@@ -367,12 +367,16 @@ export async function clearStatuslineFailure(directory: string | undefined): Pro
 export async function persistSnapshots(
   incoming: readonly Snapshot[],
   directory: string | undefined,
-  now: string
+  now: string,
+  manualDocument?: unknown
 ): Promise<CacheMergeResult> {
   const merged = await mergeSnapshotCache(
     incoming,
     directory ?? resolveStateDirectory(),
-    Date.parse(now)
+    Date.parse(now),
+    "normal",
+    manualDocument === undefined ? undefined : async () =>
+      JSON.stringify(await readManualDocument(directory)) === JSON.stringify(manualDocument)
   );
   await writeAgentContextSnapshot(merged.merged, directory, now);
   return merged;

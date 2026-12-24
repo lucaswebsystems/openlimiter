@@ -179,6 +179,9 @@ import { disabledProviders, readSyncConsent, recordSyncAttempt, runSync, setSync
 import {
   deleteSession,
   readSession,
+  removeLegacySession,
+  sessionMatches,
+  SESSION_FILE_NAME,
   StorageDiagnosticError,
   applyWindowsOwnerOnlyAcl,
   writeSession,
@@ -662,7 +665,8 @@ async function refresh(dependencies: CliDependencies): Promise<RefreshResult> {
   const persisted = await persistSnapshots(
     report.snapshots,
     dependencies.stateDirectory,
-    dependencies.now()
+    dependencies.now(),
+    manualFromDisk ? manual : undefined
   );
   return { snapshots: persisted.merged, failures };
 }
@@ -1355,7 +1359,8 @@ async function doctorCommand(dependencies: CliDependencies): Promise<CliResult> 
   const lines = [
     await doctorTables(dependencies, snapshots, environment),
     ...hooks,
-    "CACHE " + status + " DROPPED " + String(dropped)
+    "CACHE " + status + " DROPPED " + String(dropped),
+    "SESSION " + SESSION_FILE_NAME
   ];
   const category = cacheFailureCategory(cached);
   if (category !== null) {
@@ -2082,13 +2087,19 @@ async function terminalCommand(
 
 /* ------------------------------------------------------------------- hub */
 
-async function persistLoginSession(dependencies: CliDependencies, session: HubSession): Promise<void> {
+async function persistLoginSession(dependencies: CliDependencies, session: HubSession): Promise<() => Promise<void>> {
   const directory = dependencies.stateDirectory ?? resolveStateDirectory();
-  await withSessionLock(directory, async () => await writeSession(session, {
-    directory,
-    platform: dependencies.platform,
-    ...(dependencies.windowsAclRunner === undefined ? {} : { windowsAclRunner: dependencies.windowsAclRunner })
-  }));
+  const previous = await withSessionLock(directory, async (owned) => {
+    const saved = await readSession(directory, owned);
+    await removeLegacySession(directory);
+    await persistSession(dependencies, session, owned);
+    return saved;
+  });
+  return () => withSessionLock(directory, async (owned) => {
+    if (!await sessionMatches(directory, session, owned)) return;
+    if (previous) await persistSession(dependencies, previous, owned);
+    else await deleteSession(directory);
+  });
 }
 
 /**
@@ -2117,8 +2128,10 @@ async function loginCommand(
   });
   if (outcome.kind === "signed_in") {
     if (!outcome.deliveryConfirmed) return fail(EXIT_FAILURE, DELIVERY_UNCONFIRMED_SENTENCE);
-    return succeed("Signed in as " + outcome.session.accountLabel + ".");
+    const choice = await readSyncConsent(dependencies.stateDirectory ?? resolveStateDirectory());
+    return succeed("Signed in as " + outcome.session.accountLabel + "." + (choice === undefined ? NEWLINE + SYNC_UNKNOWN : ""));
   }
+  if (outcome.kind === "delivery_refused") return fail(EXIT_FAILURE, DELIVERY_UNCONFIRMED_SENTENCE);
   if (outcome.kind === "cancelled") return fail(EXIT_FAILURE, "openlimiter login: cancelled.");
   if (outcome.kind === "denied") {
     return fail(EXIT_FAILURE, outcome.message === undefined
@@ -2140,7 +2153,10 @@ async function loginCommand(
 /** Forget the stored session. Nothing on the hub is asked to do anything. */
 async function logoutCommand(dependencies: CliDependencies): Promise<CliResult> {
   const directory = dependencies.stateDirectory ?? resolveStateDirectory();
-  await withSessionLock(directory, async () => await deleteSession(directory));
+  await withSessionLock(directory, async () => {
+    await removeLegacySession(directory);
+    await deleteSession(directory);
+  });
   return succeed("Signed out.");
 }
 
@@ -2151,12 +2167,13 @@ async function whoamiCommand(dependencies: CliDependencies): Promise<CliResult> 
   return succeed(["Account: " + session.accountLabel, "Device: " + session.deviceId].join(NEWLINE));
 }
 
-/** Persist a session that renewal freshened, using the caller's own options. */
-async function persistRenewedSession(
+async function persistSession(
   dependencies: CliDependencies,
-  session: HubSession
+  session: HubSession,
+  owned: () => Promise<boolean>
 ): Promise<void> {
   await writeSession(session, {
+    owned,
     ...(dependencies.stateDirectory === undefined ? {} : { directory: dependencies.stateDirectory }),
     platform: dependencies.platform,
     ...(dependencies.windowsAclRunner === undefined ? {} : { windowsAclRunner: dependencies.windowsAclRunner })
@@ -2166,6 +2183,7 @@ async function persistRenewedSession(
 const SYNC_ON = "Sync is on.";
 const SYNC_OFF = "Sync is off. To turn it on, run openlimiter sync on.";
 const SYNC_UNREADABLE = "Could not read the sync setting.";
+const SYNC_UNKNOWN = "Open the desktop app once or run openlimiter sync on.";
 const PROVIDERS_UNREADABLE = "Could not read provider settings.";
 const SYNC_SAVE_FAILED = "Could not save the sync setting.";
 
@@ -2184,33 +2202,35 @@ async function syncCommand(dependencies: CliDependencies, args: readonly string[
     try {
       await setSyncConsent(directory, args[0] === "on");
       return succeed(args[0] === "on" ? SYNC_ON : SYNC_OFF);
-    } catch {
+    } catch (error) {
+      if (error instanceof StorageDiagnosticError) return fail(EXIT_FAILURE, error.message);
       return fail(EXIT_FAILURE, SYNC_SAVE_FAILED);
     }
   }
-  return await withSessionLock(directory, () => syncCommandLocked(dependencies));
+  return await withSessionLock(directory, owned => syncCommandLocked(dependencies, owned));
 }
 
-async function syncCommandLocked(dependencies: CliDependencies): Promise<CliResult> {
+async function syncCommandLocked(dependencies: CliDependencies, owned: () => Promise<boolean>): Promise<CliResult> {
   const { ensureFreshSession, REVOKED_SENTENCE } = await import("./hub-auth.js");
   const directory = dependencies.stateDirectory ?? resolveStateDirectory();
+  const session = await readSession(directory, owned);
   const choice = await readSyncConsent(directory);
   if (choice === false) return succeed(SYNC_OFF);
+  if (choice === undefined) return fail(EXIT_FAILURE, SYNC_UNKNOWN);
   if (choice === null) return fail(EXIT_FAILURE, SYNC_UNREADABLE);
   await recordSyncAttempt(directory, dependencies.now());
-  const session = await readSession(directory);
   if (session === null) {
     return fail(EXIT_FAILURE, "openlimiter sync: not signed in, run openlimiter login.");
   }
   const renewal = await ensureFreshSession(session, dependencies.now(), dependencies.environment, dependencies.hubTransport);
   if (renewal.kind === "revoked") {
-    await deleteSession(directory);
+    if (await sessionMatches(directory, session, owned)) await deleteSession(directory);
     return fail(EXIT_FAILURE, REVOKED_SENTENCE);
   }
   if (renewal.kind === "error") {
     return fail(EXIT_FAILURE, "openlimiter sync: could not renew the session, try again.");
   }
-  if (renewal.kind === "renewed") await persistRenewedSession(dependencies, renewal.session);
+  if (renewal.kind === "renewed") await persistSession(dependencies, renewal.session, () => sessionMatches(directory, session, owned));
   const active = renewal.session;
   const snapshots = await cachedSnapshots(dependencies.stateDirectory);
   const result = await runSync({
@@ -2222,7 +2242,7 @@ async function syncCommandLocked(dependencies: CliDependencies): Promise<CliResu
     token: active.token,
     deviceId: active.deviceId,
     snapshots,
-    sessionLockHeld: true
+    sessionOwned: () => sessionMatches(directory, active, owned)
   });
   if (result.kind === "accepted") {
     return succeed(
@@ -2234,7 +2254,7 @@ async function syncCommandLocked(dependencies: CliDependencies): Promise<CliResu
   if (result.kind === "providers_unreadable") return fail(EXIT_FAILURE, PROVIDERS_UNREADABLE);
   if (result.kind === "nothing_to_sync") return succeed("openlimiter sync: nothing to sync yet.");
   if (result.kind === "revoked") {
-    await deleteSession(directory);
+    if (await sessionMatches(directory, active, owned)) await deleteSession(directory);
     return fail(EXIT_FAILURE, REVOKED_SENTENCE);
   }
   if (result.kind === "rejected") {
@@ -2308,8 +2328,8 @@ async function setupSignInStep(dependencies: CliDependencies): Promise<string[]>
     open: false,
     storeSession: async (session) => await persistLoginSession(dependencies, session)
   });
-  if (outcome.kind === "signed_in") {
-    add(outcome.deliveryConfirmed
+  if (outcome.kind === "signed_in" || outcome.kind === "delivery_refused") {
+    add(outcome.kind === "signed_in" && outcome.deliveryConfirmed
       ? "Signed in as " + outcome.session.accountLabel + "."
       : DELIVERY_UNCONFIRMED_SENTENCE);
   } else if (outcome.kind === "cancelled") {

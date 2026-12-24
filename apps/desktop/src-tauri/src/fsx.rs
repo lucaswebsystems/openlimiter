@@ -21,6 +21,7 @@ pub const MAX_STATE_FILE_BYTES: u64 = 1_048_576;
 /// never ride along into a log or an error shown to the webview.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum FsFailure {
+    LostLock,
     /// The path or its parent is a symbolic link, which state files never are.
     Symlink,
     /// The operating system refused a read, a write, or a rename.
@@ -38,6 +39,7 @@ pub enum ReadFailure {
     Missing,
     Unsafe,
     TooLarge,
+    InvalidText,
     Io,
 }
 
@@ -151,7 +153,10 @@ pub(crate) fn bounded_read_with_metadata(file: &Path, maximum: u64) -> Result<(S
     handle
         .take(maximum)
         .read_to_string(&mut text)
-        .map_err(|_| ReadFailure::Io)?;
+        .map_err(|error| match error.kind() {
+            std::io::ErrorKind::InvalidData => ReadFailure::InvalidText,
+            _ => ReadFailure::Io,
+        })?;
     Ok((text, opened))
 }
 
@@ -199,8 +204,11 @@ fn transient_rename_error(error: &std::io::Error) -> bool {
 
 /// Replace the destination, retrying the transient failures Windows reports,
 /// mirroring `renameWithRetry` in `packages/core/src/cache.ts:185-200`.
-fn rename_with_retry(from: &Path, to: &Path) -> Result<(), FsFailure> {
+fn rename_with_retry(from: &Path, to: &Path, owned: &dyn Fn() -> bool) -> Result<(), FsFailure> {
     for attempt in 0..=RENAME_ATTEMPT_LIMIT {
+        if !owned() {
+            return Err(FsFailure::LostLock);
+        }
         match fs::rename(from, to) {
             Ok(()) => return Ok(()),
             Err(error) => {
@@ -220,7 +228,15 @@ fn rename_with_retry(from: &Path, to: &Path) -> Result<(), FsFailure> {
 /// `<target>.<pid>.<uuid>.tmp`, flushed to stable storage, then renamed over
 /// the destination.
 pub fn atomic_write(target: &Path, contents: &str) -> Result<(), FsFailure> {
-    atomic_write_tagged(target, contents, None)
+    atomic_write_guarded(target, contents, &|| true)
+}
+
+pub(crate) fn atomic_write_guarded(
+    target: &Path,
+    contents: &str,
+    owned: &dyn Fn() -> bool,
+) -> Result<(), FsFailure> {
+    atomic_write_tagged(target, contents, None, owned)
 }
 
 /// The same atomic replace with an optional marker in the temporary name.
@@ -239,13 +255,14 @@ pub fn atomic_write_with_marker(
     {
         return Err(FsFailure::Io);
     }
-    atomic_write_tagged(target, contents, Some(marker))
+    atomic_write_tagged(target, contents, Some(marker), &|| true)
 }
 
 fn atomic_write_tagged(
     target: &Path,
     contents: &str,
     marker: Option<&str>,
+    owned: &dyn Fn() -> bool,
 ) -> Result<(), FsFailure> {
     reject_symlink(target)?;
     let mut temp_name = target.as_os_str().to_owned();
@@ -257,7 +274,7 @@ fn atomic_write_tagged(
     ));
     let temp_path = PathBuf::from(temp_name);
     let written =
-        write_flushed(&temp_path, contents).and_then(|()| rename_with_retry(&temp_path, target));
+        write_flushed(&temp_path, contents).and_then(|()| rename_with_retry(&temp_path, target, owned));
     if written.is_err() {
         let _ = fs::remove_file(&temp_path);
     }

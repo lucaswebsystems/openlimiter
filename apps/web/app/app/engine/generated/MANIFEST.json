@@ -8,7 +8,7 @@
     "core/format.ts": "060178a0ef47ac5d",
     "core/forecast.ts": "5155cb1a6fde4a0e",
     "core/freshness.ts": "509ba32d06565e71",
-    "core/merge.ts": "ce30441a511b74df",
+    "core/merge.ts": "21e3bba1964aaade",
     "core/normalizer.ts": "651d84c067002a43",
     "core/policy.ts": "a633789edb6b3cc9",
     "core/provider-presentation.ts": "8b0019aa13d6e791",

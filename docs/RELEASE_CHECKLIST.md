@@ -37,7 +37,7 @@ corepack pnpm version
 2. Review the commit and preparation checks. Use **Review deployments** to approve `npm`. Only the publish job has OIDC access. It uses the hosted runner with Node 22.14.0 or newer and npm 11.5.1 or newer. Provenance is automatic.
 3. Confirm all four exact versions and their provenance, then install the CLI in a clean directory. Prereleases use the `beta` tag.
 
-The job checks all four archive hashes before publishing dependencies and then the CLI. It skips published versions and refuses an older version. If the registry still lags after ten minutes, check the registry and rerun the same version to resume.
+The job checks all four archive hashes before publishing dependencies and then the CLI. It skips a published version only when the registry integrity matches the approved archive. A mismatch or an older version stops the release. If the registry still lags after ten minutes, check the registry and rerun with the same archives.
 
 ## Desktop artifacts
 

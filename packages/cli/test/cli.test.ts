@@ -16,6 +16,7 @@ import {
   parseClaudePayload
 } from "@openlimiter/connectors";
 import { buildAdvice, CACHE_FILE_NAME, freshnessPolicy, mergeAuthoritativeSnapshotCache, normalizeMeters, projectSnapshots, readSnapshotCache } from "@openlimiter/core";
+import { persistSnapshots, readManualDocument } from "../src/ingest.js";
 import {
   CONFIG_FILE_NAME,
   OperatingSystemCredentialStore,
@@ -587,6 +588,25 @@ describe("CLI", () => {
       });
       expect(line.stdout).toContain("~35% 31d0h");
     }
+  });
+
+  it("keeps a newer manual edit when a delayed reader finishes last", async () => {
+    const directory = await temporaryDirectory();
+    const file = path.join(directory, MANUAL_FILE_NAME);
+    const edit = async (used_percent: number, at: string) => {
+      await writeFile(file, JSON.stringify({ version: 1, meters: [{ name: "MONTHLY", used_percent, reset_at: "2026-02-01T00:00:00.000Z" }] }));
+      await utimes(file, new Date(at), new Date(at));
+      await runCli(["snapshot", "--refresh"], { stateDirectory: directory, now: () => FIXTURE_NOW, spawnDetached: () => undefined });
+      const cache = await readSnapshotCache(directory);
+      return cache.ok ? cache.snapshots : [];
+    };
+    const first = await edit(10, "2025-12-31T12:00:00.000Z");
+    const earlier = await readManualDocument(directory);
+    expect(first).toMatchObject([{ value: 10 }]);
+    const latest = await edit(51, FIXTURE_NOW);
+    expect(latest).toMatchObject([{ value: 51 }]);
+    await persistSnapshots(first, directory, FIXTURE_NOW, earlier);
+    expect(await readSnapshotCache(directory)).toMatchObject({ snapshots: latest });
   });
 
   it("corrects the refresh time left by a legacy manual reader", async () => {

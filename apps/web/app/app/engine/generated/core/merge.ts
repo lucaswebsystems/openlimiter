@@ -89,11 +89,7 @@ export function mergeSnapshots(
   for (const snapshot of incoming) {
     if (isClaudePayloadWeekly(snapshot)) continue;
     const previous = byIdentity.get(identity(snapshot));
-    // Older readers stamped the refresh. The document's actual edit can predate it.
-    const document = snapshot.provider === "MANUAL" && snapshot.source === "manual_entry" &&
-      previous?.provenance?.sourceKind === "manual_document" &&
-      (snapshot.provenance === undefined || snapshot.provenance.sourceKind === "manual_document");
-    if (previous === undefined || document || observedMilliseconds(snapshot) >= observedMilliseconds(previous)) {
+    if (previous === undefined || observedMilliseconds(snapshot) >= observedMilliseconds(previous)) {
       byIdentity.set(identity(snapshot), snapshot);
     }
   }

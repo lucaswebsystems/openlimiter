@@ -20,16 +20,14 @@
  *      assets served cache first, and a deploy simply asks for different
  *      names.
  *
- * The install step fetches the shell once and reads the build asset URLs
- * straight out of the HTML it got back, which is the only way a worker with no
- * build step can know the hashed names. It is best effort throughout: a fetch
- * that fails costs the warm start and nothing else.
+ * Installation requires the shell and both lazy views from this build.
+ * A failed download leaves the previous worker in control.
  *
  * It performs no analytics, contacts no third party, and stores nothing but
  * responses this origin already sent.
  */
 
-/* The registering page hashes its Next assets into this query value. */
+/* The registering page supplies a stable key for this deploy. */
 const BUILD = new URL(self.location.href).searchParams.get("build") || "bootstrap-v6";
 const VERSION = "openlimiter-app-private-v1-" + BUILD.replace(/[^a-z0-9]/giu, "").slice(0, 24);
 
@@ -58,19 +56,22 @@ function ownsPath(pathname) {
     pathname.startsWith(BUILD_PREFIX);
 }
 
-/**
- * Every build asset the shell references, read out of the shell itself.
- *
- * The scripts, the stylesheet and the font the first paint needs all live at
- * hashed URLs this file cannot know ahead of time, and they are all present as
- * plain text in the HTML the server just sent. Pulling them out of that text
- * is what makes the second launch instant with no build step in the loop.
- */
 function publicResponse(response) {
   return response.ok && !response.redirected &&
     !/private|no-store|no-cache/iu.test(response.headers.get("cache-control") || "") &&
     !response.headers.has("set-cookie") &&
     !/(?:cookie|authorization|\*)/iu.test(response.headers.get("vary") || "");
+}
+
+async function viewAssets() {
+  const response = await fetch("/app-assets.json", { credentials: "omit", cache: "no-store" });
+  if (!publicResponse(response)) throw new Error("Application manifest is not public");
+  const files = await response.json();
+  if (!Array.isArray(files) || !files.length || files.some(file =>
+    typeof file !== "string" || !/^\/_next\/static\/(?:chunks|css)\/[\w.-]+\.(?:js|css)$/u.test(file))) {
+    throw new Error("Invalid application manifest");
+  }
+  return files;
 }
 
 async function cachePublicAsset(cache, asset) {
@@ -94,7 +95,7 @@ self.addEventListener("install", (event) => {
     caches
       .open(VERSION)
       .then(async (cache) => {
-        const builds = await Promise.all(SHELLS.map((shell) => shellAssets(cache, shell)));
+        const builds = await Promise.all([viewAssets(), ...SHELLS.map((shell) => shellAssets(cache, shell))]);
         const assets = [...new Set([...CORE_ASSETS, ...builds.flat()])];
         await Promise.all(assets.map((asset) => cachePublicAsset(cache, asset)));
       })

@@ -173,7 +173,8 @@ jobs:
           export NPM_GLOBAL_ROOT="$(npm root --global)"
           node <<'NODE'
           const { execFileSync } = require("node:child_process");
-          const { appendFileSync } = require("node:fs");
+          const { createHash } = require("node:crypto");
+          const { appendFileSync, readFileSync } = require("node:fs");
           const { join } = require("node:path");
           // Check the bundled client before relying on trusted publishing.
           const semver = require(join(process.env.NPM_GLOBAL_ROOT, "npm/node_modules/semver"));
@@ -205,6 +206,16 @@ jobs:
             const newer = versions.find((value) => semver.gt(value, version));
             if (newer) throw new Error(`${name} already has newer version ${newer}; refusing ${version}`);
             const published = versions.includes(version);
+            if (published) {
+              const spec = `${name}@${version}`;
+              const value = execFileSync("npm", ["view", spec, "dist.integrity", "--json"], { encoding: "utf8" });
+              const integrity = JSON.parse(value.trim() || "null");
+              const file = name.replace("@openlimiter/", "openlimiter-") + "-" + version + ".tgz";
+              const archive = readFileSync(join(process.env.RUNNER_TEMP, "openlimiter-packages", file));
+              if (integrity !== "sha512-" + createHash("sha512").update(archive).digest("base64")) {
+                throw new Error(`Registry integrity mismatch for ${spec}. Restore the original archive or release a new version.`);
+              }
+            }
             console.log(`${name}@${version}: ${published ? "already published, skipping" : "pending"}`);
             appendFileSync(process.env.GITHUB_OUTPUT, `${id}=${!published}\n`);
           }

@@ -88,6 +88,50 @@ function session(overrides: Partial<HubSession> = {}): HubSession {
 const noSleep = async (): Promise<void> => undefined;
 
 describe("openlimiter login", () => {
+  it("leaves a missing desktop choice alone and explains it at login and sync", async () => {
+    const stateDirectory = await temporaryDirectory("openlimiter-hub-");
+    await writeFile(path.join(stateDirectory, "detection-policy.json"), '{"scanned_at":0,"accounts":{}}');
+    const { transport, sent } = scriptedTransport([
+      { status: 200, body: START_BODY }, { status: 200, body: approvedBody() }
+    ]);
+    const cli = { stateDirectory, environment: CONFIGURED, hubTransport: transport, sleep: noSleep,
+      now: () => NOW, platform: "linux" as const };
+    const login = await runCli(["login"], cli);
+    expect(login.exitCode).toBe(0);
+    const guidance = /open the desktop app once or run openlimiter sync on/iu;
+    expect(login.stdout).toMatch(guidance);
+    expect((await runCli(["sync"], cli)).stderr).toMatch(guidance);
+    expect(sent).toHaveLength(3);
+    await expect(readFile(path.join(stateDirectory, "sync-consent.json"))).rejects.toMatchObject({ code: "ENOENT" });
+    expect((await runCli(["sync", "on"], cli)).exitCode).toBe(0);
+    expect((await runCli(["sync"], cli)).stdout).toContain("nothing to sync");
+  });
+
+  it("moves an existing terminal login to private storage on first use and forgets both names", async () => {
+    const stateDirectory = await temporaryDirectory("openlimiter-hub-");
+    const old = path.join(stateDirectory, "openlimiter-session.json");
+    const cli = { stateDirectory, platform: "linux" as const };
+    await writeFile(old, JSON.stringify(session()), { mode: 0o600 });
+    expect((await runCli(["whoami"], cli)).stdout).toContain(session().deviceId);
+    await expect(readFile(old)).rejects.toMatchObject({ code: "ENOENT" });
+    expect(await readSession(stateDirectory)).toEqual(session());
+    expect((await runCli(["doctor"], cli)).stdout).toContain(SESSION_FILE_NAME);
+    await writeFile(old, JSON.stringify(session({ accountLabel: "Other" })));
+    expect((await runCli(["logout"], cli)).exitCode).toBe(0);
+    await expect(readFile(old)).rejects.toMatchObject({ code: "ENOENT" });
+    expect(await readSession(stateDirectory)).toBeNull();
+  });
+
+  it("keeps a migrated login when the first command turns sync off", async () => {
+    const stateDirectory = await temporaryDirectory("openlimiter-hub-");
+    const old = path.join(stateDirectory, "openlimiter-session.json");
+    await writeFile(old, JSON.stringify(session()), { mode: 0o600 });
+    const cli = { stateDirectory, platform: "linux" as const };
+    expect((await runCli(["sync", "off"], cli)).exitCode).toBe(0);
+    await expect(readFile(old)).rejects.toMatchObject({ code: "ENOENT" });
+    expect(await readSession(stateDirectory)).toEqual(session());
+  });
+
   it("passes a valid URL as one argument to the absolute Windows opener", () => {
     const url = "https://openlimiter.com/device";
     const invocation = browserOpenInvocation(url, "win32", {

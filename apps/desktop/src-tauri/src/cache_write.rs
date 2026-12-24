@@ -17,23 +17,9 @@ use crate::native_snapshot::{opaque_entry, valid_suppression, MAX_CACHE_ENTRIES,
 /// commit to replace the file atomically. The handshake methods remain
 /// directly testable, but are no longer registered as webview commands.
 ///
-/// Possession is continuous, not checked. `begin` keeps the lock file's
-/// handle OPEN from acquisition through commit, exactly as the core's own
-/// holder does: `acquireLock` returns an open handle
-/// (`packages/core/src/cache.ts:262-279`) that `withCacheLock` holds across
-/// the whole mutation and closes only in its finally
-/// (`packages/core/src/cache.ts:305-319`). On Windows the handle is opened
-/// with share mode none, so while it lives no other process can read, write,
-/// rename or delete the lock file: reclaim by a CLI watchdog is physically
-/// impossible mid handshake, and the process dying closes the handle so the
-/// stale window reclaims naturally. On Unix, where an open handle cannot
-/// stop an unlink, commit re proves possession THROUGH the held handle by
-/// comparing its device and inode with what the lock path names at that
-/// moment; a reclaimed or replaced lock fails the comparison and the commit
-/// lands as a typed rejection. The instant between that proof and the rename
-/// is the residual the core protocol itself carries in `releaseLock`
-/// (`packages/core/src/cache.ts:281-288`); the Windows share mode closes
-/// even that.
+/// The shared directory lock can expire even during a flush. Check its
+/// owner stamp immediately before each replacement so the caller can retry
+/// the merge from the new owner's files.
 ///
 /// The generation stamp closes the ABA race on the session level: a merge
 /// superseded by a newer `begin`, or a commit presenting the wrong stamp,
@@ -124,8 +110,11 @@ impl fmt::Display for CacheWriteError {
 }
 
 impl From<fsx::FsFailure> for CacheWriteError {
-    fn from(_: fsx::FsFailure) -> Self {
-        CacheWriteError::Io
+    fn from(error: fsx::FsFailure) -> Self {
+        match error {
+            fsx::FsFailure::LostLock => CacheWriteError::StaleGeneration,
+            _ => CacheWriteError::Io,
+        }
     }
 }
 
@@ -171,7 +160,7 @@ impl CacheFile {
         Some(text)
     }
 
-    fn replace(&self, path: &Path, document: &Value, extra: bool) -> Result<(), CacheWriteError> {
+    fn replace(&self, path: &Path, document: &Value, extra: bool, owned: &dyn Fn() -> bool) -> Result<(), CacheWriteError> {
         let count = |key: &str| document[key].as_array().map_or(0, Vec::len);
         let size = count("snapshots").max(count("suppressions"));
         if size > MAX_CACHE_ENTRIES {
@@ -183,13 +172,16 @@ impl CacheFile {
         // Readings come back on the next read, so a torn document is replaced.
         // One that could not be opened at all never is.
         match self.error {
-            Some(_) if size == 0 => return Ok(()),
+            Some(CacheWriteError::Io) if size == 0 => return Ok(()),
             Some(error) if error != CacheWriteError::NotJson => return Err(error),
             _ => {}
         }
         if extra && size == 0 {
-            if self.original.is_some() {
+            if self.original.is_some() || self.error == Some(CacheWriteError::NotJson) {
                 fsx::reject_symlink(path)?;
+                if !owned() {
+                    return Err(CacheWriteError::StaleGeneration);
+                }
                 fs::remove_file(path).map_err(|_| CacheWriteError::Io)?;
             }
             return Ok(());
@@ -198,7 +190,7 @@ impl CacheFile {
         if text.len() as u64 > MAX_JSON_FILE_BYTES {
             return Err(CacheWriteError::TooLarge);
         }
-        fsx::atomic_write(path, &text)?;
+        fsx::atomic_write_guarded(path, &text, owned)?;
         Ok(())
     }
 }
@@ -447,6 +439,7 @@ impl CacheWriter {
         directory: &Path,
         incoming: &[crate::native_snapshot::Snapshot],
         set: Option<WeeklySet<'_>>,
+        owned: &dyn Fn() -> bool,
     ) -> Result<(), CacheWriteError> {
         if incoming.is_empty() && set.is_none() {
             return Ok(());
@@ -500,10 +493,28 @@ impl CacheWriter {
             }
         }
         document["version"] = serde_json::json!(3);
-        before.replace(&file, &document, false)
+        before.replace(&file, &document, false, owned)
+    }
+
+    pub(crate) fn retry_stale<T>(mut merge: impl FnMut() -> Result<T, CacheWriteError>) -> Result<T, CacheWriteError> {
+        match merge() {
+            Err(CacheWriteError::StaleGeneration) => merge(),
+            result => result,
+        }
     }
 
     pub(crate) fn record_availability(
+        &self,
+        provider: &str,
+        account: Option<&str>,
+        availability: &str,
+        retry_at: Option<u64>,
+        now: u64,
+    ) -> Result<(), CacheWriteError> {
+        Self::retry_stale(|| self.record_availability_once(provider, account, availability, retry_at, now))
+    }
+
+    fn record_availability_once(
         &self,
         provider: &str,
         account: Option<&str>,
@@ -741,7 +752,6 @@ impl CacheWriter {
         before the first thing that can fail. */
         let session = inner.pending.take().expect("the session was just verified");
         let lock_path = directory.join(CACHE_LOCK_NAME);
-        gap();
         if !still_possessed(&session, &lock_path) {
             /* The watchdog reclaimed this lock while the webview merged and
             another writer may already have written. The merge is stale and
@@ -749,18 +759,25 @@ impl CacheWriter {
             is not ours to remove. */
             return Err(CacheWriteError::StaleGeneration);
         }
-        let outcome = Self::replace_cache(directory, text, &session.files).and_then(|()| {
+        let gap = std::cell::Cell::new(Some(gap));
+        let owned = || {
+            if let Some(interrupt) = gap.take() {
+                interrupt();
+            }
+            still_possessed(&session, &lock_path)
+        };
+        let outcome = Self::replace_cache(directory, text, &session.files, &owned).and_then(|()| {
             if let Some(mutation) = authoritative {
                 match mutation {
                     AuthoritativeMutation::Rows(rows) => {
-                        Self::replace_authoritative_rows(directory, rows, None)?;
+                        Self::replace_authoritative_rows(directory, rows, None, &owned)?;
                     }
                     AuthoritativeMutation::Replacement(document) => {
                         let file = directory.join(AUTHORITATIVE_CACHE_FILE_NAME);
-                        fsx::atomic_write(&file, &document.to_string())?;
+                        fsx::atomic_write_guarded(&file, &document.to_string(), &owned)?;
                     }
                     AuthoritativeMutation::WeeklySet(rows, set) => {
-                        Self::replace_authoritative_rows(directory, rows, Some(set))?;
+                        Self::replace_authoritative_rows(directory, rows, Some(set), &owned)?;
                     }
                 }
             }
@@ -770,7 +787,7 @@ impl CacheWriter {
         outcome
     }
 
-    fn replace_cache(directory: &Path, text: &str, files: &CacheFiles) -> Result<(), CacheWriteError> {
+    fn replace_cache(directory: &Path, text: &str, files: &CacheFiles, owned: &dyn Fn() -> bool) -> Result<(), CacheWriteError> {
         if text.len() as u64 > MAX_JSON_FILE_BYTES {
             return Err(CacheWriteError::TooLarge);
         }
@@ -840,8 +857,8 @@ impl CacheWriter {
             }
         }
         // Secure any misplaced rows before replacing the legacy document.
-        files.extra.replace(&directory.join(PROVIDER_CACHE_FILE_NAME), &extra, true)?;
-        files.main.replace(&directory.join(CACHE_FILE_NAME), &document, false)
+        files.extra.replace(&directory.join(PROVIDER_CACHE_FILE_NAME), &extra, true, owned)?;
+        files.main.replace(&directory.join(CACHE_FILE_NAME), &document, false, owned)
     }
 }
 
@@ -871,6 +888,32 @@ mod tests {
 
     fn lock_path(dir: &TempDir) -> PathBuf {
         dir.path().join(CACHE_LOCK_NAME)
+    }
+
+    #[test]
+    fn a_reclaim_during_flush_preserves_the_successors_merge() {
+        let dir = TempDir::new();
+        let writer = writer(&dir);
+        let session = writer.begin().unwrap();
+        let result = writer.commit_with_gap(r#"{"version":3,"snapshots":[]}"#, session.generation, || {
+            if fs::read_dir(dir.path()).unwrap().flatten().any(|entry| entry.path().extension().is_some_and(|ext| ext == "tmp")) {
+                fs::remove_dir_all(lock_path(&dir)).unwrap();
+                fs::write(cache_path(&dir), r#"{"foreign":true}"#).unwrap();
+            }
+        });
+        assert_eq!(result, Err(CacheWriteError::StaleGeneration));
+        assert_eq!(fs::read_to_string(cache_path(&dir)).unwrap(), r#"{"foreign":true}"#);
+    }
+
+    #[test]
+    fn a_torn_empty_main_document_is_repaired() {
+        let dir = TempDir::new();
+        let writer = writer(&dir);
+        fs::write(cache_path(&dir), "{").unwrap();
+        let session = writer.begin().unwrap();
+        let empty = json!({"version":3, "snapshots":[]});
+        writer.commit(&empty.to_string(), session.generation).unwrap();
+        assert_eq!(fs::read_to_string(cache_path(&dir)).unwrap(), empty.to_string());
     }
 
     #[test]
