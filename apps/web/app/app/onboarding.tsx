@@ -27,7 +27,7 @@ import {
  * It writes nothing. Saving a name and recording that the flow is finished are
  * the hub's business, because the hub owns the account client, and a screen
  * that both draws and writes is a screen that cannot be tested without a
- * server. Everything here is a decision about what is on screen.
+ * server. It is told whether a name was saved, and stays where it is when not.
  *
  * THE LATER LINK IS NOT A DECORATION
  * ----------------------------------
@@ -44,7 +44,8 @@ export function Onboarding({
   profile: AccountProfile | null;
   /** The third screen shows the real thing: the hub's own bars, or its empty state. */
   bars: ReactNode;
-  onSaveName: (name: string) => void;
+  /** False when the account did not take the name. */
+  onSaveName: (name: string) => Promise<boolean>;
   onFinish: () => void;
 }) {
   const t = useTranslations("hub");
@@ -53,6 +54,8 @@ export function Onboarding({
   const heading = useRef<HTMLHeadingElement | null>(null);
   const arrived = useRef(false);
   const [name, setName] = useState(() => profileName(profile));
+  const [saving, setSaving] = useState(false);
+  const [nameFailed, setNameFailed] = useState(false);
   const email = profileEmail(profile);
   const provider = profileProviderName(profile);
   const index = ONBOARDING_STEPS.indexOf(step);
@@ -126,12 +129,19 @@ export function Onboarding({
                 )}
               </div>
             </div>
+            {nameFailed && <p className="ol-trial-error" role="alert">{t("onboarding.profile.failed")}</p>}
             <div className="ol-onboarding-actions">
               <Button
                 tone="primary"
-                onClick={() => {
-                  onSaveName(name.trim());
-                  setStep("connect");
+                disabled={saving}
+                onClick={async () => {
+                  const next = name.trim();
+                  setSaving(true);
+                  setNameFailed(false);
+                  const saved = next === "" || await onSaveName(next);
+                  setSaving(false);
+                  setNameFailed(!saved);
+                  if (saved) setStep("connect");
                 }}
               >
                 {t("onboarding.profile.continue")}

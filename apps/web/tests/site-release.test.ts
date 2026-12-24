@@ -50,7 +50,20 @@ describe("2.0 site release", () => {
     expect(en.pricing.pro.lead).not.toMatch(/four|five/iu);
     expect(en.integrations.connectors.claude.detail).not.toMatch(/asks nothing/u);
     expect(en.proFeatures.apiSpend).not.toContain("$100");
-    expect(en.faq.items.phoneAccess.answer).toContain("does not require Pro");
+    /* Signing in on the phone is free, pairing it by code is Pro. No page may say otherwise. */
+    expect(en.faq.items.phoneAccess.answer).toMatch(/for free.*sign in.*Pairing.*Pro/u);
+    const { sections } = en.docs.pages.roadmap;
+    for (const text of [sections.mobile.intro, sections.mobile.bullets.status, en.docs.pages.index.sections.phone.body,
+      readFileSync(new URL("../public/llms.txt", import.meta.url), "utf8")]) {
+      expect(text).toMatch(/pairing[^.]*part of Pro/iu);
+      expect(text).not.toMatch(/(?:pairing|phone access)[^.]*free (?:account|for)/iu);
+    }
+    /* Copies and deletion are done by email until the account screen has them. */
+    const { rights, retention } = en.privacy;
+    expect(rights.bullets.export).toContain("by email");
+    expect(rights.bullets.delete).toContain("by email");
+    expect(rights.deletion).not.toContain("account screen");
+    expect(retention.rows.exports.howLong).toContain("by email");
     expect(en.docs.pages.providers.description).toContain("eight");
     expect(en.docs.pages.security.sections.reporting.address).toContain("lucas@lucaswebsystems.com");
     for (const value of JSON.stringify(en.home.release).matchAll(/:"([^"]+)"/g)) {

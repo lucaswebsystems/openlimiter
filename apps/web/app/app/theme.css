@@ -1566,6 +1566,10 @@ body:has(.ol-product-shell) {
   gap: var(--ol-space-2);
 }
 
+.ol-notification-times p {
+  grid-column: 1 / -1;
+}
+
 .ol-notification-times label,
 .ol-notification-time,
 .ol-notification-rule-form > label {
@@ -3257,13 +3261,6 @@ body:has(.ol-phone-shell) .ol-sheet button,
   text-align: left;
 }
 
-.ol-trial-success {
-  color: var(--ol-body);
-  font-size: var(--ol-text-label);
-  font-weight: var(--ol-weight-medium);
-  line-height: var(--ol-leading-body);
-}
-
 .ol-ladder {
   display: grid;
   gap: var(--ol-space-2);
@@ -3372,12 +3369,6 @@ body:has(.ol-phone-shell) .ol-sheet button,
 
 .ol-trial-note[data-state="granted"] {
   color: var(--ol-band-green-label);
-}
-
-/* The last screen has no control above it to sit under, so its line reads with
-   the heading rather than floating in the middle of the card. */
-.ol-trial-note[data-state="done"] {
-  text-align: left;
 }
 
 .ol-trial-error {

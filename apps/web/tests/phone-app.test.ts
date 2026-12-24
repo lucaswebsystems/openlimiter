@@ -237,7 +237,10 @@ describe("the paired phone shell", () => {
 
   it("traps focus in the gear sheet and unpairs from its action", async () => {
     writePhonePairMeta({ label: "Test phone", expiresAt: Date.now() / 1000 + 3600 });
-    vi.stubGlobal("fetch", vi.fn(async () => new Response(null, { status: 204 })));
+    let answer!: () => void;
+    vi.stubGlobal("fetch", vi.fn(() => new Promise<Response>((resolve) => {
+      answer = () => resolve(Response.json({ ok: true, freed: true }));
+    })));
     const unpaired = vi.fn();
     render(createElement("header", null, createElement(PhoneSettings, { label: "Test phone", onUnpaired: unpaired })));
     const gear = container.querySelector<HTMLButtonElement>(".ol-phone-gear")!;
@@ -254,7 +257,12 @@ describe("the paired phone shell", () => {
     expect(document.activeElement).toBe(first);
     const unpair = [...buttons].find((button) => button.textContent === messages.hub.phoneSettings.unpair)!;
     await act(async () => { unpair.click(); await Promise.resolve(); });
-    expect(unpaired).toHaveBeenCalledOnce();
+    // Nothing is forgotten before the server answered.
+    expect(unpaired).not.toHaveBeenCalled();
+    expect(readPhonePairMeta()).not.toBeNull();
+    expect(unpair.textContent).toBe(messages.hub.phoneSettings.unpairing);
+    await act(async () => { answer(); await new Promise((resolve) => setTimeout(resolve)); });
+    expect(unpaired).toHaveBeenCalledExactlyOnceWith(true);
     expect(readPhonePairMeta()).toBeNull();
   });
 

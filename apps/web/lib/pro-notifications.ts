@@ -145,6 +145,21 @@ export async function saveProAlertPreference(
     : { ok: true, value: preference };
 }
 
+/** The zone this person's clock runs in, which is the one quiet hours mean. */
+export const browserTimeZone = () => Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC";
+
+/**
+ * A server that ignores the zone a registration sends starts the push row in
+ * UTC, and the quiet hours on screen would then be somebody else's night. No
+ * screen offers UTC, so a UTC row under another clock is that default.
+ */
+export async function settlePushZone(client: SupabaseClient, row: ProAlertPreference): Promise<ProAlertPreference> {
+  const timeZone = browserTimeZone();
+  if (!row.enabled || row.timeZone !== "UTC" || timeZone === "UTC") return row;
+  const saved = await saveProAlertPreference(client, { ...row, timeZone, detailConsent: false });
+  return saved.ok ? saved.value : row;
+}
+
 export function alertEventOf(value: unknown): ProAlertEvent | null {
   const row = record(value);
   const id = row === null ? null : row.id;
@@ -244,6 +259,9 @@ export async function subscribeBrowserPush(prompt = true): Promise<PushOutcome> 
     }
     const manager = await pushManager();
     if (!manager) return { state: "unsupported" };
+    // What an earlier sign out left behind is never handed to whoever opts in now.
+    const left = debt();
+    if (left && !await dropSubscription(left.endpoint)) return { state: "unsupported" };
     const existing = await manager.getSubscription();
     if (turn !== generation) return { state: "unsupported" };
     if (existing) return { state: "granted", subscription: existing.toJSON() };
@@ -284,6 +302,71 @@ function remember(owner: string, subscription?: PushSubscriptionJSON, pending = 
 
 let generation = 0;
 
+/*
+ * What a sign out still owes: the address it could not take down. It holds no
+ * credential, and its name stays outside the openlimiter prefix on purpose,
+ * because signing out clears everything under that.
+ * ponytail: one debt, since a browser holds one subscription. A server row that
+ * a newer debt replaces ends when the push service answers that it is gone.
+ */
+const PUSH_DEBT_KEY = "ol-push-debt";
+function debt(): { owner: string; endpoint: string } | null {
+  try {
+    const value = record(JSON.parse(localStore()?.getItem(PUSH_DEBT_KEY) ?? "null"));
+    return typeof value?.owner === "string" && typeof value.endpoint === "string"
+      ? { owner: value.owner, endpoint: value.endpoint } : null;
+  } catch { return null; }
+}
+
+function owe(owner: string, endpoint?: string) {
+  try {
+    if (endpoint) localStore()?.setItem(PUSH_DEBT_KEY, JSON.stringify({ owner, endpoint }));
+    else localStore()?.removeItem(PUSH_DEBT_KEY);
+  } catch { /* Storage is optional. This page still tries once. */ }
+}
+
+/** True once this browser no longer listens on that address. */
+async function dropSubscription(endpoint: string): Promise<boolean> {
+  try {
+    const current = await (await pushManager())?.getSubscription();
+    return !current || current.endpoint !== endpoint || await current.unsubscribe();
+  } catch {
+    return false;
+  }
+}
+
+/** The session goes out directly, because the client may already hold the next account. */
+async function dropRegistration(session: Session, endpoint: string, signal: AbortSignal): Promise<boolean> {
+  try {
+    const response = await fetch(`${SUPABASE_URL}/functions/v1/pro-service`, {
+      method: "POST", cache: "no-store", keepalive: true, signal,
+      headers: { Authorization: `Bearer ${session.access_token}`, apikey: SUPABASE_ANON_KEY, "Content-Type": "application/json" },
+      body: JSON.stringify({ action: "unregister_push", endpoint }),
+    });
+    return response.ok && record(await response.json())?.unregistered === true;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Finish what a sign out could not. The browser side needs nobody's permission,
+ * so it ends with whoever opens the page. The server side waits for its owner.
+ */
+export async function finishPhonePush(session: Session | null, signal = AbortSignal.timeout(10_000)): Promise<void> {
+  const left = debt();
+  if (!left) return;
+  const [silent, removed] = await Promise.all([
+    dropSubscription(left.endpoint),
+    session?.access_token && session.user.id === left.owner && dropRegistration(session, left.endpoint, signal),
+  ]);
+  if (silent && removed) {
+    if (debt()?.endpoint === left.endpoint) owe(left.owner);
+  } else if (!navigator.onLine) {
+    window.addEventListener("online", () => void finishPhonePush(session), { once: true });
+  }
+}
+
 export async function registerProPush(
   client: SupabaseClient,
   subscription: PushSubscriptionJSON,
@@ -294,13 +377,14 @@ export async function registerProPush(
   if (!endpoint || !keys?.p256dh || !keys.auth) return { ok: false, reason: "unavailable" };
   const turn = generation;
   const result = await invoke(client, {
-    action: "register_push", endpoint, p256dh: keys.p256dh, auth: keys.auth,
+    action: "register_push", endpoint, p256dh: keys.p256dh, auth: keys.auth, time_zone: browserTimeZone(),
   }, session);
   if (!result.ok || result.value.registered !== true || turn !== generation) {
     if (created && turn === generation) await created.unsubscribe().catch(() => false);
     return result.ok ? { ok: false, reason: "unavailable" } : result;
   }
   remember(session.user.id, subscription);
+  if (debt()?.endpoint === endpoint) owe(session.user.id);
   return { ok: true, value: true };
 }
 
@@ -377,25 +461,20 @@ export function releasePhonePush(session: Session | null, next?: Session | null)
   if (!session && (!prior || prior.owner === next?.user.id)) return;
   if (session && prior && prior.owner !== session.user.id) return;
   generation++;
-  remember(session?.user.id ?? prior!.owner);
+  const owner = session?.user.id ?? prior!.owner;
+  remember(owner);
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), 2000);
-  const remove = async (endpoint: string) => {
-    if (!session?.access_token || controller.signal.aborted) return;
-    await fetch(`${SUPABASE_URL}/functions/v1/pro-service`, {
-      method: "POST", cache: "no-store", keepalive: true, signal: controller.signal,
-      headers: { Authorization: `Bearer ${session.access_token}`, apikey: SUPABASE_ANON_KEY, "Content-Type": "application/json" },
-      body: JSON.stringify({ action: "unregister_push", endpoint }),
-    });
+  const release = (endpoint: string) => {
+    owe(owner, endpoint);
+    return finishPhonePush(session, controller.signal);
   };
   void Promise.allSettled([
-    prior && remove(prior.endpoint),
-    browserSubscription().then(async (current) => {
-      if (!current || controller.signal.aborted || binding()) return;
-      await Promise.allSettled([
-        current.endpoint !== prior?.endpoint && remove(current.endpoint),
-        current.unsubscribe(),
-      ]);
+    prior && release(prior.endpoint),
+    // The browser may have replaced the address since it was registered.
+    browserSubscription().then((current) => {
+      if (!current || current.endpoint === prior?.endpoint || controller.signal.aborted || binding()) return;
+      return release(current.endpoint);
     }),
   ]).then(() => clearTimeout(timer));
 }

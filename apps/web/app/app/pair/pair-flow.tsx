@@ -147,9 +147,12 @@ function CodeReadout({ code }: { code: string }) {
  */
 function CodeEntry({
   phase,
+  slotKept,
   onCode,
 }: {
   phase: "noCode" | "denied" | "expired" | "error";
+  /** This phone was just unpaired and the server did not confirm its place is free. */
+  slotKept: boolean;
   onCode: (code: string) => void;
 }) {
   const t = useTranslations("hub");
@@ -164,6 +167,7 @@ function CodeEntry({
         if (code !== null) onCode(code);
       }}
     >
+      {slotKept && <p role="status" className="text-sm leading-relaxed text-heading">{t("phoneSettings.slotKept")}</p>}
       <h1 className="text-lg font-medium text-heading">{t(`pairPage.setup.${phase}.title`)}</h1>
       <p className="text-sm leading-relaxed text-muted">{t(`pairPage.setup.${phase}.body`)}</p>
       <label htmlFor="pair-code-entry" className="block text-sm text-muted">
@@ -325,7 +329,8 @@ function PairedPhone({
 }: {
   label: string;
   t: (key: string, values?: Record<string, string | number | Date>) => string;
-  onUnpaired: () => void;
+  /** Called with `false` when the person unpaired and the place may still be taken. */
+  onUnpaired: (freed?: boolean) => void;
   lockup: ReactNode;
 }) {
   const [state, setState] = useState<PairedState>(() => ({
@@ -525,6 +530,7 @@ export function PairFlow({ lockup = null }: { lockup?: ReactNode }) {
      never carries a token or a refresh credential, both of which live only
      as HttpOnly cookies from the moment either path succeeds. */
   const [pairedLabel, setPairedLabel] = useState<string | null>(null);
+  const [slotKept, setSlotKept] = useState(false);
   const displayGeneration = useSyncExternalStore(subscribePhonePairing, phoneDisplayGeneration, () => null);
   const [checkingExisting, setCheckingExisting] = useState(() => state.phase !== "claiming");
   const attempt = useRef<{ proof: string; device: ClaimDevice; current: () => boolean } | null>(null);
@@ -723,7 +729,8 @@ export function PairFlow({ lockup = null }: { lockup?: ReactNode }) {
         label={readPhonePairMeta()?.label ?? pairedLabel ?? defaultLabel}
         t={t}
         lockup={lockup}
-        onUnpaired={() => {
+        onUnpaired={(freed) => {
+          setSlotKept(freed === false);
           setPairedLabel(null);
           setRemaining(null);
           setCheckingExisting(false);
@@ -747,7 +754,11 @@ export function PairFlow({ lockup = null }: { lockup?: ReactNode }) {
     return (
       <CodeEntry
         phase={state.phase}
-        onCode={(code) => setState(initialPairState(`code=${code}`))}
+        slotKept={slotKept}
+        onCode={(code) => {
+          setSlotKept(false);
+          setState(initialPairState(`code=${code}`));
+        }}
       />
     );
   }

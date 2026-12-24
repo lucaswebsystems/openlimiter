@@ -109,6 +109,7 @@ export function ProPortal({
   const [action, setAction] = useState<Action>("none");
   const [actionFailed, setActionFailed] = useState(false);
   const [revoking, setRevoking] = useState<string | null>(null);
+  const [revokeFailed, setRevokeFailed] = useState<{ key: "revokeKept" | "revokeUnknown"; device: string } | null>(null);
   const [checkout, setCheckout] = useState<ProCheckoutOutcome>(null);
   const accountRequest = useRef(0);
   /** The live auth listener, so a client being replaced takes its own with it. */
@@ -189,23 +190,23 @@ export function ProPortal({
   );
 
   /** Read the account. A quiet read keeps what is on screen until it lands. */
-  const loadAccount = useCallback((quiet = false) => {
-    if (supabase === null || session === null || session === undefined) return;
+  const loadAccount = useCallback(async (quiet = false): Promise<ProAccount | null> => {
+    if (supabase === null || session === null || session === undefined) return null;
     const requestId = ++accountRequest.current;
     const userId = session.user.id;
     if (!quiet) setAccountState("loading");
-    void readProAccount(supabase).then((result) => {
-      if (requestId !== accountRequest.current || session?.user.id !== userId) return;
-      if (result.ok) {
-        setAccount(result.value);
-        setAccountState("ready");
-      } else if (!quiet) {
-        setAccountState("error");
-      }
-    });
+    const result = await readProAccount(supabase);
+    if (requestId !== accountRequest.current || session?.user.id !== userId) return null;
+    if (result.ok) {
+      setAccount(result.value);
+      setAccountState("ready");
+      return result.value;
+    }
+    if (!quiet) setAccountState("error");
+    return null;
   }, [session, supabase]);
 
-  useEffect(() => loadAccount(), [loadAccount]);
+  useEffect(() => { void loadAccount(); }, [loadAccount]);
 
   /* After a success return the account is read again, quietly, until it shows
      Pro on or a few minutes pass: the service turns Pro on once Stripe's
@@ -220,7 +221,7 @@ export function ProPortal({
         window.clearInterval(timer);
         return;
       }
-      loadAccount(true);
+      void loadAccount(true);
     }, CHECKOUT_POLL_MS);
     return () => window.clearInterval(timer);
   }, [checkout, proOn, session, loadAccount]);
@@ -255,10 +256,18 @@ export function ProPortal({
   async function revoke(device: ProDevice) {
     if (supabase === null) return;
     setRevoking(device.deviceId);
+    setRevokeFailed(null);
     const result = await revokeProDevice(supabase, device.deviceId);
+    if (result.ok && result.value) {
+      setRevoking(null);
+      void loadAccount();
+      return;
+    }
+    /* A lost answer is not a refusal, so the device list decides what is said. */
+    const current = await loadAccount(true);
     setRevoking(null);
-    if (result.ok) loadAccount();
-    else setActionFailed(true);
+    if (current?.devices.every((row) => row.revoked || row.deviceId !== device.deviceId)) return;
+    setRevokeFailed({ key: current === null ? "revokeUnknown" : "revokeKept", device: device.label });
   }
 
   if (supabase === null) {
@@ -336,7 +345,7 @@ export function ProPortal({
           <div className="mt-6 rounded-xl border border-hairline bg-raised p-5">
             <p className="text-sm font-medium text-heading">{t("accountError.title")}</p>
             <p className="mt-1 text-sm leading-relaxed text-muted">{t("accountError.body")}</p>
-            <Button tone="ghost" onClick={() => loadAccount()} className="mt-4">
+            <Button tone="ghost" onClick={() => void loadAccount()} className="mt-4">
               {t("accountError.retry")}
             </Button>
           </div>
@@ -434,6 +443,11 @@ export function ProPortal({
             </p>
           </div>
           <p className="mt-2 text-sm leading-relaxed text-muted">{t("devices.body")}</p>
+          {revokeFailed !== null && (
+            <p role="alert" className="mt-3 text-sm font-medium leading-relaxed text-heading">
+              {t(`devices.${revokeFailed.key}`, { device: revokeFailed.device })}
+            </p>
+          )}
 
           {devices.length === 0 ? (
             <p className="mt-5 rounded-xl border border-hairline bg-raised p-5 text-sm text-muted">

@@ -39,7 +39,9 @@ it("exchanges the same account requests and answers as the Pro handler", async (
     expect(name).toBe("pro-service");
     expect(options.headers ?? {}).not.toHaveProperty("x-openlimiter-entitlement");
     return options.body;
-  })).toEqual([wire.list.body, wire.save.body, wire.history.body, wire.register.body, wire.remove.body]);
+  })).toEqual([wire.list.body, wire.save.body, wire.history.body,
+    // The zone is new in this release. The server before it ignores the field.
+    { ...wire.register.body, time_zone: Intl.DateTimeFormat().resolvedOptions().timeZone }, wire.remove.body]);
 });
 
 it.each([["old", "unavailable"], ["expired", "featureRequired"]] as const)(
@@ -56,16 +58,16 @@ it("preserves only actual email detail consent across quiet hour edits", () => {
     .toBe("alert_email_detail_v1");
 });
 
-function worker() {
+function worker(open = ["https://app.test/app/pair"]) {
   const handlers = new Map<string, (event: Record<string, unknown>) => void>();
-  const other = { url: "https://app.test/app/pair", focus: vi.fn(), postMessage: vi.fn() };
+  const windows = open.map((url) => ({ url, focus: vi.fn(), postMessage: vi.fn() }));
   const openWindow = vi.fn();
   const showNotification = vi.fn();
   runInNewContext(readFileSync("public/sw.js", "utf8"), {
     URL, self: {
-      location: { href: "https://app.test/sw.js" }, navigator: { language: "en" },
+      location: { href: "https://app.test/sw.js", origin: "https://app.test" }, navigator: { language: "en" },
       addEventListener: (key: string, handler: (event: Record<string, unknown>) => void) => handlers.set(key, handler),
-      clients: { matchAll: async () => [other], openWindow }, registration: { showNotification },
+      clients: { matchAll: async () => windows, openWindow }, registration: { showNotification },
     },
   });
   async function send(name: string, event = {}) {
@@ -74,14 +76,35 @@ function worker() {
     handlers.get(name)!({ ...event, waitUntil: (job: Promise<void>) => { pending = job; } });
     await pending;
   }
-  return { send, other, openWindow, showNotification };
+  return { send, windows, openWindow, showNotification };
 }
 
-it("always opens the hub and leaves pairing alone", async () => {
-  const { send, openWindow, other } = worker();
-  await send("notificationclick", { notification: { close: vi.fn(), data: { url: "/app/pair" } } });
+const click = (url?: unknown) => ({ notification: { close: vi.fn(), data: { url } } });
+
+it("16: opens the address the server sent and leaves pairing alone", async () => {
+  const { send, openWindow, windows, showNotification } = worker();
+  await send("push", { data: { json: () => ({ title: "t", body: "b", tag: "a", url: "/app?view=alerts" }) } });
+  expect(showNotification.mock.calls[0]![1].data).toEqual({ url: "/app?view=alerts" });
+  await send("notificationclick", click("/app?view=alerts"));
+  expect(openWindow).toHaveBeenCalledWith("/app?view=alerts");
+  expect(windows[0]!.focus).not.toHaveBeenCalled();
+});
+
+it("16: focuses the hub that is already open, whatever its query, and tells it where to go", async () => {
+  const { send, openWindow, windows } = worker(["https://app.test/app/pair", "https://app.test/app?trial=1"]);
+  await send("notificationclick", click("/app?view=alerts"));
+  expect(windows[1]!.focus).toHaveBeenCalledOnce();
+  expect(windows[1]!.postMessage).toHaveBeenCalledWith({ type: "notificationclick", url: "/app?view=alerts" });
+  expect(windows[0]!.focus).not.toHaveBeenCalled();
+  expect(openWindow).not.toHaveBeenCalled();
+});
+
+it.each([
+  undefined, 7, "", "https://evil.test/app", "//evil.test/app", "/application", "/app/../pro", "javascript:alert(1)", "http://[",
+])("16: falls back to the hub for %s", async (url) => {
+  const { send, openWindow } = worker([]);
+  await send("notificationclick", click(url));
   expect(openWindow).toHaveBeenCalledWith("/app");
-  expect(other.focus).not.toHaveBeenCalled();
 });
 
 it("shows the tool and the level the server names", async () => {
@@ -96,7 +119,7 @@ it("says a full device list is full", async () => {
 });
 
 it("signals subscription rotation without forwarding credentials", async () => {
-  const { send, other } = worker();
+  const { send, windows } = worker();
   await send("pushsubscriptionchange", { newSubscription: subscription });
-  expect(other.postMessage).toHaveBeenCalledWith({ type: "pushsubscriptionchange" });
+  expect(windows[0]!.postMessage).toHaveBeenCalledWith({ type: "pushsubscriptionchange" });
 });

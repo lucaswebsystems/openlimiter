@@ -3,6 +3,7 @@ import { createElement } from "react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { NotificationBell } from "@/app/app/notification-bell";
 import { createAccountClient } from "@/lib/account-client";
+import { finishPhonePush } from "@/lib/pro-notifications";
 import { byText, flush, messages, render, type Mounted } from "./render";
 import wire from "./fixtures/phone-alerts.json";
 
@@ -20,6 +21,7 @@ vi.mock("@supabase/supabase-js", () => ({ createClient: () => client }));
 
 const session = { user: { id: "first" }, access_token: "first" } as Session;
 const { endpoint, p256dh, auth } = wire.register.body;
+const registration = { ...wire.register.body, time_zone: "UTC" };
 const unsubscribe = vi.fn();
 function subscription(address = endpoint) {
   return { endpoint: address, unsubscribe, toJSON: () => ({ endpoint: address, keys: { p256dh, auth } }) };
@@ -38,9 +40,15 @@ const subscribe = vi.fn();
 const getSubscription = vi.fn();
 let mounted: Mounted;
 let registered = false;
+let pushZone: string;
+const options = Intl.DateTimeFormat.prototype.resolvedOptions;
+const zone = (timeZone: string) => vi.spyOn(Intl.DateTimeFormat.prototype, "resolvedOptions")
+  .mockImplementation(function (this: Intl.DateTimeFormat) { return { ...options.call(this), timeZone }; });
 
 beforeEach(() => {
   localStorage.clear();
+  zone("UTC");
+  pushZone = "UTC";
   registered = false;
   current = null;
   vi.stubGlobal("isSecureContext", true);
@@ -51,15 +59,20 @@ beforeEach(() => {
   unsubscribe.mockImplementation(async () => { current = null; return true; });
   getSubscription.mockImplementation(async () => current);
   subscribe.mockImplementation(async () => current = subscription());
-  const registration = { pushManager: { getSubscription, subscribe } };
+  const worker = { pushManager: { getSubscription, subscribe } };
   Object.defineProperty(navigator, "serviceWorker", { configurable: true, value: Object.assign(new EventTarget(), {
-    ready: Promise.resolve(registration), getRegistration: async () => registration,
+    ready: Promise.resolve(worker), getRegistration: async () => worker,
   }) });
   invoke.mockImplementation(async (_fn, { body }) => {
     if (body.action === "list_notification_preferences") return {
-      data: { preferences: [{ channel: "push", enabled: true }], push_registered: registered && body.push_endpoint === endpoint }, error: null,
+      data: { preferences: [{ channel: "push", enabled: true, time_zone: pushZone }], push_registered: registered && body.push_endpoint === endpoint }, error: null,
     };
-    if (body.action === "save_notification_preference") return { data: { preference: body }, error: null };
+    if (body.action === "save_notification_preference") {
+      if (body.channel === "push") pushZone = body.time_zone;
+      return { data: { preference: {
+        ...body, detail_consent_version: body.detail_consent ? "alert_email_detail_v1" : null,
+      } }, error: null };
+    }
     registered = body.action === "register_push";
     return { data: registered ? wire.register.response : wire.remove.response, error: null };
   });
@@ -96,7 +109,7 @@ it("a paid account can switch this phone on and off without disabling any other 
   await open();
   expect(mounted.container.textContent).not.toContain(messages.hub.alertsGate.pro);
   await press(phone);
-  expect(requests()).toContainEqual(wire.register.body);
+  expect(requests()).toContainEqual(registration);
   expect(byText(mounted.container, "button", phone)?.getAttribute("aria-checked")).toBe("true");
   await press(phone);
   expect(requests().at(-1)).toEqual(wire.remove.body);
@@ -140,7 +153,7 @@ it("never claims a different account's subscription on open", async () => {
   await open();
   expect(byText(mounted.container, "button", phone)?.getAttribute("aria-checked")).toBe("false");
   expect(requests()).toContainEqual(wire.list.body);
-  expect(requests()).not.toContainEqual(wire.register.body);
+  expect(requests()).not.toContainEqual(registration);
 });
 
 it("repairs a changed endpoint on the next app open without a permission prompt", async () => {
@@ -153,7 +166,7 @@ it("repairs a changed endpoint on the next app open without a permission prompt"
   mount();
   await flush();
   expect(requests()).toContainEqual(wire.remove.body);
-  expect(requests()).toContainEqual({ ...wire.register.body, endpoint: next });
+  expect(requests()).toContainEqual({ ...registration, endpoint: next });
   expect(permission).not.toHaveBeenCalled();
 });
 
@@ -200,7 +213,7 @@ it("does not subscribe for an account that left while permission was open", asyn
   prompt.resolve("granted");
   await flush();
   expect(subscribe).not.toHaveBeenCalled();
-  expect(requests()).not.toContainEqual(wire.register.body);
+  expect(requests()).not.toContainEqual(registration);
 });
 
 it("does not leave an orphan subscription when the server refuses a new registration", async () => {
@@ -228,7 +241,7 @@ it("retries a registration that failed after freeing the old slot", async () => 
   invoke.mockClear();
   mount();
   await flush();
-  expect(requests()).toContainEqual({ ...wire.register.body, endpoint: next });
+  expect(requests()).toContainEqual({ ...registration, endpoint: next });
   expect(permission).not.toHaveBeenCalled();
 });
 
@@ -254,7 +267,7 @@ it("refreshes the keys on a worker change even if the endpoint is unchanged", as
     navigator.serviceWorker.dispatchEvent(new MessageEvent("message", { data: { type: "pushsubscriptionchange" } }));
   });
   await flush();
-  expect(requests()).toContainEqual(wire.register.body);
+  expect(requests()).toContainEqual(registration);
   expect(requests()).not.toContainEqual(wire.remove.body);
   expect(permission).not.toHaveBeenCalled();
 });
@@ -272,7 +285,7 @@ it("retries failed key rotation even after the panel sees the old registration",
   invoke.mockClear();
   mount();
   await flush();
-  expect(requests()).toContainEqual(wire.register.body);
+  expect(requests()).toContainEqual(registration);
   expect(requests()).not.toContainEqual(wire.remove.body);
   expect(permission).not.toHaveBeenCalled();
 });
@@ -286,7 +299,7 @@ it("asks once from the switch and shows how to restore a refusal", async () => {
   expect(permission).toHaveBeenCalledOnce();
   expect(mounted.container.textContent).toContain(messages.hub.alerts.denied);
   expect(subscribe).not.toHaveBeenCalled();
-  expect(requests()).not.toContainEqual(wire.register.body);
+  expect(requests()).not.toContainEqual(registration);
 });
 
 it("offers the real switch inside the installed iPhone app", async () => {
@@ -295,5 +308,121 @@ it("offers the real switch inside the installed iPhone app", async () => {
   await open();
   await press(phone);
   expect(install).not.toHaveBeenCalled();
-  expect(requests()).toContainEqual(wire.register.body);
+  expect(requests()).toContainEqual(registration);
+});
+
+it("accepts and withdraws detailed emails apart from the email channel", async () => {
+  await open();
+  const detail = messages.hub.alerts.detail;
+  expect(byText(mounted.container, "button", detail)?.getAttribute("aria-checked")).toBe("false");
+  await press(detail);
+  expect(requests().at(-1)).toMatchObject({
+    action: "save_notification_preference", channel: "email", enabled: false, detail_consent: true,
+  });
+  expect(byText(mounted.container, "button", detail)?.getAttribute("aria-checked")).toBe("true");
+  await press("Email alerts");
+  expect(requests().at(-1)).toMatchObject({ channel: "email", enabled: true, detail_consent: true });
+  await press(detail);
+  expect(requests().at(-1)).toMatchObject({ channel: "email", enabled: true, detail_consent: false });
+});
+
+it("shows quiet hours in the time zone the server keeps, and gives a new phone its own", async () => {
+  zone("Europe/Berlin");
+  await open();
+  expect(mounted.container.textContent).not.toContain("Europe/Berlin");
+  await press(phone);
+  expect(requests()).toContainEqual({ ...registration, time_zone: "Europe/Berlin" });
+  // A server that ignores the zone starts the row in UTC, so it is told once more.
+  expect(requests().at(-1)).toMatchObject({
+    action: "save_notification_preference", channel: "push", enabled: true, time_zone: "Europe/Berlin",
+    quiet_start: "22:00", quiet_end: "07:00",
+  });
+  expect(mounted.container.textContent).toContain("Europe/Berlin");
+});
+
+it("leaves a time zone the person already had alone", async () => {
+  zone("Europe/Berlin");
+  pushZone = "America/Sao_Paulo";
+  await open();
+  await press(phone);
+  expect(requests().map((body) => body.action)).not.toContain("save_notification_preference");
+  expect(mounted.container.textContent).toContain("America/Sao Paulo");
+});
+
+const asked = () => vi.mocked(fetch).mock.calls.filter(([url]) => String(url).endsWith("/pro-service"));
+
+it("finishes a sign out that happened offline once the browser is online again", async () => {
+  await open();
+  await press(phone);
+  mounted.unmount();
+  const online = vi.spyOn(navigator, "onLine", "get").mockReturnValue(false);
+  vi.stubGlobal("fetch", vi.fn(async () => { throw new TypeError("offline"); }));
+  unsubscribe.mockImplementation(async () => { throw new DOMException("offline", "NetworkError"); });
+  const account = createAccountClient(true)!;
+  authChanged("INITIAL_SESSION", session);
+  await account.auth.signOut();
+  await flush();
+  expect(unsubscribe).toHaveBeenCalledTimes(1);
+
+  online.mockReturnValue(true);
+  vi.stubGlobal("fetch", vi.fn(async () => Response.json(wire.remove.response)));
+  unsubscribe.mockImplementation(async () => { current = null; return true; });
+  window.dispatchEvent(new Event("online"));
+  await flush();
+  expect(current).toBeNull();
+  expect(asked()).toHaveLength(1);
+  expect(new Headers(asked()[0]![1]?.headers).get("authorization")).toBe("Bearer first");
+  // Nothing is left to do on the next opening.
+  await finishPhonePush(session);
+  expect(asked()).toHaveLength(1);
+});
+
+it("finishes an interrupted sign out on the next opening, whoever opens it", async () => {
+  await open();
+  await press(phone);
+  mounted.unmount();
+  vi.stubGlobal("fetch", vi.fn(async () => new Response("", { status: 503 })));
+  unsubscribe.mockImplementation(async () => false);
+  const account = createAccountClient(true)!;
+  authChanged("INITIAL_SESSION", session);
+  await account.auth.signOut();
+  authChanged("SIGNED_OUT", null);
+  await flush();
+  expect(current).not.toBeNull();
+
+  unsubscribe.mockImplementation(async () => { current = null; return true; });
+  vi.stubGlobal("fetch", vi.fn(async () => Response.json(wire.remove.response)));
+  await finishPhonePush({ user: { id: "second" }, access_token: "second" } as Session);
+  expect(current).toBeNull();
+  // Only the account that registered it can ask the server to remove it.
+  expect(asked()).toHaveLength(0);
+  await finishPhonePush(session);
+  expect(asked().map(([, init]) => JSON.parse(String(init?.body)))).toEqual([wire.remove.body]);
+  await finishPhonePush(session);
+  expect(asked()).toHaveLength(1);
+});
+
+it("never hands the previous person's subscription to the next one", async () => {
+  await open();
+  await press(phone);
+  mounted.unmount();
+  unsubscribe.mockImplementation(async () => false);
+  createAccountClient(true);
+  authChanged("INITIAL_SESSION", session);
+  authChanged("SIGNED_OUT", null);
+  await flush();
+  expect(current?.endpoint).toBe(endpoint);
+
+  unsubscribe.mockImplementation(async () => { current = null; return true; });
+  subscribe.mockImplementation(async () => current = subscription(endpoint + "2"));
+  invoke.mockClear();
+  registered = false;
+  mounted = render(createElement(NotificationBell, {
+    client, session: { user: { id: "second" }, access_token: "second" } as Session, scopes: [], onInstall: install,
+  }));
+  await flush();
+  mounted.run(() => mounted.container.querySelector("button")!.click());
+  await flush();
+  await press(phone);
+  expect(requests().filter((body) => body.action === "register_push").map((body) => body.endpoint)).toEqual([endpoint + "2"]);
 });

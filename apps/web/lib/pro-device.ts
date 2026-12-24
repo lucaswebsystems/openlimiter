@@ -44,6 +44,8 @@ async function post(
       body: JSON.stringify(body),
       cache: "no-store",
       ...(body.action === "claim" || body.action === "poll" ? { signal: AbortSignal.timeout(10_000) } : {}),
+      // Shorter than the ten seconds the phone itself waits for this route.
+      ...(body.action === "phone_unpair" ? { signal: AbortSignal.timeout(5_000) } : {}),
     });
     const text = await response.text();
     let parsed: unknown = null;
@@ -92,6 +94,12 @@ export function readDeviceSnapshots(deviceToken: string): Promise<HostedResponse
  */
 export function renewPhoneCredential(refreshCredential: string): Promise<HostedResponse> {
   return post("pro-service", { action: "phone_renew", refresh_credential: refreshCredential });
+}
+
+/** Give the account its device place back. True only when the server says so. */
+export async function freePhonePlace(refreshCredential: string): Promise<boolean> {
+  const { status, body } = await post("pro-service", { action: "phone_unpair", refresh_credential: refreshCredential });
+  return status === 200 && (body as { unpaired?: unknown } | null)?.unpaired === true;
 }
 
 /** Rotate a device token before it expires. Retried with the same request id. */

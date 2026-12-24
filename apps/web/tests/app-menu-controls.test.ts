@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import { createElement, createRef } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { InstallControl } from "@/app/app/install";
@@ -144,7 +145,6 @@ describe("application menu controls", () => {
       onSettings: () => undefined,
       onPhone: () => undefined,
       onInstall: () => undefined,
-      onCheckUpdate: () => undefined,
       onLogout: () => undefined,
       onOpen: () => undefined,
       installed: true,
@@ -169,5 +169,47 @@ describe("application menu controls", () => {
     const installed = byText(mounted.container, "button", messages.hub.menu.installed) as HTMLButtonElement | null;
     expect(installed?.disabled).toBe(true);
     expect(mounted.container.textContent).not.toContain(messages.hub.menu.install);
+  });
+
+  /* No service worker exists in this document, which is the browser that used
+     to answer the button with nothing at all. */
+  it.each([
+    ["current", () => new Response('<span hidden="" data-ol-build="deploy-1"></span>')],
+    ["found", () => new Response('<span hidden="" data-ol-build="deploy-2"></span>')],
+    ["unknown", () => new Response("<title>Sign in to this network</title>")],
+    ["unknown", () => new Response("", { status: 503 })],
+    ["unknown", () => { throw new TypeError("offline"); }],
+  ] as const)("answers the update check on a browser without a service worker: %s", async (outcome, answer) => {
+    vi.stubEnv("NEXT_PUBLIC_BUILD_KEY", "deploy-1");
+    expect(readFileSync("app/app/[locale]/layout.tsx", "utf8")).toContain("data-ol-build={process.env.NEXT_PUBLIC_BUILD_KEY}");
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    const asked = vi.fn(async (_url: string, _init?: RequestInit) => { await gate; return answer(); });
+    vi.stubGlobal("fetch", asked);
+    const updates = messages.hub.menu.update;
+    try {
+      mounted = render(createElement(SettingsMenu, {
+        accountEmail: "person@example.test", syncEnabled: true, onSyncChange: () => undefined,
+        showSettings: true, settingsSelected: false, onSettings: () => undefined, onPhone: () => undefined,
+        onInstall: () => undefined, onLogout: () => undefined, onOpen: () => undefined,
+        installed: true, triggerRef: createRef<HTMLButtonElement>(),
+      }));
+      const { container, run } = mounted;
+      run(() => container.querySelector<HTMLButtonElement>('[aria-label="Open menu"]')?.click());
+      run(() => (byText(container, "button", messages.hub.menu.updates) as HTMLButtonElement).click());
+      const status = () => container.querySelector('.ol-menu [role="status"]')?.textContent;
+      expect(status()).toBe(updates.checking);
+      release();
+      await flush();
+      expect(status()).toBe(updates[outcome]);
+      expect(asked.mock.calls[0]?.[1]).toMatchObject({ cache: "no-store" });
+      if (outcome !== "found") return;
+      const reload = vi.fn();
+      vi.stubGlobal("location", { reload });
+      run(() => (byText(container, "button", updates.load) as HTMLButtonElement).click());
+      expect(reload).toHaveBeenCalledOnce();
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 });

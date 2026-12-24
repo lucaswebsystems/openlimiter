@@ -125,7 +125,7 @@ function browser(initial?: PhonePair) {
     const request = routeRequest(path, init, cookie);
     const response = path.endsWith("renew") ? await routes.renew(request)
       : path.endsWith("read") ? await routes.read(request)
-      : init?.method === "DELETE" ? await routes.session.DELETE() : await routes.session.POST(request);
+      : init?.method === "DELETE" ? await routes.session.DELETE(request) : await routes.session.POST(request);
     expect(response.headers.get("cache-control")).toBe("private, no-store");
     for (const entry of response.cookies.getAll()) {
       jar.set(entry.name, { value: entry.value, expires: now + (entry.maxAge ?? 0) });

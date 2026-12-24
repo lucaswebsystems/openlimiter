@@ -25,12 +25,16 @@ import { ThemeToggle } from "@/components/theme-toggle";
 import { SectionPanel } from "@/components/ui";
 import { NotificationBell, type AlertScope } from "./notification-bell";
 import {
+  ALERTS_DEEP_LINK_PARAM,
   CONFIGURATION_DEEP_LINK_PARAM,
   ONBOARDED_METADATA_KEY,
   TRIAL_DEEP_LINK_PARAM,
   hasOnboarded,
   openingView,
+  browserOnboarded,
+  profileOnboarded,
   rememberOnboarded,
+  wantsAlerts,
   wantsConfiguration,
   wantsTrial,
   type AccountProfile,
@@ -215,6 +219,18 @@ function saveMode(mode: Mode): void {
   }
 }
 
+/** Which place the address asks for, when it asks for one that needs an account. */
+function linkedPlace(search: string): "trial" | "alerts" | null {
+  return wantsTrial(search) ? "trial" : wantsAlerts(search) ? "alerts" : null;
+}
+
+function dropDeepLink(): void {
+  const url = new URL(window.location.href);
+  url.searchParams.delete(TRIAL_DEEP_LINK_PARAM);
+  url.searchParams.delete(ALERTS_DEEP_LINK_PARAM);
+  window.history.replaceState(null, "", url.pathname + url.search + url.hash);
+}
+
 /** The way back from a place, under the panel it belongs to. */
 function BackToBars({ label, onClick }: { label: string; onClick: () => void }) {
   return (
@@ -264,10 +280,11 @@ export function Dashboard({ lockup }: { lockup: ReactNode }) {
    * reached from the header, rather than tabs sitting above the product.
    */
   const [view, setView] = useState<HubView>("bars");
-  const [trialStartedNotice, setTrialStartedNotice] = useState(false);
   const [selectedProvider, setSelectedProvider] = useState<ProviderDirectoryRow | null>(null);
-  /** The deep link the desktop tray opens, consumed once and then forgotten. */
-  const [deepLinkTrial, setDeepLinkTrial] = useState(false);
+  /** The deep link the desktop tray or an alert opens, consumed once and then forgotten. */
+  const [deepLink, setDeepLink] = useState<"trial" | "alerts" | null>(null);
+  const [alertsRequested, setAlertsRequested] = useState(false);
+  const alertsOpened = useCallback(() => setAlertsRequested(false), []);
   /** The deep link the OpenRouter callback returns on, consumed the same way. */
   const [deepLinkConfiguration, setDeepLinkConfiguration] = useState(false);
   const [retry, setRetry] = useState(0);
@@ -289,15 +306,15 @@ export function Dashboard({ lockup }: { lockup: ReactNode }) {
       }
     }
 
-    /* The tray opens /app?trial=1. The parameter is read once and taken out of
-       the address bar straight away, so a reload is a reload rather than a
-       second wizard, and a shared link is just the hub. */
-    if (wantsTrial(window.location.search)) {
-      setDeepLinkTrial(true);
-      const remembered = rememberIntent({ kind: "trial" });
-      const url = new URL(window.location.href);
-      url.searchParams.delete(TRIAL_DEEP_LINK_PARAM);
-      if (remembered) window.history.replaceState(null, "", url.pathname + url.search + url.hash);
+    /* The tray opens /app?trial=1 and an alert opens /app?view=alerts. The
+       parameter is read once and taken out of the address bar straight away, so
+       a reload is a reload rather than a second wizard, and a shared link is
+       just the hub. It stays there when only this page remembers the request,
+       because the address is then what carries it through a sign in. */
+    const linked = linkedPlace(window.location.search);
+    if (linked !== null) {
+      setDeepLink(linked);
+      if (rememberIntent({ kind: linked })) dropDeepLink();
     }
 
     /* The OpenRouter callback opens /app?configuration=1 once the key is
@@ -319,9 +336,22 @@ export function Dashboard({ lockup }: { lockup: ReactNode }) {
   }, [isDevPreview]);
 
   useEffect(() => {
-    if (session === undefined || session === null || deepLinkTrial) return;
-    if (pendingIntent(session.user.id)?.kind === "trial") setDeepLinkTrial(true);
-  }, [deepLinkTrial, session]);
+    if (session === undefined || session === null || deepLink) return;
+    const kind = pendingIntent(session.user.id)?.kind;
+    if (kind === "trial" || kind === "alerts") setDeepLink(kind);
+  }, [deepLink, session]);
+
+  /* A pressed notification focuses this window instead of opening a second one. */
+  useEffect(() => {
+    const pressed = (event: MessageEvent) => {
+      if (event.data?.type !== "notificationclick" || typeof event.data.url !== "string") return;
+      if (!wantsAlerts(new URL(event.data.url, window.location.origin).search)) return;
+      rememberIntent({ kind: "alerts" });
+      setDeepLink("alerts");
+    };
+    navigator.serviceWorker?.addEventListener("message", pressed);
+    return () => navigator.serviceWorker?.removeEventListener("message", pressed);
+  }, []);
 
   /**
    * Where a signed in reader lands, decided once per account.
@@ -372,21 +402,17 @@ export function Dashboard({ lockup }: { lockup: ReactNode }) {
    * It waits for a session because the wizard has nothing to call without one,
    * and it waits behind the opening view rather than racing it, so somebody
    * arriving on this address lands in the wizard rather than in the wizard and
-   * then somewhere else a moment later.
+   * then somewhere else a moment later. The alerts panel waits the same way.
    */
   useEffect(() => {
-    if (!deepLinkTrial || session === null || session === undefined) return;
-    if (pendingIntent(session.user.id)?.kind !== "trial") {
-      setDeepLinkTrial(false);
-      return;
-    }
-    setDeepLinkTrial(false);
+    if (!deepLink || session === null || session === undefined) return;
+    setDeepLink(null);
+    if (pendingIntent(session.user.id)?.kind !== deepLink) return;
     clearIntent();
-    const url = new URL(window.location.href);
-    url.searchParams.delete(TRIAL_DEEP_LINK_PARAM);
-    window.history.replaceState(null, "", url.pathname + url.search + url.hash);
-    setView("trial");
-  }, [deepLinkTrial, session]);
+    dropDeepLink();
+    if (deepLink === "trial") setView("trial");
+    else setAlertsRequested(true);
+  }, [deepLink, session]);
 
   useEffect(() => {
     if (!deepLinkConfiguration || session === null || session === undefined) return;
@@ -424,35 +450,41 @@ export function Dashboard({ lockup }: { lockup: ReactNode }) {
     finally { setBusy(false); }
   }, [mode]);
 
+  /** Write to the account's profile. True only when the auth service took it. */
+  const saveProfile = useCallback(async (data: Record<string, unknown>): Promise<boolean> => {
+    const answer = await syncClient?.auth.updateUser({ data }).catch(() => null);
+    return !!answer && !answer.error;
+  }, [syncClient]);
+
   /**
    * Finish the first run, from any of its three exits.
    *
    * Two writes, and the order is the point: this browser is told first, so the
    * flow cannot reappear while the profile write is still in flight, and the
-   * account is told second, so a second machine never repeats it. A profile
-   * write that fails changes nothing here, which is why nothing waits on it.
+   * account is told second, so a second machine never repeats it. Nothing waits
+   * on the second write, but one that fails is said on the bars and made again
+   * on the next opening.
    */
-  const finishOnboarding = useCallback(
-    (name?: string) => {
-      const user = session?.user ?? null;
-      if (user !== null) rememberOnboarded(user.id, flagStore());
-      const named = name === undefined || name === "" ? {} : { full_name: name };
-      void syncClient?.auth
-        .updateUser({ data: { ...named, [ONBOARDED_METADATA_KEY]: true } })
-        .catch(() => null);
-      setView("bars");
-    },
-    [session, syncClient],
-  );
+  const [unsavedRun, setUnsavedRun] = useState<string | null>(null);
+  const markedRun = useRef<string | null>(null);
+  const markRun = useCallback((userId: string) => {
+    markedRun.current = userId;
+    return saveProfile({ [ONBOARDED_METADATA_KEY]: true });
+  }, [saveProfile]);
+  const finishOnboarding = useCallback(() => {
+    const user = session?.user;
+    setView("bars");
+    if (!user) return;
+    rememberOnboarded(user.id, flagStore());
+    void markRun(user.id).then((saved) => setUnsavedRun(saved ? null : user.id));
+  }, [markRun, session]);
 
-  /** The name from the first screen, saved on its own so Later loses nothing. */
-  const saveProfileName = useCallback(
-    (name: string) => {
-      if (name === "") return;
-      void syncClient?.auth.updateUser({ data: { full_name: name } }).catch(() => null);
-    },
-    [syncClient],
-  );
+  useEffect(() => {
+    const user = session?.user;
+    if (!syncClient || !user || markedRun.current === user.id || profileOnboarded(user) ||
+      !browserOnboarded(user.id, flagStore())) return;
+    void markRun(user.id);
+  }, [markRun, session, syncClient]);
 
   const syncedSnapshots = useMemo(
     () => (syncedUsage?.ok === true
@@ -467,7 +499,7 @@ export function Dashboard({ lockup }: { lockup: ReactNode }) {
   const showingSync = syncEnabled && !demo && session && syncedUsage?.ok === true;
 
   const devSnapshots = useMemo(
-    () => (isDevPreview ? getDevPreviewSnapshots(now) : []),
+    () => (IS_DEV && isDevPreview ? getDevPreviewSnapshots(now) : []),
     [isDevPreview, now],
   );
 
@@ -662,6 +694,8 @@ export function Dashboard({ lockup }: { lockup: ReactNode }) {
                 scopes={alertScopes}
                 trialOffered={canStartTrial}
                 onStartTrial={() => setView("trial")}
+                requested={alertsRequested}
+                onRequested={alertsOpened}
               />
             )}
             <SettingsMenu
@@ -675,13 +709,6 @@ export function Dashboard({ lockup }: { lockup: ReactNode }) {
               onSettings={() => setView(view === "configuration" ? "bars" : "configuration")}
               onPhone={(returnFocus) => phoneControl.current?.open(returnFocus)}
               onInstall={(returnFocus) => installControl.current?.activate(returnFocus)}
-              onCheckUpdate={() => {
-                if (navigator.serviceWorker === undefined) return;
-                void navigator.serviceWorker.getRegistrations().then(async (registrations) => {
-                  await Promise.all(registrations.map((registration) => registration.update()));
-                  window.location.reload();
-                });
-              }}
               onLogout={() => {
                 void sessionRuntime.current?.logout();
               }}
@@ -710,7 +737,7 @@ export function Dashboard({ lockup }: { lockup: ReactNode }) {
             <Onboarding
               profile={effectiveSession.user as AccountProfile}
               bars={barsPanel(false)}
-              onSaveName={saveProfileName}
+              onSaveName={(name) => saveProfile({ full_name: name })}
               onFinish={finishOnboarding}
             />
           </Suspense>
@@ -719,7 +746,9 @@ export function Dashboard({ lockup }: { lockup: ReactNode }) {
 
       {view === "bars" && (
         <div className="ol-panel ol-home-stack">
-          {trialStartedNotice && <p className="ol-trial-success" role="status">{t("trial.done.lead")}</p>}
+          {unsavedRun !== null && unsavedRun === session?.user.id && (
+            <p role="status" className="ol-sync-failed">{t("onboarding.notSaved")}</p>
+          )}
           {barsPanel(true)}
           {!demo && syncEnabled && <>
             {cloudRows.length > 0 && <Suspense fallback={null}>
@@ -753,7 +782,6 @@ export function Dashboard({ lockup }: { lockup: ReactNode }) {
                 /* The hub redraws from what the call returned rather than from a
                    reload, and asks again anyway so the device list and the
                    features come from the server rather than from this branch. */
-                setTrialStartedNotice(true);
                 sessionRuntime.current?.acceptEntitlement(session?.user.id, next);
                 void sessionRuntime.current?.refreshEntitlement();
               }}

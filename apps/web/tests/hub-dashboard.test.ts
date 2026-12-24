@@ -103,7 +103,8 @@ let built: FakeClient[] = [];
 let order: string[] = [];
 let moveSucceeds = true;
 let currentSession: unknown = null;
-let updateUserFails = false;
+/** "throws" is no network. "answers" is the auth service returning an error, which does not throw. */
+let updateUserFails: false | "throws" | "answers" = false;
 let currentRead: () => Promise<unknown> = async () => ({ ok: false, reason: "signed_out" });
 let currentSpend: () => Promise<unknown> = async () => ({ ok: true, sources: [] });
 let currentEntitlement: unknown = null;
@@ -147,8 +148,10 @@ function makeClient(keep: boolean): unknown {
       order.push("start");
     },
     updateUser: async (data: Record<string, unknown>) => {
-      client.updates.push(data);
-      if (updateUserFails) throw new Error("offline");
+      // The real client sends this as JSON, so what cannot be sent fails here too.
+      client.updates.push(JSON.parse(JSON.stringify(data)));
+      if (updateUserFails === "throws") throw new Error("offline");
+      if (updateUserFails === "answers") return { data: { user: null }, error: { status: 503 } };
       return { data: {}, error: null };
     },
     signOut: async () => ({ error: null }),
@@ -375,14 +378,30 @@ describe("what the first run writes when it ends", () => {
     await flush();
 
     expect(window.localStorage.getItem(onboardedStorageKey("user-1"))).toBe("true");
-    expect(built[0]?.updates.at(-1)).toMatchObject({
-      data: { [ONBOARDED_METADATA_KEY]: true },
-    });
+    expect(built[0]?.updates).toEqual([{ data: { [ONBOARDED_METADATA_KEY]: true } }]);
     expect(view.container.textContent).toContain(hub.empty.desktop.title);
+    expect(view.container.textContent).not.toContain(hub.onboarding.notSaved);
   });
 
-  it("still finishes when the profile write fails, and does not run again", async () => {
-    updateUserFails = true;
+  it.each(["throws", "answers"] as const)("does not move past a name that was not saved (%s)", async (failure) => {
+    updateUserFails = failure;
+    currentSession = signedIn();
+    const view = await open();
+    const next = () => byText(view.container, "button", hub.onboarding.profile.continue);
+    press(next());
+    await flush();
+    expect(heading(view)).toBe(hub.onboarding.profile.title);
+    expect(view.container.querySelector('[role="alert"]')?.textContent).toBe(hub.onboarding.profile.failed);
+
+    updateUserFails = false;
+    press(next());
+    await flush();
+    expect(heading(view)).toBe(hub.connect.title);
+    expect(built[0]?.updates.at(-1)).toEqual({ data: { full_name: "Ada Lovelace" } });
+  });
+
+  it.each(["throws", "answers"] as const)("says that the finished run was not saved, and saves it on the next opening (%s)", async (failure) => {
+    updateUserFails = failure;
     currentSession = signedIn();
     const view = await open();
 
@@ -393,6 +412,13 @@ describe("what the first run writes when it ends", () => {
        what stops the flow reappearing in front of the same person. */
     expect(window.localStorage.getItem(onboardedStorageKey("user-1"))).toBe("true");
     expect(view.container.textContent).toContain(hub.empty.desktop.title);
+    expect(view.container.textContent).toContain(hub.onboarding.notSaved);
+
+    view.unmount();
+    updateUserFails = false;
+    const again = await open();
+    expect(built.at(-1)?.updates).toEqual([{ data: { [ONBOARDED_METADATA_KEY]: true } }]);
+    expect(again.container.textContent).not.toContain(hub.onboarding.notSaved);
   });
 });
 

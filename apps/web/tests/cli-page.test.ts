@@ -206,6 +206,17 @@ describe("06: pending authentication intent", () => {
     expect(pendingIntent()).toBeNull();
   });
 
+  it("24: keeps an intent for this page when storage refuses it, under the same rules", () => {
+    vi.spyOn(Storage.prototype, "setItem").mockImplementation(() => { throw new Error("refused"); });
+    expect(rememberIntent({ kind: "alerts" })).toBe(false);
+    expect(pendingIntent("user-a")).toEqual({ kind: "alerts" });
+    expect(pendingIntent("user-b")).toBeNull();
+    expect(pendingIntent()).toBeNull();
+    rememberIntent({ kind: "trial" });
+    clearIntent();
+    expect(pendingIntent()).toBeNull();
+  });
+
   it("binds an intent to one account and clears it on sign out", () => {
     rememberIntent({ kind: "cli", code: "ABCD2345" }, "user-a");
     expect(pendingIntent("user-b")).toBeNull();

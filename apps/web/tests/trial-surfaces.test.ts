@@ -157,7 +157,7 @@ describe("the one button wizard", () => {
     press(start);
     press(start);
     await flush(4);
-    expect(invoke).toHaveBeenCalledTimes(1);
+    expect(invoke.mock.calls.filter(([, options]) => options.body.action === "start_trial")).toHaveLength(1);
   });
 
   it("starts when push is declined and returns the completed state", async () => {
@@ -172,9 +172,62 @@ describe("the one button wizard", () => {
     press(byText(view.container, "button", trial.start));
     await flush(3);
     expect(view.container.textContent).toContain(trial.done.title);
-    expect(view.container.textContent).toContain(trial.done.lead);
-    expect(view.container.textContent).not.toContain(trial.alerts.title);
+    expect(view.container.textContent).toContain(trial.push.denied);
     expect(invoke.mock.calls[0]?.[1]).toEqual({ body: { action: "start_trial" } });
+  });
+
+  const preferences = (email: boolean | null) => ({
+    data: { preferences: email === null ? [] : [{ channel: "email", enabled: email }], push_registered: true }, error: null,
+  });
+  const lost = { data: null, error: new Error("lost") };
+  it.each([
+    ["on", preferences(true), trial.done.emailOn],
+    ["off", preferences(false), trial.done.emailOff],
+    ["never set", preferences(null), trial.done.emailOff],
+    ["unread", lost, trial.done.emailUnknown],
+  ])("8: says what each channel really is when email is %s", async (_case, listed, email) => {
+    const endpoint = "https://web.push.apple.com/test";
+    pushAnswer = { state: "granted", subscription: { endpoint, keys: { p256dh: "a".repeat(32), auth: "b".repeat(16) } } };
+    answers = [
+      { data: { entitlement: { plan_state: "trialing", trial_ends_at: IN_THIRTY_DAYS } }, error: null },
+      { data: { registered: true }, error: null }, listed,
+    ];
+    const view = openWizard();
+    press(byText(view.container, "button", trial.start));
+    await flush(5);
+    expect(view.container.textContent).toContain(trial.done.title);
+    expect(view.container.textContent).toContain(trial.push.granted);
+    expect(view.container.textContent).toContain(email);
+    expect(byText(view.container, "button", messages.hub.alerts.done)).not.toBeNull();
+  });
+
+  const running = { data: { entitlement: { plan_state: "trialing", trial_ends_at: new Date(Date.now() + 86_400_000).toISOString() }, devices: [] }, error: null };
+  it("9: finds a trial that started although its answer was lost", async () => {
+    answers = [lost, running];
+    const view = openWizard();
+    press(byText(view.container, "button", trial.start));
+    await flush(5);
+    expect(view.container.textContent).toContain(trial.done.title);
+    expect(view.container.querySelector("[role=alert]")).toBeNull();
+  });
+
+  it.each([
+    ["the plan shows none", { data: { entitlement: null, devices: [] }, error: null }, trial.error.unavailable],
+    ["the plan cannot be read", lost, trial.error.unconfirmed],
+  ])("9: after a lost answer, when %s, says exactly that", async (_case, plan, message) => {
+    answers = [lost, plan];
+    const view = openWizard();
+    press(byText(view.container, "button", trial.start));
+    await flush(5);
+    expect(view.container.querySelector("[role=alert]")?.textContent).toBe(message);
+  });
+
+  it("9: does not blame a switch for a server fault", async () => {
+    answers = [{ data: null, error: { context: Response.json({ error: "hosted service unavailable" }, { status: 503 }) } }];
+    const view = openWizard();
+    press(byText(view.container, "button", trial.start));
+    await flush(5);
+    expect(view.container.querySelector("[role=alert]")?.textContent).toBe(trial.error.unavailable);
   });
 
   it("registers push only after the trial starts through the same phone action", async () => {
@@ -185,8 +238,8 @@ describe("the one button wizard", () => {
     const view = openWizard();
     press(byText(view.container, "button", trial.start));
     await flush(3);
-    expect(invoke.mock.calls.map(([, options]) => options.body)).toEqual([
-      { action: "start_trial" }, { action: "register_push", endpoint, ...keys },
+    expect(invoke.mock.calls.map(([, options]) => options.body)).toMatchObject([
+      { action: "start_trial" }, { action: "register_push", endpoint, ...keys }, { action: "list_notification_preferences" },
     ]);
     expect(view.container.textContent).toContain(trial.done.title);
   });

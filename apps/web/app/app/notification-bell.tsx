@@ -42,6 +42,8 @@ export function NotificationBell({
   scopes,
   trialOffered = false,
   onStartTrial,
+  requested = false,
+  onRequested,
 }: {
   client: SupabaseClient;
   session: Session;
@@ -50,6 +52,9 @@ export function NotificationBell({
   /** Whether this account has never had a trial, decided by the hub. */
   trialOffered?: boolean;
   onStartTrial?: () => void;
+  /** An alert's own link asked for the panel. Answered once, then handed back. */
+  requested?: boolean;
+  onRequested?: () => void;
 }) {
   const t = useTranslations("hub");
   const [revision, setRevision] = useState(0);
@@ -58,6 +63,12 @@ export function NotificationBell({
   const wrap = useRef<HTMLDivElement | null>(null);
   const trigger = useRef<HTMLButtonElement | null>(null);
   const panel = useRef<HTMLElement | null>(null);
+
+  useEffect(() => {
+    if (!requested) return;
+    setOpen(true);
+    onRequested?.();
+  }, [requested, onRequested]);
 
   useEffect(() => {
     if (!open) return undefined;

@@ -10,8 +10,8 @@
     "connectToolsTab": "Werkzeuge verbinden",
     "settingsTab": "Einstellungen",
     "apiSpend": "API Ausgaben",
-    "pasteOpenRouterKey": "Fügen Sie Ihren OpenRouter Schlüssel unten in die Liste der API Schlüssel ein.",
-    "cliNotFound": "{name} CLI nicht gefunden. Nehmen Sie sie in PATH auf und prüfen Sie dann erneut.",
+    "pasteOpenRouterKey": "Füge deinen OpenRouter Schlüssel unten in die Liste der API Schlüssel ein.",
+    "cliNotFound": "{name} CLI nicht gefunden. Nimm sie in PATH auf und prüfe dann erneut.",
     "limits": "Limits",
     "agents": "Agenten",
     "used": "Genutzt",
@@ -271,7 +271,7 @@
         "identity": "Du kannst dich mit GitHub, mit Google, mit Microsoft oder mit einem Magic Link an deine E Mail Adresse anmelden. Die Wahl liegt bei dir, und du kannst später eine weitere verknüpfen.",
         "stored": "Das Konto hält deine E Mail Adresse, die Kennung, die der Anmeldeanbieter zurückgibt, den Zeitpunkt der Kontoerstellung und den Zeitpunkt deiner letzten Anmeldung.",
         "password": "Es gibt kein Passwort, also gibt es auch keines, das auslaufen könnte. GitHub und Google geben dein Passwort ebenfalls nie weiter, nur die Bestätigung, dass du es bist.",
-        "devices": "Jedes Gerät, auf dem du dich anmeldest, bekommt eine Bezeichnung, einen Erstellungszeitpunkt und einen Zeitpunkt der letzten Nutzung, damit du die Liste siehst und jedes davon widerrufen kannst."
+        "devices": "Jedes Gerät, auf dem du dich anmeldest, bekommt eine Bezeichnung, einen Erstellungszeitpunkt und einen Zeitpunkt der letzten Nutzung, damit du die Liste siehst und jedes davon widerrufen kannst. Bei einem Terminal ist die Bezeichnung der Name des Computers. Er wird gesendet, wenn du dich dort anmeldest."
       }
     },
     "sync": {
@@ -290,7 +290,7 @@
       "bullets": {
         "window": "Rollierende neunzig Tage, solange Pro aktiv ist. Tag einundneunzig ist nicht abfragbar, weil er nicht da ist.",
         "gaps": "Eine Lücke bleibt eine Lücke. Nichts wird interpoliert, über einen fehlenden Zeitraum geschätzt oder erfunden, damit ein Diagramm durchgehend aussieht.",
-        "afterPro": "Wenn Pro endet, wird der gehostete Verlauf dreißig Tage aufbewahrt, damit du ihn exportieren kannst, und in dieser Zeit können Verlauf, Prognose und Warnungen ihn nicht lesen. Am Ende von Tag dreißig wird er gelöscht.",
+        "afterPro": "Wenn Pro endet, wird der gehostete Verlauf dreißig Tage aufbewahrt, damit du eine Kopie anfordern kannst, und in dieser Zeit können Verlauf, Prognose und Warnungen ihn nicht lesen. Am Ende von Tag dreißig wird er gelöscht.",
         "local": "Der Verlauf, den die Desktopanwendung lokal hält, gehört dir und wird davon nicht berührt. Das Ende von Pro löscht ihn nie."
       }
     },
@@ -412,7 +412,7 @@
         },
         "afterPro": {
           "what": "Pro Verlauf, nachdem Pro endet",
-          "howLong": "Dreißig Tage, nur zum Exportieren, dann gelöscht."
+          "howLong": "Dreißig Tage, nur damit du eine Kopie anfordern kannst, dann gelöscht."
         },
         "backups": {
           "what": "Verschlüsselte Sicherungskopien",
@@ -423,8 +423,8 @@
           "howLong": "Neunzig Tage. Geschwärzte Anbieterfehler dreißig Tage."
         },
         "exports": {
-          "what": "Ein Datenexport, den du angefordert hast",
-          "howLong": "Der Download verfällt nach vierundzwanzig Stunden."
+          "what": "Eine Kopie deiner Daten, die du angefordert hast",
+          "howLong": "Sie kommt per Mail zu dir, es gibt also keinen Download, der verfällt."
         },
         "billing": {
           "what": "Abrechnungs und Steuerunterlagen",
@@ -434,16 +434,16 @@
     },
     "rights": {
       "title": "Deine Rechte und die Bedienelemente, die sie einlösen",
-      "body": "Ein Recht, das du nicht ausüben kannst, ist keines, deshalb ist jeder Punkt unten ein Bedienelement im Produkt und kein Antrag, den du formulieren musst.",
+      "body": "Ein Recht, das du nicht ausüben kannst, ist keines, deshalb sind die meisten Punkte unten Bedienelemente im Produkt. Die Kopie deiner Daten und die Löschung deines Kontos laufen heute per Mail, bis der Kontobildschirm sie anbietet.",
       "bullets": {
-        "export": "Exportiere alles, was der gehostete Dienst über dich hält, als maschinenlesbares Archiv mit einer zugänglichen Tabelle daneben. Anbieterschlüssel werden nicht exportiert. Lokale Zugangsdaten erreichen den gehosteten Dienst nie, während ein optionaler Cloud API Schlüssel nur für die Messung gespeichert und beim Abschalten oder auf Wunsch gelöscht wird.",
-        "delete": "Dein Konto löschen. Die Produktdaten gehen binnen vierundzwanzig Stunden, verschlüsselte Sicherungskopien verfallen binnen dreißig Tagen, und nichts Lokales wird angerührt.",
+        "export": "Erhalte per Mail eine Kopie von allem, was der gehostete Dienst über dich hält. Schreibe dafür von der Mail Adresse deines Kontos an die Adresse unten. Anbieterschlüssel sind nicht in der Kopie. Lokale Zugangsdaten erreichen den gehosteten Dienst nie, während ein optionaler Cloud API Schlüssel nur für die Messung gespeichert und beim Abschalten oder auf Wunsch gelöscht wird.",
+        "delete": "Lösche dein Konto, per Mail. Die Produktdaten gehen binnen vierundzwanzig Stunden, verschlüsselte Sicherungskopien verfallen binnen dreißig Tagen, und nichts Lokales wird angerührt.",
         "devices": "Jedes an deinem Konto angemeldete Gerät sehen, auch ein per QR gekoppeltes Telefon, und jedes davon widerrufen. Ein widerrufenes Gerät verliert den gehosteten Zugriff sofort.",
         "channels": "E Mail oder Push getrennt abschalten, jederzeit, ohne das andere zu berühren.",
         "withdraw": "Die Einwilligung für ausführliche E Mails oder für Push widerrufen. Der Widerruf beendet die Ausführlichkeit, nicht das Konto.",
         "complain": "Dich bei deiner Datenschutzaufsicht beschweren, wenn du meinst, dass hier schlecht damit umgegangen wird. Du musst nicht zuerst zu uns kommen."
       },
-      "deletion": "Die Löschung läuft über den Kontobildschirm und verlangt vorher eine erneute Anmeldung, weil sie nicht rückgängig zu machen ist. Wenn du lieber möchtest, dass wir sie vornehmen, schreibe an die Adresse unten und sag <code>delete my account</code>."
+      "deletion": "Um dein Konto zu löschen, schreibe von der Mail Adresse deines Kontos an die Adresse unten und sag <code>delete my account</code>. Das lässt sich nicht rückgängig machen."
     },
     "children": {
       "title": "Kinder",
@@ -812,7 +812,7 @@
       },
       "phoneAccess": {
         "question": "Kann ich meine quota auf dem Telefon sehen?",
-        "answer": "Ja. Die Desktop Anwendung zeigt einen QR Code, der zwei Minuten gültig ist. Du scannst ihn mit dem Telefon und bestätigst die Kopplung am Desktop. Das Telefon hält danach ein schreibgeschütztes Token. Es kann das Konto nie ändern oder etwas hochladen, und der Widerruf des Geräts am Desktop oder auf deiner Kontoseite beendet den Zugriff sofort. Telefonzugriff braucht kein Pro."
+        "answer": "Ja, und zwar kostenlos: Öffne die Web App auf dem Telefon und melde dich an. Die Kopplung per QR Code gehört zu Pro und braucht keine Anmeldung auf dem Telefon. Die Desktop Anwendung zeigt einen Code, der zwei Minuten gültig ist, du scannst ihn mit dem Telefon und bestätigst die Kopplung am Desktop. Das Telefon hält danach ein schreibgeschütztes Token. Es kann das Konto nie ändern oder etwas hochladen, und der Widerruf des Geräts am Desktop oder auf deiner Kontoseite beendet den Zugriff sofort."
       },
       "spendCeiling": {
         "question": "Was umfasst die Cloud Messung von API Ausgaben?",
@@ -1060,8 +1060,8 @@
       "index": {
         "title": "Loslegen",
         "metaTitle": "Loslegen: anmelden, verbinden, Balken sehen",
-        "description": "Melden Sie sich an, verbinden Sie die KI Konten, für die Sie bereits bezahlen, und sehen Sie Ihre Balken. Balken bleiben ohne Konto kostenlos.",
-        "lead": "OpenLimiter misst die KI Abonnements, für die Sie bereits bezahlen. Balken werden ohne Konto auf Ihrem eigenen Computer angezeigt. Nach der Anmeldung werden dieselben Balken zwischen Ihren Geräten synchronisiert. Eine kostenlose Testphase von 30 Tagen ohne Kreditkarte schaltet die übrigen Funktionen frei.",
+        "description": "Melde dich an, verbinde die KI Konten, für die du bereits bezahlst, und sieh deine Balken. Balken bleiben ohne Konto kostenlos.",
+        "lead": "OpenLimiter misst die KI Abonnements, für die du bereits bezahlst. Balken werden ohne Konto auf deinem eigenen Computer angezeigt. Nach der Anmeldung werden dieselben Balken zwischen deinen Geräten synchronisiert. Eine kostenlose Testphase von 30 Tagen ohne Kreditkarte schaltet die übrigen Funktionen frei.",
         "sections": {
           "terminal": {
             "title": "Terminal",
@@ -1069,16 +1069,16 @@
               "node": "Node 24 oder neuer für das Terminal.",
               "npm": "npm wird mit Node geliefert."
             },
-            "intro": "Führen Sie das Tool ohne Argumente aus. Es führt überall durch dieselben drei Schritte: anmelden, verbinden und auswählen, wo Balken erscheinen.",
+            "intro": "Führe das Tool ohne Argumente aus. Es führt überall durch dieselben drei Schritte: anmelden, verbinden und auswählen, wo Balken erscheinen.",
             "terminalLabel": "terminal",
-            "steps": "Bei der Anmeldung erscheinen ein kurzer Code und ein Link zu <code>openlimiter.com/app/cli</code>. Das Terminal sieht nie ein Passwort. Mit der Eingabetaste können Sie überspringen und bleiben abgemeldet. Beim Verbinden werden alle vorhandenen Agenten geprüft. Jede Zeile zeigt <code>use current login</code>, <code>sign in</code> oder <code>install</code>. Die Anmeldung von Codex kann direkt gestartet werden. Anschließend werden die unterstützten Terminalprogramme aufgelistet und die ausgewählten eingerichtet.",
-            "wiring": "Mit <code>openlimiter terminal</code> öffnen Sie den letzten Schritt erneut. <code>openlimiter terminal show</code> und <code>openlimiter terminal hide</code> bestimmen, welche verbundenen Anbieter Balken zeigen. <code>openlimiter terminal status</code> zeigt die Einrichtung. Programme, Format und Aktualitätszeichen erklärt der <docs>Agentenkontext</docs>.",
+            "steps": "Bei der Anmeldung erscheinen ein kurzer Code und ein Link zu <code>openlimiter.com/app/cli</code>. Das Terminal sieht nie ein Passwort. Mit der Eingabetaste kannst du überspringen und bleibst abgemeldet. Beim Verbinden werden alle vorhandenen Agenten geprüft. Jede Zeile zeigt <code>use current login</code>, <code>sign in</code> oder <code>install</code>. Die Anmeldung von Codex kann direkt gestartet werden. Anschließend werden die unterstützten Terminalprogramme aufgelistet und die ausgewählten eingerichtet.",
+            "wiring": "Mit <code>openlimiter terminal</code> öffnest du den letzten Schritt erneut. <code>openlimiter terminal show</code> und <code>openlimiter terminal hide</code> bestimmen, welche verbundenen Anbieter Balken zeigen. <code>openlimiter terminal status</code> zeigt die Einrichtung. Programme, Format und Aktualitätszeichen erklärt der <docs>Agentenkontext</docs>.",
             "install": "Eine dauerhafte Installation funktioniert genauso: <code>npm install -g openlimiter</code>, danach <code>openlimiter</code> ausführen."
           },
           "desktop": {
             "title": "Desktopanwendung",
-            "download": "<download>Laden Sie die Desktopanwendung herunter</download>, für Windows oder Linux oder als macOS Vorschau. Sie braucht nichts weiter und kein Konto.",
-            "body": "Beim ersten Start führt die Desktopanwendung in ihrem eigenen Fenster zu Ihren ersten Balken: Sie verbindet die direkt erreichbaren Anbieter, und die Anmeldung ist freiwillig. Der Infobereich und seine Balken benötigen kein Konto."
+            "download": "<download>Lade die Desktopanwendung herunter</download>, für Windows oder Linux oder als macOS Vorschau. Sie braucht nichts weiter und kein Konto.",
+            "body": "Beim ersten Start führt die Desktopanwendung in ihrem eigenen Fenster zu deinen ersten Balken: Sie verbindet die direkt erreichbaren Anbieter, und die Anmeldung ist freiwillig. Der Infobereich und seine Balken benötigen kein Konto."
           },
           "hub": {
             "title": "Webzentrale",
@@ -1095,17 +1095,17 @@
           },
           "phone": {
             "title": "Phone",
-            "body": "Öffnen Sie OpenLimiter auf Ihrem Computer, wählen Sie Pair your phone und scannen Sie den angezeigten QR Code. Die Kopplung benötigt keine Eingabe. Fügen Sie die Web App von dort zum Startbildschirm hinzu: Android bietet eine Installation an. Unter iOS wählen Sie Teilen und dann Zum Home Bildschirm."
+            "body": "Öffne OpenLimiter auf deinem Computer, wähle Pair your phone und scanne den angezeigten QR Code. Die Kopplung benötigt keine Eingabe. Füge die Web App von dort zum Startbildschirm hinzu: Android bietet eine Installation an. Unter iOS wählst du Teilen und dann Zum Home Bildschirm. Die Kopplung gehört zu Pro. Ohne Pro öffnest du die Web App auf dem Telefon und meldest dich kostenlos an."
           },
           "claude-code": {
             "title": "Claude Code manuell verbinden",
-            "intro": "<code>openlimiter terminal</code> erledigt das für Sie. Um genau zu sehen, was geschrieben wird, oder einen Computer ohne interaktive Ausführung zu verbinden, fügen Sie dies selbst zu <code>settings.json</code> von Claude Code hinzu.",
-            "calloutTitle": "Der Hook kann Ihre Sitzung nicht unterbrechen",
+            "intro": "<code>openlimiter terminal</code> erledigt das für dich. Um genau zu sehen, was geschrieben wird, oder einen Computer ohne interaktive Ausführung zu verbinden, füge dies selbst zu <code>settings.json</code> von Claude Code hinzu.",
+            "calloutTitle": "Der Hook kann deine Sitzung nicht unterbrechen",
             "calloutBody": "Nur die Statuszeile schreibt. Der Hook liest den Cache, stellt keinerlei Netzwerkanfrage, fügt nichts ein, wenn alle Anbieter unbekannt sind, und beendet sich immer mit 0."
           },
           "from-source": {
             "title": "Aus dem Quellcode beitragen",
-            "intro": "Verwenden Sie die Werkzeuge des Repositorys, wenn Sie beitragen möchten.",
+            "intro": "Verwende die Werkzeuge des Repositorys, wenn du beitragen möchtest.",
             "terminalLabel": "terminal",
             "buildOrder": "Der Build muss vor der Typprüfung laufen, weil jedes Paket seine Nachbarn über die erzeugten Deklarationsdateien auflöst."
           },
@@ -1116,7 +1116,7 @@
               "steps": {
                 "why": "<docs>Warum OpenLimiter</docs> für das Problem, das es löst.",
                 "providers": "<docs>Unterstützte Anbieter</docs> für die genaue Verbindung und dafür, was OpenLimiter niemals tut.",
-                "agentContext": "<docs>Agentenkontext</docs> für Terminalprogramme, Balkenformat und das, was Ihren Coding Agenten erreicht.",
+                "agentContext": "<docs>Agentenkontext</docs> für Terminalprogramme, Balkenformat und das, was deinen Coding Agenten erreicht.",
                 "cli": "<docs>CLI Referenz</docs> für jeden Befehl und jeden Exit Code."
               }
             }
@@ -1208,7 +1208,7 @@
                 "reads": "Die rollierende, wöchentliche und monatliche Nutzung von OpenCode Go, über einen nicht dokumentierten Endpunkt. Kann ohne Vorwarnung ausfallen."
               },
               "manual": {
-                "connect": "Sie tragen die Zahlen selbst ein.",
+                "connect": "Du trägst die Zahlen selbst ein.",
                 "reads": "Never breaks, never guesses."
               },
               "gemini_cli": {
@@ -1227,7 +1227,7 @@
             "calloutTitle": "Noch ist kein Connector gegen ein echtes Konto verifiziert",
             "calloutBody": "<code>UNVERIFIED</code> ist der ehrliche Standard. Es bedeutet, dass kein expliziter Verifier die Form gegen ein echtes Konto bestätigt hat, deshalb meldet <code>openlimiter doctor</code> Abweichungen als unverifiziert, statt einen Connector für bekannt gut zu erklären. Codex und Cursor tragen <code>VERIFIED_FIXTURES</code>: ihre aufgezeichneten Fixtures bestehen, und eine Prüfung mit einem echten Konto steht noch aus.",
             "neverTitle": "Was OpenLimiter niemals tut",
-            "neverBody": "Es fragt nie nach einem Anbieterpasswort: Jede Anmeldung erfolgt auf der Seite des Anbieters in Ihrem Browser. Es gibt sich nie als anderes Tool aus: Jede Anfrage nennt OpenLimiter, niemals Claude Code, Codex oder einen anderen Client. Es lädt nie ein Token hoch: Ein Konto synchronisiert die begrenzten Prozentwerte und Rücksetzzeiten der Messungen sowie Betrag und Währung der Messwerte für Guthaben und API Ausgaben, niemals die dafür verwendeten Zugangsdaten."
+            "neverBody": "Es fragt nie nach einem Anbieterpasswort: Jede Anmeldung erfolgt auf der Seite des Anbieters in deinem Browser. Es gibt sich nie als anderes Tool aus: Jede Anfrage nennt OpenLimiter, niemals Claude Code, Codex oder einen anderen Client. Es lädt nie ein Token hoch: Ein Konto synchronisiert die begrenzten Prozentwerte und Rücksetzzeiten der Messungen sowie Betrag und Währung der Messwerte für Guthaben und API Ausgaben, niemals die dafür verwendeten Zugangsdaten."
           },
           "how-data-arrives": {
             "title": "How data actually arrives",
@@ -1523,7 +1523,7 @@
             "exampleLabel": "example output, synthetic values",
             "truncation": "Usage is truncated, never rounded upward, so a meter at 99.99% reads as 99.9%. When nothing usable is cached the whole line reduces to <code>OpenLimiter UNKNOWN</code>.",
             "legacyTitle": "Dies ist der frühere Zellenstil",
-            "legacyBody": "<code>openlimiter terminal</code> richtet standardmäßig den oben beschriebenen neuen Balkenstil in Ihren Agenten ein. <code>statusline.style cells</code> stellt die frühere Zeile mit Entscheidungsgrund und fünf Blöcken wieder her. <code>statusline.bars false</code> kehrt zur einfachen Textzeile aus der Zeit vor den Balken zurück."
+            "legacyBody": "<code>openlimiter terminal</code> richtet standardmäßig den oben beschriebenen neuen Balkenstil in deinen Agenten ein. <code>statusline.style cells</code> stellt die frühere Zeile mit Entscheidungsgrund und fünf Blöcken wieder her. <code>statusline.bars false</code> kehrt zur einfachen Textzeile aus der Zeit vor den Balken zurück."
           },
           "context-block": {
             "title": "The context block",
@@ -1642,8 +1642,8 @@
             }
           },
           "terminal": {
-            "title": "Balken in Ihrem Terminal",
-            "intro": "Jeder verbundene Anbieter kann dort einen Balken anzeigen, wo Sie bereits hinsehen. Claude Code, Grok Build und Antigravity CLI nutzen ihre eigene Statuszeile. Codex zeigt stattdessen seine eingebauten Elemente, da es nur eine Befehlsschnittstelle bereitstellt. Gemini CLI, OpenCode, Kimi und andere Terminals nutzen einen Abschnitt der Shell Eingabeaufforderung, da sie keine Statuszeile bereitstellen.",
+            "title": "Balken in deinem Terminal",
+            "intro": "Jeder verbundene Anbieter kann dort einen Balken anzeigen, wo du bereits hinsiehst. Claude Code, Grok Build und Antigravity CLI nutzen ihre eigene Statuszeile. Codex zeigt stattdessen seine eingebauten Elemente, da es nur eine Befehlsschnittstelle bereitstellt. Gemini CLI, OpenCode, Kimi und andere Terminals nutzen einen Abschnitt der Shell Eingabeaufforderung, da sie keine Statuszeile bereitstellen.",
             "wiring": {
               "title": "Ein Programm einrichten",
               "terminalLabel": "terminal",
@@ -1770,7 +1770,7 @@
             "calloutTitle": "NO_COLOR schlägt always",
             "calloutBody": "Die Umgebungsvariable ist die eine Einstellung, die ein Mensch einmal für jedes Tool auf dem Rechner vornimmt, eine Konfigurationsdatei innerhalb eines Tools hebelt sie also nicht aus. Mit gesetztem <code>NO_COLOR</code> werden die Balken in <code>#</code> und <code>.</code> gezeichnet, und es wird überhaupt kein Escape Code ausgegeben.",
             "statusline-commands": {
-              "title": "Sie lesen und schreiben",
+              "title": "Lesen und schreiben",
               "oneKey": "Ein Schlüssel nach dem anderen, validiert, bevor er geschrieben wird. Ein Wert, den der Schlüssel nicht nutzen kann, beendet sich mit 2 und benennt, was erwartet wurde, und nichts Unvollständiges wird geschrieben, weil das ganze Dokument atomar ersetzt wird. Statusline Schlüssel sind das Einzige, was dieser Befehl verändert: Die Connector Liste gehört <code>openlimiter init</code>, und jeder andere Schlüssel beendet sich mit 2.",
               "reinit": "<code>openlimiter init</code> erneut auszuführen behält, was hier konfiguriert ist, und erkennt nur die Connectors neu. Ein Statusline Schlüssel, den diese Version nicht lesen kann, fällt auf seinen Standard zurück, statt das Zeichnen zu stoppen, ein handgemachter Tippfehler in einem Feld kostet dich also nie die anderen fünf."
             },
@@ -1856,7 +1856,7 @@
               "body": "Prints the cache as canonical JSON, suitable for a script to parse. Exits 3 when the cache holds no bounded quota data."
             },
             "login": {
-              "body": "Meldet dieses Terminal per Gerätecode an: Ein kurzer Code und der Link <code>openlimiter.com/app/cli</code> erscheinen sofort. Der Befehl wartet dort auf Ihre Zustimmung. <code>--open</code> öffnet den Link zusätzlich im Browser. Das Terminal sieht nie ein Passwort."
+              "body": "Meldet dieses Terminal per Gerätecode an: Ein kurzer Code und der Link <code>openlimiter.com/app/cli</code> erscheinen sofort. Der Befehl wartet dort auf deine Zustimmung. <code>--open</code> öffnet den Link zusätzlich im Browser. Das Terminal sieht nie ein Passwort."
             },
             "logout": {
               "body": "Vergisst die auf diesem Gerät gespeicherte Sitzung. Die Zentrale wird dabei zu keiner Aktion aufgefordert."
@@ -1868,7 +1868,7 @@
               "body": "Lädt die zwischengespeicherten Balken einmal in die Zentrale hoch und erneuert zuvor eine bald ablaufende Sitzung. Nach erfolgreicher Aktualisierung löst <code>refresh</code> dies bei vorhandener Sitzung bereits automatisch aus. Der manuelle Aufruf bestätigt, dass die Übertragung angekommen ist."
             },
             "refresh": {
-              "body": "Liest die von Ihren Anbietertools gespeicherten Anmeldungen und fragt jeden Anbieter höchstens alle fünfzehn Minuten nach seiner Nutzung. Gültige Messungen werden im Cache gespeichert. Die direkte Claude Nutzungsabfrage liest, sobald Sie sie einschalten, stattdessen etwa alle fünf Minuten. Während die Desktopanwendung läuft, pausiert der Befehl. <code>statusline</code> und <code>snapshot</code> starten ihn automatisch im Hintergrund, sobald der Cache älter als eine Minute ist."
+              "body": "Liest die von deinen Anbietertools gespeicherten Anmeldungen und fragt jeden Anbieter höchstens alle fünfzehn Minuten nach seiner Nutzung. Gültige Messungen werden im Cache gespeichert. Die direkte Claude Nutzungsabfrage liest, sobald du sie einschaltest, stattdessen etwa alle fünf Minuten. Während die Desktopanwendung läuft, pausiert der Befehl. <code>statusline</code> und <code>snapshot</code> starten ihn automatisch im Hintergrund, sobald der Cache älter als eine Minute ist."
             },
             "terminal": {
               "body": "Listet alle unterstützten Terminalprogramme mit ihrem Einrichtungszustand auf und bietet die Einrichtung einzelner oder aller Programme an. <code>terminal install '<host>'</code> und <code>terminal uninstall '<host>'</code> richten ein Programm ein oder stellen es wieder her. <code>terminal status</code> zeigt die Tabelle. <code>terminal show</code> und <code>terminal hide</code> bestimmen die angezeigten Anbieter. Programme und Format erklärt der <docs>Agentenkontext</docs>."
@@ -1990,9 +1990,9 @@
           },
           "mobile": {
             "title": "Shipped: the phone, planned: a native app",
-            "intro": "Das Telefon wird in der Desktop App per QR Code gekoppelt, ohne Eingabe, und von dort zum Startbildschirm hinzugefügt: Android bietet die Installation an, iOS verwendet Teilen und danach Zum Home Bildschirm. Telefonzugriff ist heute mit einem kostenlosen Konto verfügbar.",
+            "intro": "Das Telefon wird in der Desktop App per QR Code gekoppelt, ohne Eingabe, und von dort zum Startbildschirm hinzugefügt: Android bietet die Installation an, iOS verwendet Teilen und danach Zum Home Bildschirm. Die Kopplung gehört zu Pro. Die Anmeldung auf dem Telefon ist kostenlos.",
             "bullets": {
-              "status": "Status: Telefon Kopplung und installierbare Web App sind mit einem kostenlosen Konto verfügbar.",
+              "status": "Status: verfügbar. Die Anmeldung auf dem Telefon und die installierbare Web App sind kostenlos. Die Kopplung per Code gehört zu Pro.",
               "dependsOnSync": "A native application in an app store remains planned and does not exist today. The paired, installable web app is what replaces the need for one."
             }
           },
@@ -2038,7 +2038,7 @@
     "noAccount": "Die Desktop App braucht kein Konto. Jeder Meter läuft lokal und kostenlos.",
     "getDesktop": "Desktop App holen",
     "microsoft": "Weiter mit Microsoft",
-    "azureOff": "Die Anmeldung mit Microsoft ist noch nicht freigeschaltet. Nutzen Sie GitHub, Google oder E Mail.",
+    "azureOff": "Die Anmeldung mit Microsoft ist noch nicht freigeschaltet. Nutze GitHub, Google oder E Mail.",
     "keepSignedIn": "Angemeldet bleiben",
     "keepSignedInFailed": "Dieser Browser hat sich geweigert, die Sitzung zu verschieben, daher blieb der Schalter, wie er war."
   },
@@ -2064,7 +2064,7 @@
     },
     "actionError": {
       "title": "Diese Anfrage ist nicht durchgegangen",
-      "body": "Der gehostete Dienst hat sie abgelehnt. Es wurde nichts berechnet und nichts geändert. Versuche es gleich noch einmal."
+      "body": "Die Seite bei Stripe wurde nicht geöffnet. Es wurde nichts berechnet. Versuche es gleich noch einmal."
     },
     "plan": {
       "none": {
@@ -2094,7 +2094,7 @@
       "expired": {
         "chip": "beendet",
         "title": "Pro ist beendet",
-        "body": "Ihre gespeicherten Pro Einstellungen blieben erhalten. Unten sehen Sie genau, was beendet wurde."
+        "body": "Deine gespeicherten Pro Einstellungen blieben erhalten. Unten siehst du genau, was beendet wurde."
       }
     },
     "upgrade": {
@@ -2116,6 +2116,8 @@
       "empty": "Noch hat kein Gerät eine Freigabe. Melde dich in der Desktopanwendung an, oder koppele von dort ein Telefon.",
       "current": "dieses",
       "revoke": "Widerrufen",
+      "revokeKept": "{device} ist noch verbunden. Versuche es erneut.",
+      "revokeUnknown": "Wir konnten nicht bestätigen, ob {device} getrennt wurde. Prüfe deine Verbindung, lade diese Seite neu und sieh in der Liste nach.",
       "lastSeen": "Zuletzt gesehen am {date}",
       "neverSeen": "Noch nicht gesehen"
     },
@@ -2143,7 +2145,7 @@
     "lost": {
       "alerts": "{count} Alerts wurden gestoppt.",
       "noAlerts": "Keine Alerts wurden gestoppt.",
-      "history": "Ihr Verlauf wird dreißig Tage aufbewahrt und dann gelöscht.",
+      "history": "Dein Verlauf wird dreißig Tage aufbewahrt und dann gelöscht.",
       "multiAccount": "{count} zusätzliche Konten wurden gestoppt.",
       "hostedContext": "Cloud Messung von API Ausgaben: {status}.",
       "on": "aktiv",
@@ -2151,7 +2153,7 @@
       "loading": "Es wird gelesen, was gestoppt wurde.",
       "unavailable": "Was gestoppt wurde, konnte nicht gelesen werden."
     },
-    "restore": "Mit einem Abonnement kommt alles wie zuvor zurück. Ihre Einstellungen wurden behalten."
+    "restore": "Mit einem Abonnement kommt alles wie zuvor zurück. Deine Einstellungen wurden behalten."
   },
   "proFeatures": {
     "multiAccount": "Mehr als ein Konto je Anbieter",
@@ -2238,9 +2240,12 @@
       "title": "Benachrichtigungen",
       "phone": "Hinweise auf diesem Handy",
       "email": "Hinweise per Mail",
+      "detail": "Ausführliche Mails",
+      "detailNote": "Ergänzt Hinweise per Mail um den genauen Prozentwert und das Modell.",
       "digest": "Tägliche Übersicht",
       "from": "Ruhezeit ab",
       "until": "Bis",
+      "zone": "Zeiten in {zone}.",
       "thresholds": "Du erhältst Hinweise bei {levels} und wenn ein Limit zurückgesetzt wird.",
       "watched": "{count, plural, one {# sichtbares Limit} other {# sichtbare Limits}}",
       "private": "Der Sperrbildschirm nennt das Tool und die Stufe, nie den genauen Wert.",
@@ -2333,7 +2338,7 @@
       "moveLater": "Nach hinten verschieben",
       "moved": "{name} wurde an Position {position} von {total} verschoben",
       "cancelled": "Verschieben abgebrochen. {name} ist wieder an Position {position} von {total}",
-      "keyboardHelp": "Wenn diese Schaltfläche den Fokus hat und die Aktionen geschlossen sind, verschieben Sie die Karte mit den Pfeiltasten.",
+      "keyboardHelp": "Wenn diese Schaltfläche den Fokus hat und die Aktionen geschlossen sind, verschiebe die Karte mit den Pfeiltasten.",
       "addAccount": "Konto hinzufügen"
     },
     "menu": {
@@ -2347,18 +2352,25 @@
       "installed": "Installiert",
       "reinstall": "OpenLimiter vor Version 2.1 installiert? Entferne das alte Symbol und installiere die App erneut.",
       "updates": "Nach Updates suchen",
+      "update": {
+        "checking": "Updates werden gesucht.",
+        "current": "Du hast die neueste Version.",
+        "found": "Es gibt eine neue Version.",
+        "load": "Neue Version laden",
+        "unknown": "Hier war keine Prüfung möglich. Lade die Seite neu, um die neueste Version zu erhalten."
+      },
       "about": "Über OpenLimiter",
       "logout": "Abmelden"
     },
   "command": {
     "copy": "Befehl kopieren",
     "copied": "Befehl kopiert",
-    "failed": "Kopieren fehlgeschlagen, wählen Sie stattdessen den Befehl aus."
+    "failed": "Kopieren fehlgeschlagen, wähle stattdessen den Befehl aus."
   },
   "empty": {
     "desktop": {
       "title": "Mit der Desktop App mit einem Klick",
-      "description": "Die App meldet Sie an, findet die bereits auf diesem Rechner vorhandenen Tools und Ihre Balken erscheinen hier.",
+      "description": "Die App meldet dich an, findet die bereits auf diesem Rechner vorhandenen Tools und deine Balken erscheinen hier.",
       "download": {
         "windows": "OpenLimiter für Windows herunterladen",
         "macos": "Die macOS Vorschau von OpenLimiter herunterladen",
@@ -2372,14 +2384,14 @@
       "systemLabel": "Betriebssystem auswählen",
       "detected": "Erkanntes System: {system}",
       "selected": "Ausgewähltes System: {system}",
-      "choose": "Wählen Sie Ihr Betriebssystem, um die Schritte zu sehen."
+      "choose": "Wähle dein Betriebssystem, um die Schritte zu sehen."
     },
     "terminal": {
-      "title": "Oder nutzen Sie das Terminal",
+      "title": "Oder nutze das Terminal",
       "guidance": {
-        "windows": "Öffnen Sie PowerShell, drücken Sie die Windows Taste, geben Sie PowerShell ein, drücken Sie Enter, fügen Sie den Befehl ein und drücken Sie Enter.",
-        "macos": "Öffnen Sie Terminal, drücken Sie Command und die Leertaste, geben Sie Terminal ein, drücken Sie Enter, fügen Sie den Befehl ein und drücken Sie Enter.",
-        "linux": "Öffnen Sie Ihr Terminal, fügen Sie den Befehl ein und drücken Sie Enter."
+        "windows": "Öffne PowerShell, drücke die Windows Taste, gib PowerShell ein, drücke Enter, füge den Befehl ein und drücke Enter.",
+        "macos": "Öffne Terminal, drücke Command und die Leertaste, gib Terminal ein, drücke Enter, füge den Befehl ein und drücke Enter.",
+        "linux": "Öffne dein Terminal, füge den Befehl ein und drücke Enter."
       },
       "requirementBefore": "Node 24 oder neuer ist erforderlich. Wenn du Node nicht hast, lade es von",
       "nodeLink": "nodejs.org",
@@ -2387,37 +2399,39 @@
       "nextTitle": "Was passiert danach",
       "steps": {
         "code": "Der Befehl gibt einen kurzen Code aus.",
-        "approve": "Genehmigen Sie den Code auf dieser Website.",
-        "bars": "Ihre Balken erscheinen hier."
+        "approve": "Genehmige den Code auf dieser Website.",
+        "bars": "Deine Balken erscheinen hier."
       }
     }
   },
     "connect": {
-      "title": "Verbinden Sie Ihre KI Konten",
-      "lead": "Der Hub zeigt, was Ihre eigenen Geräte lesen, also verbinden Sie sie dort, wo sie laufen.",
-      "terminal": "Nutzen Sie Ihre {tool} Anmeldung über das Terminal oder die Desktop App",
-      "key": "Fügen Sie den Schlüssel hier oder in der Desktop App hinzu",
+      "title": "Verbinde deine KI Konten",
+      "lead": "Der Hub zeigt, was deine eigenen Geräte lesen, also verbinde sie dort, wo sie laufen.",
+      "terminal": "Nutze deine {tool} Anmeldung über das Terminal oder die Desktop App",
+      "key": "Füge den Schlüssel hier oder in der Desktop App hinzu",
       "noDesktop": "Noch keine Desktop App?",
       "getDesktop": "Desktop App holen"
     },
     "onboarding": {
-      "label": "Ihr Konto wird eingerichtet",
+      "label": "Dein Konto wird eingerichtet",
       "progress": "Schritt {step} von {total}",
+      "notSaved": "Wir konnten in deinem Konto nicht speichern, dass die Einrichtung fertig ist. Beim nächsten Öffnen von OpenLimiter versuchen wir es erneut.",
       "profile": {
-        "title": "Erstellen Sie Ihr Konto",
-        "lead": "Ihre Balken sind auch ohne Konto kostenlos. Ein Konto sorgt dafür, dass sie zwischen Ihren Geräten synchronisiert werden.",
+        "title": "Erstelle dein Konto",
+        "lead": "Deine Balken sind auch ohne Konto kostenlos. Ein Konto sorgt dafür, dass sie zwischen deinen Geräten synchronisiert werden.",
         "name": "Name",
         "email": "E Mail",
-        "emailFrom": "Aus Ihrem {provider} Konto",
+        "emailFrom": "Aus deinem {provider} Konto",
         "continue": "Weiter",
-        "later": "Später"
+        "later": "Später",
+        "failed": "Dein Name wurde nicht gespeichert. Prüfe deine Verbindung und versuche es erneut."
       },
       "connect": {
         "continue": "Weiter",
         "skip": "Überspringen"
       },
       "bars": {
-        "title": "Ihre Balken",
+        "title": "Deine Balken",
         "lead": "Eine Zeile für jedes Fenster, das ein Anbieter meldet.",
         "done": "Fertig"
       }
@@ -2435,44 +2449,30 @@
         "daysLeftLabel": "Pro Testphase, noch {count} Tage"
       },
       "free": "Keine Kreditkarte erforderlich",
-      "label": "Starten Sie Ihre kostenlose Testphase",
+      "label": "Starte deine kostenlose Testphase",
       "title": "Pro 30 Tage kostenlos starten",
-      "lead": "Mit einem Klick wird Pro mit dem vollständigen empfohlenen Profil gestartet.",
-      "profile": "Das vollständige Pro Profil umfasst Verlauf, Push und E Mail Benachrichtigungen auf dem Telefon bei 60, 80 und 90 Prozent und beim Zurücksetzen, zusätzliche Konten und Cloud Messung von API Ausgaben.",
-      "progress": "Schritt {step} von {total}",
-      "back": "Zurück",
-      "cancel": "Jetzt nicht",
-      "alerts": {
-        "title": "Schalten Sie Ihre Benachrichtigungen ein",
-        "lead": "Jedes Fenster meldet sich, bevor es aufgebraucht ist.",
-        "threshold": "Bei {percent} Prozent",
-        "reset": "Wenn ein Fenster zurückgesetzt wird",
-        "continue": "Weiter"
-      },
+      "lead": "Ein Klick startet Pro. Über deine Hinweise entscheidest weiterhin du, in der Glocke.",
+      "profile": "Pro bringt Verlauf, Hinweise per Push und Mail bei 60, 80 und 90 Prozent und beim Zurücksetzen, zusätzliche Konten und die Messung von API Ausgaben über die Cloud.",
       "push": {
-        "title": "Push für diesen Browser",
-        "lead": "Eine Zeile auf Ihrem Bildschirm in dem Moment, in dem sich ein Fenster ändert. Eine Push Meldung enthält nie Nutzungsdetails, daher zeigt ein gesperrter Bildschirm nie eines an.",
-        "optional": "Optional: Erlauben Sie Browser Push Benachrichtigungen, wenn sich ein Fenster ändert. Eine Ablehnung blockiert Pro nicht.",
-        "ask": "Push erlauben",
+        "optional": "Optional: Erlaube Browser Push Benachrichtigungen, wenn sich ein Fenster ändert. Eine Ablehnung blockiert Pro nicht.",
         "granted": "Push ist für diesen Browser aktiviert.",
-        "denied": "Push ist in diesem Browser deaktiviert. Alles andere funktioniert, und Sie können es später erlauben.",
+        "denied": "Push ist in diesem Browser deaktiviert. Alles andere funktioniert, und du kannst es später erlauben.",
         "unsupported": "Dieser Browser unterstützt kein Push. Alles andere funktioniert.",
-        "start": "Meine Testphase starten",
         "working": "Wird gestartet"
       },
       "done": {
-        "title": "Pro wurde aktiviert",
-        "ends": "Ihre Testphase endet am {date}.",
-        "endsUnknown": "Ihre Testphase läuft 30 Tage.",
-      "lead": "Verlauf, Push und E Mail Benachrichtigungen bei 60, 80 und 90 Prozent und beim Zurücksetzen, zusätzliche Konten und Cloud Messung von API Ausgaben wurden aktiviert.",
-        "bars": "Meine Balken ansehen"
+        "title": "Deine Testphase läuft",
+        "emailOn": "Hinweise per Mail sind an.",
+        "emailOff": "Hinweise per Mail sind aus. Du kannst sie in der Glocke einschalten.",
+        "emailUnknown": "Wir konnten deine Hinweise per Mail nicht prüfen. Öffne die Glocke, um sie zu sehen."
       },
       "error": {
         "alreadyUsed": "Dieses Konto hatte bereits seine Testphase.",
-        "switchedOff": "Testphasen sind gerade nicht verfügbar. Versuchen Sie es später erneut.",
-        "unauthenticated": "Melden Sie sich erneut an, um Ihre Testphase zu starten.",
-        "rateLimited": "Zu viele Versuche. Versuchen Sie es gleich noch einmal.",
-        "unavailable": "Das hat nicht funktioniert. Es wurde nichts berechnet und nichts geändert.",
+        "switchedOff": "Testphasen sind gerade nicht verfügbar. Versuche es später erneut.",
+        "unauthenticated": "Melde dich erneut an, um deine Testphase zu starten.",
+        "rateLimited": "Zu viele Versuche. Versuche es gleich noch einmal.",
+        "unavailable": "Deine Testphase wurde nicht gestartet. Es wurde nichts berechnet. Versuche es erneut.",
+        "unconfirmed": "Wir konnten nicht bestätigen, ob deine Testphase läuft. Es wurde nichts berechnet. Du kannst es gefahrlos erneut versuchen.",
         "retry": "Erneut versuchen"
       }
     },
@@ -2490,12 +2490,12 @@
       },
       "expired": {
         "title": "Pro ist beendet",
-        "lead": "Ihre gespeicherten Pro Einstellungen blieben erhalten, und diese Dienste wurden beendet."
+        "lead": "Deine gespeicherten Pro Einstellungen blieben erhalten, und diese Dienste wurden beendet."
       },
     "lost": {
       "alerts": "{count} Alerts wurden gestoppt.",
       "noAlerts": "Keine Alerts wurden gestoppt.",
-        "history": "Ihr Verlauf wird dreißig Tage aufbewahrt und dann gelöscht.",
+        "history": "Dein Verlauf wird dreißig Tage aufbewahrt und dann gelöscht.",
         "multiAccount": "{count} zusätzliche Konten wurden gestoppt.",
         "hostedContext": "Cloud Messung von API Ausgaben: {status}.",
         "on": "aktiv",
@@ -2503,14 +2503,14 @@
         "loading": "Es wird gelesen, was gestoppt wurde.",
         "unavailable": "Was gestoppt wurde, konnte nicht gelesen werden."
       },
-      "restore": "Mit einem Abonnement kommt alles wie zuvor zurück. Ihre Einstellungen wurden behalten.",
+      "restore": "Mit einem Abonnement kommt alles wie zuvor zurück. Deine Einstellungen wurden behalten.",
       "prices": {
         "working": "Checkout wird geöffnet"
       },
-      "error": "Das hat nicht funktioniert. Es wurde nichts berechnet und nichts geändert."
+      "error": "Der Checkout wurde nicht geöffnet. Es wurde nichts berechnet. Versuche es erneut."
     },
     "phone": {
-      "button": "Auf Ihrem Telefon öffnen",
+      "button": "Auf deinem Telefon öffnen",
       "line": "Scanne den Code zur kostenlosen Anmeldung. Mit Pro kannst du am Computer einen Kopplungscode erstellen.",
       "download": "Desktop App holen",
       "qrAlt": "QR Code, der zur OpenLimiter Web App führt"
@@ -2518,7 +2518,7 @@
     "phonePairHint": "Code scannen oder eingeben (Pro)",
     "phoneInstall": {
       "add": "Zum Startbildschirm hinzufügen",
-      "androidMenu": "Tippen Sie auf ⋮, dann auf Zum Startbildschirm hinzufügen",
+      "androidMenu": "Tippe auf ⋮, dann auf Zum Startbildschirm hinzufügen",
       "ios": "Zum Startbildschirm",
       "share": "Teilen",
       "openSafari": "Zum Installieren in Safari öffnen"
@@ -2547,18 +2547,19 @@
       "installed": "Auf deinem Startbildschirm",
       "version": "Version",
       "unpair": "Dieses Handy entkoppeln",
-      "unpairing": "Wird entkoppelt"
+      "unpairing": "Wird entkoppelt",
+      "slotKept": "Dieses Handy zeigt dein Konto nicht mehr an. Wir konnten nicht bestätigen, dass sein Platz frei ist, daher zählt es vielleicht noch als eines deiner Geräte. Entferne es am Computer oder auf der Pro Seite."
     },
     "pairPage": {
       "retry": "Messungen aktualisieren",
       "defaultLabel": "Dieses Telefon",
       "bars": {
-        "title": "Ihr Kontingent",
-        "empty": "Noch keine Werte. Öffnen Sie OpenLimiter auf Ihrem Computer und verbinden Sie ein Tool."
+        "title": "Dein Kontingent",
+        "empty": "Noch keine Werte. Öffne OpenLimiter auf deinem Computer und verbinde ein Tool."
       },
       "reading": {
-        "title": "Ihr Kontingent wird gelesen",
-        "body": "Einen Moment. Dieses Telefon fragt nach den Werten, die Ihr Konto bereits synchronisiert hat."
+        "title": "Dein Kontingent wird gelesen",
+        "body": "Einen Moment. Dieses Telefon fragt nach den Werten, die dein Konto bereits synchronisiert hat."
       },
       "renewing": {
         "title": "Kopplung wird erneuert",
@@ -2570,13 +2571,13 @@
       },
       "offline": {
         "title": "Der Dienst hat nicht geantwortet",
-        "body": "An der Kopplung hat sich nichts geändert. Dieses Telefon versucht es von selbst erneut.",
+        "body": "Dieses Handy versucht es von selbst erneut.",
         "staleMark": "Veraltet"
       },
       "setup": {
         "reading": {
           "title": "Code wird gelesen",
-          "body": "Einen Moment. Bisher wurde nichts gesendet."
+          "body": "Einen Moment. Der Code wird geprüft."
         },
         "noCode": {
           "title": "Handy mit Pro koppeln",
@@ -2584,26 +2585,26 @@
         },
         "waiting": {
           "title": "Warten auf Bestätigung",
-          "computer": "Ihr Computer fragt, ob dieses Telefon vertrauenswürdig ist. Bestätigen Sie dort, dann geht diese Seite automatisch weiter.",
-          "check": "Prüfen Sie, ob der Desktop dieselben acht Zeichen anzeigt.",
+          "computer": "Dein Computer fragt, ob dieses Telefon vertrauenswürdig ist. Bestätige dort, dann geht diese Seite automatisch weiter.",
+          "check": "Prüfe, ob der Desktop dieselben acht Zeichen anzeigt.",
           "expires": "Dieser Code läuft in {seconds} Sekunden ab.",
-          "access": "Das Telefon erhält nur Lesezugriff. Es kann Ihr Konto niemals ändern oder etwas hochladen."
+          "access": "Das Telefon erhält nur Lesezugriff. Es kann dein Konto niemals ändern oder etwas hochladen."
         },
         "denied": {
           "title": "Der Desktop hat abgelehnt",
-          "body": "Die Kopplung wurde auf Ihrem Computer abgelehnt. Dieses Telefon hat daher nichts erhalten. Wenn Sie das nicht waren, starten Sie den Vorgang am Desktop neu und prüfen Sie den Code vor der Bestätigung."
+          "body": "Die Kopplung wurde auf deinem Computer abgelehnt. Dieses Telefon hat daher nichts erhalten. Wenn du das nicht warst, starte den Vorgang am Desktop neu und prüfe den Code vor der Bestätigung."
         },
         "expired": {
           "title": "Dieser Code ist abgelaufen",
-          "body": "Ein Kopplungscode ist zwei Minuten gültig und kann einmal verwendet werden. Erzeugen Sie am Desktop einen neuen Code und scannen Sie ihn erneut."
+          "body": "Ein Kopplungscode ist zwei Minuten gültig und kann einmal verwendet werden. Erzeuge am Desktop einen neuen Code und scanne ihn erneut."
         },
         "error": {
           "title": "Die Kopplung konnte nicht abgeschlossen werden",
-          "body": "Der Dienst hat nicht geantwortet. Daher wurde nichts gekoppelt und nichts geändert. Erzeugen Sie am Desktop einen neuen Code und scannen Sie ihn erneut."
+          "body": "Der Dienst hat nicht geantwortet, daher konnten wir die Kopplung nicht bestätigen. Wenn dein Computer dieses Handy schon anzeigt, entferne es dort. Zeige dann einen neuen Code an und scanne ihn."
         }
       },
       "codeEntry": {
-        "label": "Code von Ihrem Computer",
+        "label": "Code von deinem Computer",
         "pair": "Koppeln"
       },
       "pairedAs": "Gekoppelt als {label}",
@@ -2616,7 +2617,7 @@
     "cli": {
       "terminalTitle": "Terminal",
       "signInTerminal": "In einem Terminal anmelden",
-      "terminalLead": "Verbinden Sie Ihr Terminal mit diesem Konto"
+      "terminalLead": "Verbinde dein Terminal mit diesem Konto"
     },
     "desktopSignedIn": {
       "title": "Du bist angemeldet",
@@ -2624,10 +2625,10 @@
     },
     "cliPage": {
       "title": "In einem Terminal anmelden",
-      "lead": "Geben Sie den achtstelligen Code ein, der in Ihrem Terminal angezeigt wird.",
-      "compare": "Steht dieser Code in Ihrem Terminal?",
+      "lead": "Gib den achtstelligen Code ein, der in deinem Terminal angezeigt wird.",
+      "compare": "Steht dieser Code in deinem Terminal?",
       "requested": "{age} angefordert",
-      "access": "Mit Ihrer Zustimmung darf dieses Terminal Nutzungswerte und Kosten für APIs an dieses Konto senden. Zum Beenden führen Sie dort openlimiter logout aus.",
+      "access": "Mit deiner Zustimmung darf dieses Terminal Nutzungswerte und Kosten für APIs an dieses Konto senden. Zum Beenden führe dort openlimiter logout aus.",
       "codeLabel": "Terminal Code",
       "codePlaceholder": "ABCDEFGH",
       "deviceLabel": "Dein Terminal: {label}",
@@ -2637,19 +2638,19 @@
       "deny": "Ablehnen",
       "approving": "Wird bestätigt",
       "denying": "Wird abgelehnt",
-      "successTitle": "Terminal angemeldet",
-      "successBody": "Ihr Terminal ist angemeldet, kehren Sie dorthin zurück",
+      "successTitle": "Freigegeben",
+      "successBody": "Geh zurück zum Terminal, um abzuschließen.",
       "deniedTitle": "Anmeldung abgelehnt",
       "deniedBody": "Die Terminal Anmeldung wurde abgelehnt.",
-      "errorUnknownCode": "Dieser Code wurde nicht erkannt. Prüfen Sie den Code in Ihrem Terminal und versuchen Sie es erneut.",
-      "errorExpired": "Dieser Code ist abgelaufen. Führen Sie den Anmeldebefehl in Ihrem Terminal aus, um einen neuen Code zu erhalten.",
-      "errorAlreadyUsed": "Dieser Code wurde bereits verwendet. Führen Sie den Anmeldebefehl in Ihrem Terminal aus, um einen neuen Code zu erhalten.",
-      "errorDeviceCap": "Gerätelimit erreicht. Entfernen Sie ein Gerät in Ihren Kontoeinstellungen oder erweitern Sie Ihren Plan.",
-      "errorGeneric": "Der Dienst hat nicht geantwortet. Prüfen Sie Ihre Verbindung und versuchen Sie es erneut.",
+      "errorUnknownCode": "Dieser Code wurde nicht erkannt. Prüfe den Code in deinem Terminal und versuche es erneut.",
+      "errorExpired": "Dieser Code ist abgelaufen. Führe den Anmeldebefehl in deinem Terminal aus, um einen neuen Code zu erhalten.",
+      "errorAlreadyUsed": "Dieser Code wurde bereits verwendet. Führe den Anmeldebefehl in deinem Terminal aus, um einen neuen Code zu erhalten.",
+      "errorDeviceCap": "Dieses Konto hat schon fünf Geräte, mehr erlaubt kein Tarif. Entferne eines auf der Pro Seite und versuche es erneut.",
+      "errorGeneric": "Der Dienst hat nicht geantwortet. Prüfe deine Verbindung und versuche es erneut.",
       "tryAgain": "Anderen Code versuchen",
       "openDashboard": "Dashboard öffnen",
       "loadingTitle": "Sitzung wird geprüft",
-      "loadingBody": "Einen Moment. Ihr Anmeldestatus wird geprüft."
+      "loadingBody": "Einen Moment. Dein Anmeldestatus wird geprüft."
     },
     "cloud": {
       "observed": "Beobachtet {time}",
@@ -2659,13 +2660,15 @@
       "observationUnknown": "Alter der Beobachtung unbekannt",
       "stateAnnouncement": "Messung ist {state}",
       "title": "Über die Cloud messen",
-      "lead": "Ausgabenzähler, die die Cloud von selbst abfragt, sodass der Hub und Ihr Telefon sie lesen, ohne dass ein Gerät läuft.",
+      "lead": "Ausgabenzähler, die die Cloud von selbst abfragt, sodass der Hub und dein Telefon sie lesen, ohne dass ein Gerät läuft.",
       "needsPro": {
         "title": "Das ist eine Pro Funktion",
-        "body": "Starten Sie eine kostenlose Testphase, um Ausgaben über die Cloud zu messen, dreißig Tage lang ohne Karte."
+        "body": "Starte eine kostenlose Testphase, um Ausgaben über die Cloud zu messen, dreißig Tage lang ohne Karte."
       },
-      "disabled": "Das ist gerade deaktiviert. Versuchen Sie es später erneut.",
-      "unavailable": "Der Dienst hat nicht geantwortet. Versuchen Sie es erneut.",
+      "disabled": "Das ist gerade deaktiviert. Versuche es später erneut.",
+      "providerUnavailable": "Der Anbieter hat nicht geantwortet, daher wurde dieser Schlüssel nicht hinzugefügt. Versuche es später noch einmal.",
+      "unavailable": "Der Dienst hat nicht geantwortet. Versuche es erneut.",
+      "unconfirmed": "Wir konnten nicht bestätigen, ob der Schlüssel gespeichert wurde. Sieh in der Konfiguration nach, bevor du ihn noch einmal hinzufügst.",
       "empty": "Noch keine Schlüssel werden über die Cloud gemessen.",
       "pollNow": "Jetzt abfragen",
       "polling": "Wird abgefragt",
@@ -2685,7 +2688,7 @@
         "sentOnce": "Einmal über HTTPS gesendet und verschlüsselt gespeichert, nie wieder angezeigt.",
         "submit": "Hinzufügen",
         "submitting": "Wird hinzugefügt",
-        "error": "Dieser Schlüssel konnte nicht hinzugefügt werden. Prüfen Sie ihn und versuchen Sie es erneut."
+        "error": "Dieser Schlüssel konnte nicht hinzugefügt werden. Prüfe ihn und versuche es erneut."
       },
       "providerNames": {
         "anthropic_admin": "Anthropic (Adminschlüssel)",
@@ -2696,20 +2699,22 @@
       },
       "openRouter": {
         "title": "OpenRouter verbinden",
-        "body": "Melden Sie sich mit OpenRouters eigener Anmeldung an. Der ausgestellte Schlüssel wird verschlüsselt gespeichert und nie wieder angezeigt.",
+        "body": "Melde dich mit OpenRouters eigener Anmeldung an. Der ausgestellte Schlüssel wird verschlüsselt gespeichert und nie wieder angezeigt.",
         "connect": "Verbinden",
         "connecting": "Wird verbunden",
-        "error": "OpenRouter hat nicht geantwortet. Versuchen Sie es erneut."
+        "error": "OpenRouter hat nicht geantwortet. Versuche es erneut.",
+        "storage": "Dieser Browser kann nicht speichern, was die Anmeldung braucht. OpenRouter wurde deshalb nicht geöffnet. Verlasse den privaten Modus oder schaffe Speicherplatz und versuche es erneut."
       },
       "callback": {
         "authTitle": "Zum Fortfahren anmelden",
-        "authBody": "Ihre Sitzung ist abgelaufen. Melden Sie sich in der Zentrale an und verbinden Sie OpenRouter erneut.",
+        "authBody": "Deine Sitzung ist abgelaufen. Melde dich in der Zentrale an und verbinde OpenRouter erneut.",
         "title": "OpenRouter wird verbunden",
         "body": "Einen Moment. Anmeldung wird abgeschlossen und der Schlüssel gespeichert.",
         "successTitle": "OpenRouter verbunden",
         "successBody": "Der Schlüssel ist verschlüsselt gespeichert. Ausgaben werden ab jetzt über die Cloud gelesen.",
         "errorTitle": "OpenRouter konnte nicht verbunden werden",
-        "errorBody": "Es wurde nichts gespeichert. Versuchen Sie erneut, von der Konfiguration aus zu verbinden.",
+        "unconfirmedTitle": "OpenRouter ist vielleicht verbunden",
+        "errorBody": "Es wurde nichts gespeichert. Versuche erneut, von der Konfiguration aus zu verbinden.",
         "openDashboard": "Dashboard öffnen"
       }
     }

@@ -631,7 +631,34 @@ describe("the session route: the only place a secret becomes a cookie", () => {
   });
 
   it("clears both cookies on DELETE", async () => {
-    const response = await sessionDelete();
+    const fetched = vi.fn();
+    vi.stubGlobal("fetch", fetched);
+    const response = await sessionDelete(jsonRequest("https://openlimiter.com/app/pair/api/session"));
+    expect(response.cookies.get(PHONE_TOKEN_COOKIE)?.value).toBe("");
+    expect(response.cookies.get(PHONE_REFRESH_COOKIE)?.value).toBe("");
+    expect(fetched).not.toHaveBeenCalled();
+  });
+
+  /* The last three are the server before this release, a credential it no longer
+     knows, and no server at all: the phone forgets in every one of them, and
+     only the first answer may say that the account has its place back. */
+  it.each([
+    ["the server freed the place", () => Response.json({ unpaired: true }), true],
+    ["the server does not know the action", () => Response.json({ error: "unknown action" }, { status: 400 }), false],
+    ["the credential is spent", () => Response.json({ error: "refresh credential invalid" }, { status: 401 }), false],
+    ["the server cannot be reached", () => { throw new TypeError("offline"); }, false],
+  ] as const)("tells the server before it forgets: %s", async (_case, answer, freed) => {
+    const sent: Record<string, unknown>[] = [];
+    vi.stubGlobal("fetch", vi.fn(async (_url: string, init: RequestInit) => {
+      sent.push(JSON.parse(String(init.body)));
+      return answer();
+    }));
+    const response = await sessionDelete(jsonRequest(
+      "https://openlimiter.com/app/pair/api/session", undefined, `${PHONE_REFRESH_COOKIE}=credential.one`,
+    ));
+    expect(sent).toEqual([{ action: "phone_unpair", refresh_credential: "credential.one" }]);
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual({ ok: true, freed });
     expect(response.cookies.get(PHONE_TOKEN_COOKIE)?.value).toBe("");
     expect(response.cookies.get(PHONE_REFRESH_COOKIE)?.value).toBe("");
   });
@@ -1954,7 +1981,7 @@ describe("the pair page", () => {
     expect(mounted.container.textContent).toContain(hub.phoneTabs.usage);
   });
 
-  it("claims, receives approval, and establishes cookies without retaining credentials", async () => {
+  it.each([true, false])("claims, receives approval, and establishes cookies without retaining credentials, then unpairs (place freed: %s)", async (freed) => {
     vi.spyOn(Date, "now").mockReturnValue(NOW);
     window.history.replaceState(null, "", "/app/pair#code=ABCD2345");
     const seen: unknown[] = [];
@@ -1988,7 +2015,7 @@ describe("the pair page", () => {
             seen.push(JSON.parse(String(init.body)));
             sessionEstablished = true;
           }
-          return new Response(JSON.stringify({ ok: true }), { status: 200 });
+          return Response.json(init.method === "DELETE" ? { ok: true, freed } : { ok: true });
         },
         "/app/pair/api/read": () => sessionEstablished
           ? new Response(JSON.stringify({ body: { rows: [] } }), { status: 200 })
@@ -2023,6 +2050,7 @@ describe("the pair page", () => {
     await mounted.run(async () => { unpair.click(); await Promise.resolve(); });
     await findByText(mounted.container, hub.pairPage.setup.noCode.title);
     expect(readPhonePairMeta()).toBeNull();
+    expect(mounted.container.textContent?.includes(hub.phoneSettings.slotKept)).toBe(!freed);
   });
 
   it("clears the delivered credentials immediately on a definite cookie refusal", async () => {

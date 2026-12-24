@@ -1,5 +1,5 @@
 import type { SupabaseClient } from "@supabase/supabase-js";
-import { callProFunction, entitlementOf, type ProEntitlement } from "./pro";
+import { callProFunction, entitlementOf, proAccessState, readProAccount, type ProEntitlement } from "./pro";
 
 /**
  * The trial, and the checkout address it may lead to.
@@ -25,16 +25,18 @@ import { callProFunction, entitlementOf, type ProEntitlement } from "./pro";
 /**
  * Why a trial or a checkout did not happen.
  *
- * Five reasons rather than one, because each is a different sentence to a
+ * Six reasons rather than one, because each is a different sentence to a
  * reader: sign in again, you have already had this, slow down, the feature is
- * switched off right now, and something else went wrong.
+ * switched off right now, it did not start, and nobody could say whether it
+ * did.
  */
 export type TrialFailure =
   | "unauthenticated"
   | "alreadyUsed"
   | "rateLimited"
   | "switchedOff"
-  | "unavailable";
+  | "unavailable"
+  | "unconfirmed";
 
 export type TrialResult<T> = { ok: true; value: T } | { ok: false; reason: TrialFailure };
 
@@ -44,13 +46,14 @@ export type TrialResult<T> = { ok: true; value: T } | { ok: false; reason: Trial
  * 409 is the refusal that matters: this account has had its trial, or is
  * paying, and either way the answer is not "try again". 503 is the kill
  * switch the server puts in front of the trial and checkout, which is a
- * temporary state and says so rather than reading as a fault.
+ * temporary state and says so rather than reading as a fault, unless its body
+ * names the server's own fault.
  */
-export function trialFailureForStatus(status: number | null): TrialFailure {
+export function trialFailureForStatus(status: number | null, code: string | null = null): TrialFailure {
   if (status === 401) return "unauthenticated";
   if (status === 409) return "alreadyUsed";
   if (status === 429) return "rateLimited";
-  if (status === 503) return "switchedOff";
+  if (status === 503 && code !== "hosted service unavailable") return "switchedOff";
   return "unavailable";
 }
 
@@ -60,14 +63,22 @@ export function trialFailureForStatus(status: number | null): TrialFailure {
  * The entitlement that comes back is the refreshed one, so the surface that
  * called this can draw the new state without asking again and without a
  * reload. A call that succeeds but carries no readable entitlement is still a
- * success: the trial exists, and the next read will find it.
+ * success: the trial exists, and the next read will find it. A lost answer is
+ * not a refusal, so the plan itself is read before anything is said about it.
  */
 export async function startProTrial(
   client: SupabaseClient,
 ): Promise<TrialResult<ProEntitlement | null>> {
   const body: Record<string, unknown> = { action: "start_trial" };
   const result = await callProFunction<Record<string, unknown>>(client, "pro-service", body);
-  if (!result.ok) return { ok: false, reason: trialFailureForStatus(result.status) };
+  if (!result.ok) {
+    const reason = trialFailureForStatus(result.status, result.code);
+    if (reason !== "unavailable") return { ok: false, reason };
+    const account = await readProAccount(client);
+    if (!account.ok) return { ok: false, reason: "unconfirmed" };
+    const { entitlement } = account.value;
+    return proAccessState(entitlement) === "trial" ? { ok: true, value: entitlement } : { ok: false, reason };
+  }
   /* A 409 is the ordinary path (`result.ok` is false, above), but this guards
      the same refusal delivered as a 200 body: `{ error: "trial_already_used",
      entitlement }`. Either way this is never a success, and the wizard is

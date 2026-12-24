@@ -11,6 +11,7 @@ import { localePath } from "@/i18n/routing";
 import { detectInstallPath, runningInstalled } from "./install";
 import {
   PRO_ALERT_THRESHOLDS,
+  browserTimeZone,
   disablePhonePush,
   phonePreferences,
   pushCapability,
@@ -19,6 +20,7 @@ import {
   repairPhonePush,
   subscribeBrowserPush,
   saveProAlertPreference,
+  settlePushZone,
   type ProAlertChannel,
   type ProAlertFailure,
   type ProAlertPreference,
@@ -32,7 +34,8 @@ function emptyPreference(channel: ProAlertChannel): ProAlertPreference {
   return {
     channel,
     enabled: false,
-    timeZone: "UTC",
+    // Unknown until the server stores one, and then never guessed at on screen.
+    timeZone: "",
     quietStart: "22:00",
     quietEnd: "07:00",
     snoozedUntil: null,
@@ -90,9 +93,10 @@ export function NotificationSettings({
       const byChannel = new Map(result.value.preferences.map((row) => [row.channel, row]));
       const pushRow = byChannel.get("push") ?? emptyPreference("push");
       const rows = [
-        { ...pushRow, enabled: pushRow.enabled && result.value.pushRegistered },
+        await settlePushZone(client, { ...pushRow, enabled: pushRow.enabled && result.value.pushRegistered }),
         byChannel.get("email") ?? emptyPreference("email"),
       ];
+      if (!active) return;
       setEndpoint(endpoint);
       confirmedPreferences.current = rows;
       setPreferences(rows);
@@ -120,7 +124,7 @@ export function NotificationSettings({
     const result = await saveProAlertPreference(client, {
       channel: next.channel,
       enabled: next.enabled,
-      timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC",
+      timeZone: browserTimeZone(),
       quietStart: next.quietStart,
       quietEnd: next.quietEnd,
       snoozedUntil: next.snoozedUntil,
@@ -159,7 +163,9 @@ export function NotificationSettings({
       const result = await registerProPush(client, push.subscription, session, push.created);
       if (!result.ok) return failed(result.reason);
       setEndpoint(push.subscription.endpoint);
-      confirm({ ...preference, enabled: true });
+      const stored = await phonePreferences(client, session);
+      const row = stored.result.ok && stored.result.value.preferences.find(({ channel }) => channel === "push");
+      confirm(row ? await settlePushZone(client, row) : { ...preference, enabled: true });
     } finally {
       setBusy(false);
     }
@@ -239,7 +245,19 @@ export function NotificationSettings({
                       />
                     </label>
                   ))}
+                  {preference.timeZone !== "" && <p>{t("alerts.zone", { zone: preference.timeZone.replaceAll("_", " ") })}</p>}
                 </div>
+              )}
+              {preference.channel === "email" && (
+                <>
+                  <Switch
+                    label={t("alerts.detail")}
+                    checked={preference.detailConsentVersion !== null}
+                    disabled={busy}
+                    onChange={(on) => void save({ ...preference, detailConsentVersion: on ? "alert_email_detail_v1" : null })}
+                  />
+                  <p>{t("alerts.detailNote")}</p>
+                </>
               )}
               {preference.channel === "email" && preference.enabled && (
                 <Switch

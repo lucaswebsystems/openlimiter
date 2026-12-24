@@ -4,6 +4,7 @@ import { endPhoneSession } from "./phone-session";
 import { createSessionRuntime, type SessionRuntime } from "./session-poll";
 import { listCloudKeys, type CloudMeterKey } from "./cloud-meter";
 import { clearIntent, pendingIntent } from "./pending-intent";
+import { finishPhonePush } from "./pro-notifications";
 import { readProAccount, type ProEntitlement } from "./pro";
 import { readSyncedApiSpend, readSyncedUsage, type SyncedApiSpend, type SyncedUsageResult } from "./synced-usage";
 import type { Snapshot } from "../app/app/engine";
@@ -198,6 +199,7 @@ export function createAccountSessionRuntime(): AccountSessionRuntime {
       window.setTimeout(() => {
         if (!active || revision !== authRevision || turn !== generation) return;
         if (next) void refreshEntitlement();
+        void finishPhonePush(next);
       }, 0);
     });
   };
