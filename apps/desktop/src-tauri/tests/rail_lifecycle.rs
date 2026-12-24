@@ -5,6 +5,8 @@ mod data_rules;
 mod activity;
 #[path = "../src/cache_write.rs"]
 mod cache_write;
+#[path = "../src/cli_config.rs"]
+mod cli_config;
 #[path = "../src/connections.rs"]
 mod connections;
 #[path = "../src/credentials.rs"]

@@ -1354,8 +1354,8 @@ pub(crate) fn multi_account_enabled(store: &dyn SecretStore) -> bool {
 /// Local API spend tracking is available to every account. The hosted surface
 /// remains a Pro feature, so a valid signed grace token enables its sync row;
 /// malformed, expired, revoked or clock invalid state leaves the row local.
-pub(crate) fn api_spend_sync_enabled() -> bool {
-    current_status(&KeyringStore)
+pub(crate) fn api_spend_sync_enabled(store: &dyn SecretStore) -> bool {
+    current_status(store)
         .features
         .contains(&EntitlementFeature::ApiSpendBeta)
 }
@@ -2187,6 +2187,13 @@ async fn service_call(
     let access_token = crate::account::current_access_token(store)
         .await
         .map_err(map_account_failure)?;
+    if action == ProAction::HostedContext
+        && !crate::account::uploaded_usage_accounts(store)
+            .iter()
+            .any(|account| payload["account_id"] == *account)
+    {
+        return Err(ProFailure::InvalidInput);
+    }
     let (path, body) = service_request(action, payload, &device_id);
     let result = post_device_json(
         store,

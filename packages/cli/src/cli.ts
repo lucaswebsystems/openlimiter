@@ -192,7 +192,7 @@ import {
   isAborted,
   runDeviceLogin
 } from "./hub-auth.js";
-import { runSync, syncIsDue, recordSyncAttempt } from "./hub-sync.js";
+import { readSyncConsent, recordSyncAttempt, runSync, setSyncConsent, syncIsDue } from "./hub-sync.js";
 import {
   deleteSession,
   readSession,
@@ -983,10 +983,11 @@ async function refreshCommand(
       settled.ok ? settled.snapshots.filter((row) => row.provider === spec.provider) : [], now
     ));
     if (specs.length === 0) {
-      await triggerSyncAfterRefresh(dependencies, now);
+      const notices = await triggerSyncAfterRefresh(dependencies, now);
       return succeed([
         ACQUISITION_HEADER,
-        "SKIPPED the desktop app refreshed this cache inside the last interval"
+        "SKIPPED the desktop app refreshed this cache inside the last interval",
+        ...notices
       ].join(NEWLINE));
     }
     /* A round that got this far is proof a refresh can start on this machine. */
@@ -1052,10 +1053,11 @@ async function refreshCommand(
      * already runs off the status line's own path (`startRefreshBehind` spawns
      * it detached and never waits), so nothing here can add to a render.
      */
-    await triggerSyncAfterRefresh(dependencies, now);
+    const notices = await triggerSyncAfterRefresh(dependencies, now);
     return succeed([
       ACQUISITION_HEADER,
-      ...result.rows.map((row) => acquisitionLine(row, merged))
+      ...result.rows.map((row) => acquisitionLine(row, merged)),
+      ...notices
     ].join(NEWLINE));
   } catch {
     return fail(EXIT_FAILURE, "openlimiter refresh: the refresh did not complete.");
@@ -1149,7 +1151,7 @@ const help = [
   "openlimiter login [--open]",
   "openlimiter logout",
   "openlimiter whoami",
-  "openlimiter sync",
+  "openlimiter sync [on|off]",
   "openlimiter init",
   "openlimiter snapshot [--refresh]",
   "openlimiter statusline [--host claude|antigravity|grok|codex|shell]",
@@ -1181,7 +1183,7 @@ const help = [
   "statusline and ingest read JSON from standard input when it is piped in.",
   "openlimiter with no arguments runs setup: sign in, connect, show bars in.",
   "login opens the device code sign in; sync uploads one round to the hub when",
-  "a session exists, and refresh triggers it automatically after itself.",
+  "signed in with sync on. Refresh also syncs unless you run openlimiter sync off.",
   "refresh reads the logins your provider tools already stored on this machine",
   "and asks each provider for its own usage, at most once every 15 minutes, or",
   "about every 5 minutes for the Claude usage request once it is on. It stands",
@@ -2185,6 +2187,12 @@ async function persistRenewedSession(
   });
 }
 
+const SYNC_ON = "Sync is on.";
+const SYNC_OFF = "Sync is off. To turn it on, run openlimiter sync on.";
+const SYNC_UNREADABLE = "Could not read the sync setting.";
+const PROVIDERS_UNREADABLE = "Could not read provider settings.";
+const SYNC_SAVE_FAILED = "Could not save the sync setting.";
+
 /**
  * Build and upload one sync envelope, from the CLI's own explicit command.
  *
@@ -2193,18 +2201,30 @@ async function persistRenewedSession(
  * is refreshed first, and a hub side revocation ends the session rather than
  * being treated as an ordinary network failure.
  */
-async function syncCommand(dependencies: CliDependencies, now: string): Promise<CliResult> {
-  return await withSessionLock(dependencies.stateDirectory ?? resolveStateDirectory(),
-    async () => await syncCommandLocked(dependencies, now));
+async function syncCommand(dependencies: CliDependencies, now: string, args: readonly string[] = []): Promise<CliResult> {
+  const directory = dependencies.stateDirectory ?? resolveStateDirectory();
+  if (args.length !== 0) {
+    if (args.length !== 1 || (args[0] !== "on" && args[0] !== "off")) return fail(EXIT_USAGE, "openlimiter sync [on|off]");
+    try {
+      await setSyncConsent(directory, args[0] === "on");
+      return succeed(args[0] === "on" ? SYNC_ON : SYNC_OFF);
+    } catch {
+      return fail(EXIT_FAILURE, SYNC_SAVE_FAILED);
+    }
+  }
+  return await withSessionLock(directory, async () => await syncCommandLocked(dependencies, now));
 }
 
 async function syncCommandLocked(dependencies: CliDependencies, now: string): Promise<CliResult> {
   const directory = dependencies.stateDirectory ?? resolveStateDirectory();
+  const choice = await readSyncConsent(directory);
+  if (choice === false) return succeed(SYNC_OFF);
+  if (choice === null) return fail(EXIT_FAILURE, SYNC_UNREADABLE);
+  await recordSyncAttempt(directory, now);
   const session = await readSession(directory);
   if (session === null) {
     return fail(EXIT_FAILURE, "openlimiter sync: not signed in, run openlimiter login.");
   }
-  await recordSyncAttempt(directory, now);
   const renewal = await ensureFreshSession(session, now, dependencies.environment, dependencies.hubTransport);
   if (renewal.kind === "revoked") {
     await deleteSession(directory);
@@ -2231,6 +2251,9 @@ async function syncCommandLocked(dependencies: CliDependencies, now: string): Pr
       "Synced: accepted, tier " + (result.tier ?? "free") + ", rows " + String(result.rows) + "."
     );
   }
+  if (result.kind === "off") return succeed(SYNC_OFF);
+  if (result.kind === "unreadable") return fail(EXIT_FAILURE, SYNC_UNREADABLE);
+  if (result.kind === "providers_unreadable") return fail(EXIT_FAILURE, PROVIDERS_UNREADABLE);
   if (result.kind === "nothing_to_sync") return succeed("openlimiter sync: nothing to sync yet.");
   if (result.kind === "revoked") {
     await deleteSession(directory);
@@ -2251,20 +2274,20 @@ async function syncCommandLocked(dependencies: CliDependencies, now: string): Pr
  * Called only from `refreshCommand`, which already runs off the status line's
  * own path (see `startRefreshBehind`): a round started from a status line
  * spawns this whole command detached and never waits on it, so nothing here
- * can add to the milliseconds a render takes. Every failure is swallowed: a
- * refresh that could not sync still refreshed, and a hub that is unconfigured,
- * unreachable or has revoked this device is not this command's business to
- * report.
+ * can add to the milliseconds a render takes. Report unreadable local choices
+ * without failing the refresh or printing a hub error.
  */
 async function triggerSyncAfterRefresh(
   dependencies: CliDependencies,
   now: string
-): Promise<void> {
+): Promise<string[]> {
   try {
-    await syncCommand(dependencies, now);
+    const result = await syncCommand(dependencies, now);
+    if (result.stderr === SYNC_UNREADABLE || result.stderr === PROVIDERS_UNREADABLE) return [result.stderr];
   } catch {
     /* A refresh that could not sync still refreshed. */
   }
+  return [];
 }
 
 /* -------------------------------------------------------------- setup */
@@ -2559,7 +2582,7 @@ export async function runCli(
     if (command === "login") return await loginCommand(dependencies, argumentsList);
     if (command === "logout") return await logoutCommand(dependencies);
     if (command === "whoami") return await whoamiCommand(dependencies);
-    if (command === "sync") return await syncCommand(dependencies, now);
+    if (command === "sync") return await syncCommand(dependencies, now, argumentsList.slice(1));
     if (command === "init") return await initCommand(dependencies);
     if (command === "snapshot") {
       return await snapshotCommand(dependencies, argumentsList, now);

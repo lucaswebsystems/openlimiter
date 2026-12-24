@@ -53,6 +53,26 @@ export const ALERTS_EN = Object.freeze({
 });
 
 export const MENU_EN = Object.freeze({ tools: "Tools", preset: "Theme preset", agentAlerts: "Agent alerts" });
+
+const SYNC_COPY = {
+  en: ["Sync usage percentages", "Could not read the sync setting.", "Keep sync off"],
+  "pt-BR": ["Sincronizar percentuais de uso", "Não foi possível ler a opção de sincronização.", "Manter desativada"],
+  es: ["Sincronizar porcentajes de uso", "No se pudo leer la opción de sincronización.", "Mantener desactivada"],
+  de: ["Nutzung in Prozent synchronisieren", "Die Einstellung zur Synchronisierung ist nicht lesbar.", "Ausgeschaltet lassen"],
+  ja: ["使用率を同期", "同期設定を読み取れません。", "同期をオフにする"],
+};
+
+export function paintSyncChoice(input, label, keepOff, status, locale = navigator.language) {
+  const language = locale.split("-")[0];
+  const [normal, warning, off] = SYNC_COPY[language === "pt" ? "pt-BR" : language] ?? SYNC_COPY.en;
+  const unreadable = status.syncUnreadable === true;
+  input.checked = !unreadable && status.syncEnabled === true;
+  label.textContent = unreadable ? warning : normal;
+  // A person must be able to confirm off without first turning sync on.
+  keepOff.textContent = off;
+  keepOff.hidden = !unreadable;
+}
+
 export const CAPTIONS_EN = Object.freeze({
   title: say("terminalCaptions"),
   short: say("terminalCaptionsShort"),

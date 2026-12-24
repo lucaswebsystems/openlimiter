@@ -20,13 +20,18 @@
  * retried, never fought.
  */
 import { randomUUID, createHash } from "node:crypto";
+import { lstat } from "node:fs/promises";
 import path from "node:path";
 import {
+  PROVIDER_CODES,
   canonicalJson,
   freshness,
+  opaqueAccountId,
   prepareStateDirectory,
+  projectSnapshots,
   readJsonFileSafely,
   resolveStateDirectory,
+  withStateLock,
   writeFileAtomically,
   isSnapshotDisplayEligible,
   type Snapshot
@@ -37,8 +42,59 @@ import { withSessionLock } from "./session.js";
 export const SYNC_CURSOR_FILE_NAME = "openlimiter-sync-cursor.json";
 export const OPENROUTER_BASELINE_FILE_NAME = "openlimiter-openrouter-baseline.json";
 const SYNC_ATTEMPT_FILE_NAME = "openlimiter-sync-attempt.json";
+const SYNC_CONSENT_FILE_NAME = "sync-consent.json";
+
+// A dangling link can look missing to open on Windows. Only absence is a default.
+async function syncFile(directory: string, name: string, limit?: number): Promise<unknown> {
+  const file = path.join(directory, name);
+  const result = await readJsonFileSafely(file, limit);
+  if (result.ok) return result.value;
+  if (result.reason === "missing") {
+    try { await lstat(file); } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") return undefined;
+    }
+  }
+  return null;
+}
+
+async function syncChoice(directory: string): Promise<{ enabled: boolean; resetDesktop: boolean } | null> {
+  const value = await syncFile(directory, SYNC_CONSENT_FILE_NAME, 1024);
+  if (value === undefined) return { enabled: true, resetDesktop: false };
+  if (!isRecord(value) || value["version"] !== 1 || typeof value["enabled"] !== "boolean" ||
+      (value["resetDesktop"] !== undefined && typeof value["resetDesktop"] !== "boolean") ||
+      Object.keys(value).some((key) => !["version", "enabled", "resetDesktop"].includes(key))) return null;
+  return { enabled: value["enabled"], resetDesktop: value["resetDesktop"] === true };
+}
+
+export async function readSyncConsent(directory: string): Promise<boolean | null> {
+  return (await syncChoice(directory))?.enabled ?? null;
+}
+
+async function discardPending(directory: string): Promise<void> {
+  const raw = await syncFile(directory, SYNC_CURSOR_FILE_NAME);
+  if (raw === undefined) return;
+  if (!isRecord(raw) || raw["version"] !== 1 || typeof raw["deviceId"] !== "string" ||
+      !isSafeSequence(raw["sequence"])) throw new Error("Unreadable sync cursor");
+  const cursor = normalizeCursor(raw, raw["deviceId"]);
+  await saveCursor(directory, cursorSettled(cursor, cursor.sequence));
+}
+
+export async function setSyncConsent(directory: string, enabled: boolean): Promise<void> {
+  await withStateLock(directory, async (owned) => {
+    const before = await syncChoice(directory);
+    // The terminal cannot clear the desktop keyring itself. Keep the reset
+    // until the desktop acknowledges it, even across an immediate off and on.
+    const resetDesktop = !enabled || !before?.enabled || before.resetDesktop;
+    if (enabled && !before?.enabled) await discardPending(directory);
+    if (!await owned()) throw new Error("Lost settings lock");
+    await writeFileAtomically(path.join(directory, SYNC_CONSENT_FILE_NAME),
+      canonicalJson({ version: 1, enabled, resetDesktop }));
+    if (!enabled) await discardPending(directory);
+  });
+}
 
 export async function syncIsDue(directory: string, now: string): Promise<boolean> {
+  if (await readSyncConsent(directory) !== true) return false;
   const result = await readJsonFileSafely(path.join(directory, SYNC_ATTEMPT_FILE_NAME));
   const at = result.ok && isRecord(result.value) ? result.value["at"] : undefined;
   const age = typeof at === "string" ? Date.parse(now) - Date.parse(at) : NaN;
@@ -580,12 +636,73 @@ export interface RunSyncOptions {
 }
 
 export type SyncResult =
+  | { readonly kind: "off" | "unreadable" | "providers_unreadable" }
   | { readonly kind: "nothing_to_sync" }
   | { readonly kind: "accepted"; readonly rows: number; readonly tier: string | null }
   | { readonly kind: "revoked" }
   | { readonly kind: "rejected" }
   | { readonly kind: "sequence_mismatch" }
   | { readonly kind: "unavailable" };
+
+// Only a complete, recent scan can vouch for detected accounts. Switches
+// and pauses are explicit choices and do not expire with the scan.
+async function syncSnapshots({ directory, snapshots, now }: RunSyncOptions): Promise<Snapshot[] | null> {
+  const [disabled, connections, policy] = await Promise.all([
+    syncFile(directory, "provider-switches.json"),
+    syncFile(directory, "connections.json"),
+    syncFile(directory, "detection-policy.json", 65_536)
+  ]);
+  const codes: readonly string[] = PROVIDER_CODES.filter((code) => code !== "MANUAL");
+  const allowed = new Set(codes);
+  if (disabled !== undefined) {
+    if (!Array.isArray(disabled)) return null;
+    for (const id of disabled) {
+      if (typeof id !== "string" || !/^[a-z0-9_]+$/u.test(id)) return null;
+      allowed.delete(id.toUpperCase());
+    }
+  }
+  const active = new Map<string, Set<string>>();
+  if (policy !== undefined) {
+    if (!isRecord(policy) || !isRecord(policy["accounts"]) || !isSafeSequence(policy["scanned_at"]) ||
+        Object.keys(policy).length !== 2) return null;
+    for (const [code, ids] of Object.entries(policy["accounts"])) {
+      if (!Array.isArray(ids) || ids.length > 128 || !ids.every((id) =>
+        typeof id === "string" && id.length > 0 && Buffer.byteLength(id) <= 512 && !/\p{Cc}/u.test(id))) return null;
+      if (codes.includes(code)) active.set(code, new Set(ids));
+    }
+    const age = Date.parse(now) - policy["scanned_at"];
+    if (active.size !== codes.length || !(age >= 0 && age < 7 * 86_400_000)) active.clear();
+  }
+  const paused = new Set<string>();
+  if (connections !== undefined) {
+    if (!isRecord(connections) || connections["version"] !== 4 || !Array.isArray(connections["connections"]) ||
+        connections["connections"].length > 100) return null;
+    for (const record of connections["connections"]) {
+      if (!isRecord(record) || typeof record["provider_id"] !== "string" || typeof record["id"] !== "string" ||
+          (record["pause_reason"] != null && typeof record["pause_reason"] !== "string") ||
+          (record["codex_account_id"] != null && typeof record["codex_account_id"] !== "string")) return null;
+      const code = record["provider_id"].toUpperCase();
+      if (!allowed.has(code)) continue;
+      const id = code === "OPENROUTER" ? record["id"] : code === "CODEX" && typeof record["codex_account_id"] === "string"
+        ? opaqueAccountId("CODEX", record["codex_account_id"]) : null;
+      if (record["pause_reason"] == null) {
+        // Other readings are named after a login only the desktop can open, so
+        // the scan alone cannot tell which of them this connection vouches for.
+        if (id === null) active.delete(code);
+        else active.get(code)?.add(id);
+      } else if (id !== null && (record["pause_reason"] === "paused_by_user" || !active.get(code)?.has(id))) {
+        // Only a person's own pause outranks a login found on this computer.
+        paused.add(code + ":" + id);
+      }
+    }
+  }
+  for (const row of snapshots) {
+    if (row.provider === "ANTIGRAVITY" && row.accountId && row.provenance?.sourceKind === "statusline_payload" &&
+        row.provenance.observedVia === "antigravity_cli_statusline") active.get(row.provider)?.add(row.accountId);
+  }
+  return projectSnapshots(snapshots.filter((row) => allowed.has(row.provider) && row.availability === undefined &&
+    !paused.has(row.provider + ":" + (row.accountId ?? "default"))), now, active).snapshots;
+}
 
 /**
  * One upload, on the version 2 contract, with the same three way ending the
@@ -594,10 +711,14 @@ export type SyncResult =
  * conflict names the hub's own sequence and is retried once.
  */
 async function runSyncLocked(options: RunSyncOptions): Promise<SyncResult> {
-  const usageSamples = usageSamplesFromSnapshots(options.snapshots, options.now);
+  const consent = await readSyncConsent(options.directory);
+  if (consent !== true) return { kind: consent === false ? "off" : "unreadable" };
+  const snapshots = await syncSnapshots(options);
+  if (snapshots === null) return { kind: "providers_unreadable" };
+  const usageSamples = usageSamplesFromSnapshots(snapshots, options.now);
   const room = Math.max(0, SYNC_MAX_ROWS - usageSamples.length);
   const apiSpendSamples = (await apiSpendSamplesFromSnapshots(
-    options.snapshots,
+    snapshots,
     options.now,
     options.directory
   )).slice(0, room);
@@ -617,23 +738,35 @@ async function runSyncLocked(options: RunSyncOptions): Promise<SyncResult> {
       usageSamples,
       apiSpendSamples
     );
-    resumed = null;
-    cursor = cursorAwaiting(cursor, envelope);
-    await saveCursor(options.directory, cursor);
     const request = syncSnapshotsRequest(options.environment, options.token, envelope);
     if (request === null) return { kind: "rejected" };
     let reply;
-    try {
-      reply = await options.transport(request);
-    } catch {
-      try {
-        /* The first failure is a lost reply, not a refusal, so the exact
-           same bytes go again under the same event id. */
-        reply = await options.transport(request);
-      } catch {
-        return { kind: "unavailable" };
-      }
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      // Start the request under the settings lock, but never wait for the
+      // network there. Off can clear either cursor while a reply is missing.
+      const started = await withStateLock(options.directory, async (owned) => {
+        const current = await syncSnapshots(options);
+        if (current === null) return { kind: "providers_unreadable" } as const;
+        if (canonicalJson(current) !== canonicalJson(snapshots)) return { kind: "nothing_to_sync" } as const;
+        const choice = await readSyncConsent(options.directory);
+        if (choice !== true) {
+          if (choice === false && await owned()) await discardPending(options.directory);
+          return { kind: choice === false ? "off" : "unreadable" } as const;
+        }
+        if (resumed || attempt > 0) {
+          const saved = await loadCursor(options.directory, options.deviceId);
+          if (saved.pendingEventId !== envelope.event_id) return { kind: "nothing_to_sync" } as const;
+        }
+        if (!await owned()) return { kind: "unavailable" } as const;
+        if (!resumed && attempt === 0) await saveCursor(options.directory, cursorAwaiting(cursor, envelope));
+        return { kind: "sent", reply: options.transport(request).catch(() => null) } as const;
+      });
+      if (started.kind !== "sent") return started;
+      reply = await started.reply;
+      if (reply) break;
     }
+    if (!reply) return { kind: "unavailable" };
+    resumed = null;
     if (reply.status === 401) return { kind: "revoked" };
     const outcome = classifySyncReply(
       reply.status,

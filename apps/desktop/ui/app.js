@@ -42,7 +42,7 @@ import {
 import { providerCode, providerName, say } from "./names.js";
 import { createOrderStore, ORDER_CHANGED_EVENT, reorderList } from "./reorder.js";
 import { renderPlanCap } from "./plan-cap.js";
-import { refreshDesktopTrial, renderSettings, tickDesktopTrial, useOrderStore, wireUpdates } from "./settings.js";
+import { paintSyncChoice, refreshDesktopTrial, renderSettings, tickDesktopTrial, useOrderStore, wireUpdates } from "./settings.js";
 import { mountAgents } from "./agents.js";
 import { keyRepaintGate, keyRows, proEntitled, refreshEntitlement, renderKeys, renderPro, saveOpenrouterConnection } from "./pro.js";
 /* The phone panel and the device list it produces. Both live behind an
@@ -155,6 +155,8 @@ const elements = {
   menuEmail: document.getElementById("menu-account-email"),
   menuBackend: document.getElementById("menu-backend-state"),
   menuSync: document.getElementById("menu-sync"),
+  menuSyncLabel: document.querySelector("#menu-signed-in .menu-line > span"),
+  menuSyncOff: document.getElementById("menu-sync-off"),
   menuUpdate: document.getElementById("menu-update"),
   menuLogout: document.getElementById("menu-logout"),
   menuSignIn: document.getElementById("menu-signin"),
@@ -267,12 +269,11 @@ function applyAccountState(status) {
     : "Signed out";
   elements.menuBackend.textContent =
     status.backendReachable === false && signedIn ? "Cached session" : "";
-  elements.menuSync.checked = status.syncEnabled !== false;
+  paintSyncChoice(elements.menuSync, elements.menuSyncLabel, elements.menuSyncOff, status);
   elements.offlineBanner.hidden = !(signedIn && status.backendReachable === false);
-  /* Signed out, the menu offers Sign in instead of a switch that has nothing
-     to switch and a sign out that has nothing to end. */
+  /* A locked store can hide the session too. Keep the repair available. */
   if (elements.menuSignIn !== null) elements.menuSignIn.hidden = signedIn;
-  if (elements.menuSignedIn !== null) elements.menuSignedIn.hidden = !signedIn;
+  if (elements.menuSignedIn !== null) elements.menuSignedIn.hidden = !signedIn && !status.syncUnreadable;
   if (elements.menuLogout !== null) elements.menuLogout.hidden = !signedIn;
   if (signedIn) void renderDevices();
   setPairingAccountState(signedIn);
@@ -497,9 +498,7 @@ async function runSignIn(action, provider, working, pressed) {
   }
   applyAccountState(result.value);
   void refreshEntitlement();
-  if (result.value.syncEnabled !== false) {
-    void accountSyncConfiguredSnapshot(readConfiguredProviders());
-  }
+  syncConfigured();
   setSignInBusy(false);
   showSignedIn(signedInSentence(result.value.email));
   void refresh();
@@ -646,13 +645,20 @@ document.getElementById("pair-phone")?.addEventListener("click", (event) => {
   elements.phoneButton?.click();
 });
 
-elements.menuSync?.addEventListener("change", () => {
-  const requested = elements.menuSync.checked;
-  void accountSetSync(requested).then((result) => {
-    if (result.ok) applyAccountState(result.value);
-    else elements.menuSync.checked = !requested;
-  });
-});
+async function chooseSync(enabled) {
+  elements.menuSync.disabled = elements.menuSyncOff.disabled = true;
+  const result = await accountSetSync(enabled);
+  if (result.ok) applyAccountState(result.value);
+  else {
+    // A refused write can leave sync on. Show what is actually saved.
+    const saved = await accountStatus();
+    paintSyncChoice(elements.menuSync, elements.menuSyncLabel, elements.menuSyncOff,
+      saved.ok ? saved.value : { syncUnreadable: true });
+  }
+  elements.menuSync.disabled = elements.menuSyncOff.disabled = false;
+}
+elements.menuSync?.addEventListener("change", () => void chooseSync(elements.menuSync.checked));
+elements.menuSyncOff?.addEventListener("click", () => void chooseSync(false));
 
 elements.menuWhatsNew = document.getElementById("menu-whats-new");
 elements.menuWhatsNew?.addEventListener("click", () => { void openWhatsNew(); });
@@ -674,6 +680,12 @@ window.addEventListener("focus", () => {
   if (!signedIn) return;
   void refreshDesktopTrial();
   void refreshEntitlement();
+  // The terminal may have changed the choice while this window was away.
+  void accountStatus().then((result) => {
+    if (result.ok && !elements.menuSync.disabled) {
+      paintSyncChoice(elements.menuSync, elements.menuSyncLabel, elements.menuSyncOff, result.value);
+    }
+  });
 });
 
 /* The three Settings blocks, mounted once the plan is read. */
@@ -1185,6 +1197,11 @@ void initWhatsNew().catch(() => {
   // Release notes must not prevent startup if the local resource is unavailable.
 });
 
+function syncConfigured() {
+  const removed = readRemovedProviders();
+  void accountSyncConfiguredSnapshot(readConfiguredProviders().filter((code) => !removed.includes(code)));
+}
+
 /* The account is read once at launch: the menu, the phone panel, the plan
    and the offer under the first bar all wait on this answer. */
 void accountStatus().then(async (result) => {
@@ -1192,9 +1209,7 @@ void accountStatus().then(async (result) => {
   applyAccountState(result.value);
   await readPlan();
   await renderSettings(elements.settingsMount);
-  if (result.value.syncEnabled !== false) {
-    void accountSyncConfiguredSnapshot(readConfiguredProviders());
-  }
+  syncConfigured();
 }, () => {});
 
 initFirstRun({
@@ -1231,7 +1246,7 @@ document.addEventListener("visibilitychange", () => {
   if (document.visibilityState === "visible" && Date.now() - lastUpdateCheck > UPDATE_RECHECK_AFTER) checkForUpdatesQuietly();
 });
 window.addEventListener("openlimiter:providers-changed", () => {
-  void accountSyncConfiguredSnapshot(readConfiguredProviders());
+  syncConfigured();
   void refresh();
 });
 window.setInterval(() => {

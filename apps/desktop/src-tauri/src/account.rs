@@ -20,6 +20,8 @@ use crate::net::OPENLIMITER_USER_AGENT;
 
 const ACCOUNT_CREDENTIAL_ID: &str = "openlimiter-account-session";
 const SYNC_SETTING_CREDENTIAL_ID: &str = "openlimiter-sync-enabled";
+const SYNC_CONSENT_FILE: &str = "sync-consent.json";
+const CLI_CURSOR_FILE: &str = "openlimiter-sync-cursor.json";
 const SYNC_DEVICE_CREDENTIAL_ID: &str = "openlimiter-sync-device-id";
 const SYNC_CURSOR_CREDENTIAL_ID: &str = "openlimiter-sync-cursor";
 const CONFIGURED_PROVIDERS_CREDENTIAL_ID: &str = "openlimiter-configured-providers";
@@ -242,6 +244,7 @@ pub struct AccountStatus {
     pub signed_in: bool,
     pub email: Option<String>,
     pub sync_enabled: bool,
+    pub sync_unreadable: bool,
     pub backend_reachable: bool,
 }
 
@@ -394,11 +397,134 @@ fn record_plain_failure(
     failure
 }
 
-fn sync_enabled_from(store: &dyn SecretStore) -> bool {
-    match store.read_secret(SYNC_SETTING_CREDENTIAL_ID) {
-        Ok(value) => value.as_str() != "false",
-        Err(_) => true,
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+struct SyncConsent {
+    version: u8,
+    enabled: bool,
+    #[serde(default)]
+    reset_desktop: bool,
+}
+
+fn read_consent(directory: &Path) -> Result<Option<SyncConsent>, AccountFailure> {
+    match crate::fsx::bounded_read_result(&directory.join(SYNC_CONSENT_FILE), 1024) {
+        Err(crate::fsx::ReadFailure::Missing) => Ok(None),
+        Ok(text) => match serde_json::from_str::<SyncConsent>(&text) {
+            Ok(choice) if choice.version == 1 => Ok(Some(choice)),
+            _ => Err(AccountFailure::Storage),
+        },
+        Err(_) => Err(AccountFailure::Storage),
     }
+}
+
+fn discard_desktop_pending(store: &dyn SecretStore) -> Result<(), AccountFailure> {
+    let raw = match store.read_secret(SYNC_CURSOR_CREDENTIAL_ID) {
+        Err(CredentialError::NotFound) => return Ok(()),
+        Err(CredentialError::Store) => return Err(AccountFailure::Storage),
+        Ok(raw) => raw,
+    };
+    let cursor: SyncCursor = serde_json::from_str(&raw).map_err(|_| AccountFailure::Storage)?;
+    let settled = cursor.settled(cursor.sequence);
+    if cursor != settled {
+        save_cursor(store, &settled)?;
+    }
+    Ok(())
+}
+
+// The terminal may be closed. Keep the accepted sequence for its next upload.
+fn discard_terminal_pending(directory: &Path) -> Result<(), AccountFailure> {
+    let path = directory.join(CLI_CURSOR_FILE);
+    let text = match crate::fsx::bounded_read_result(&path, crate::fsx::MAX_STATE_FILE_BYTES) {
+        Err(crate::fsx::ReadFailure::Missing) => return Ok(()),
+        Err(_) => return Err(AccountFailure::Storage),
+        Ok(text) => text,
+    };
+    let mut cursor: serde_json::Value =
+        serde_json::from_str(&text).map_err(|_| AccountFailure::Storage)?;
+    if cursor["version"] != 1 || !cursor["deviceId"].is_string() || !cursor["sequence"].is_u64() {
+        return Err(AccountFailure::Storage);
+    }
+    let fields = cursor.as_object_mut().ok_or(AccountFailure::Storage)?;
+    fields.retain(|key, _| !matches!(key.as_str(),
+        "pendingEventId" | "pendingSequence" | "pendingObservedAt" | "pendingDigest"));
+    crate::fsx::atomic_write(&path, &cursor.to_string()).map_err(|_| AccountFailure::Storage)
+}
+
+// Only a missing file can inherit a keyring value. A failed migration leaves
+// an explicit unknown choice, so even a terminal without a keyring stops.
+fn sync_choice(store: &dyn SecretStore, requested: Option<bool>) -> Result<bool, AccountFailure> {
+    let directory = crate::state::state_directory().ok_or(AccountFailure::Storage)?;
+    if requested.is_none() {
+        if let Some(choice) = read_consent(&directory)? {
+            if !choice.reset_desktop {
+                return Ok(choice.enabled);
+            }
+        }
+    }
+    crate::cli_config::with_lock(&directory, |held| {
+        let previous = read_consent(&directory);
+        let (enabled, reset) = if let Some(enabled) = requested {
+            let reset = !enabled || !matches!(previous, Ok(Some(SyncConsent {
+                enabled: true, reset_desktop: false, ..
+            })));
+            (Some(enabled), reset)
+        } else {
+            match previous? {
+                Some(choice) if !choice.reset_desktop => return Ok(choice.enabled),
+                Some(choice) => (Some(choice.enabled), true),
+                None => {
+                    let legacy = match store.read_secret(SYNC_SETTING_CREDENTIAL_ID) {
+                        Err(CredentialError::NotFound) => Some(true),
+                        Ok(value) if value.as_str() == "true" => Some(true),
+                        Ok(value) if value.as_str() == "false" => Some(false),
+                        _ => None,
+                    };
+                    (legacy, legacy == Some(false))
+                }
+            }
+        };
+        let write = |pending: bool| {
+            if !held.owned() {
+                return Err(AccountFailure::Storage);
+            }
+            let value = serde_json::json!({"version":1, "enabled":enabled, "resetDesktop":pending});
+            crate::fsx::atomic_write(&directory.join(SYNC_CONSENT_FILE), &value.to_string())
+                .map_err(|_| AccountFailure::Storage)
+        };
+        // Block both writers before cleanup. A terminal that already turned
+        // sync on again may have a new pending event of its own.
+        if reset && enabled == Some(true) && requested.is_some() {
+            discard_terminal_pending(&directory)?;
+        }
+        write(reset)?;
+        let enabled = enabled.ok_or(AccountFailure::Storage)?;
+        // A downgrade still reads this copy. It never overrides the file.
+        let _ = store.store_secret(SYNC_SETTING_CREDENTIAL_ID, if enabled { "true" } else { "false" });
+        if !enabled {
+            discard_terminal_pending(&directory)?;
+        }
+        if reset && discard_desktop_pending(store).is_ok() {
+            write(false)?;
+        }
+        Ok(enabled)
+    }).map_err(|_| AccountFailure::Storage)?
+}
+
+pub(crate) fn migrate_sync_settings(store: &dyn SecretStore) {
+    let _ = sync_choice(store, None);
+    let Some(directory) = crate::state::state_directory() else { return };
+    let _ = crate::cli_config::with_lock(&directory, |held| {
+        // The terminal cannot update the downgrade copy. Retry a refused
+        // write here too, without using the old entry to decide consent.
+        if let Ok(Some(choice)) = read_consent(&directory) {
+            let value = if choice.enabled { "true" } else { "false" };
+            if !store.read_secret(SYNC_SETTING_CREDENTIAL_ID).is_ok_and(|old| old.as_str() == value)
+                && held.owned()
+            {
+                let _ = store.store_secret(SYNC_SETTING_CREDENTIAL_ID, value);
+            }
+        }
+    });
 }
 
 fn normalize_configured_providers(values: Vec<String>) -> Vec<String> {
@@ -420,22 +546,29 @@ fn save_configured_providers(
     store: &dyn SecretStore,
     values: Vec<String>,
 ) -> Result<(), AccountFailure> {
+    let directory = crate::state::state_directory().ok_or(AccountFailure::Storage)?;
     let providers = normalize_configured_providers(values);
     let encoded = serde_json::to_string(&providers).map_err(|_| AccountFailure::Storage)?;
-    store
-        .store_secret(CONFIGURED_PROVIDERS_CREDENTIAL_ID, &encoded)
-        .map_err(|_| AccountFailure::Storage)
+    crate::cli_config::with_lock(&directory, |held| {
+        if !held.owned() {
+            return Err(AccountFailure::Storage);
+        }
+        store
+            .store_secret(CONFIGURED_PROVIDERS_CREDENTIAL_ID, &encoded)
+            .map_err(|_| AccountFailure::Storage)
+    }).map_err(|_| AccountFailure::Storage)?
 }
 
-fn configured_providers_from(store: &dyn SecretStore) -> HashSet<String> {
-    store
-        .read_secret(CONFIGURED_PROVIDERS_CREDENTIAL_ID)
-        .ok()
-        .and_then(|raw| serde_json::from_str::<Vec<String>>(&raw).ok())
-        .map(normalize_configured_providers)
-        .unwrap_or_default()
-        .into_iter()
-        .collect()
+fn configured_providers_from(store: &dyn SecretStore) -> Option<HashSet<String>> {
+    let directory = crate::state::state_directory()?;
+    let text = store.read_secret(CONFIGURED_PROVIDERS_CREDENTIAL_ID).ok()?;
+    let values = serde_json::from_str(&text).ok()?;
+    let mut providers: HashSet<_> = normalize_configured_providers(values).into_iter().collect();
+    let switches = crate::provider_switches::ProviderSwitches::at(Some(directory));
+    for provider in switches.disabled() {
+        providers.remove(&provider.slug().to_uppercase().replace('-', "_"));
+    }
+    Some(providers)
 }
 
 fn jwt_subject(access_token: &str) -> Option<String> {
@@ -1227,6 +1360,7 @@ fn usage_samples_from_cache(
 }
 
 fn usage_samples_from_cache_text(
+    store: &dyn SecretStore,
     raw: &str,
     configured_providers: &HashSet<String>,
     envelope_observed_at: &str,
@@ -1235,6 +1369,29 @@ fn usage_samples_from_cache_text(
     serde_json::from_str::<serde_json::Value>(raw).map_err(|_| AccountFailure::Storage)?;
     let snapshots = crate::native_snapshot::surface_snapshots(Some(raw))
         .map_err(|_| AccountFailure::Storage)?;
+    // Use the same account witnesses and hidden meters as the window. A
+    // removed connection can still have readings in either cache.
+    let directory = crate::state::state_directory().ok_or(AccountFailure::Storage)?;
+    let now_ms = (now.unix_timestamp_nanos() / 1_000_000) as u64;
+    let mut active = crate::provider_detection::ProvisionalPolicy::load(&directory, now_ms)
+        .map(|policy| policy.accounts).unwrap_or_default();
+    for provider in configured_providers {
+        active.entry(provider.clone()).or_default();
+    }
+    for record in crate::connections::ConnectionsStore::at_state_directory()
+        .list().map_err(|_| AccountFailure::Storage)?
+    {
+        let accounts = active.entry(record.provider_id.code().to_string()).or_default();
+        // Readings carry the identity the poller resolved, not the record's own id.
+        let id = crate::poll_identity::resolve_connection(&record, store).account_id().to_string();
+        match record.pause_reason {
+            None => { accounts.insert(id); }
+            // Only a person's own pause outranks a login found on this computer.
+            Some(crate::connections::PauseReason::PausedByUser) => { accounts.remove(&id); }
+            Some(_) => {}
+        }
+    }
+    let snapshots = crate::data_rules::project(snapshots, now_ms as i64, &active, &Default::default()).snapshots;
     usage_samples_from_cache(
         &serde_json::json!({ "snapshots": snapshots }),
         configured_providers,
@@ -1245,21 +1402,27 @@ fn usage_samples_from_cache_text(
 
 fn sync_rows(
     store: &dyn SecretStore,
-    envelope_observed_at: &str,
-) -> Result<Vec<UsageSample>, AccountFailure> {
-    let configured_providers = configured_providers_from(store);
-    if configured_providers.is_empty() {
-        return Ok(Vec::new());
-    }
-    let Some(raw) = crate::state::read_cache() else {
-        return Ok(Vec::new());
+    observed_at: &str,
+    include_spend: bool,
+) -> Result<(Vec<UsageSample>, Vec<ApiSpendSample>), AccountFailure> {
+    let Some(configured) = configured_providers_from(store) else {
+        return Ok((Vec::new(), Vec::new()));
     };
-    usage_samples_from_cache_text(
-        &raw,
-        &configured_providers,
-        envelope_observed_at,
-        time::OffsetDateTime::now_utc(),
-    )
+    let mut usage = Vec::new();
+    if !configured.is_empty() {
+        if let Some(raw) = crate::state::read_cache() {
+            usage = usage_samples_from_cache_text(
+                store, &raw, &configured, observed_at, time::OffsetDateTime::now_utc(),
+            )?;
+        }
+    }
+    let mut spend = Vec::new();
+    if include_spend {
+        spend = crate::api_spend::synced_spend_samples(SYNC_MAX_ROWS.saturating_sub(usage.len()));
+        // OpenRouter has both a tool switch and a spend source.
+        spend.retain(|row| row.provider != "OPENROUTER" || configured.contains(&row.provider));
+    }
+    Ok((usage, spend))
 }
 
 /// One upload request, built and not yet sent.
@@ -1293,22 +1456,33 @@ fn sync_request(
         .map_err(|_| AccountFailure::Network)
 }
 
-async fn post_envelope(
-    envelope: &SyncEnvelope,
-    access_token: &str,
-    entitlement: Option<&str>,
-) -> Result<(u16, serde_json::Value), AccountFailure> {
-    let payload = serde_json::to_vec(envelope).map_err(|_| AccountFailure::Storage)?;
-    let endpoint = format!(
-        "{}/functions/v1/sync-snapshots",
-        configured_url().trim_end_matches('/')
-    );
-    let http = client()?;
-    let request = sync_request(&http, &endpoint, access_token, entitlement, payload)?;
-    let mut response = http
-        .execute(request)
-        .await
-        .map_err(|_| AccountFailure::Network)?;
+fn post_envelope<S>(
+    store: &dyn SecretStore,
+    device_id: &str,
+    entitled: bool,
+    retry: bool,
+    send: impl FnOnce(SyncCursor, u64, Vec<u8>) -> S,
+) -> Result<Option<S>, AccountFailure> {
+    let directory = crate::state::state_directory().ok_or(AccountFailure::Storage)?;
+    // Both setters take this lock. Hand the request to the client inside it,
+    // then release it before waiting for the network.
+    crate::cli_config::with_lock(&directory, |held| {
+        let spend_allowed = spend_samples_allowed(entitled, crate::pro::api_spend_sync_enabled(store));
+        let Some((cursor, envelope)) = prepare_upload(store, device_id, spend_allowed, retry)? else {
+            return Ok(None);
+        };
+        let payload = serde_json::to_vec(&envelope).map_err(|_| AccountFailure::Storage)?;
+        if !held.owned() || !matches!(read_consent(&directory)?, Some(SyncConsent {
+            enabled: true, reset_desktop: false, ..
+        })) {
+            return Ok(None);
+        }
+        save_cursor(store, &cursor.awaiting(&envelope))?;
+        Ok(Some(send(cursor, envelope.sequence, payload)))
+    }).map_err(|_| AccountFailure::Storage)?
+}
+
+async fn sync_reply(mut response: reqwest::Response) -> Result<(u16, serde_json::Value), AccountFailure> {
     let status = response.status().as_u16();
     if status == 401 {
         // Losing the body of an explicit refusal must not retry the same token.
@@ -1325,33 +1499,18 @@ async fn post_envelope(
         }
         bytes.extend_from_slice(&chunk);
     }
-    Ok((
-        status,
-        serde_json::from_slice(&bytes).unwrap_or(serde_json::Value::Null),
-    ))
+    let body = serde_json::from_slice(&bytes).unwrap_or(serde_json::Value::Null);
+    Ok((status, body))
 }
 
-/// One upload, on the version 2 contract.
-///
-/// The sequence is a compare and swap against the server's own cursor, so the
-/// three ways an upload can end are all handled here: a reply that accepts it
-/// advances the cursor by one, a reply that never came leaves the event
-/// identifier and the sequence in place so the immediate retry is the same
-/// upload rather than a second one, and a reply that says the cursor is
-/// somewhere else hands us its number, which we adopt and use once.
-///
-/// A retry in a later cycle mints a new event identifier on purpose. The
-/// server keys an event on its own digest, so the same identifier carrying
-/// readings that have moved on is refused rather than deduplicated, and the
-/// cursor answer above is what closes the gap instead.
 /// The usage accounts this machine uploads, each once, in order.
 pub(crate) fn uploaded_usage_accounts(store: &dyn SecretStore) -> Vec<String> {
-    if !sync_enabled_from(store) {
+    if !matches!(sync_choice(store, None), Ok(true)) {
         return Vec::new();
     }
     now_rfc3339()
-        .and_then(|observed_at| sync_rows(store, &observed_at))
-        .map(|rows| usage_accounts(&rows))
+        .and_then(|observed_at| sync_rows(store, &observed_at, false))
+        .map(|(usage, _)| usage_accounts(&usage))
         .unwrap_or_default()
 }
 
@@ -1363,100 +1522,161 @@ fn usage_accounts(rows: &[UsageSample]) -> Vec<String> {
         .collect()
 }
 
+// Rebuild after renewal and before each retry. Only a still authorized,
+// byte identical pending event may be retried after a lost reply.
+fn prepare_upload(
+    store: &dyn SecretStore,
+    device_id: &str,
+    spend_allowed: bool,
+    retry: bool,
+) -> Result<Option<(SyncCursor, SyncEnvelope)>, AccountFailure> {
+    let observed_at = now_rfc3339()?;
+    let (usage, spend) = sync_rows(store, &observed_at, spend_allowed)?;
+    if usage.is_empty() && spend.is_empty() {
+        return Ok(None);
+    }
+    let cursor = load_cursor(store, device_id);
+    let resumed = resumable_upload(
+        &cursor, &usage, &spend, client_version(), time::OffsetDateTime::now_utc(),
+    );
+    if retry && resumed.is_none() {
+        return Ok(None);
+    }
+    let envelope = resumed.unwrap_or_else(|| {
+        build_envelope(
+            EnvelopeIdentity {
+                device_id,
+                event_id: &uuid::Uuid::new_v4().to_string(),
+                previous_sequence: cursor.sequence,
+                observed_at: &observed_at,
+                client_version: client_version(),
+            },
+            usage,
+            spend,
+        )
+    });
+    Ok(Some((cursor, envelope)))
+}
+
 pub(crate) async fn sync_snapshot(store: &dyn SecretStore) -> Result<bool, AccountFailure> {
-    if !sync_enabled_from(store) {
+    static UPLOAD: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+    let _upload = UPLOAD.lock().await;
+    if !sync_choice(store, None)? {
         return Ok(false);
     }
-    let now = time::OffsetDateTime::now_utc();
-    let observed_at = now_rfc3339()?;
-    let usage_samples = sync_rows(store, &observed_at)?;
-    let mut api_spend_samples =
-        crate::api_spend::synced_spend_samples(SYNC_MAX_ROWS.saturating_sub(usage_samples.len()));
-    if usage_samples.is_empty() && api_spend_samples.is_empty() {
+    let (usage, spend) = sync_rows(store, &now_rfc3339()?, true)?;
+    if usage.is_empty() && spend.is_empty() {
         return Ok(false);
     }
     let access_token = current_access_token(store).await?;
-    let (device_id, mut entitlement) = sync_identity(store).await?;
-    if !spend_samples_allowed(entitlement.is_some(), crate::pro::api_spend_sync_enabled()) {
-        api_spend_samples = Vec::new();
-    }
-    if usage_samples.is_empty() && api_spend_samples.is_empty() {
+    if !sync_choice(store, None)? {
         return Ok(false);
     }
-    let mut cursor = load_cursor(store, &device_id);
-    let mut resumed = resumable_upload(
-        &cursor,
-        &usage_samples,
-        &api_spend_samples,
-        client_version(),
-        now,
+    let (device_id, entitlement) = sync_identity(store).await?;
+    let endpoint = format!(
+        "{}/functions/v1/sync-snapshots",
+        configured_url().trim_end_matches('/')
     );
-    for round in 0..2 {
-        let envelope = match resumed.take() {
-            Some(envelope) => envelope,
-            None => {
-                let event_id = uuid::Uuid::new_v4().to_string();
-                build_envelope(
-                    EnvelopeIdentity {
-                        device_id: &device_id,
-                        event_id: &event_id,
-                        previous_sequence: cursor.sequence,
-                        observed_at: &observed_at,
-                        client_version: client_version(),
-                    },
-                    usage_samples.clone(),
-                    api_spend_samples.clone(),
-                )
+    let http = client()?;
+    upload_snapshot(
+        store, &device_id, entitlement,
+        |token, payload| {
+            let response = sync_request(&http, &endpoint, &access_token, token, payload)
+                .map(|request| http.execute(request));
+            async move {
+                sync_reply(response?.await.map_err(|_| AccountFailure::Network)?).await
             }
-        };
-        save_cursor(store, &cursor.awaiting(&envelope))?;
-        let mut first = true;
+        },
+        || async {
+            crate::pro::renew_device_token(store, None)
+                .await
+                .ok()
+                .filter(|token| valid_sync_token(token))
+                .ok_or(AccountFailure::Network)
+        },
+    ).await
+}
+
+async fn upload_snapshot<S, R>(
+    store: &dyn SecretStore,
+    device_id: &str,
+    mut entitlement: Option<String>,
+    mut send: impl FnMut(Option<&str>, Vec<u8>) -> S,
+    renew: impl FnOnce() -> R,
+) -> Result<bool, AccountFailure>
+where
+    S: std::future::Future<Output = Result<(u16, serde_json::Value), AccountFailure>>,
+    R: std::future::Future<Output = Result<String, AccountFailure>>,
+{
+    enum Stop {
+        Skipped,
+        Refused,
+        Failed(AccountFailure),
+    }
+    let mut reconciled = false;
+    let mut can_retry = true;
+    let mut renew = Some(renew);
+    let mut sent = None;
+    loop {
         let answer = crate::pro::with_device_renewal(
             &mut entitlement,
             |token| {
-                // Only the initial upload gets a transport retry with the same event.
-                let retry_lost = std::mem::take(&mut first);
-                let envelope = &envelope;
-                let access = access_token.as_str();
+                // Both a lost reply and a repeat after 401 need the same pending event.
+                let started = post_envelope(
+                    store, device_id, token.is_some(), sent.is_some(),
+                    |cursor, sequence, payload| {
+                        sent = Some((cursor, sequence));
+                        send(token.as_deref(), payload)
+                    },
+                );
                 async move {
-                    match post_envelope(envelope, access, token.as_deref()).await {
-                        Err(_) if retry_lost => {
-                            post_envelope(envelope, access, token.as_deref()).await
-                        }
-                        answer => answer,
-                    }
+                    let response = started.map_err(Stop::Failed)?.ok_or(Stop::Skipped)?;
+                    response.await.map_err(Stop::Failed)
                 }
             },
             || async {
-                crate::pro::renew_device_token(store, None)
-                    .await
-                    .ok()
-                    .filter(|token| valid_sync_token(token))
-                    .ok_or(AccountFailure::Network)
+                let renew = renew.take().ok_or(Stop::Refused)?;
+                renew().await.map_err(|_| Stop::Refused)
             },
-        )
-        .await?;
-        let outcome = sync_outcome(answer.0, &answer.1, envelope.sequence);
-        cursor = cursor_after(&cursor, outcome);
-        save_cursor(store, &cursor)?;
+        ).await;
+        let (status, body) = match answer {
+            Err(Stop::Failed(AccountFailure::Network)) if can_retry && renew.is_some() => {
+                can_retry = false;
+                continue;
+            }
+            Err(Stop::Failed(error)) => return Err(error),
+            Err(Stop::Skipped) => return Ok(false),
+            Err(Stop::Refused) | Ok((401, _)) => {
+                discard_desktop_pending(store)?;
+                return Err(AccountFailure::Network);
+            }
+            Ok(answer) => answer,
+        };
+        let (cursor, sequence) = sent.take().ok_or(AccountFailure::Storage)?;
+        let outcome = sync_outcome(status, &body, sequence);
+        // Off may have cleared the pending event while this request ran.
+        if outcome != SyncOutcome::Unavailable {
+            save_cursor(store, &cursor_after(&cursor, outcome))?;
+        }
         match outcome {
             SyncOutcome::Accepted(_) => return Ok(true),
-            SyncOutcome::Reconcile(_) if round == 0 => {}
+            SyncOutcome::Reconcile(_) if !reconciled => reconciled = true,
             SyncOutcome::DeviceCapReached => return Err(AccountFailure::DeviceCapReached),
             SyncOutcome::Unavailable => return Err(AccountFailure::Network),
             _ => return Ok(false),
         }
     }
-    Ok(false)
 }
 
 fn status_for(store: &dyn SecretStore, backend_reachable: bool) -> AccountStatus {
     let session = stored_session(store).ok();
+    let choice = sync_choice(store, None);
     AccountStatus {
         configured: configured(),
         signed_in: session.is_some(),
         email: session.map(|value| value.email),
-        sync_enabled: sync_enabled_from(store),
+        sync_unreadable: choice.is_err(),
+        sync_enabled: choice.unwrap_or(false),
         backend_reachable,
     }
 }
@@ -1829,12 +2049,7 @@ pub fn account_set_sync(
     enabled: bool,
     store: State<'_, KeyringStore>,
 ) -> Result<AccountStatus, AccountFailure> {
-    store
-        .store_secret(
-            SYNC_SETTING_CREDENTIAL_ID,
-            if enabled { "true" } else { "false" },
-        )
-        .map_err(|_| AccountFailure::Storage)?;
+    sync_choice(store.inner(), Some(enabled))?;
     Ok(status_for(store.inner(), true))
 }
 
@@ -2095,6 +2310,7 @@ mod tests {
             signed_in: true,
             email: Some("person@example.com".to_string()),
             sync_enabled: true,
+            sync_unreadable: false,
             backend_reachable: false,
         })
         .expect("status");
@@ -2281,12 +2497,12 @@ mod tests {
         let old = serde_json::json!({ "version": 2, "snapshots": [snapshot.clone()] }).to_string();
         let current = serde_json::json!({ "version": 3, "snapshots": [snapshot] }).to_string();
         assert!(
-            usage_samples_from_cache_text(&old, &configured, "2026-09-07T12:00:00.000Z", now)
+            usage_samples_from_cache_text(&InMemorySecrets::new(), &old, &configured, "2026-09-07T12:00:00.000Z", now)
                 .expect("old cache migrates")
                 .is_empty()
         );
         let rows =
-            usage_samples_from_cache_text(&current, &configured, "2026-09-07T12:00:00.000Z", now)
+            usage_samples_from_cache_text(&InMemorySecrets::new(), &current, &configured, "2026-09-07T12:00:00.000Z", now)
                 .expect("current cache migrates");
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0].provider, "ANTIGRAVITY");
@@ -2327,13 +2543,304 @@ mod tests {
     }
 
     #[test]
+    fn sync_consent_refused_by_the_store_stays_unreadable_after_restart() {
+        struct Locked;
+        impl SecretStore for Locked {
+            fn read_secret(&self, _: &str) -> Result<Zeroizing<String>, CredentialError> {
+                Err(CredentialError::Store)
+            }
+            fn store_secret(&self, _: &str, _: &str) -> Result<(), CredentialError> {
+                Err(CredentialError::Store)
+            }
+            fn delete_secret(&self, _: &str) -> Result<(), CredentialError> {
+                panic!("migration must not remove the old choice")
+            }
+        }
+        assert!(!status_for(&Locked, true).sync_enabled, "locked store enabled sync");
+        let restarted = status_for(&InMemorySecrets::new(), true);
+        assert!(!restarted.sync_enabled);
+        assert_eq!(serde_json::to_value(restarted).unwrap()["syncUnreadable"], true);
+    }
+
+    #[test]
+    fn sync_consent_unknown_legacy_and_shared_values_never_enable_sync() {
+        let store = InMemorySecrets::new();
+        store.store_secret(SYNC_SETTING_CREDENTIAL_ID, "unknown").unwrap();
+        assert!(!status_for(&store, true).sync_enabled, "unknown legacy choice enabled sync");
+        store.store_secret(SYNC_SETTING_CREDENTIAL_ID, "true").unwrap();
+        let path = crate::state::state_directory().unwrap().join("sync-consent.json");
+        for raw in ["{", r#"{"version":1,"enabled":"false"}"#, r#"{"version":2,"enabled":true}"#] {
+            std::fs::write(&path, raw).unwrap();
+            let status = status_for(&store, true);
+            assert!(!status.sync_enabled);
+            assert_eq!(serde_json::to_value(status).unwrap()["syncUnreadable"], true);
+            assert_eq!(std::fs::read_to_string(&path).unwrap(), raw);
+        }
+        for enabled in [false, true] {
+            std::fs::write(&path, "{").unwrap();
+            assert_eq!(sync_choice(&store, Some(enabled)).unwrap(), enabled);
+            assert_eq!(sync_choice(&store, None).unwrap(), enabled);
+            assert_eq!(store.read_secret(SYNC_SETTING_CREDENTIAL_ID).unwrap().as_str(), enabled.to_string());
+        }
+    }
+
+    fn cache_sync_reading(store: &dyn SecretStore) {
+        let dir = crate::state::state_directory().unwrap();
+        let at = crate::cache_write::policy_iso(crate::connections::now_epoch_ms());
+        let row = serde_json::json!({
+            "provider": "ANTIGRAVITY", "meter": "FIVE_HOUR", "unit": "PERCENT",
+            "kind": "quota_percent", "value": 27.0, "accountId": "antigravity-personal",
+            "window": { "kind": "rolling", "durationSeconds": 18000 }, "resetAt": null,
+            "source": "native_payload", "precision": "exact",
+            "observedAt": at, "expiresAt": at,
+            "provenance": { "sourceKind": "statusline_payload", "observedVia": "antigravity_cli_statusline" },
+            "labels": { "credentialOrigin": "official-local-tool", "dataInterfaceStatus": "native-statusline-payload", "automationRisk": "low", "verification": "UNVERIFIED" }
+        });
+        std::fs::write(dir.join("openlimiter-cache.json"),
+            serde_json::json!({"version":3, "snapshots":[row]}).to_string()).unwrap();
+        save_configured_providers(store, vec!["antigravity".into()]).unwrap();
+    }
+
+    #[test]
+    fn sync_consent_keeps_the_configured_list_in_the_store_and_respects_switches_after_a_cache_write() {
+        let store = InMemorySecrets::new();
+        cache_sync_reading(&store);
+        let dir = crate::state::state_directory().unwrap();
+        let at = now_rfc3339().unwrap();
+        assert_eq!(sync_rows(&store, &at, true).unwrap().0.len(), 1);
+        let switches = crate::provider_switches::ProviderSwitches::at(Some(dir.clone()));
+        switches.set(crate::provider_detection::DetectedProviderId::Antigravity, false).unwrap();
+        assert!(sync_rows(&store, &at, true).unwrap().0.is_empty(), "disabled provider escaped");
+        assert!(uploaded_usage_accounts(&store).is_empty());
+        assert_eq!(store.read_secret(CONFIGURED_PROVIDERS_CREDENTIAL_ID).unwrap().as_str(), r#"["ANTIGRAVITY"]"#);
+    }
+
+    #[test]
+    fn sync_consent_uploads_a_connected_account_under_the_id_its_readings_carry() {
+        use crate::connections::{ConnectionRecord, ConnectionsStore};
+        let store = InMemorySecrets::new();
+        cache_sync_reading(&store);
+        let dir = crate::state::state_directory().unwrap();
+        let cache = dir.join("openlimiter-cache.json");
+        let account = crate::provider_detection::provider_singleton_account_id(
+            crate::provider_detection::DetectedProviderId::Grok);
+        let mut document: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&cache).unwrap()).unwrap();
+        let row = &mut document["snapshots"][0];
+        row["provider"] = "GROK".into();
+        row["meter"] = "WEEKLY".into();
+        row["window"]["durationSeconds"] = 604800.into();
+        row["accountId"] = account.clone().into();
+        row["provenance"] = serde_json::json!({ "sourceKind": "provider_api", "observedVia": "grok_billing" });
+        std::fs::write(&cache, document.to_string()).unwrap();
+        save_configured_providers(&store, vec!["grok".into()]).unwrap();
+        assert!(uploaded_usage_accounts(&store).is_empty(), "nothing vouches for this account yet");
+
+        let connections = ConnectionsStore::at(Some(dir));
+        let record: ConnectionRecord = serde_json::from_value(serde_json::json!({
+            "id": "grok-connection", "provider_id": "grok", "reader_id": "grok_usage",
+            "credential_kind": "grok_session", "account_alias": "Mine", "masked_label": "sk-········cdef", "created_at": 1_770_000_000_000_u64,
+            "base_seconds": crate::reader_registry::ReaderId::GrokUsage.base_seconds(), "status": "READY_TO_ENABLE", "legacy_grandfathered": false
+        })).unwrap();
+        connections.insert(record).unwrap();
+        assert_eq!(uploaded_usage_accounts(&store), [account.clone()]);
+        connections.set_user_paused("grok-connection", true, true).unwrap();
+        assert!(uploaded_usage_accounts(&store).is_empty(), "a paused account was uploaded");
+    }
+
+    #[test]
+    fn sync_consent_an_unreadable_configured_list_cannot_authorize_cached_rows() {
+        let store = InMemorySecrets::new();
+        cache_sync_reading(&store);
+        assert_eq!(uploaded_usage_accounts(&store), ["antigravity-personal"]);
+        store.store_secret(CONFIGURED_PROVIDERS_CREDENTIAL_ID, "{").unwrap();
+        assert!(uploaded_usage_accounts(&store).is_empty(), "unreadable list authorized a cached row");
+        store.delete_secret(CONFIGURED_PROVIDERS_CREDENTIAL_ID).unwrap();
+        assert!(uploaded_usage_accounts(&store).is_empty());
+    }
+
+    #[tokio::test]
+    async fn sync_consent_off_during_device_renewal_stops_the_repeat() {
+        let store = InMemorySecrets::new();
+        cache_sync_reading(&store);
+        assert!(sync_choice(&store, None).unwrap());
+        let mut sent = 0;
+        let mut renewed = false;
+        let result = upload_snapshot(
+            &store, "device", Some("old".into()),
+            |_, _| {
+                sent += 1;
+                std::future::ready(Ok((401, serde_json::Value::Null)))
+            },
+            || {
+                renewed = true;
+                assert!(!sync_choice(&store, Some(false)).unwrap());
+                std::future::ready(Ok("fresh".into()))
+            },
+        ).await;
+        assert!(renewed, "401 did not renew the device token");
+        assert_eq!(sent, 1, "sent after sync was turned off");
+        assert!(!result.unwrap());
+        assert_eq!(load_cursor(&store, "device"), SyncCursor::new("device"));
+    }
+
+    #[tokio::test]
+    async fn sync_consent_distinguishes_a_device_refusal_from_a_lost_reply() {
+        for (first, renewed, second, expected_sends, pending) in [
+            (401, false, None, 1, false),
+            (401, true, Some(401), 2, false),
+            (401, true, None, 2, true),
+            (200, false, None, 1, false),
+        ] {
+            let store = InMemorySecrets::new();
+            cache_sync_reading(&store);
+            assert!(sync_choice(&store, None).unwrap());
+            let mut sent = 0;
+            let mut renewals = 0;
+            let result = upload_snapshot(
+                &store, "device", Some("old".into()),
+                |_, _| {
+                    sent += 1;
+                    let status = if sent == 1 { Some(first) } else { second };
+                    std::future::ready(match status {
+                        Some(200) => Ok((200, serde_json::json!({"accepted":true,"entitlement":"expired"}))),
+                        Some(status) => Ok((status, serde_json::Value::Null)),
+                        None => Err(AccountFailure::Network),
+                    })
+                },
+                || {
+                    renewals += 1;
+                    std::future::ready(if renewed { Ok("fresh".into()) } else { Err(AccountFailure::Network) })
+                },
+            ).await;
+            assert_eq!((sent, renewals), (expected_sends, 1));
+            assert_eq!(matches!(result, Ok(true)), first == 200);
+            let cursor = load_cursor(&store, "device");
+            assert_eq!(cursor.sequence, u64::from(first == 200));
+            assert_eq!(cursor.pending_event_id.is_some(), pending, "wrong pending state after device renewal");
+        }
+    }
+
+    #[tokio::test]
+    async fn sync_consent_retries_identical_bytes_then_renews_and_reconciles() {
+        let store = InMemorySecrets::new();
+        cache_sync_reading(&store);
+        assert!(sync_choice(&store, None).unwrap());
+        let mut sent = Vec::new();
+        let result = upload_snapshot(
+            &store, "device", Some("old".into()),
+            |token, payload| {
+                sent.push((token.unwrap().to_string(), payload));
+                std::future::ready(match sent.len() {
+                    1 => Err(AccountFailure::Network),
+                    2 => Ok((401, serde_json::Value::Null)),
+                    3 => Ok((409, serde_json::json!({"current_sequence":4}))),
+                    4 => Ok((200, serde_json::json!({"accepted":true}))),
+                    _ => panic!("unexpected repeat"),
+                })
+            },
+            || std::future::ready(Ok("fresh".into())),
+        ).await;
+        assert_eq!(sent.len(), 4, "expected a retry, a renewal and a reconciliation");
+        assert!(result.unwrap());
+        assert_eq!(sent[0], sent[1]);
+        assert_eq!(sent[1].1, sent[2].1);
+        assert_eq!(sent[0].0, "old");
+        assert_eq!(sent[2].0, "fresh");
+        assert_eq!(sent[3].0, "fresh");
+        let last: serde_json::Value = serde_json::from_slice(&sent[3].1).unwrap();
+        assert_eq!(last["previous_sequence"], 4);
+        assert_eq!(load_cursor(&store, "device").sequence, 5);
+    }
+
+    #[tokio::test]
+    async fn sync_consent_off_drops_pending_and_recovers_a_lost_acceptance() {
+        let store = InMemorySecrets::new();
+        cache_sync_reading(&store);
+        let cursor = SyncCursor::new("9c1d4f60-2e83-4b17-8a5c-71e0d3f95b46").settled(3);
+        save_cursor(&store, &cursor).unwrap();
+        let prepare = |retry| prepare_upload(&store, &cursor.device_id, false, retry).unwrap();
+        let (_, pending) = prepare(false).unwrap();
+        save_cursor(&store, &cursor.awaiting(&pending)).unwrap();
+        assert_eq!(prepare(true).unwrap().1, pending);
+        let terminal = crate::state::state_directory().unwrap().join(CLI_CURSOR_FILE);
+        std::fs::write(&terminal, serde_json::json!({
+            "version":1, "deviceId":"terminal", "sequence":2, "pendingSequence":3,
+            "pendingEventId":"event", "pendingObservedAt":pending.observed_at, "pendingDigest":"digest"
+        }).to_string()).unwrap();
+        store.store_secret(SYNC_SETTING_CREDENTIAL_ID, "false").unwrap();
+        assert!(!sync_snapshot(&store).await.unwrap());
+        let cleared = load_cursor(&store, &cursor.device_id);
+        assert_eq!(cleared, cursor, "off kept a pending desktop event");
+        assert_eq!(serde_json::from_str::<serde_json::Value>(&std::fs::read_to_string(terminal).unwrap()).unwrap(),
+            serde_json::json!({"version":1, "deviceId":"terminal", "sequence":2}));
+        assert!(sync_choice(&store, Some(true)).unwrap());
+        assert!(prepare(true).is_none());
+        let (_, fresh) = prepare(false).unwrap();
+        assert_ne!(fresh.event_id, pending.event_id);
+        assert_eq!(fresh.previous_sequence, 3);
+        let recovered = cursor_after(&cleared,
+            sync_outcome(409, &serde_json::json!({"current_sequence":4}), fresh.sequence));
+        save_cursor(&store, &recovered).unwrap();
+        let (_, next) = prepare(false).unwrap();
+        assert_eq!((next.previous_sequence, next.sequence), (4, 5));
+        assert_ne!(next.event_id, pending.event_id);
+        assert_eq!(cursor_after(&recovered, sync_outcome(200, &serde_json::json!({"accepted":true}), next.sequence)).sequence, 5);
+    }
+
+    #[test]
+    fn sync_consent_terminal_off_then_on_while_closed_cancels_the_desktop_retry() {
+        let store = InMemorySecrets::new();
+        cache_sync_reading(&store);
+        let id = "9c1d4f60-2e83-4b17-8a5c-71e0d3f95b46";
+        let (cursor, pending) = prepare_upload(&store, id, false, false).unwrap().unwrap();
+        save_cursor(&store, &cursor.awaiting(&pending)).unwrap();
+        let file = crate::state::state_directory().unwrap().join(SYNC_CONSENT_FILE);
+        std::fs::write(&file, r#"{"version":1,"enabled":true,"resetDesktop":true}"#).unwrap();
+        migrate_sync_settings(&store);
+        assert_eq!(load_cursor(&store, id), cursor);
+        assert!(sync_choice(&store, None).unwrap());
+        assert!(prepare_upload(&store, id, false, true).unwrap().is_none());
+        assert!(!read_consent(file.parent().unwrap()).unwrap().unwrap().reset_desktop);
+    }
+
+    #[test]
+    fn sync_consent_startup_migrates_in_the_background() {
+        let setup = include_str!("lib.rs").split_once(".setup(|app|").unwrap().1;
+        let (before, worker) = setup.split_once("spawn_blocking(move || {").unwrap();
+        assert!(!before.contains("account::migrate_sync_settings"), "migration blocks window setup");
+        assert!(worker.split_once("})").unwrap().0.contains("account::migrate_sync_settings"));
+    }
+
+    #[test]
+    fn sync_consent_startup_mirrors_a_terminal_choice_for_downgrade() {
+        let store = InMemorySecrets::new();
+        store.store_secret(SYNC_SETTING_CREDENTIAL_ID, "false").unwrap();
+        let file = crate::state::state_directory().unwrap().join(SYNC_CONSENT_FILE);
+        std::fs::write(file, r#"{"version":1,"enabled":true,"resetDesktop":false}"#).unwrap();
+        migrate_sync_settings(&store);
+        assert_eq!(store.read_secret(SYNC_SETTING_CREDENTIAL_ID).unwrap().as_str(), "true",
+            "downgrade kept the old choice");
+    }
+
+    #[test]
+    fn sync_consent_legacy_off_wins_once_then_the_file_wins() {
+        let store = InMemorySecrets::new();
+        store.store_secret(SYNC_SETTING_CREDENTIAL_ID, "false").unwrap();
+        assert!(!status_for(&store, true).sync_enabled);
+        store.store_secret(SYNC_SETTING_CREDENTIAL_ID, "true").unwrap();
+        assert!(!status_for(&store, true).sync_enabled, "legacy value overrode the file");
+        let path = crate::state::state_directory().unwrap().join("sync-consent.json");
+        std::fs::write(path, r#"{"version":1,"enabled":true}"#).unwrap();
+        assert!(status_for(&store, true).sync_enabled);
+    }
+
+    #[test]
     fn sync_defaults_on_and_a_person_can_turn_it_off() {
         let store = InMemorySecrets::new();
-        assert!(sync_enabled_from(&store));
-        store
-            .store_secret(SYNC_SETTING_CREDENTIAL_ID, "false")
-            .expect("sync preference");
-        assert!(!sync_enabled_from(&store));
+        assert!(sync_choice(&store, None).unwrap());
+        assert!(!sync_choice(&store, Some(false)).unwrap());
+        assert!(!sync_choice(&store, None).unwrap());
+        assert_eq!(store.read_secret(SYNC_SETTING_CREDENTIAL_ID).unwrap().as_str(), "false");
     }
 
     #[test]

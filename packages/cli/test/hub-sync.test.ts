@@ -1,14 +1,18 @@
-import { mkdtemp, readFile, realpath, rm } from "node:fs/promises";
+import { mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import type { Snapshot } from "@openlimiter/core";
+import { PROVIDER_CODES, writeSnapshotCache, type Snapshot } from "@openlimiter/core";
+import { runCli } from "../src/cli.js";
+import { writeSession } from "../src/session.js";
 import type { HubReply, HubRequest, HubTransport } from "../src/hub.js";
+import { SYNTHETIC_TOKEN } from "./fixtures/acquisition.js";
 import {
   OPENROUTER_BASELINE_FILE_NAME,
   SYNC_CURSOR_FILE_NAME,
   apiSpendSamplesFromSnapshots,
   runSync,
+  syncIsDue,
   usageSamplesFromSnapshots
 } from "../src/hub-sync.js";
 
@@ -314,6 +318,270 @@ describe("a cache holding both a budget reading and a Kimi usage reading", () =>
     const usage = usageSamplesFromSnapshots(cache, NOW);
     expect(usage.map((row) => row.provider).sort()).toEqual(["CLAUDE", "KIMI"]);
     expect(usage.some((row) => row.meter === "API_BUDGET_PERCENT")).toBe(false);
+  });
+});
+
+describe("sync consent", () => {
+  const detected = Object.fromEntries(PROVIDER_CODES.filter((code) => code !== "MANUAL")
+    .map((code) => [code, code === "OPENROUTER" ? [] : ["claude-personal"]]));
+
+  async function signedIn(expiresAt = NOW) {
+    const directory = await temporaryDirectory("openlimiter-sync-");
+    const homeDirectory = await temporaryDirectory("openlimiter-home-");
+    await writeSession({
+      version: 1, token: TOKEN, deviceId: DEVICE_ID, accountLabel: "Test",
+      expiresAt, refreshCredential: "r".repeat(32), refreshExpiresAt: "2026-10-07T12:00:00.000Z"
+    }, { directory, platform: "linux" });
+    await writeSnapshotCache([usageSnapshot()], directory);
+    const { transport, sent } = recordingTransport(() => ({ status: 503, body: "" }));
+    const cli = {
+      stateDirectory: directory, homeDirectory, environment: { ...CONFIGURED, PATH: "" },
+      platform: "linux" as const, now: () => NOW, hubTransport: transport
+    };
+    const options = { directory, environment: CONFIGURED, transport, now: NOW,
+      token: TOKEN, deviceId: DEVICE_ID, snapshots: [usageSnapshot()] };
+    return { directory, cli, sent, options, file: path.join(directory, "sync-consent.json") };
+  }
+
+  it("honours desktop off before renewal, explicit sync and automatic refresh", async () => {
+    const { cli, directory, file, sent } = await signedIn();
+    await writeFile(file, JSON.stringify({ version: 1, enabled: false }));
+    const manual = await runCli(["sync"], cli);
+    const refresh = await runCli(["refresh"], cli);
+    expect(sent).toHaveLength(0);
+    expect(refresh.exitCode).toBe(0);
+    expect(manual.exitCode).toBe(0);
+    expect(manual.stdout).toMatch(/sync is off.*openlimiter sync on/iu);
+    await expect(readFile(path.join(directory, "openlimiter-sync-attempt.json"))).rejects.toMatchObject({ code: "ENOENT" });
+  });
+
+  it("lets a terminal alone choose before login and never treats a typo as a request to upload", async () => {
+    const { directory, cli, sent } = await signedIn();
+    const settings = { ...cli, stateDirectory: await temporaryDirectory("openlimiter-choice-") };
+    expect((await runCli(["sync", "off"], settings)).exitCode).toBe(0);
+    expect((await runCli(["sync"], settings)).stdout).toContain("openlimiter sync on");
+    expect((await runCli(["sync", "on"], settings)).exitCode).toBe(0);
+    expect((await runCli(["sync"], settings)).stderr).toContain("not signed in");
+    expect((await runCli(["sync", "of"], cli)).exitCode).toBe(2);
+    expect((await runCli(["help"], cli)).stdout).toContain("openlimiter sync [on|off]");
+    expect(sent).toHaveLength(0);
+    await expect(readFile(path.join(directory, "sync-consent.json"))).rejects.toMatchObject({ code: "ENOENT" });
+  });
+
+  it("keeps sync messages in English regardless of the shell locale", async () => {
+    const { cli } = await signedIn();
+    const localized = { ...cli, environment: { ...cli.environment, LC_ALL: "ja_JP.UTF-8" } };
+    expect((await runCli(["sync", "off"], localized)).stdout).toBe("Sync is off. To turn it on, run openlimiter sync on.");
+    expect((await runCli(["sync", "on"], localized)).stdout).toBe("Sync is on.");
+  });
+
+  it.each(["{", '{"version":1,"enabled":null}', '{"version":2,"enabled":true}', '{"version":1,"enabled":"false"}'])(
+    "explains unreadable consent and accepts either repair for %s", async (raw) => {
+      const { cli, directory, file, sent } = await signedIn();
+      await writeFile(file, raw);
+      const blocked = await runCli(["sync"], cli);
+      expect(blocked.exitCode).toBe(1);
+      expect(blocked.stderr).toMatch(/could not read.*sync/iu);
+      expect((await runCli(["refresh"], cli)).stdout).toMatch(/could not read.*sync/iu);
+      await expect(readFile(path.join(directory, "openlimiter-sync-attempt.json"))).rejects.toMatchObject({ code: "ENOENT" });
+      for (const enabled of [false, true]) {
+        await writeFile(file, raw);
+        expect((await runCli(["sync", enabled ? "on" : "off"], cli)).exitCode).toBe(0);
+        expect(JSON.parse(await readFile(file, "utf8"))).toMatchObject({ version: 1, enabled });
+      }
+      expect(sent).toHaveLength(0);
+    }
+  );
+
+  it("honours off while a refresh is still acquiring readings", async () => {
+    const { cli, sent, directory } = await signedIn();
+    let stopped = false;
+    const result = await runCli(["refresh"], {
+      ...cli,
+      environment: { ...cli.environment, OPENLIMITER_OPENROUTER_KEY: SYNTHETIC_TOKEN },
+      acquisitionTransport: async () => {
+        stopped = (await runCli(["sync", "off"], cli)).exitCode === 0;
+        return { status: 503, body: "", retryAfterSeconds: null };
+      }
+    });
+    expect(result.exitCode).toBe(0);
+    expect(sent).toHaveLength(0);
+    expect(stopped).toBe(true);
+    await expect(readFile(path.join(directory, "openlimiter-sync-attempt.json"))).rejects.toMatchObject({ code: "ENOENT" });
+  });
+
+  it("defers the next automatic sync for a minute even when renewal fails", async () => {
+    const { cli, directory, sent } = await signedIn();
+    expect((await runCli(["sync"], cli)).stderr).toContain("could not renew");
+    expect(sent).toHaveLength(1);
+    expect(await syncIsDue(directory, "2026-09-07T12:00:59.999Z")).toBe(false);
+    expect(await syncIsDue(directory, "2026-09-07T12:01:00.000Z")).toBe(true);
+  });
+
+  it("records an attempt even when there is nothing to sync", async () => {
+    const { cli, directory, sent } = await signedIn("2026-09-07T20:00:00.000Z");
+    await writeSnapshotCache([], directory);
+    expect((await runCli(["sync"], cli)).stdout).toContain("nothing to sync");
+    expect(sent).toHaveLength(0);
+    expect(await syncIsDue(directory, NOW)).toBe(false);
+  });
+
+  it("records the attempt but does not upload if consent changes during renewal", async () => {
+    const { cli, directory, file } = await signedIn();
+    const { transport, sent } = recordingTransport(async () => {
+      await writeFile(file, JSON.stringify({ version: 1, enabled: false }));
+      return { status: 200, body: JSON.stringify({ token: "n".repeat(32), expires_at: "2026-09-07T20:00:00.000Z",
+        refresh_credential: "z".repeat(32), refresh_expires_at: "2026-10-07T12:00:00.000Z" }) };
+    });
+    const result = await runCli(["sync"], { ...cli, hubTransport: transport });
+    expect(sent).toHaveLength(1);
+    expect(result.stdout).toMatch(/sync is off/iu);
+    expect(JSON.parse(await readFile(path.join(directory, "openlimiter-sync-attempt.json"), "utf8"))).toEqual({ at: NOW });
+  });
+
+  it("drops the pending event on off and reconciles a lost acceptance after on", async () => {
+    const { cli, options, directory } = await signedIn();
+    const { transport: lost, sent: original } = recordingTransport(() => { throw new Error("lost"); });
+    await runSync({ ...options, transport: lost });
+    const pending = await readCursor(directory);
+    expect(pending["pendingEventId"]).toBe(JSON.parse(original[0]!.body).event_id);
+    await runCli(["sync", "off"], cli);
+    expect(await readCursor(directory)).toEqual({ version: 1, deviceId: DEVICE_ID, sequence: 0 });
+    await runCli(["sync", "on"], cli);
+    const { transport, sent } = recordingTransport((_, call) => call === 1
+      ? { status: 409, body: '{"current_sequence":1}' } : accepted(2));
+    expect((await runSync({ ...options, transport })).kind).toBe("accepted");
+    expect(sent.map((request) => JSON.parse(request.body).previous_sequence)).toEqual([0, 1]);
+    expect(sent.map((request) => JSON.parse(request.body).event_id)).not.toContain(pending["pendingEventId"]);
+    expect(await readCursor(directory)).toEqual({ version: 1, deviceId: DEVICE_ID, sequence: 2 });
+  });
+
+  it("checks consent again before retrying the same event", async () => {
+    const { options, file, directory } = await signedIn();
+    const { transport, sent } = recordingTransport(async () => {
+      await writeFile(file, JSON.stringify({ version: 1, enabled: false }));
+      throw new Error("lost");
+    });
+    await runSync({ ...options, transport });
+    expect(sent).toHaveLength(1);
+    expect((await readCursor(directory))["pendingEventId"]).toBeUndefined();
+  });
+
+  it("can stop a live sync without waiting for the session lock or replaying its event", async () => {
+    const { options, cli, directory, file } = await signedIn();
+    let stopped = false;
+    const { transport, sent } = recordingTransport(async () => {
+      stopped = (await runCli(["sync", "off"], cli)).exitCode === 0;
+      await runCli(["sync", "on"], cli);
+      throw new Error("lost");
+    });
+    await runSync({ ...options, transport });
+    expect(stopped).toBe(true);
+    expect(sent).toHaveLength(1);
+    expect((await readCursor(directory))["pendingEventId"]).toBeUndefined();
+    expect(JSON.parse(await readFile(file, "utf8"))).toMatchObject({ enabled: true, resetDesktop: true });
+  });
+
+  it("filters switched off providers, hidden meters and removed connections from usage and spend", async () => {
+    const { options, directory } = await signedIn();
+    await writeFile(path.join(directory, "provider-switches.json"), '["claude","gemini_cli","codex"]');
+    await writeFile(path.join(directory, "detection-policy.json"), JSON.stringify({
+      scanned_at: Date.parse(NOW), accounts: detected
+    }));
+    await writeFile(path.join(directory, "connections.json"), JSON.stringify({ version: 4, connections: [
+      { id: "paused", provider_id: "openrouter", pause_reason: "paused_by_user" },
+      { id: "active", provider_id: "openrouter" }
+    ] }));
+    const { transport, sent } = recordingTransport(() => accepted(1));
+    const snapshots = [usageSnapshot(), usageSnapshot({ provider: "CODEX" }), usageSnapshot({ provider: "GEMINI_CLI" }),
+      usageSnapshot({ provider: "CURSOR", meter: "AUTO" }), usageSnapshot({ provider: "OPENROUTER", accountId: "removed" }),
+      usageSnapshot({ provider: "GROK" }), usageSnapshot({ provider: "GROK", accountId: "former" }),
+      spendSnapshot({ accountId: "paused" }), spendSnapshot({ accountId: "active" })];
+    await runSync({ ...options, snapshots, transport });
+    const envelope = JSON.parse(sent[0]!.body);
+    expect(envelope.usage_samples).toEqual([expect.objectContaining({ provider: "GROK", account_id: "claude-personal" })]);
+    expect(envelope.api_spend_samples).toEqual([expect.objectContaining({ account_id: "active" })]);
+    await writeFile(path.join(directory, "provider-switches.json"), '["openrouter"]');
+    await runSync({ ...options, snapshots: [spendSnapshot({ accountId: "active" })], transport });
+    expect(sent).toHaveLength(1);
+  });
+
+  it.each(["absent", "expired", "future", "partial"])(
+    "ignores %s detection evidence but still honours switches and pauses", async (state) => {
+      const { options, directory } = await signedIn();
+      if (state !== "absent") {
+        const scanned_at = Date.parse(NOW) + (state === "future" ? 1 : state === "expired" ? -7 * 86_400_000 : 0);
+        const accounts = state === "partial" ? { CLAUDE: [] } : detected;
+        await writeFile(path.join(directory, "detection-policy.json"), JSON.stringify({ scanned_at, accounts }));
+      }
+      await writeFile(path.join(directory, "provider-switches.json"), '["claude"]');
+      await writeFile(path.join(directory, "connections.json"), JSON.stringify({ version: 4, connections: [
+        { id: "paused", provider_id: "openrouter", pause_reason: "paused_by_user" }
+      ] }));
+      const { transport, sent } = recordingTransport(() => accepted(1));
+      const snapshots = [usageSnapshot(), usageSnapshot({ provider: "GROK", accountId: "new" }),
+        spendSnapshot({ accountId: "paused" }), spendSnapshot()];
+      expect((await runSync({ ...options, snapshots, transport })).kind).toBe("accepted");
+      const envelope = JSON.parse(sent[0]!.body);
+      expect(envelope.usage_samples).toEqual([expect.objectContaining({ provider: "GROK", account_id: "new" })]);
+      expect(envelope.api_spend_samples).toEqual([expect.objectContaining({ account_id: "openrouter-key" })]);
+    }
+  );
+
+  it("honours the known entries of a current scan from a desktop with nine more providers", async () => {
+    const { options, directory } = await signedIn();
+    const extra = Object.fromEntries(Array.from({ length: 9 }, (_, i) => ["NEW_" + i, []]));
+    await writeFile(path.join(directory, "provider-switches.json"), '["new_0","grok"]');
+    await writeFile(path.join(directory, "connections.json"), JSON.stringify({ version: 4, connections: [
+      { id: "other", provider_id: "new_1" }, { id: "paused", provider_id: "openrouter", pause_reason: "paused_by_user" }
+    ] }));
+    await writeFile(path.join(directory, "detection-policy.json"), JSON.stringify({
+      scanned_at: Date.parse(NOW) - 7 * 86_400_000 + 1, accounts: { ...detected, ...extra, OPENROUTER: ["paused"] }
+    }));
+    const { transport, sent } = recordingTransport(() => accepted(1));
+    const snapshots = [usageSnapshot(), usageSnapshot({ accountId: "former" }),
+      usageSnapshot({ provider: "GROK" }), spendSnapshot({ accountId: "paused" })];
+    expect((await runSync({ ...options, snapshots, transport })).kind).toBe("accepted");
+    const envelope = JSON.parse(sent[0]!.body);
+    expect(envelope.usage_samples).toEqual([expect.objectContaining({ account_id: "claude-personal" })]);
+    expect(envelope.api_spend_samples).toEqual([]);
+  });
+
+  it("keeps the readings of a connected account the scan cannot name", async () => {
+    const { options, directory } = await signedIn();
+    await writeFile(path.join(directory, "detection-policy.json"), JSON.stringify({
+      scanned_at: Date.parse(NOW), accounts: { ...detected, GROK: [] }
+    }));
+    const row = usageSnapshot({ provider: "GROK", accountId: "grok-opaque" });
+    const { transport, sent } = recordingTransport(() => accepted(1));
+    expect((await runSync({ ...options, snapshots: [row], transport })).kind).toBe("nothing_to_sync");
+    await writeFile(path.join(directory, "connections.json"), JSON.stringify({ version: 4, connections: [
+      { id: "grok-connection", provider_id: "grok", pause_reason: null }
+    ] }));
+    expect((await runSync({ ...options, snapshots: [row], transport })).kind).toBe("accepted");
+    expect(JSON.parse(sent[0]!.body).usage_samples).toEqual([expect.objectContaining({ account_id: "grok-opaque" })]);
+  });
+
+  it("never treats a broken provider list as unrestricted", async () => {
+    const { options, directory, sent } = await signedIn();
+    for (const file of ["detection-policy.json", "provider-switches.json", "connections.json"]) {
+      const target = path.join(directory, file);
+      await writeFile(target, "{");
+      expect((await runSync(options)).kind).toBe("providers_unreadable");
+      await rm(target);
+    }
+    expect(sent).toHaveLength(0);
+  });
+
+  it.each([
+    ["provider-switches.json", [false]],
+    ["connections.json", { version: 4, connections: [{ provider_id: "other", id: 1 }] }],
+    ["detection-policy.json", { scanned_at: 0, accounts: { ...detected, CLAUDE: "wrong" } }]
+  ] as const)("blocks malformed settings in %s", async (file, contents) => {
+    const { options, directory, sent } = await signedIn();
+    await writeFile(path.join(directory, file), JSON.stringify(contents));
+    expect((await runSync(options)).kind).toBe("providers_unreadable");
+    expect(sent).toHaveLength(0);
   });
 });
 
