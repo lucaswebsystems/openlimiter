@@ -423,8 +423,8 @@
           "howLong": "Noventa dias. Erros de provedor redigidos, trinta dias."
         },
         "exports": {
-          "what": "Uma cópia dos seus dados que você pediu",
-          "howLong": "Ela é enviada a você por email, então não há download que expire."
+          "what": "Uma cópia dos seus dados que você baixa",
+          "howLong": "Não guardamos nenhuma. O seu navegador cria o arquivo e salva no seu dispositivo."
         },
         "billing": {
           "what": "Registros de cobrança e de imposto",
@@ -434,16 +434,16 @@
     },
     "rights": {
       "title": "Seus direitos e os controles que os entregam",
-      "body": "Um direito que você não consegue exercer não é um direito, então a maioria dos itens abaixo é um controle no produto. A cópia dos seus dados e a exclusão da sua conta são feitas por email hoje, até a tela da conta ter essas opções.",
+      "body": "Um direito que você não consegue exercer não é um direito, então a maioria dos itens abaixo é um controle no produto. A cópia dos seus dados e a exclusão da sua conta ficam no fim da <account>página da sua conta</account>, em Seus dados. Você também pode pedir as duas por email.",
       "bullets": {
-        "export": "Receba por email uma cópia de tudo o que o serviço hospedado guarda sobre você. Escreva para o endereço abaixo usando o email da sua conta. Chaves de provedor ficam fora da cópia. As credenciais locais nunca chegam ao serviço hospedado, enquanto uma chave opcional de API na nuvem é mantida apenas para medição e apagada quando você a desliga ou solicita.",
-        "delete": "Apague a sua conta, por email. Os dados do produto saem em vinte e quatro horas, as cópias de backup criptografadas expiram em trinta dias e nada local é tocado.",
+        "export": "Baixe uma cópia de tudo o que o serviço hospedado guarda sobre você. O seu navegador cria a cópia como um arquivo JSON e não guardamos nenhuma. Chaves de provedor, segredos de acesso e endereços de push ficam de fora. As credenciais locais nunca chegam ao serviço hospedado, enquanto uma chave opcional de API na nuvem é mantida apenas para medição e apagada quando você a desliga ou solicita.",
+        "delete": "Apague a sua conta. Sua assinatura termina na hora e o reembolso não é automático, então peça o reembolso se tiver direito. Todos os dispositivos e celulares são desconectados, os dados hospedados são apagados em até vinte e quatro horas, as cópias de backup criptografadas expiram em trinta dias e o que está no seu próprio computador fica.",
         "devices": "Ver todos os dispositivos conectados à sua conta, inclusive um celular pareado por QR, e revogar qualquer um. Um dispositivo revogado perde o acesso hospedado na hora.",
         "channels": "Desligar email ou push separadamente, a qualquer momento, sem afetar o outro.",
         "withdraw": "Retirar o consentimento para emails detalhados ou para push. Retirar interrompe o detalhe, não a conta.",
         "complain": "Reclamar à autoridade de proteção de dados do seu país se achar que isto está sendo mal conduzido. Você não precisa falar conosco antes."
       },
-      "deletion": "Para apagar a sua conta, escreva para o endereço abaixo usando o email da sua conta e diga <code>delete my account</code>. Não dá para desfazer."
+      "deletion": "Na página da conta, a exclusão precisa de um acesso feito há menos de quinze minutos. Se não, você entra de novo antes. Por email, escreva para o endereço abaixo usando o email da sua conta e diga <code>delete my account</code>. Não dá para desfazer."
     },
     "children": {
       "title": "Crianças",
@@ -453,7 +453,7 @@
       "title": "Mudanças e como falar com uma pessoa",
       "body": "Esta página muda quando o produto muda. Quando uma mudança altera o que é coletado, para onde vai ou por quanto tempo fica guardado, a data abaixo se move e a mudança é descrita no changelog em vez de ser feita em silêncio.",
       "contact": "Dúvidas, pedidos e reclamações vão para <mail>lucas@lucaswebsystems.com</mail>, e uma pessoa lê. As regras de uso do site em si estão nos <terms>termos e condições</terms>.",
-      "updated": "Esta política entra em vigor com a versão 2.1.6. Última atualização em 20 de outubro de 2026."
+      "updated": "Esta política entra em vigor com a versão 3.0. Última atualização em 24 de dezembro de 2026."
     }
   },
   "localeSwitcher": {
@@ -2196,6 +2196,70 @@
     "signIn": "Entre de novo para ver seu histórico.",
     "unavailable": "Seu histórico não carregou. Verifique sua conexão e tente de novo."
   },
+  "accountData": {
+    "title": "Seus dados",
+    "pending": "Esta conta está sendo apagada agora. Isso termina em até vinte e quatro horas.",
+    "email": "Para uma cópia dos seus dados ou para apagar a sua conta, você pode escrever para <mail>{address}</mail> usando o email da sua conta.",
+    "copy": {
+      "title": "Uma cópia dos seus dados",
+      "body": "Um arquivo JSON com tudo o que o serviço hospedado guarda sobre esta conta. Ele é criado neste navegador e não guardamos nenhuma cópia. Chaves de provedor, segredos de acesso e endereços de push ficam de fora.",
+      "start": "Baixar meus dados",
+      "step": "Etapa {step} de {total}: {section}",
+      "rows": "{count, plural, one {# linha} other {# linhas}} até agora",
+      "ready": "Seu arquivo está pronto. Se o navegador não salvou, use este link: <file>{name}</file>",
+      "failed": "Não foi possível terminar a cópia, então nenhum arquivo foi salvo. Tente de novo em instantes.",
+      "off": "O download está desligado no momento. Tente mais tarde ou peça a cópia por email.",
+      "limited": "Foi muita coisa em pouco tempo, então nenhum arquivo foi salvo. Volte depois das {time}.",
+      "signedOut": "O serviço não aceitou este acesso, então nenhum arquivo foi salvo. Saia, entre de novo e tente outra vez."
+    },
+    "sections": {
+      "account": "Conta",
+      "plan": "Plano",
+      "billing": "Cobrança",
+      "devices": "Dispositivos",
+      "current": "Leituras atuais",
+      "history": "Histórico",
+      "spend": "Gasto de API",
+      "activity": "Atividade",
+      "alerts": "Alertas",
+      "consents": "Consentimentos"
+    },
+    "tables": {
+      "title": "Os mesmos dados em tabelas",
+      "rows": "{count, plural, one {# linha} other {# linhas}}",
+      "empty": "Não há nada guardado aqui.",
+      "first": "As primeiras {shown} de {count, number} linhas. O arquivo tem todas."
+    },
+    "remove": {
+      "title": "Apagar a sua conta",
+      "body": "Isso encerra a conta e apaga o que o serviço hospedado guarda sobre ela. Antes você vê o que vai acontecer.",
+      "start": "Apagar minha conta",
+      "subscription": "Sua assinatura termina agora. O reembolso não é automático. <refund>Como funcionam os reembolsos</refund>",
+      "devices": "Todos os dispositivos e celulares são desconectados.",
+      "data": "Os dados hospedados são apagados em até vinte e quatro horas.",
+      "local": "O que está no seu próprio computador fica.",
+      "final": "Não dá para desfazer.",
+      "copyFirst": "Quer uma cópia antes?",
+      "again": "Seu último acesso foi há mais de quinze minutos. Entre de novo com esta conta para continuar.",
+      "signIn": "Entrar de novo",
+      "cancel": "Cancelar",
+      "close": "Fechar",
+      "failed": "Sua conta não foi apagada. Tente de novo em instantes.",
+      "unconfirmed": "O serviço não respondeu. Talvez a sua conta já tenha sido apagada. Recarregue esta página em um minuto para conferir.",
+      "unreachable": "O serviço hospedado não respondeu, então nada pode ser apagado agora.",
+      "hold": "Esta conta não pode ser apagada automaticamente. Escreva para <mail>{address}</mail> e uma pessoa cuida disso."
+    },
+    "removed": {
+      "deleted": {
+        "title": "Sua conta foi apagada",
+        "body": "Todos os dispositivos foram desconectados e este navegador não guarda nada da conta. O que está no seu próprio computador continua lá."
+      },
+      "in_progress": {
+        "title": "Sua conta está sendo apagada",
+        "body": "Ela está sendo apagada agora e isso termina em até vinte e quatro horas. Você pode fechar esta página. O que está no seu próprio computador fica."
+      }
+    }
+  },
   "hub": {
     "meta": {
       "title": "Painel de cotas",
@@ -2387,6 +2451,7 @@
         "load": "Carregar a versão nova",
         "unknown": "Não foi possível verificar aqui. Recarregue a página para ter a versão mais nova."
       },
+      "account": "Conta",
       "about": "Sobre o OpenLimiter",
       "logout": "Sair"
     },

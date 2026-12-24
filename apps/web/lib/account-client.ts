@@ -4,6 +4,7 @@ import { releasePhonePush } from "./pro-notifications";
 import { endPhoneSession } from "./phone-marker";
 import { accountCallback, authStorageKey, KEEP_SIGNED_IN_KEY, localStore, rejectedSignInLinks, rememberSentAddress, sessionStore, type SessionStore } from "./account-storage";
 import { cliReturnPath } from "./cli-login";
+import { THEME_STORAGE_KEY } from "./theme";
 
 export {
   authStorageKey, KEEP_SIGNED_IN_KEY, KEEP_SIGNED_IN_DEFAULT, readKeepSignedIn, writeKeepSignedIn, type SessionStore,
@@ -245,7 +246,7 @@ export function sessionStorageAdapter(keep: boolean): SessionStore {
   };
 }
 
-/** Remove the departing identity from both stores, keeping only a newly accepted session. */
+/** Remove the departing identity from both stores, keeping a newly accepted session and what names no account. */
 export function clearPrivateSessionState(next: Session | null = null): void {
   const prefix = authStoragePrefix();
   for (const store of [localStore(), sessionStore()]) {
@@ -253,7 +254,7 @@ export function clearPrivateSessionState(next: Session | null = null): void {
     try {
       const keys = Array.from({ length: store.length }, (_, index) => store.key(index));
       for (const key of keys) {
-        if (!key || key === KEEP_SIGNED_IN_KEY || key.startsWith("openlimiter-phone-renew:")) continue;
+        if (!key || key === KEEP_SIGNED_IN_KEY || key === THEME_STORAGE_KEY || key.startsWith("openlimiter-phone-renew:")) continue;
         if (prefix && key.startsWith(prefix)) {
           // Supabase persists the new account before delivering SIGNED_IN.
           if (next && key === prefix) {

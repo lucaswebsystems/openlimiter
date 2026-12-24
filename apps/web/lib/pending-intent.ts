@@ -5,7 +5,7 @@ const KEY = "openlimiter-pending-intent";
 // Local storage also covers an email link returning in a new tab. No action is auto approved.
 export const INTENT_TTL_MS = 10 * 60_000;
 /** Every address outside the app that a sign in may come back to. Nothing else is ever followed. */
-const RETURN_PATHS = ["/pro", "/pro?plan=month", "/pro?plan=year"] as const;
+const RETURN_PATHS = ["/pro", "/pro?plan=month", "/pro?plan=year", "/pro?data=delete"] as const;
 export type ReturnIntent = { kind: "return"; path: (typeof RETURN_PATHS)[number]; locale: Locale };
 type Intent = { kind: "cli"; code: string } | { kind: "trial" } | { kind: "alerts" } | ReturnIntent;
 type StoredIntent = Intent & { expiresAt: number; userId: string | null };

@@ -1,5 +1,5 @@
 import { useTranslations } from "next-intl";
-import type { ButtonHTMLAttributes, ReactNode } from "react";
+import type { ComponentProps, ReactNode } from "react";
 import { SiteLink } from "./site-link";
 import { reveal } from "@/lib/motion";
 
@@ -118,6 +118,8 @@ const buttonTone = {
      because a white label on the brand blue measures 3.75:1 and on the mark
      blue 4.8:1 (6.2:1 on its hover). */
   accent: "border-transparent bg-primary text-on-primary hover:bg-primary-hover",
+  /* The one press that cannot be taken back. */
+  danger: "border-transparent bg-band-red-fill text-canvas hover:opacity-90",
 } as const;
 
 export type ButtonTone = keyof typeof buttonTone;
@@ -130,7 +132,7 @@ export type ButtonTone = keyof typeof buttonTone;
  * the site outside the dashboard's own engine views uses this, so a filled
  * button and a ghost one line up on a row wherever they meet.
  */
-export type ButtonProps = ButtonHTMLAttributes<HTMLButtonElement> & { tone?: ButtonTone };
+export type ButtonProps = ComponentProps<"button"> & { tone?: ButtonTone };
 
 export function Button({ tone = "ghost", className = "", type = "button", children, ...rest }: ButtonProps) {
   return (

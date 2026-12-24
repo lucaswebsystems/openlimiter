@@ -92,14 +92,15 @@ export type ProFailure = "unauthenticated" | "alreadySubscribed" | "rateLimited"
 
 export type ProResult<T> = { ok: true; value: T } | { ok: false; reason: ProFailure };
 
-/** The word a refusal carries in its body, when a server sent one. */
-async function codeOf(error: unknown): Promise<string | null> {
+/** The word a refusal carries in its body, and the wait it asks for, when a server sent them. */
+async function refusalOf(error: unknown): Promise<{ code: string | null; retryAfter: number | null }> {
   const context = record(error)?.context as { json?: unknown } | null | undefined;
-  if (typeof context?.json !== "function") return null;
   try {
-    return text(record(await context.json())?.error);
+    const body = typeof context?.json === "function" ? record(await context.json()) : null;
+    const wait = Number(body?.retry_after);
+    return { code: text(body?.error), retryAfter: wait > 0 && Number.isFinite(wait) ? wait : null };
   } catch {
-    return null;
+    return { code: null, retryAfter: null };
   }
 }
 
@@ -132,15 +133,16 @@ export async function callProFunction<T>(
   client: SupabaseClient,
   fn: string,
   body: Record<string, unknown>,
-): Promise<{ ok: true; value: T } | { ok: false; status: number | null; code: string | null }> {
+  init?: { headers?: Record<string, string>; timeout?: number },
+): Promise<{ ok: true; value: T } | { ok: false; status: number | null; code: string | null; retryAfter: number | null }> {
   try {
-    const response = await client.functions.invoke<T>(fn, { body });
+    const response = await client.functions.invoke<T>(fn, { ...init, body });
     if (response.error !== null || response.data === null || response.data === undefined) {
-      return { ok: false, status: statusOf(response.error), code: await codeOf(response.error) };
+      return { ok: false, status: statusOf(response.error), ...await refusalOf(response.error) };
     }
     return { ok: true, value: response.data };
   } catch {
-    return { ok: false, status: null, code: null };
+    return { ok: false, status: null, code: null, retryAfter: null };
   }
 }
 

@@ -423,8 +423,8 @@
           "howLong": "Ninety days. Redacted provider errors, thirty days."
         },
         "exports": {
-          "what": "A copy of your data you asked for",
-          "howLong": "It is sent to you by email, so there is no download that expires."
+          "what": "A copy of your data you download",
+          "howLong": "We keep none. Your browser makes the file and saves it on your device."
         },
         "billing": {
           "what": "Billing and tax records",
@@ -434,16 +434,16 @@
     },
     "rights": {
       "title": "Your rights, and the controls that deliver them",
-      "body": "A right you cannot exercise is not a right, so most of the ones below are controls in the product. A copy of your data and the deletion of your account are done by email today, until the account screen has them.",
+      "body": "A right you cannot exercise is not a right, so most of the ones below are controls in the product. A copy of your data and the deletion of your account are at the end of your <account>account page</account>, under Your data. You can also ask for both by email.",
       "bullets": {
-        "export": "Get a copy of everything the hosted service holds about you, by email. Write to the address below from the email of your account. Provider keys are left out of the copy. Local credentials never reach the hosted service, while an optional cloud API key is held only for metering and deleted when you turn it off or ask.",
-        "delete": "Delete your account, by email. Your product data goes within twenty four hours, encrypted backup copies expire within thirty days, and nothing local is touched.",
+        "export": "Download a copy of everything the hosted service holds about you. Your browser makes it as one JSON file, and we keep no copy. Provider keys, sign in secrets and push addresses are left out. Local credentials never reach the hosted service, while an optional cloud API key is held only for metering and deleted when you turn it off or ask.",
+        "delete": "Delete your account. Your subscription ends at once and is not refunded by itself, so ask for a refund if one is due. Every device and phone is signed out, the hosted data is removed within twenty four hours, encrypted backup copies expire within thirty days, and what is on your own computer stays.",
         "devices": "See every device signed in to your account, including a phone paired by QR, and revoke any of them. A revoked device loses hosted access immediately.",
         "channels": "Turn email or push off separately, at any time, without affecting the other.",
         "withdraw": "Withdraw consent for detailed emails or for push. Withdrawing it stops the detail, not the account.",
         "complain": "Complain to your local data protection authority if you think this is being handled badly. You do not have to come to us first."
       },
-      "deletion": "To delete your account, write to the address below from the email of your account and say <code>delete my account</code>. It cannot be undone."
+      "deletion": "On the account page a deletion needs a sign in less than fifteen minutes old, otherwise you are asked to sign in again. By email, write to the address below from the email of your account and say <code>delete my account</code>. It cannot be undone."
     },
     "children": {
       "title": "Children",
@@ -453,7 +453,7 @@
       "title": "Changes, and how to reach a person",
       "body": "This page changes when the product changes. When a change alters what is collected, where it goes, or how long it is kept, the date below moves and the change is described in the changelog rather than made quietly.",
       "contact": "Questions, requests and complaints go to <mail>lucas@lucaswebsystems.com</mail>, and a person reads them. The rules for using the site itself are in the <terms>terms and conditions</terms>.",
-      "updated": "This policy takes effect with version 2.1.6. Last updated on 20 October 2026."
+      "updated": "This policy takes effect with version 3.0. Last updated on 24 December 2026."
     }
   },
   "localeSwitcher": {
@@ -2196,6 +2196,70 @@
     "signIn": "Sign in again to see your history.",
     "unavailable": "Your history did not load. Check your connection and try again."
   },
+  "accountData": {
+    "title": "Your data",
+    "pending": "This account is being removed now. It is finished within twenty four hours.",
+    "email": "For a copy of your data, or to delete your account, you can write to <mail>{address}</mail> from the email of your account.",
+    "copy": {
+      "title": "A copy of your data",
+      "body": "One JSON file with everything the hosted service holds about this account. It is made in this browser and we keep no copy. Provider keys, sign in secrets and push addresses are left out.",
+      "start": "Download my data",
+      "step": "Step {step} of {total}: {section}",
+      "rows": "{count, plural, one {# row} other {# rows}} so far",
+      "ready": "Your file is ready. If your browser did not save it, use this link: <file>{name}</file>",
+      "failed": "The copy could not be finished, so no file was saved. Try again in a moment.",
+      "off": "The download is switched off at the moment. Try again later, or ask by email.",
+      "limited": "That was too much in a short time, so no file was saved. Come back after {time}.",
+      "signedOut": "The service did not accept this sign in, so no file was saved. Sign out, sign in and try again."
+    },
+    "sections": {
+      "account": "Account",
+      "plan": "Plan",
+      "billing": "Billing",
+      "devices": "Devices",
+      "current": "Current readings",
+      "history": "History",
+      "spend": "API spend",
+      "activity": "Activity",
+      "alerts": "Alerts",
+      "consents": "Consents"
+    },
+    "tables": {
+      "title": "The same data as tables",
+      "rows": "{count, plural, one {# row} other {# rows}}",
+      "empty": "Nothing is stored here.",
+      "first": "The first {shown} of {count, number} rows. The file has all of them."
+    },
+    "remove": {
+      "title": "Delete your account",
+      "body": "This ends the account and removes what the hosted service holds about it. You see what happens first.",
+      "start": "Delete my account",
+      "subscription": "Your subscription ends now. It is not refunded by itself. <refund>How refunds work</refund>",
+      "devices": "Every device and phone is signed out.",
+      "data": "The hosted data is removed within twenty four hours.",
+      "local": "What is on your own computer stays.",
+      "final": "It cannot be undone.",
+      "copyFirst": "Do you want a copy first?",
+      "again": "Your last sign in is more than fifteen minutes old. Sign in again with this account to go on.",
+      "signIn": "Sign in again",
+      "cancel": "Cancel",
+      "close": "Close",
+      "failed": "Your account was not deleted. Try again in a moment.",
+      "unconfirmed": "The service did not answer. Your account may already be deleted. Reload this page in a minute to check.",
+      "unreachable": "The hosted service did not answer, so nothing can be deleted right now.",
+      "hold": "This account cannot be removed automatically. Write to <mail>{address}</mail> and a person takes care of it."
+    },
+    "removed": {
+      "deleted": {
+        "title": "Your account is deleted",
+        "body": "Every device is signed out, and this browser keeps nothing of the account. What is on your own computer is still there."
+      },
+      "in_progress": {
+        "title": "Your account is being deleted",
+        "body": "It is being removed now and is finished within twenty four hours. You can close this page. What is on your own computer stays."
+      }
+    }
+  },
   "hub": {
     "meta": {
       "title": "Quota dashboard",
@@ -2387,6 +2451,7 @@
         "load": "Load the new version",
         "unknown": "We could not check here. Reload the page to get the newest version."
       },
+      "account": "Account",
       "about": "About OpenLimiter",
       "logout": "Log out"
     },

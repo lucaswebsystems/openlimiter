@@ -58,12 +58,13 @@ describe("2.0 site release", () => {
       expect(text).toMatch(/pairing[^.]*part of Pro/iu);
       expect(text).not.toMatch(/(?:pairing|phone access)[^.]*free (?:account|for)/iu);
     }
-    /* Copies and deletion are done by email until the account screen has them. */
+    /* The account page makes the copy in the browser and deletes the account. Email stays the second way. */
     const { rights, retention } = en.privacy;
-    expect(rights.bullets.export).toContain("by email");
-    expect(rights.bullets.delete).toContain("by email");
-    expect(rights.deletion).not.toContain("account screen");
-    expect(retention.rows.exports.howLong).toContain("by email");
+    expect(rights.body).toMatch(/<account>.*by email/u);
+    expect(rights.bullets.export).toContain("we keep no copy");
+    expect(rights.bullets.delete).toMatch(/not refunded by itself.*signed out.*twenty four hours.*your own computer stays/u);
+    expect(rights.deletion).toMatch(/fifteen minutes.*By email/u);
+    expect(retention.rows.exports.howLong).toContain("We keep none");
     expect(en.docs.pages.providers.description).toContain("eight");
     expect(en.docs.pages.security.sections.reporting.address).toContain("lucas@lucaswebsystems.com");
     for (const value of JSON.stringify(en.home.release).matchAll(/:"([^"]+)"/g)) {

@@ -169,6 +169,7 @@ describe("application menu controls", () => {
     const installed = byText(mounted.container, "button", messages.hub.menu.installed) as HTMLButtonElement | null;
     expect(installed?.disabled).toBe(true);
     expect(mounted.container.textContent).not.toContain(messages.hub.menu.install);
+    expect(byText(mounted.container, "a", messages.hub.menu.account)?.getAttribute("href")).toBe("/pro");
   });
 
   /* No service worker exists in this document, which is the browser that used

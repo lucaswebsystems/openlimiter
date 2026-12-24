@@ -931,6 +931,7 @@ export function SettingsMenu({
               }}>{t("updates")}</button>
             )}
             {update !== null && <p role="status" className="ol-menu-note">{t(`update.${update}`)}</p>}
+            <Link className="ol-menu-link focus-ring" href={localePath(isLocale(locale) ? locale : "en", "/pro")} onClick={() => close(false)}>{t("account")}</Link>
             <Link className="ol-menu-link focus-ring" href={localePath(isLocale(locale) ? locale : "en", "/docs")} onClick={() => close(false)}>{t("about")}</Link>
             <button type="button" className="ol-menu-action ol-menu-action-quiet focus-ring" onClick={() => act(onLogout)}>{t("logout")}</button>
           </div>

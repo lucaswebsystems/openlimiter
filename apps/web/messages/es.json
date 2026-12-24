@@ -423,8 +423,8 @@
           "howLong": "Noventa días. Los errores de proveedor redactados, treinta días."
         },
         "exports": {
-          "what": "Una copia de tus datos que pediste",
-          "howLong": "Se te envía por correo, así que no hay una descarga que caduque."
+          "what": "Una copia de tus datos que descargas",
+          "howLong": "No conservamos ninguna. Tu navegador crea el archivo y lo guarda en tu dispositivo."
         },
         "billing": {
           "what": "Registros de facturación e impuestos",
@@ -434,16 +434,16 @@
     },
     "rights": {
       "title": "Tus derechos y los controles que los hacen reales",
-      "body": "Un derecho que no puedes ejercer no es un derecho, así que la mayoría de los puntos de abajo son controles del producto. La copia de tus datos y el borrado de tu cuenta se hacen hoy por correo, hasta que la pantalla de la cuenta los tenga.",
+      "body": "Un derecho que no puedes ejercer no es un derecho, así que la mayoría de los puntos de abajo son controles del producto. La copia de tus datos y el borrado de tu cuenta están al final de la <account>página de tu cuenta</account>, en Tus datos. También puedes pedir ambas cosas por correo.",
       "bullets": {
-        "export": "Recibe por correo una copia de todo lo que el servicio alojado guarda sobre ti. Escribe a la dirección de abajo desde el correo de tu cuenta. Las claves de proveedor quedan fuera de la copia. Las credenciales locales nunca llegan al servicio alojado, mientras que una clave opcional de API en la nube solo se conserva para medir y se elimina cuando la desactivas o lo solicitas.",
-        "delete": "Borra tu cuenta, por correo. Los datos de producto se van en veinticuatro horas, las copias de seguridad cifradas caducan en treinta días y nada local se toca.",
+        "export": "Descarga una copia de todo lo que el servicio alojado guarda sobre ti. Tu navegador la crea como un archivo JSON y no conservamos ninguna copia. No incluye claves de proveedor, secretos de inicio de sesión ni direcciones push. Las credenciales locales nunca llegan al servicio alojado, mientras que una clave opcional de API en la nube solo se conserva para medir y se elimina cuando la desactivas o lo solicitas.",
+        "delete": "Borra tu cuenta. Tu suscripción termina de inmediato y no se reembolsa por sí sola, así que pide el reembolso si te corresponde. Se cierra la sesión en todos los dispositivos y teléfonos, los datos alojados se borran en veinticuatro horas, las copias de seguridad cifradas caducan en treinta días y lo que está en tu propia computadora se queda.",
         "devices": "Ver todos los dispositivos con sesión en tu cuenta, incluido un teléfono emparejado por QR, y revocar cualquiera. Un dispositivo revocado pierde el acceso alojado de inmediato.",
         "channels": "Desactivar el correo o el push por separado, cuando quieras, sin afectar al otro.",
         "withdraw": "Retirar el consentimiento de los correos detallados o del push. Retirarlo detiene el detalle, no la cuenta.",
         "complain": "Reclamar ante tu autoridad de protección de datos si crees que esto se está llevando mal. No hace falta que hables antes con nosotros."
       },
-      "deletion": "Para borrar tu cuenta, escribe a la dirección de abajo desde el correo de tu cuenta y di <code>delete my account</code>. No se puede deshacer."
+      "deletion": "En la página de tu cuenta, el borrado necesita un inicio de sesión de hace menos de quince minutos. Si no, se te pide iniciar sesión de nuevo. Por correo, escribe a la dirección de abajo desde el correo de tu cuenta y di <code>delete my account</code>. No se puede deshacer."
     },
     "children": {
       "title": "Menores",
@@ -453,7 +453,7 @@
       "title": "Cambios y cómo hablar con una persona",
       "body": "Esta página cambia cuando cambia el producto. Cuando un cambio altera qué se recoge, adónde va o cuánto tiempo se guarda, la fecha de abajo se mueve y el cambio se describe en el changelog en lugar de hacerse en silencio.",
       "contact": "Las dudas, las solicitudes y las reclamaciones van a <mail>lucas@lucaswebsystems.com</mail>, y las lee una persona. Las reglas de uso del sitio están en los <terms>términos y condiciones</terms>.",
-      "updated": "Esta política entra en vigor con la versión 2.1.6. Última actualización el 20 de octubre de 2026."
+      "updated": "Esta política entra en vigor con la versión 3.0. Última actualización el 24 de diciembre de 2026."
     }
   },
   "localeSwitcher": {
@@ -2196,6 +2196,70 @@
     "signIn": "Inicia sesión de nuevo para ver tu historial.",
     "unavailable": "Tu historial no se cargó. Revisa tu conexión e inténtalo de nuevo."
   },
+  "accountData": {
+    "title": "Tus datos",
+    "pending": "Esta cuenta se está borrando ahora. Termina en un plazo de veinticuatro horas.",
+    "email": "Para una copia de tus datos o para borrar tu cuenta, puedes escribir a <mail>{address}</mail> desde el correo de tu cuenta.",
+    "copy": {
+      "title": "Una copia de tus datos",
+      "body": "Un archivo JSON con todo lo que el servicio alojado guarda de esta cuenta. Se crea en este navegador y no conservamos ninguna copia. No incluye claves de proveedor, secretos de inicio de sesión ni direcciones push.",
+      "start": "Descargar mis datos",
+      "step": "Paso {step} de {total}: {section}",
+      "rows": "{count, plural, one {# fila} other {# filas}} hasta ahora",
+      "ready": "Tu archivo está listo. Si tu navegador no lo guardó, usa este enlace: <file>{name}</file>",
+      "failed": "No se pudo terminar la copia, así que no se guardó ningún archivo. Inténtalo de nuevo en un momento.",
+      "off": "La descarga está desactivada por ahora. Inténtalo más tarde o pide la copia por correo.",
+      "limited": "Fue demasiado en poco tiempo, así que no se guardó ningún archivo. Vuelve después de las {time}.",
+      "signedOut": "El servicio no aceptó esta sesión, así que no se guardó ningún archivo. Cierra la sesión, vuelve a iniciarla e inténtalo de nuevo."
+    },
+    "sections": {
+      "account": "Cuenta",
+      "plan": "Plan",
+      "billing": "Facturación",
+      "devices": "Dispositivos",
+      "current": "Lecturas actuales",
+      "history": "Historial",
+      "spend": "Gasto de API",
+      "activity": "Actividad",
+      "alerts": "Alertas",
+      "consents": "Consentimientos"
+    },
+    "tables": {
+      "title": "Los mismos datos en tablas",
+      "rows": "{count, plural, one {# fila} other {# filas}}",
+      "empty": "Aquí no hay nada guardado.",
+      "first": "Las primeras {shown} de {count, number} filas. El archivo las tiene todas."
+    },
+    "remove": {
+      "title": "Borrar tu cuenta",
+      "body": "Esto cierra la cuenta y borra lo que el servicio alojado guarda de ella. Antes ves lo que va a pasar.",
+      "start": "Borrar mi cuenta",
+      "subscription": "Tu suscripción termina ahora. No se reembolsa por sí sola. <refund>Cómo funcionan los reembolsos</refund>",
+      "devices": "Se cierra la sesión en todos los dispositivos y teléfonos.",
+      "data": "Los datos alojados se borran en un plazo de veinticuatro horas.",
+      "local": "Lo que está en tu propia computadora se queda.",
+      "final": "No se puede deshacer.",
+      "copyFirst": "¿Quieres una copia antes?",
+      "again": "Tu último inicio de sesión fue hace más de quince minutos. Vuelve a iniciar sesión con esta cuenta para seguir.",
+      "signIn": "Volver a iniciar sesión",
+      "cancel": "Cancelar",
+      "close": "Cerrar",
+      "failed": "Tu cuenta no se borró. Inténtalo de nuevo en un momento.",
+      "unconfirmed": "El servicio no respondió. Puede que tu cuenta ya esté borrada. Recarga esta página en un minuto para comprobarlo.",
+      "unreachable": "El servicio alojado no respondió, así que ahora mismo no se puede borrar nada.",
+      "hold": "Esta cuenta no se puede borrar automáticamente. Escribe a <mail>{address}</mail> y una persona se encarga."
+    },
+    "removed": {
+      "deleted": {
+        "title": "Tu cuenta está borrada",
+        "body": "Se cerró la sesión en todos los dispositivos y este navegador no conserva nada de la cuenta. Lo que está en tu propia computadora sigue ahí."
+      },
+      "in_progress": {
+        "title": "Tu cuenta se está borrando",
+        "body": "Se está borrando ahora y termina en un plazo de veinticuatro horas. Puedes cerrar esta página. Lo que está en tu propia computadora se queda."
+      }
+    }
+  },
   "hub": {
     "meta": {
       "title": "Panel de cuotas",
@@ -2387,6 +2451,7 @@
         "load": "Cargar la versión nueva",
         "unknown": "No se pudo comprobar aquí. Recarga la página para tener la versión más nueva."
       },
+      "account": "Cuenta",
       "about": "Acerca de OpenLimiter",
       "logout": "Cerrar sesión"
     },
