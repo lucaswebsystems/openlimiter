@@ -73,6 +73,7 @@ export function createAccountSessionRuntime(): AccountSessionRuntime {
   let generation = 0;
   let authRevision = 0;
   let entitlementRevision = 0;
+  let askingPlanOf: string | null = null;
   let subscription: { unsubscribe(): void } | undefined;
   let poll: SessionRuntime<void> | undefined;
   let flight: Promise<void> | undefined;
@@ -86,6 +87,7 @@ export function createAccountSessionRuntime(): AccountSessionRuntime {
   const invalidate = () => {
     generation += 1;
     entitlementRevision += 1;
+    askingPlanOf = null;
     flight = undefined;
     poll?.stop();
     poll = undefined;
@@ -143,6 +145,7 @@ export function createAccountSessionRuntime(): AccountSessionRuntime {
     const client = state.client;
     if (!active || locallySignedOut || pendingAccountCleanup(state.client)) return;
     if (client === null) { publish({ entitlement: null }); return; }
+    askingPlanOf = state.session?.user.id ?? null;
     try {
       const result = await readProAccount(client);
       if (active && turn === generation && revision === entitlementRevision) {
@@ -150,6 +153,8 @@ export function createAccountSessionRuntime(): AccountSessionRuntime {
       }
     } catch {
       if (active && turn === generation && revision === entitlementRevision) publish({ entitlement: undefined });
+    } finally {
+      if (revision === entitlementRevision) askingPlanOf = null;
     }
   };
   const startPoll = () => {
@@ -194,11 +199,14 @@ export function createAccountSessionRuntime(): AccountSessionRuntime {
         return;
       }
       startPoll();
+      // No request leaves for nobody. This only says that no account is here.
+      if (!next) void read();
       // Supabase awaits auth callbacks under its lock. Reads must start afterwards.
       const turn = generation;
       window.setTimeout(() => {
         if (!active || revision !== authRevision || turn !== generation) return;
-        if (next) void refreshEntitlement();
+        // One opening brings two events for the same person.
+        if (next && askingPlanOf !== next.user.id) void refreshEntitlement();
         void finishPhonePush(next);
       }, 0);
     });
@@ -247,7 +255,6 @@ export function createAccountSessionRuntime(): AccountSessionRuntime {
       } catch { /* Storage is optional. */ }
       if (state.client) void resumeAccountClient(state.client);
       publish({ client: state.client ?? createAccountClient(state.keepSignedIn) });
-      if (document.visibilityState !== "hidden") void read();
       attach();
     },
     stop() {

@@ -103,6 +103,20 @@ it.each([{ ok: true, providers: [] }, { ok: false, reason: "signed_out" }])(
   },
 );
 
+it("asks once for each thing when a signed in person opens the app", async () => {
+  fixture.plan.mockImplementation(() => new Promise((resolve) => { setTimeout(() => resolve({ ok: true, value: { entitlement: null } }), 5); }));
+  runtime.start();
+  await drain();
+  // The auth client says it a second time once it has looked at the stored session.
+  auth("SIGNED_IN", account("first"));
+  await vi.advanceTimersByTimeAsync(10);
+  expect([fixture.usage, fixture.spend, fixture.cloud, fixture.plan].map((ask) => ask.mock.calls.length)).toEqual([1, 1, 1, 1]);
+  // Coming back to the tab later may ask for the plan again.
+  auth("SIGNED_IN", account("first"));
+  await vi.advanceTimersByTimeAsync(10);
+  expect(fixture.plan).toHaveBeenCalledTimes(2);
+});
+
 it("asks for no cloud meters before somebody is signed in", async () => {
   initial = null;
   runtime.start();
@@ -166,8 +180,7 @@ it("serializes storage handovers and does not replace a client after stop", asyn
 
 it("invalidates quota reads when sync is disabled", async () => {
   let finish!: (result: unknown) => void;
-  fixture.usage.mockResolvedValueOnce({ ok: false, reason: "signed_out" })
-    .mockImplementationOnce(() => new Promise((resolve) => { finish = resolve; }));
+  fixture.usage.mockImplementationOnce(() => new Promise((resolve) => { finish = resolve; }));
   runtime.start();
   await drain();
   runtime.setSyncEnabled(false);
@@ -175,7 +188,7 @@ it("invalidates quota reads when sync is disabled", async () => {
   await drain();
   expect(runtime.current().syncedUsage).toEqual({ ok: false, reason: "signed_out" });
   await vi.advanceTimersByTimeAsync(120_000);
-  expect(fixture.usage).toHaveBeenCalledTimes(2);
+  expect(fixture.usage).toHaveBeenCalledTimes(1);
 });
 
 /*

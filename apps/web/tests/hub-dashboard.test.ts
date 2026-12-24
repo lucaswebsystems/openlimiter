@@ -555,18 +555,13 @@ describe("account bound reads", () => {
 
   it("drops a late response from the previous account", async () => {
     currentSession = signedIn({ [ONBOARDED_METADATA_KEY]: true }, "user-1");
-    let readCalls = 0;
     let resolveA: ((value: unknown) => void) | null = null;
     let resolveB: ((value: unknown) => void) | null = null;
     let spendMinor = 100;
-    currentRead = () => {
-      readCalls += 1;
-      if (readCalls === 1) return Promise.resolve({ ok: false, reason: "signed_out" });
-      return new Promise((resolve) => {
-        if (resolveA === null) resolveA = resolve;
-        else resolveB = resolve;
-      });
-    };
+    currentRead = () => new Promise((resolve) => {
+      if (resolveA === null) resolveA = resolve;
+      else resolveB = resolve;
+    });
     currentSpend = async () => ({
       ok: true,
       sources: [{
