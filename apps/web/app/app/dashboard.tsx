@@ -701,7 +701,10 @@ export function Dashboard({ lockup }: { lockup: ReactNode }) {
           <>
             {syncClient !== null && (
               <NotificationBell
+                key={effectiveSession.user.id}
+                session={effectiveSession}
                 client={syncClient}
+                onInstall={(returnFocus) => installControl.current?.activate(returnFocus)}
                 scopes={alertScopes}
                 trialOffered={canStartTrial}
                 onStartTrial={() => setView("trial")}
@@ -782,6 +785,8 @@ export function Dashboard({ lockup }: { lockup: ReactNode }) {
       {view === "trial" && syncClient !== null && (
         <div className="ol-panel">
           <TrialWizard
+            key={effectiveSession.user.id}
+            session={effectiveSession}
             client={syncClient}
             onStarted={(next) => {
               /* The hub redraws from what the call returned rather than from a

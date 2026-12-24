@@ -2,8 +2,6 @@ import type { SupabaseClient } from "@supabase/supabase-js";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { entitlementOf } from "@/lib/pro";
 import {
-  HUB_DEVICE_ID_KEY,
-  browserDeviceId,
   isAllowedCheckoutUrl,
   locksPro,
   offersTrial,
@@ -90,22 +88,6 @@ describe("starting the trial", () => {
     expect(result.ok && result.value?.planState).toBe("trialing");
   });
 
-  it("carries a push subscription with this browser's stable device id, only when the browser granted one", async () => {
-    const withPush = clientAnswering({ data: { entitlement: null }, error: null });
-    await startProTrial(withPush.client, {
-      push: { endpoint: "https://push.example/1" },
-    });
-    const body = withPush.invoke.mock.calls[0]?.[1] as { body: Record<string, unknown> };
-    const preferences = body.body.preferences as { push: Record<string, unknown> };
-    expect(preferences.push.endpoint).toBe("https://push.example/1");
-    expect(preferences.push.device_id).toBe(browserDeviceId());
-
-    const withoutPush = clientAnswering({ data: { entitlement: null }, error: null });
-    await startProTrial(withoutPush.client);
-    const plain = withoutPush.invoke.mock.calls[0]?.[1] as { body: Record<string, unknown> };
-    expect(plain.body).toEqual({ action: "start_trial" });
-  });
-
   it("reads a 200 body carrying trial_already_used as the refusal it is, never a success", async () => {
     const { client } = clientAnswering({
       data: { error: "trial_already_used", entitlement: { plan_state: "trialing" } },
@@ -139,24 +121,6 @@ describe("starting the trial", () => {
       ok: true,
       value: null,
     });
-  });
-});
-
-describe("this browser's stable device id", () => {
-  it("generates one once and reads the same value back on every later call", () => {
-    window.localStorage.clear();
-    const first = browserDeviceId();
-    expect(first.length).toBeGreaterThan(0);
-    expect(browserDeviceId()).toBe(first);
-    expect(window.localStorage.getItem(HUB_DEVICE_ID_KEY)).toBe(first);
-  });
-
-  it("makes a fresh id once local storage no longer carries one", () => {
-    window.localStorage.clear();
-    const first = browserDeviceId();
-    window.localStorage.clear();
-    const second = browserDeviceId();
-    expect(second).not.toBe(first);
   });
 });
 

@@ -1493,7 +1493,7 @@ body:has(.ol-product-shell) {
 
 .ol-notification-popover {
   display: grid;
-  max-height: calc(100vh - var(--ol-space-7));
+  max-height: calc(100svh - 6rem);
   max-width: calc(100vw - 2rem);
   overflow-y: auto;
   overflow-x: hidden;
@@ -1508,7 +1508,6 @@ body:has(.ol-product-shell) {
 }
 
 .ol-notification-heading,
-.ol-notification-toggle,
 .ol-notification-rule {
   display: flex;
   align-items: center;
@@ -1522,7 +1521,6 @@ body:has(.ol-product-shell) {
   font-size: var(--ol-text-label);
 }
 
-.ol-notification-heading span,
 .ol-notification-popover p {
   color: var(--ol-muted);
   font-size: var(--ol-text-caption);
@@ -1552,6 +1550,15 @@ body:has(.ol-product-shell) {
 .ol-notification-rule-form {
   display: grid;
   gap: var(--ol-space-3);
+}
+
+.ol-notification-settings .ol-switch {
+  min-height: var(--ol-control-height);
+}
+
+.ol-notification-settings .ol-switch:disabled {
+  cursor: default;
+  opacity: 0.7;
 }
 
 .ol-notification-times {

@@ -2163,6 +2163,31 @@
       "line": "La última lectura de tus barras falló. OpenLimiter vuelve a intentarlo cada minuto.",
       "retry": "Intentar de nuevo"
     },
+    "alerts": {
+      "open": "Abrir alertas",
+      "title": "Alertas",
+      "phone": "Alertas en este teléfono",
+      "email": "Alertas por correo",
+      "digest": "Resumen diario",
+      "from": "Silenciar desde",
+      "until": "Hasta",
+      "thresholds": "Recibe alertas al llegar al {levels} y cuando se reinicie un límite.",
+      "watched": "{count, plural, one {# límite en pantalla} other {# límites en pantalla}}",
+      "private": "La pantalla bloqueada muestra la herramienta y el nivel, nunca la cifra exacta.",
+      "deviceLimit": "Esta cuenta ya tiene cinco dispositivos. Quita uno primero.",
+      "install": "En el iPhone, abre la app desde la pantalla de inicio para recibir alertas.",
+      "denied": "Permite las notificaciones en los ajustes del navegador o del teléfono.",
+      "unsupported": "Este navegador no puede recibir alertas ahora.",
+      "pro": "Ver Pro",
+      "signIn": "Vuelve a iniciar sesión para gestionar las alertas.",
+      "loading": "Cargando alertas…",
+      "unavailable": "Las alertas no están disponibles ahora.",
+      "saving": "Guardando…",
+      "saved": "Guardado.",
+      "saveFailed": "No se pudo guardar. Inténtalo de nuevo.",
+      "pushFailed": "Las alertas del teléfono están desactivadas. Prueba la campana más tarde.",
+      "done": "Listo"
+    },
     "alertsGate": {
       "pro": "Las alertas push en el teléfono y por correo son parte de Pro. Las alertas del escritorio son gratis."
     },

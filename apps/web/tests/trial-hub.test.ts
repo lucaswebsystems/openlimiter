@@ -116,6 +116,9 @@ function fakeClient(): unknown {
     },
     functions: {
       invoke: async (fn: string, options?: { body?: Record<string, unknown> }) => {
+        if (options?.body?.action === "list_notification_preferences") {
+          return { data: null, error: { context: Response.json({ error: "feature required" }, { status: 403 }) } };
+        }
         if (options?.body?.action === "start_trial") {
           trialCalls += 1;
           expect(fn).toBe("pro-service");
