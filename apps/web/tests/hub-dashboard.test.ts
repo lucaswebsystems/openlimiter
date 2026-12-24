@@ -1,6 +1,8 @@
 import { createElement } from "react";
+import { readFileSync } from "node:fs";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { Dashboard } from "@/app/app/dashboard";
+import { snapshotsFromSyncedUsage } from "@/app/app/live-usage";
 import { ONBOARDED_METADATA_KEY, onboardedStorageKey } from "@/lib/onboarding";
 import { pendingIntent, rememberIntent } from "@/lib/pending-intent";
 import { all, byText, flush, messages, render, type Mounted } from "./render";
@@ -58,6 +60,9 @@ vi.mock("next-intl", async () => {
    have. Neither decides anything the hub is tested on here. */
 vi.mock("@/app/app/notification-bell", () => ({ NotificationBell: () => null }));
 vi.mock("@/app/app/install", () => ({ InstallControl: () => null }));
+vi.mock("@/lib/pro", async (original) => ({
+  ...await original<typeof import("@/lib/pro")>(), SUPABASE_URL: "https://app.test",
+}));
 
 vi.mock("@/lib/synced-usage", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/lib/synced-usage")>();
@@ -227,6 +232,24 @@ function press(node: Element | null): void {
 }
 
 describe("which view a session lands on", () => {
+  it("gives a finger full targets on the theme control and sign in switch", async () => {
+    const style = document.createElement("style");
+    // This document has no pointer, so the rule for a finger is read as if it had one.
+    const css = readFileSync("app/app/theme.css", "utf8");
+    expect(css).toContain("@media (pointer: coarse)");
+    style.textContent = css.replaceAll("@media (pointer: coarse)", "@media screen");
+    document.head.append(style);
+    try {
+      const view = await open();
+      view.container.className = "ol-shell";
+      for (const selector of [".ol-commandbar button", '[role="switch"]']) {
+        const css = getComputedStyle(view.container.querySelector(selector)!);
+        expect(css.minWidth, selector).toBe("var(--ol-control-height-touch)");
+        expect(css.minHeight, selector).toBe("var(--ol-control-height-touch)");
+      }
+    } finally { style.remove(); }
+  });
+
   it("keeps the trial note apart and offers Pro pairing inside the sign in card", async () => {
     currentSession = null;
     const view = await open();
@@ -297,7 +320,9 @@ describe("which view a session lands on", () => {
     await flush(4);
     expect(view.container.textContent).toContain(currency(89.01));
     minor = 2345;
+    const before = quota.mock.calls.length;
     press(view.container.querySelector('button[aria-label="Sync"]'));
+    expect(quota).toHaveBeenCalledTimes(before + 1);
     await view.run(async () => { await vi.advanceTimersByTimeAsync(250); });
     await flush(4);
     expect(view.container.textContent).toContain(currency(23.45));
@@ -404,6 +429,30 @@ describe("a read that fails after a good one", () => {
     }],
   });
   const codexRow = (view: Mounted) => view.container.querySelector(".ol-provider-row-list .ol-provider-card");
+
+  it("updates the same provider card after opening from a saved reading", async () => {
+    currentSession = signedIn({ [ONBOARDED_METADATA_KEY]: true });
+    localStorage.setItem("sb-app-auth-token", JSON.stringify({ user: { id: "user-1" }, access_token: "access", refresh_token: "refresh" }));
+    const snapshots = snapshotsFromSyncedUsage(rows().providers, new Date().toISOString());
+    localStorage.setItem("openlimiter-app-live", JSON.stringify({ owner: "user-1", snapshots }));
+    let finish!: (value: unknown) => void;
+    currentRead = () => new Promise(resolve => { finish = resolve; });
+    const view = await open();
+    const card = view.container.querySelector("openlimiter-provider-row");
+    const value = () => card?.shadowRoot?.querySelector('[role="progressbar"]')?.getAttribute("aria-valuenow");
+    expect(value()).toBe("20");
+    const answer = rows();
+    answer.providers[0]!.windows[0]!.percentage = 40;
+    await view.run(async () => { finish(answer); });
+    expect(view.container.querySelector("openlimiter-provider-row")).toBe(card);
+    expect(value()).toBe("40");
+    view.run(() => {
+      localStorage.setItem("sb-app-auth-token", JSON.stringify({ user: { id: "other" }, access_token: "access", refresh_token: "refresh" }));
+      window.dispatchEvent(new StorageEvent("storage", { key: "sb-app-auth-token" }));
+    });
+    expect(view.container.querySelector("openlimiter-provider-row")).toBeNull();
+    expect(localStorage.getItem("openlimiter-app-live")).toBeNull();
+  });
 
   it("keeps the last good rows, says the read failed, and the retry clears it", async () => {
     currentRead = async () => rows();

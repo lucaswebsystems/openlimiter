@@ -15,14 +15,8 @@ import {
 import type { Session, SupabaseClient } from "@supabase/supabase-js";
 import { BrandLockup } from "@/components/brand";
 import { SignInCard } from "@/components/sign-in-card";
-import {
-  applyKeepSignedIn,
-  createAccountClient,
-  readKeepSignedIn,
-  resumeAccountClient,
-  stopAccountClient,
-  writeKeepSignedIn,
-} from "@/lib/account-client";
+import { readKeepSignedIn, writeKeepSignedIn } from "@/lib/account-storage";
+import { useAccountStart } from "../use-account-start";
 import { stripQueryParam } from "@/lib/browser-history";
 import { clearIntent, pendingIntent, rememberIntent } from "@/lib/pending-intent";
 import {
@@ -86,12 +80,20 @@ export function CliPageView({
 }: CliPageProps) {
   const t = useTranslations("hub");
   const [keepSignedIn, setKeepSignedIn] = useState(() => readKeepSignedIn());
-  const syncClient = useMemo(
-    () => (propClient !== undefined ? propClient : createAccountClient(keepSignedIn)),
-    [propClient, keepSignedIn],
-  );
-  const [session, setSession] = useState<Session | null | undefined>(propSession);
+  const [syncClient, setClient] = useState(propClient);
+  const { deferred, signedOut, request } = useAccountStart(syncClient, propClient !== undefined);
+  const [discovered, setSession] = useState<Session | null | undefined>(propSession);
+  const session = signedOut && discovered === undefined ? null : discovered;
   const authListener = useRef<{ unsubscribe: () => void } | null>(null);
+
+  useEffect(() => {
+    if (deferred || propClient !== undefined) return;
+    let active = true;
+    void import("@/lib/account-client").then(({ createAccountClient }) => {
+      if (active) setClient(createAccountClient(keepSignedIn));
+    }).catch(() => { if (active) setClient(null); });
+    return () => { active = false; };
+  }, [deferred, propClient, keepSignedIn]);
 
   const [code, setCode] = useState<string>(() => {
     if (initialCode) return cleanCliCode(initialCode);
@@ -121,6 +123,7 @@ export function CliPageView({
       setSession(propSession);
       return undefined;
     }
+    if (syncClient === undefined) return;
     if (syncClient === null) {
       setSession(null);
       return undefined;
@@ -199,18 +202,20 @@ export function CliPageView({
   const changeKeepSignedIn = useCallback(
     async (next: boolean): Promise<boolean> => {
       if (next === keepSignedIn) return true;
-      await stopAccountClient(syncClient);
+      const client = syncClient === undefined ? await request() : syncClient;
+      const { stopAccountClient, resumeAccountClient, applyKeepSignedIn } = await import("@/lib/account-client");
+      await stopAccountClient(client);
       authListener.current?.unsubscribe();
       authListener.current = null;
       if (!applyKeepSignedIn(next)) {
-        await resumeAccountClient(syncClient);
+        await resumeAccountClient(client);
         return false;
       }
       writeKeepSignedIn(next);
       setKeepSignedIn(next);
       return true;
     },
-    [keepSignedIn, syncClient],
+    [keepSignedIn, syncClient, request],
   );
 
   const handleCodeChange = (event: ChangeEvent<HTMLInputElement>) => {
@@ -278,7 +283,7 @@ export function CliPageView({
 
   if (session === null) {
     return (
-      <main id="main" className="ol-shell mx-auto w-full max-w-md px-4 py-8">
+      <main id="main" data-ol-defer-reload={code ? "" : undefined} className="ol-shell mx-auto w-full max-w-md px-4 py-8">
         <div className="mb-8 flex items-center gap-3">
           <BrandLockup
             markClassName="h-7 w-7 flex-none text-brand"
@@ -294,7 +299,7 @@ export function CliPageView({
           </section>
         ) : (
           <SignInCard
-            client={syncClient}
+            client={syncClient ?? request}
             heading="h1"
             keepSignedIn={keepSignedIn}
             onKeepSignedInChange={changeKeepSignedIn}
@@ -306,7 +311,7 @@ export function CliPageView({
 
   if (session === undefined) {
     return (
-      <main id="main" className="ol-shell mx-auto w-full max-w-md px-4 py-8">
+      <main id="main" data-ol-defer-reload="" className="ol-shell mx-auto w-full max-w-md px-4 py-8">
         <div className="mb-8 flex items-center gap-3">
           <BrandLockup
             markClassName="h-7 w-7 flex-none text-brand"
@@ -368,7 +373,7 @@ export function CliPageView({
   }
 
   return (
-    <main id="main" className="ol-shell mx-auto w-full max-w-md px-4 py-8">
+    <main id="main" data-ol-defer-reload={code ? "" : undefined} className="ol-shell mx-auto w-full max-w-md px-4 py-8">
       <div className="mb-8 flex items-center gap-3">
         <BrandLockup
           markClassName="h-7 w-7 flex-none text-brand"

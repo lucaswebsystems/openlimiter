@@ -2,6 +2,7 @@ import path from "node:path";
 import { readFile, writeFile } from "node:fs/promises";
 import type { NextConfig } from "next";
 import createNextIntlPlugin from "next-intl/plugin";
+import { appFiles } from "./scripts/app-assets";
 
 /**
  * Points next-intl at the request configuration, which is what makes the
@@ -43,14 +44,12 @@ const nextConfig: NextConfig = {
   compiler: {
     async runAfterProductionCompile({ distDir, projectDir }) {
       const manifest = JSON.parse(await readFile(path.join(distDir, "react-loadable-manifest.json"), "utf8"));
-      const assets = new Set<string>();
-      for (const view of ["dashboard", "device-view"]) {
-        const key = Object.keys(manifest).find(name => name.replaceAll("\\", "/") === `app/app/surface.tsx -> ./${view}`);
-        const files = key && manifest[key].files;
-        if (!Array.isArray(files) || !files.length) throw new Error("Missing app dependencies for " + view);
-        for (const file of files) assets.add("/_next/" + file);
-      }
-      await writeFile(path.join(projectDir, "public/app-assets.json"), JSON.stringify([...assets]));
+      const assets = new Set([
+        ...appFiles(manifest, "surface", "./dashboard"),
+        ...appFiles(manifest, "surface", "./device-view"),
+        ...appFiles(manifest, "dashboard", "@/lib/session-runtime"),
+      ]);
+      await writeFile(path.join(projectDir, "public/app-assets.json"), JSON.stringify([...assets].map(file => "/_next/" + file)));
     },
   },
 

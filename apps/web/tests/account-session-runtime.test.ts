@@ -13,7 +13,7 @@ vi.mock("@/lib/account-client", async (original) => ({
 }));
 vi.mock("@/lib/synced-usage", () => ({ readSyncedUsage: fixture.usage, readSyncedApiSpend: fixture.spend }));
 vi.mock("@/lib/cloud-meter", () => ({ listCloudKeys: fixture.cloud }));
-vi.mock("@/lib/pro", async (original) => ({ ...await original<typeof import("@/lib/pro")>(), readProAccount: fixture.plan }));
+vi.mock("@/lib/pro", async (original) => ({ ...await original<typeof import("@/lib/pro")>(), SUPABASE_URL: "https://app.test", readProAccount: fixture.plan }));
 
 const account = (id: string) => ({ user: { id } }) as Session;
 const drain = async () => { for (let n = 0; n < 40; n++) await Promise.resolve(); };
@@ -41,6 +41,67 @@ beforeEach(() => {
   runtime = createAccountSessionRuntime();
 });
 afterEach(() => { runtime.stop(); vi.clearAllMocks(); vi.unstubAllGlobals(); vi.useRealTimers(); });
+
+it.each(["logout", "switch", "refusal", "signed out"])("erases the last dashboard readings on %s", async (action) => {
+  localStorage.setItem("sb-app-auth-token", JSON.stringify({ user: { id: "first" }, access_token: "access", refresh_token: "refresh" }));
+  fixture.usage.mockResolvedValue({ ok: true, providers: [{
+    provider: "CODEX", accountId: "codex", accountLabel: null, windows: [{
+      windowName: "FIVE_HOUR", percentage: 42, resetAt: null, observedAt: new Date().toISOString(), stale: false,
+    }],
+  }] });
+  runtime.start();
+  await drain();
+  const key = "openlimiter-app-live";
+  expect(JSON.parse(localStorage.getItem(key) ?? "null")).toMatchObject({
+    owner: "first", snapshots: [expect.objectContaining({ value: 42 })],
+  });
+  fixture.usage.mockResolvedValue({ ok: false, reason: "signed_out" });
+  if (action === "logout") await runtime.logout();
+  if (action === "switch") auth("SIGNED_IN", account("second"));
+  if (action === "refusal") await runtime.refresh();
+  if (action === "signed out") auth("SIGNED_OUT", null);
+  expect(localStorage.getItem(key)).toBeNull();
+  expect(runtime.current().live).toEqual([]);
+});
+
+it("leaves no readings behind on a computer that is not kept signed in", async () => {
+  localStorage.setItem("openlimiter-keep-signed-in", "false");
+  sessionStorage.setItem("sb-app-auth-token", JSON.stringify({ user: { id: "first" }, access_token: "access", refresh_token: "refresh" }));
+  fixture.usage.mockResolvedValue({ ok: true, providers: [{
+    provider: "CODEX", accountId: "codex", accountLabel: null, windows: [{
+      windowName: "FIVE_HOUR", percentage: 42, resetAt: null, observedAt: new Date().toISOString(), stale: false,
+    }],
+  }] });
+  runtime.start();
+  await drain();
+  expect(runtime.current().syncedUsage?.ok).toBe(true);
+  expect(localStorage.getItem("openlimiter-app-live")).toBeNull();
+});
+
+it.each([{ document: { owner: "previous", snapshots: [] } }, { document: [] }])(
+  "discards a mismatched or unowned cache on discovery, even offline %j", async ({ document }) => {
+    localStorage.setItem("sb-app-auth-token", JSON.stringify({ user: { id: "first" }, access_token: "access", refresh_token: "refresh" }));
+    localStorage.setItem("openlimiter-app-live", JSON.stringify(document));
+    fixture.usage.mockResolvedValue({ ok: false, reason: "unavailable" });
+    runtime.start();
+    await drain();
+    expect(localStorage.getItem("openlimiter-app-live")).toBeNull();
+  },
+);
+
+it.each([{ ok: true, providers: [] }, { ok: false, reason: "signed_out" }])(
+  "applies the quota answer %j without waiting for spend or cloud", async answer => {
+    localStorage.setItem("sb-app-auth-token", JSON.stringify({ user: { id: "first" }, access_token: "access", refresh_token: "refresh" }));
+    localStorage.setItem("openlimiter-app-live", JSON.stringify({ owner: "first", snapshots: [] }));
+    fixture.spend.mockReturnValue(new Promise(() => {}));
+    fixture.cloud.mockReturnValue(new Promise(() => {}));
+    fixture.usage.mockResolvedValue(answer);
+    runtime.start();
+    await drain();
+    expect(runtime.current().syncedUsage).toEqual(answer);
+    expect(localStorage.getItem("openlimiter-app-live")).toBeNull();
+  },
+);
 
 it("coalesces account reads and rejects every old result synchronously on account switch", async () => {
   let finish!: (result: unknown) => void;

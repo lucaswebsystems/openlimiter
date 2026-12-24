@@ -3,7 +3,7 @@
 import Link from "next/link";
 import { useTranslations } from "next-intl";
 import { useEffect, useState } from "react";
-import { buildProviderDirectory } from "./engine";
+import { buildProviderDirectory } from "./engine/generated/ui/provider-connect";
 import { BandHorizon } from "./horizon";
 import { ProviderMark } from "./marks";
 import { BROWSER_PROVIDER_STATES, Button, providerMarkCode } from "./pieces";

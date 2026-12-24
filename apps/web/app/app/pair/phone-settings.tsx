@@ -1,12 +1,14 @@
 "use client";
 
-import { useRef, useState } from "react";
+import { lazy, Suspense, useRef, useState } from "react";
 import { useTranslations } from "next-intl";
 import { CURRENT_VERSION } from "@/lib/site";
 import { endPhoneSession } from "@/lib/phone-session";
-import { ThemeChoice } from "@/components/theme-choice";
 import { InstallControl, type InstallControlHandle } from "../install";
 import { Sheet } from "../sheet";
+
+const loadTheme = () => import("@/components/theme-choice");
+const ThemeChoice = lazy(() => loadTheme().then(m => ({ default: m.ThemeChoice })));
 
 function GearGlyph() {
   return (
@@ -32,12 +34,18 @@ export function PhoneSettings({ label, onUnpaired }: { label: string; onUnpaired
         className="ol-phone-gear focus-ring"
         aria-label={t("open")}
         title={t("open")}
+        onPointerDown={() => { void loadTheme(); }}
+        onFocus={() => { void loadTheme(); }}
         onClick={() => setOpen(true)}
       ><GearGlyph /></button>
       <Sheet open={open} title={t("title")} closeLabel={t("close")} onClose={() => setOpen(false)} returnFocus={trigger.current}>
         <dl className="ol-phone-settings-list">
           <div><dt>{t("pairedAs")}</dt><dd>{label}</dd></div>
-          <div><dt>{t("theme.label")}</dt><dd><ThemeChoice /></dd></div>
+          <div><dt>{t("theme.label")}</dt><dd>
+            <Suspense fallback={<div className="ol-theme-choice min-h-control-touch" aria-busy="true" />}>
+              <ThemeChoice />
+            </Suspense>
+          </dd></div>
           <div>
             <dt>{t("install")}</dt>
             <dd>

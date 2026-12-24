@@ -2159,6 +2159,7 @@
   },
   "hub": {
     "accountFallback": "Conta {count}",
+    "loadAgain": "Esta página precisa ser carregada de novo.",
     "syncFailed": {
       "line": "A última leitura das suas barras falhou. O OpenLimiter tenta de novo a cada minuto.",
       "retry": "Tentar de novo"

@@ -1,5 +1,22 @@
 import { AppSurface } from "./surface";
 import { BrandLockup } from "@/components/brand";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
+import { DEVICE_SESSION_KEY } from "@/lib/device-session";
+import { appFiles } from "@/scripts/app-assets";
+
+// The parser can request the chosen scripts while React is still downloading.
+function preloadView() {
+  const manifest = JSON.parse(readFileSync(join(process.cwd(), process.env.OL_DIST_DIR ?? ".next", "react-loadable-manifest.json"), "utf8"));
+  const scripts = (name: string) => JSON.stringify(appFiles(manifest, "surface", name).filter(file => file.endsWith(".js")));
+  return `(()=>{let device=false;try{
+    const s=JSON.parse(localStorage.getItem("${DEVICE_SESSION_KEY}"));
+    device=s&&typeof s.token==="string"&&s.token&&[s.refreshAfter,s.expiresAt,s.graceUntil].every(t=>Number.isFinite(+t)&&+t>=0)&&Math.floor(+s.graceUntil)*1000>Date.now()
+  }catch{}
+  for(const file of device?${scripts("./device-view")}:${scripts("./dashboard")}){
+    const link=document.createElement("link");link.rel="preload";link.as="script";link.href="/_next/"+file;document.head.append(link)
+  }})()`;
+}
 
 /**
  * The application at /app.
@@ -44,6 +61,7 @@ function Splash() {
 export default function AppPage() {
   return (
     <>
+      {process.env.NODE_ENV === "production" && <script dangerouslySetInnerHTML={{ __html: preloadView() }} />}
       <Splash />
       <main
         id="main"

@@ -2159,6 +2159,7 @@
   },
   "hub": {
     "accountFallback": "アカウント {count}",
+    "loadAgain": "このページをもう一度読み込んでください。",
     "syncFailed": {
       "line": "バーの最新の読み取りに失敗しました。OpenLimiter は1分ごとに再試行します。",
       "retry": "もう一度試す"

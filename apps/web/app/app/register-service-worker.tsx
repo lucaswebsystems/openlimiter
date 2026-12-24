@@ -18,7 +18,7 @@ function buildKey(): string {
   return `${SERVICE_WORKER_PROTOCOL}-${build.replace(/[^A-Za-z0-9_.-]/g, "").slice(0, 40)}`;
 }
 
-function reloadedRecently(): boolean {
+export function reloadedRecently(): boolean {
   try {
     const last = Number(window.sessionStorage.getItem(RELOAD_MARK) ?? "0");
     if (Date.now() - last < RELOAD_GUARD_MS) return true;
@@ -45,32 +45,46 @@ export function RegisterServiceWorker() {
     /* An insecure origin has no service worker, and that is fine: the page
        works without one, it simply will not open offline. */
     if (!window.isSecureContext) return;
+    const worker = navigator.serviceWorker;
+    const hadController = worker.controller !== null;
+    // Watch only after an update, until the active flow has committed its result.
+    const observer = new MutationObserver(reload);
+    let pending = false;
+    function reload() {
+      if (!pending || document.querySelector("[data-ol-defer-reload]") ||
+          document.activeElement?.matches("input, textarea, select, [contenteditable=true]")) return;
+      pending = false;
+      observer.disconnect();
+      document.removeEventListener("focusout", afterBlur);
+      if (!reloadedRecently()) window.location.reload();
+    }
+    function afterBlur() { queueMicrotask(reload); }
+    const update = () => {
+      if (!hadController) return;
+      pending = true;
+      observer.observe(document.body, { subtree: true, childList: true, attributeFilter: ["data-ol-defer-reload"] });
+      document.addEventListener("focusout", afterBlur);
+      reload();
+    };
     const register = (): void => {
-      const hadController = navigator.serviceWorker.controller !== null;
-      let reloading = false;
-      const update = (): void => {
-        if (!hadController) return;
-        if (reloading || reloadedRecently()) return;
-        reloading = true;
-        window.location.reload();
-      };
-      navigator.serviceWorker.addEventListener("controllerchange", update, { once: true });
-      navigator.serviceWorker
+      worker.addEventListener("controllerchange", update, { once: true });
+      worker
         .register(`/sw.js?build=${buildKey()}`, {
           scope: "/app",
           updateViaCache: "none",
         })
         .then((registration) => registration.update())
         .catch(() => {
-          navigator.serviceWorker.removeEventListener("controllerchange", update);
+          worker.removeEventListener("controllerchange", update);
         });
     };
-    if (document.readyState === "complete") {
-      register();
-      return;
-    }
-    window.addEventListener("load", register, { once: true });
+    if (document.readyState === "complete") register();
+    else window.addEventListener("load", register, { once: true });
     return () => {
+      pending = false;
+      observer.disconnect();
+      document.removeEventListener("focusout", afterBlur);
+      worker.removeEventListener("controllerchange", update);
       window.removeEventListener("load", register);
     };
   }, []);

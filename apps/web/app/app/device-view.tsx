@@ -2,13 +2,14 @@
 
 import Link from "next/link";
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { PROVIDER_CODES, type Snapshot } from "./engine/generated/core";
+import { PROVIDER_CODES, type Snapshot } from "./engine/generated/core/types";
 import { buildProviderAccountRows } from "./engine/generated/ui/provider-row";
 import { normalizeReadings } from "./engine/readings";
-import { HeaderStrip, Panel, ProviderRows, SkeletonRows, observationAgeMinutes } from "./pieces";
+import { HeaderStrip, Panel, ProviderRows, SkeletonRows, useObservationLabel } from "./pieces";
 import { claudeMeterOverride, meterName, type ClaudeMeterCopy } from "./language";
 import { ThemeToggle } from "@/components/theme-toggle";
-import { clearDeviceSession, readDeviceSession } from "@/lib/device-session";
+import { clearDeviceSession, DEVICE_SESSION_KEY, deviceSessionUsable, readDeviceSession, writeDeviceSession } from "@/lib/device-session";
+import { readStoredBars, writeStoredBars } from "@/lib/phone-bars";
 import {
   amountRows,
   formatAmount,
@@ -70,13 +71,19 @@ function Notice({ title, children }: { title: string; children: ReactNode }) {
 }
 
 export function DeviceView({ lockup }: { lockup: ReactNode }) {
-  const [state, setState] = useState<ViewState>("loading");
-  const [snapshots, setSnapshots] = useState<readonly Snapshot[]>([]);
+  const [snapshots, setSnapshots] = useState<readonly Snapshot[]>(() => {
+    const session = readDeviceSession();
+    if (!deviceSessionUsable(session)) return [];
+    const rows = meterRowsOf(readStoredBars(session?.barsId));
+    return normalizeReadings(rows.map(snapshotFromMeterRow).filter(row => row !== null)).snapshots;
+  });
+  const [state, setState] = useState<ViewState>(snapshots.length ? "ready" : "loading");
   const [money, setMoney] = useState<readonly MeterRow[]>([]);
-  const [now, setNow] = useState<string | null>(null);
+  const [now, setNow] = useState(() => new Date().toISOString());
   const [busy, setBusy] = useState(false);
   const locale = useRef("en");
   const readingsT = useTranslations("hub");
+  const updatedLabel = useObservationLabel(now);
   const claudeMeterCopy = useClaudeMeterCopy();
 
   useEffect(() => {
@@ -92,15 +99,22 @@ export function DeviceView({ lockup }: { lockup: ReactNode }) {
     setBusy(true);
     void readDeviceSnapshots(session.token).then((response) => {
       setBusy(false);
+      if (readDeviceSession()?.token !== session.token) return;
       if (response.status === 401 || response.status === 403) {
         clearDeviceSession();
+        setSnapshots([]);
+        setMoney([]);
         setState("unpaired");
         return;
       }
       if (response.status !== 200) {
-        setState("unavailable");
+        setState(previous => previous === "ready" ? previous : "unavailable");
         return;
       }
+      // Old installs have no display identity until a successful read.
+      const barsId = session.barsId ?? "device:" + crypto.randomUUID();
+      if (!session.barsId) writeDeviceSession({ ...session, barsId });
+      if (readDeviceSession()?.barsId === barsId) writeStoredBars(barsId, response.body);
       const rows = meterRowsOf(response.body);
       const raw = rows.map(snapshotFromMeterRow).filter((row) => row !== null);
       setSnapshots(normalizeReadings(raw).snapshots);
@@ -112,34 +126,37 @@ export function DeviceView({ lockup }: { lockup: ReactNode }) {
 
   useEffect(() => {
     read();
+    const changed = (event: StorageEvent) => {
+      if (event.key !== null && event.key !== DEVICE_SESSION_KEY) return;
+      setSnapshots([]);
+      setMoney([]);
+      setState("loading");
+      read();
+    };
+    const clock = window.setInterval(() => setNow(new Date().toISOString()), 10_000);
     const timer = window.setInterval(read, REFRESH_MILLISECONDS);
     window.addEventListener("focus", read);
+    window.addEventListener("storage", changed);
     return () => {
+      window.clearInterval(clock);
       window.clearInterval(timer);
       window.removeEventListener("focus", read);
+      window.removeEventListener("storage", changed);
     };
   }, [read]);
 
   const shown = useMemo(
-    () => now === null
-      ? []
-      : visibleQuotaSnapshots(snapshots, now, (count) => readingsT("accountFallback", { count })),
+    () => visibleQuotaSnapshots(snapshots, now, (count) => readingsT("accountFallback", { count })),
     [snapshots, now, readingsT],
   );
 
   const rows = useMemo(
-    () => (now === null ? [] : buildProviderAccountRows(shown, now, [], {
+    () => buildProviderAccountRows(shown, now, [], {
       accountLabel: (_accountId, count) => readingsT("accountFallback", { count }),
       meterLabel: (code, provider) => claudeMeterOverride(code, provider, claudeMeterCopy),
-      updatedLabel: (observedAt) => {
-        const age = observationAgeMinutes(observedAt, now);
-        if (age === null || age < 5) return null;
-        if (age < 60) return readingsT("updatedMinutes", { count: age });
-        if (age < 1_440) return readingsT("updatedHours", { count: Math.floor(age / 60) });
-        return readingsT("updatedDays", { count: Math.floor(age / 1_440) });
-      },
-    })),
-    [shown, now, readingsT, claudeMeterCopy],
+      updatedLabel,
+    }),
+    [shown, now, readingsT, claudeMeterCopy, updatedLabel],
   );
 
   return (

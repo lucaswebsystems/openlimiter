@@ -19,6 +19,10 @@ export interface HostedResponse {
 
 const UNREACHABLE: HostedResponse = { status: 0, body: null };
 
+export function retryablePairingResponse(status: number): boolean {
+  return status === 0 || status === 408 || status === 425 || status === 429 || (status >= 500 && status < 600);
+}
+
 async function post(
   fn: string,
   body: Record<string, unknown>,

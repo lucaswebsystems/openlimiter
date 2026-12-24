@@ -3,7 +3,7 @@
 import { useTranslations } from "next-intl";
 import { forwardRef, useEffect, useImperativeHandle, useRef, useState } from "react";
 import { Button } from "./pieces";
-import { encodeQr, type QrMatrix } from "@/lib/qr";
+import type { QrMatrix } from "@/lib/qr";
 import { SITE_URL } from "@/lib/site";
 import { SiteLink } from "@/components/site-link";
 import { QrSvg } from "@/components/qr-svg";
@@ -78,11 +78,11 @@ const PhoneButton = forwardRef<PhoneButtonHandle, { showButton?: boolean }>(func
      render and not before anyone has asked for it. */
   useEffect(() => {
     if (!open || matrix !== null) return;
-    try {
-      setMatrix(encodeQr(PHONE_APP_URL));
-    } catch {
-      setMatrix(null);
-    }
+    let active = true;
+    void import("@/lib/qr").then(({ encodeQr }) => {
+      if (active) setMatrix(encodeQr(PHONE_APP_URL));
+    }).catch(() => { /* The download link remains available. */ });
+    return () => { active = false; };
   }, [open, matrix]);
 
   /*

@@ -3,7 +3,7 @@
 import { lazy, Suspense, useEffect, useState, type ReactNode } from "react";
 import { SkeletonRows } from "./skeleton-rows";
 import { deviceSessionUsable, readDeviceSession } from "@/lib/device-session";
-import { readPhonePairMeta } from "@/lib/phone-session";
+import { readPhonePairMeta } from "@/lib/phone-marker";
 import { PhoneTabs } from "./pair/phone-tabs";
 
 const Dashboard = lazy(() => import("./dashboard").then(({ Dashboard }) => ({ default: Dashboard })));

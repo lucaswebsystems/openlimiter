@@ -1427,8 +1427,6 @@ body:has(.ol-product-shell) {
   position: relative;
   z-index: 10;
   border-bottom: 1px solid var(--ol-hairline);
-  background: color-mix(in srgb, var(--ol-canvas) 92%, transparent);
-  backdrop-filter: blur(1rem);
 }
 
 .ol-commandbar-main {
@@ -2505,6 +2503,32 @@ body:has(.ol-phone-shell) .ol-sheet button,
 .ol-phone-tabs .ol-product-tab {
   min-width: var(--ol-control-height-touch);
   min-height: var(--ol-control-height-touch);
+}
+
+/* A finger gets a full target everywhere. A link inside a sentence keeps the
+   height of its line. */
+@media (pointer: coarse) {
+  .ol-shell :is(button, a:not(p a), input:not([type="checkbox"]), select, textarea, .ol-control, .ol-switch),
+  .ol-shell label.ol-menu-toggle,
+  body:has(.ol-shell) .ol-sheet :is(button, a:not(p a), input) {
+    min-width: var(--ol-control-height-touch);
+    min-height: var(--ol-control-height-touch);
+  }
+
+  .ol-shell a:not(p a, [class*="flex"], [class*="grid"], .ol-product-tab, .ol-menu-link) {
+    display: inline-flex;
+    align-items: center;
+  }
+
+  .ol-header-trial .ol-control,
+  .ol-trial-chip {
+    min-height: var(--ol-control-height-touch);
+  }
+}
+
+.ol-shell :is(button, a):active:not(:disabled) {
+  opacity: 0.75;
+  transition: none;
 }
 
 .ol-phone-tabs .ol-product-tab {

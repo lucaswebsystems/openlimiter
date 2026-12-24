@@ -114,7 +114,7 @@ export default function AppLayout({ children }: Readonly<{ children: ReactNode }
   return (
     <SiteDocument
       locale={DEFAULT_LOCALE}
-      namespaces={["common", "signIn", "hub", "proFeatures", "proPortal"]}
+      namespaces={["common", "signIn", "hub", "proFeatures", ["proPortal", "plan", "upgrade"]]}
     >
       <RegisterServiceWorker />
       <FollowSystemTheme />
