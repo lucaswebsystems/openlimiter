@@ -10,7 +10,7 @@ import {
   pairStateAfterClaim,
   pairStateAfterPoll,
   pairStateAfterTimeout,
-  pairUserAgentHash,
+  pairHash,
   type PairState,
 } from "@/lib/pairing";
 
@@ -114,9 +114,19 @@ describe("pairStateAfterClaim", () => {
     expect(pairStateAfterClaim(claiming, { error: "gone" }, 404).phase).toBe("expired");
   });
 
-  it("treats a rate limit and a dead service as an error", () => {
-    expect(pairStateAfterClaim(claiming, { error: "rate_limited" }, 429).phase).toBe("error");
-    expect(pairStateAfterClaim(claiming, null, 0).phase).toBe("error");
+  it.each([0, 429, 500, 503, 599])("waits for the same claim after %s", (status) => {
+    const next = pairStateAfterClaim({ ...claiming, expiresAt: 1_800 }, null, status);
+    expect(next.phase).toBe("waiting");
+    expect(next.claimId).toBeNull();
+    expect(next.expiresAt).toBe(1_800);
+    expect(next.pollInterval).toBeGreaterThan(claiming.pollInterval);
+    expect(pairShouldPoll(next, 1_700_000)).toBe(false);
+  });
+
+  it("ends a claim when the server reports expiry or refuses the request", () => {
+    expect(pairStateAfterClaim(claiming, { status: "expired" }, 200).phase).toBe("expired");
+    expect(pairStateAfterClaim(claiming, null, 400).phase).toBe("error");
+    expect(pairStateAfterClaim(claiming, null, 403).phase).toBe("error");
   });
 
   it("refuses a 200 that carries no usable claim", () => {
@@ -126,6 +136,16 @@ describe("pairStateAfterClaim", () => {
 });
 
 describe("pairStateAfterPoll", () => {
+  it.each([0, 500, 502, 503, 504, 599])("backs off on %s without changing the claim deadline", (status) => {
+    const current = waiting({ expiresAt: 1_800 });
+    const next = pairStateAfterPoll(current, null, status);
+    expect(next.phase).toBe("waiting");
+    expect(next.pollInterval).toBe(4_000);
+    expect(next.claimId).toBe(current.claimId);
+    expect(pairShouldPoll(next, 1_800_000)).toBe(false);
+    expect(pairStateAfterPoll(next, { status: "denied" }, 200).phase).toBe("denied");
+  });
+
   it("keeps waiting while nobody has pressed anything", () => {
     const current = waiting();
     expect(pairStateAfterPoll(current, { status: "pending" }, 200)).toBe(current);
@@ -221,6 +241,7 @@ describe("pairShouldPoll", () => {
   });
 
   it("expires a claim that ran out of time", () => {
+    expect(pairStateAfterTimeout(initialPairState(`code=${CODE}`)).phase).toBe("expired");
     expect(pairStateAfterTimeout(waiting()).phase).toBe("expired");
     const denied = waiting({ phase: "denied" });
     expect(pairStateAfterTimeout(denied)).toBe(denied);
@@ -263,11 +284,11 @@ describe("pairDeviceMeta", () => {
   });
 });
 
-describe("pairUserAgentHash", () => {
+describe("pairHash", () => {
   it("produces the lowercase hex digest the server pattern requires", async () => {
-    const hash = await pairUserAgentHash("Mozilla/5.0");
+    const hash = await pairHash("Mozilla/5.0");
     expect(hash).toMatch(/^[a-f0-9]{64}$/u);
-    expect(await pairUserAgentHash("Mozilla/5.0")).toBe(hash);
-    expect(await pairUserAgentHash("Mozilla/5.1")).not.toBe(hash);
+    expect(await pairHash("Mozilla/5.0")).toBe(hash);
+    expect(await pairHash("Mozilla/5.1")).not.toBe(hash);
   });
 });

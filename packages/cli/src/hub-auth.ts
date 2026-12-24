@@ -35,7 +35,7 @@ export const REVOKED_SENTENCE = "Signed out on the hub, run openlimiter login";
 
 /** The sentence a login code the hub already consumed prints, word for word. */
 export const CODE_CONSUMED_SENTENCE = "That code was already used, run openlimiter login again";
-export const DELIVERY_UNCONFIRMED_SENTENCE = "The server could not confirm delivery, but the session is usable.";
+export const DELIVERY_UNCONFIRMED_SENTENCE = "Delivery was not confirmed. Run openlimiter login again.";
 
 /** Extra polls past the hub's own stated lifetime, before this build gives up. */
 export const LOGIN_SAFETY_MARGIN_POLLS = 5;
@@ -57,18 +57,8 @@ function isInstant(value: unknown): value is string {
 }
 
 function isExpectedVerificationUrl(value: string): boolean {
-  try {
-    const parsed = new URL(value);
-    return parsed.protocol === "https:" &&
-      parsed.origin === HUB_VERIFICATION_ORIGIN &&
-      parsed.pathname === HUB_VERIFICATION_PATH &&
-      parsed.username === "" &&
-      parsed.password === "" &&
-      parsed.search === "" &&
-      parsed.hash === "";
-  } catch {
-    return false;
-  }
+  return value === HUB_VERIFICATION_ORIGIN + HUB_VERIFICATION_PATH ||
+    value === HUB_VERIFICATION_ORIGIN + "/app/cli";
 }
 
 function serverMessage(body: string, secrets: readonly string[] = []): string | null {

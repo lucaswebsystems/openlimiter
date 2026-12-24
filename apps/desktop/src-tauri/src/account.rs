@@ -1019,15 +1019,17 @@ async fn sync_identity(
             let entitlement = crate::pro::current_device_token(store)
                 .await
                 .ok()
-                .filter(|token| {
-                    !token.is_empty()
-                        && token.len() <= MAX_ENTITLEMENT_BYTES
-                        && token.chars().all(|character| character.is_ascii_graphic())
-                });
+                .filter(|token| valid_sync_token(token));
             Ok((device_id, entitlement))
         }
         _ => Ok((local_sync_device_id(store)?, None)),
     }
+}
+
+fn valid_sync_token(token: &str) -> bool {
+    !token.is_empty()
+        && token.len() <= MAX_ENTITLEMENT_BYTES
+        && token.chars().all(|character| character.is_ascii_graphic())
 }
 
 fn load_cursor(store: &dyn SecretStore, device_id: &str) -> SyncCursor {
@@ -1308,6 +1310,10 @@ async fn post_envelope(
         .await
         .map_err(|_| AccountFailure::Network)?;
     let status = response.status().as_u16();
+    if status == 401 {
+        // Losing the body of an explicit refusal must not retry the same token.
+        return Ok((status, serde_json::Value::Null));
+    }
     let mut bytes = Vec::new();
     while let Some(chunk) = response
         .chunk()
@@ -1370,7 +1376,7 @@ pub(crate) async fn sync_snapshot(store: &dyn SecretStore) -> Result<bool, Accou
         return Ok(false);
     }
     let access_token = current_access_token(store).await?;
-    let (device_id, entitlement) = sync_identity(store).await?;
+    let (device_id, mut entitlement) = sync_identity(store).await?;
     if !spend_samples_allowed(entitlement.is_some(), crate::pro::api_spend_sync_enabled()) {
         api_spend_samples = Vec::new();
     }
@@ -1404,12 +1410,32 @@ pub(crate) async fn sync_snapshot(store: &dyn SecretStore) -> Result<bool, Accou
             }
         };
         save_cursor(store, &cursor.awaiting(&envelope))?;
-        let answer = match post_envelope(&envelope, &access_token, entitlement.as_deref()).await {
-            Ok(answer) => answer,
-            /* The first failure is a lost reply, not a refusal, so the same
-            bytes go again under the same event identifier. */
-            Err(_) => post_envelope(&envelope, &access_token, entitlement.as_deref()).await?,
-        };
+        let mut first = true;
+        let answer = crate::pro::with_device_renewal(
+            &mut entitlement,
+            |token| {
+                // Only the initial upload gets a transport retry with the same event.
+                let retry_lost = std::mem::take(&mut first);
+                let envelope = &envelope;
+                let access = access_token.as_str();
+                async move {
+                    match post_envelope(envelope, access, token.as_deref()).await {
+                        Err(_) if retry_lost => {
+                            post_envelope(envelope, access, token.as_deref()).await
+                        }
+                        answer => answer,
+                    }
+                }
+            },
+            || async {
+                crate::pro::renew_device_token(store, None)
+                    .await
+                    .ok()
+                    .filter(|token| valid_sync_token(token))
+                    .ok_or(AccountFailure::Network)
+            },
+        )
+        .await?;
         let outcome = sync_outcome(answer.0, &answer.1, envelope.sequence);
         cursor = cursor_after(&cursor, outcome);
         save_cursor(store, &cursor)?;

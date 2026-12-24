@@ -1,0 +1,18 @@
+{
+  "create": {
+    "pairing_id": "00000000-0000-4000-8000-000000000004",
+    "code": "AB23CDEF",
+    "expires_at": 1800000120,
+    "url": "https://openlimiter.com/app/pair#code=AB23CDEF"
+  },
+  "status": {
+    "status": "claimed",
+    "expires_at": 1800000120,
+    "desktop_device_id": "00000000-0000-4000-8000-000000000001",
+    "device": {
+      "name": "Phone",
+      "platform": "ios",
+      "user_agent_hash": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    }
+  }
+}

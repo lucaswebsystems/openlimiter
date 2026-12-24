@@ -2508,6 +2508,7 @@
     "cliPage": {
       "title": "Sign in a terminal",
       "lead": "Enter the eight character code shown in your terminal.",
+      "access": "Approval lets this terminal upload usage readings and API spending to your account until you run openlimiter logout in that terminal.",
       "codeLabel": "Terminal code",
       "codePlaceholder": "ABCDEFGH",
       "deviceLabel": "Terminal: {label}",

@@ -47,9 +47,18 @@ describe("parseLoginStart", () => {
     expect(parseLoginStart(startBody("https://example.invalid/device"))).toBeNull();
   });
 
-  it("accepts only the expected HTTPS verification URL", () => {
-    expect(parseLoginStart(startBody("https://openlimiter.com/device"))?.verificationUrl)
-      .toBe("https://openlimiter.com/device");
+  it.each(["/device", "/app/cli"])("accepts the exact HTTPS address %s", (path) => {
+    const url = "https://openlimiter.com" + path;
+    expect(parseLoginStart(startBody(url))?.verificationUrl).toBe(url);
+    for (const suffix of ["?", "#", "?code=x", "#x", "/", "/other"]) {
+      expect(parseLoginStart(startBody(url + suffix))).toBeNull();
+    }
+  });
+
+  it.each(["http://openlimiter.com/app/cli", "https://user@openlimiter.com/app/cli",
+    "https://openlimiter.com/other/../device", "https://openlimiter.com:443/device",
+    "https://openlimiter.com/app/cli\n"])("rejects alternate spellings of %s", (url) => {
+    expect(parseLoginStart(startBody(url))).toBeNull();
   });
 });
 

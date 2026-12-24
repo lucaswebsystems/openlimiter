@@ -2508,6 +2508,7 @@
     "cliPage": {
       "title": "In einem Terminal anmelden",
       "lead": "Geben Sie den achtstelligen Code ein, der in Ihrem Terminal angezeigt wird.",
+      "access": "Mit Ihrer Zustimmung darf dieses Terminal Nutzungswerte und Kosten für APIs an Ihr Konto senden, bis Sie dort openlimiter logout ausführen.",
       "codeLabel": "Terminal Code",
       "codePlaceholder": "ABCDEFGH",
       "deviceLabel": "Terminal: {label}",

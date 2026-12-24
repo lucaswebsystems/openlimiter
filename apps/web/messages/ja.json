@@ -2508,6 +2508,7 @@
     "cliPage": {
       "title": "ターミナルでサインイン",
       "lead": "ターミナルに表示されている8文字のコードを入力してください。",
+      "access": "承認すると、このターミナルで openlimiter logout を実行するまで、利用状況と API 料金をアカウントに送信できるようになります。",
       "codeLabel": "ターミナルコード",
       "codePlaceholder": "ABCDEFGH",
       "deviceLabel": "ターミナル: {label}",

@@ -2138,7 +2138,7 @@ async function loginCommand(
     storeSession: async (session) => await persistLoginSession(dependencies, session)
   });
   if (outcome.kind === "signed_in") {
-    if (!outcome.deliveryConfirmed) return succeed(DELIVERY_UNCONFIRMED_SENTENCE);
+    if (!outcome.deliveryConfirmed) return fail(EXIT_FAILURE, DELIVERY_UNCONFIRMED_SENTENCE);
     return succeed("Signed in as " + outcome.session.accountLabel + ".");
   }
   if (outcome.kind === "cancelled") return fail(EXIT_FAILURE, "openlimiter login: cancelled.");

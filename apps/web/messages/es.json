@@ -2508,6 +2508,7 @@
     "cliPage": {
       "title": "Iniciar sesión en una terminal",
       "lead": "Escribe el código de ocho caracteres que aparece en tu terminal.",
+      "access": "Al aprobar, permites que esta terminal envíe datos de uso y gastos de API a tu cuenta hasta que ejecutes openlimiter logout en ella.",
       "codeLabel": "Código de la terminal",
       "codePlaceholder": "ABCDEFGH",
       "deviceLabel": "Terminal: {label}",

@@ -248,7 +248,7 @@ describe("P1 audit regressions", () => {
     expect(actions).toEqual(["start", "poll", "ack"]);
   });
 
-  it("keeps the stored session usable when acknowledgement returns gone", async () => {
+  it("reports failure without deleting the saved session when acknowledgement returns gone", async () => {
     const d = await deps();
     d.hubTransport = async (request) => {
       const action = (JSON.parse(request.body) as { action: string }).action;
@@ -257,8 +257,10 @@ describe("P1 audit regressions", () => {
       return { status: 410, body: "" };
     };
     const result = await runCli(["login"], d);
-    expect(result.exitCode).toBe(0);
-    expect(result.stdout).toBe(DELIVERY_UNCONFIRMED_SENTENCE);
+    expect(result.exitCode).toBe(1);
+    expect(result.stdout).toBe("");
+    expect(result.stderr).toBe(DELIVERY_UNCONFIRMED_SENTENCE);
+    expect(result.stderr).not.toContain("usable");
     expect(await readSession(d.stateDirectory)).not.toBeNull();
   });
 
@@ -352,6 +354,8 @@ describe("P1 audit regressions", () => {
     expect(held.ok).toBe(true);
     d.hubTransport = async (request) => request.body.includes('"action":"start"')
       ? { status: 200, body: JSON.stringify({ user_code: "ABCD1234", device_code: "device-code-0001", verification_url: "https://openlimiter.com/device", interval: 1, expires_in: 30 }) }
+      : request.body.includes('"action":"ack"')
+      ? { status: 200, body: JSON.stringify({ status: "consumed" }) }
       : { status: 200, body: JSON.stringify({ status: "approved", token: "n".repeat(32), expires_at: "2026-09-07T20:00:00.000Z", refresh_credential: "z".repeat(32), refresh_expires_at: "2026-10-07T12:00:00.000Z", device_id: "test-device" }) };
     const login = runCli(["login"], d);
     await new Promise((resolve) => setTimeout(resolve, 0));
