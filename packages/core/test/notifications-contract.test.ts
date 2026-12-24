@@ -26,9 +26,9 @@ describe("notification product boundary", () => {
     const bell = source("apps/web/app/app/notification-bell.tsx");
     const client = source("apps/web/lib/pro-notifications.ts");
     expect(bell).toContain("NotificationBell");
-    expect(bell).toMatch(/Quiet (hours|from)/u);
-    expect(bell).toContain("Daily digest");
-    expect(client).toContain('functions.invoke<T>("pro-service"');
+    expect(bell).toMatch(/quietStart[\s\S]*alerts\.from/u);
+    expect(bell).toContain('t("alerts.digest")');
+    expect(client).toMatch(/functions\.invoke(<T>)?\("pro-service"/u);
   });
 
   it("receives push only through the application service worker", () => {
