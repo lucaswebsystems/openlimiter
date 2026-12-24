@@ -2228,6 +2228,10 @@ pub async fn account_sync_configured_snapshot(
 
 pub fn spawn_sync(app: AppHandle) {
     tauri::async_runtime::spawn(async move {
+        // An upload sends only what the window shows. Without a view the first
+        // one would fail and the next is five minutes away.
+        let view = app.clone();
+        let _ = tauri::async_runtime::spawn_blocking(move || crate::desktop_view::first(&view).is_ok()).await;
         let store = KeyringStore;
         let mut interval = tokio::time::interval(Duration::from_secs(5 * 60));
         loop {
