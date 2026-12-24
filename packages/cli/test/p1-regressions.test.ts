@@ -248,20 +248,42 @@ describe("P1 audit regressions", () => {
     expect(actions).toEqual(["start", "poll", "ack"]);
   });
 
-  it("reports failure without deleting the saved session when acknowledgement returns gone", async () => {
+  it.each([[true, false], [false, false], [true, true]])("restores the prior login after a refused receipt, previous login %s, late response %s", async (existing, late) => {
     const d = await deps();
+    if (existing) await writeSession(session(), { directory: d.stateDirectory!, platform: "linux" });
+    const clock = vi.spyOn(Date, "now");
     d.hubTransport = async (request) => {
       const action = (JSON.parse(request.body) as { action: string }).action;
       if (action === "start") return { status: 200, body: JSON.stringify({ user_code: "ABCD1234", device_code: "device-code-0001", verification_url: "https://openlimiter.com/device", interval: 1, expires_in: 30 }) };
       if (action === "poll") return { status: 200, body: JSON.stringify({ status: "approved", token: "n".repeat(32), expires_at: "2026-09-07T20:00:00.000Z", refresh_credential: "z".repeat(32), refresh_expires_at: "2026-10-07T12:00:00.000Z", device_id: "test-device" }) };
+      if (late) clock.mockReturnValue(Date.now() + 31_000);
       return { status: 410, body: "" };
     };
-    const result = await runCli(["login"], d);
+    const result = await runCli(["login"], d).finally(() => clock.mockRestore());
     expect(result.exitCode).toBe(1);
     expect(result.stdout).toBe("");
     expect(result.stderr).toBe(DELIVERY_UNCONFIRMED_SENTENCE);
     expect(result.stderr).not.toContain("usable");
-    expect(await readSession(d.stateDirectory)).not.toBeNull();
+    expect(await readSession(d.stateDirectory)).toEqual(existing ? session() : null);
+  });
+
+  it.each([[401, true], [401, false], [200, true], [200, false]] as const)(
+    "does not settle a successor's session or cursor after a late %i, lock replaced %s", async (status, lostLock) => {
+    const d = await deps();
+    const directory = d.stateDirectory!;
+    const replacement = { ...session(), token: "x".repeat(32) };
+    await writeSession({ ...session(), expiresAt: "2026-09-07T20:00:00.000Z" }, { directory, platform: "linux" });
+    await writeSnapshotCache([row()], directory);
+    const cursor = { version: 1, deviceId: replacement.deviceId, sequence: 12 };
+    d.hubTransport = async () => {
+      if (lostLock) await rm(path.join(directory, SESSION_LOCK_NAME));
+      await writeSession(replacement, { directory, platform: "linux" });
+      await writeFile(path.join(directory, SYNC_CURSOR_FILE_NAME), JSON.stringify(cursor));
+      return { status, body: '{"accepted":true,"sequence":1}' };
+    };
+    await runCli(["sync"], d);
+    expect(await readSession(directory)).toEqual(replacement);
+    expect(JSON.parse(await readFile(path.join(directory, SYNC_CURSOR_FILE_NAME), "utf8"))).toEqual(cursor);
   });
 
   it("23 serializes explicit and background renewal and preserves the replacement session and cursor", async () => {

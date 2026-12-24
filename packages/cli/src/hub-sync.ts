@@ -20,7 +20,7 @@
  * retried, never fought.
  */
 import { randomUUID, createHash } from "node:crypto";
-import { lstat } from "node:fs/promises";
+import { lstat, unlink } from "node:fs/promises";
 import path from "node:path";
 import {
   PROVIDER_CODES,
@@ -37,12 +37,13 @@ import {
   type Snapshot
 } from "@openlimiter/core";
 import { parseHubJson, syncSnapshotsRequest, type HubTransport } from "./hub.js";
-import { withSessionLock } from "./session.js";
+import { removeLegacySession, withSessionLock } from "./session.js";
 
 export const SYNC_CURSOR_FILE_NAME = "openlimiter-sync-cursor.json";
 export const OPENROUTER_BASELINE_FILE_NAME = "openlimiter-openrouter-baseline.json";
 const SYNC_ATTEMPT_FILE_NAME = "openlimiter-sync-attempt.json";
 const SYNC_CONSENT_FILE_NAME = "sync-consent.json";
+const DESKTOP_SCAN_FILE_NAME = "detection-policy.json";
 
 // A dangling link can look missing to open on Windows. Only absence is a default.
 async function syncFile(directory: string, name: string, limit?: number): Promise<unknown> {
@@ -57,26 +58,59 @@ async function syncFile(directory: string, name: string, limit?: number): Promis
   return null;
 }
 
-async function syncChoice(directory: string): Promise<{ enabled: boolean; resetDesktop: boolean } | null> {
+async function syncChoice(directory: string): Promise<{ enabled: boolean; resetDesktop: boolean } | null | undefined> {
   const value = await syncFile(directory, SYNC_CONSENT_FILE_NAME, 1024);
-  if (value === undefined) return { enabled: true, resetDesktop: false };
+  if (value === undefined) {
+    // Only the desktop writes these files. Its choice may still be in the
+    // keyring, including on installations that predate the saved scan.
+    for (const marker of [DESKTOP_SCAN_FILE_NAME, "connections.json", "autostart.json", "notifications-v2.json", "provider-switches.json"]) {
+      try {
+        await lstat(path.join(directory, marker));
+        return undefined;
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== "ENOENT") return null;
+      }
+    }
+    return { enabled: true, resetDesktop: false };
+  }
   if (!isRecord(value) || value["version"] !== 1 || typeof value["enabled"] !== "boolean" ||
       (value["resetDesktop"] !== undefined && typeof value["resetDesktop"] !== "boolean") ||
       Object.keys(value).some((key) => !["version", "enabled", "resetDesktop"].includes(key))) return null;
   return { enabled: value["enabled"], resetDesktop: value["resetDesktop"] === true };
 }
 
-export async function readSyncConsent(directory: string): Promise<boolean | null> {
-  return (await syncChoice(directory))?.enabled ?? null;
+export async function readSyncConsent(directory: string): Promise<boolean | null | undefined> {
+  const choice = await syncChoice(directory);
+  return choice && choice.enabled;
 }
 
-async function discardPending(directory: string): Promise<void> {
-  const raw = await syncFile(directory, SYNC_CURSOR_FILE_NAME);
+async function cursorFile(directory: string): Promise<unknown> {
+  const file = path.join(directory, SYNC_CURSOR_FILE_NAME);
+  try {
+    if (!(await lstat(file)).isFile()) throw new Error("Unsafe sync cursor");
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return undefined;
+    throw error;
+  }
+  const result = await readJsonFileSafely(file);
+  if (result.ok) return result.value;
+  if (result.reason === "corrupt") return null;
+  throw new Error("Unreadable sync cursor");
+}
+
+async function checkCursor(directory: string, owned: () => Promise<boolean>, discardPending: boolean): Promise<void> {
+  const raw = await cursorFile(directory);
   if (raw === undefined) return;
   if (!isRecord(raw) || raw["version"] !== 1 || typeof raw["deviceId"] !== "string" ||
-      !isSafeSequence(raw["sequence"])) throw new Error("Unreadable sync cursor");
+      !isSafeSequence(raw["sequence"])) {
+    // A missing cursor restarts at zero and reconciles with the hub.
+    if (!await owned()) throw new Error("Lost settings lock");
+    await unlink(path.join(directory, SYNC_CURSOR_FILE_NAME));
+    return;
+  }
+  if (!discardPending) return;
   const cursor = normalizeCursor(raw, raw["deviceId"]);
-  await saveCursor(directory, cursorSettled(cursor, cursor.sequence));
+  await saveCursor(directory, cursorSettled(cursor, cursor.sequence), owned);
 }
 
 export async function setSyncConsent(directory: string, enabled: boolean): Promise<void> {
@@ -85,11 +119,13 @@ export async function setSyncConsent(directory: string, enabled: boolean): Promi
     // The terminal cannot clear the desktop keyring itself. Keep the reset
     // until the desktop acknowledges it, even across an immediate off and on.
     const resetDesktop = !enabled || !before?.enabled || before.resetDesktop;
-    if (enabled && !before?.enabled) await discardPending(directory);
-    if (!await owned()) throw new Error("Lost settings lock");
+    if (enabled) await checkCursor(directory, owned, !before?.enabled);
     await writeFileAtomically(path.join(directory, SYNC_CONSENT_FILE_NAME),
-      canonicalJson({ version: 1, enabled, resetDesktop }));
-    if (!enabled) await discardPending(directory);
+      canonicalJson({ version: 1, enabled, resetDesktop }), owned);
+    if (!enabled) {
+      await removeLegacySession(directory, true);
+      await checkCursor(directory, owned, true);
+    }
   });
 }
 
@@ -529,12 +565,11 @@ function normalizeCursor(value: unknown, deviceId: string): SyncCursor {
 }
 
 async function loadCursor(directory: string, deviceId: string): Promise<SyncCursor> {
-  const result = await readJsonFileSafely(path.join(directory, SYNC_CURSOR_FILE_NAME));
-  return normalizeCursor(result.ok ? result.value : null, deviceId);
+  return normalizeCursor(await cursorFile(directory), deviceId);
 }
 
-async function saveCursor(directory: string, cursor: SyncCursor): Promise<void> {
-  await writeFileAtomically(path.join(directory, SYNC_CURSOR_FILE_NAME), canonicalJson(cursor));
+async function saveCursor(directory: string, cursor: SyncCursor, owned: () => Promise<boolean>): Promise<void> {
+  await writeFileAtomically(path.join(directory, SYNC_CURSOR_FILE_NAME), canonicalJson(cursor), owned);
 }
 
 function cursorAwaiting(cursor: SyncCursor, envelope: SyncEnvelope): SyncCursor {
@@ -632,7 +667,7 @@ export interface RunSyncOptions {
   readonly deviceId: string;
   readonly snapshots: readonly Snapshot[];
   /** Set only when the caller already owns the session lock. */
-  readonly sessionLockHeld?: boolean;
+  readonly sessionOwned?: () => Promise<boolean>;
 }
 
 export type SyncResult =
@@ -650,7 +685,7 @@ async function syncSnapshots({ directory, snapshots, now }: RunSyncOptions): Pro
   const [disabled, connections, policy] = await Promise.all([
     syncFile(directory, "provider-switches.json"),
     syncFile(directory, "connections.json"),
-    syncFile(directory, "detection-policy.json", 65_536)
+    syncFile(directory, DESKTOP_SCAN_FILE_NAME, 65_536)
   ]);
   const codes: readonly string[] = PROVIDER_CODES.filter((code) => code !== "MANUAL");
   const allowed = new Set(codes);
@@ -662,6 +697,7 @@ async function syncSnapshots({ directory, snapshots, now }: RunSyncOptions): Pro
     }
   }
   const active = new Map<string, Set<string>>();
+  let scannedAt = Infinity;
   if (policy !== undefined) {
     if (!isRecord(policy) || !isRecord(policy["accounts"]) || !isSafeSequence(policy["scanned_at"]) ||
         Object.keys(policy).length !== 2) return null;
@@ -672,8 +708,13 @@ async function syncSnapshots({ directory, snapshots, now }: RunSyncOptions): Pro
     }
     const age = Date.parse(now) - policy["scanned_at"];
     if (active.size !== codes.length || !(age >= 0 && age < 7 * 86_400_000)) active.clear();
+    else scannedAt = policy["scanned_at"];
   }
+  const localRead = (row: Snapshot) => row.writer === "cli" && row.provenance?.sourceKind === "remote_api" &&
+    row.provenance.observedVia === "remote_http" && Date.parse(row.observedAt) > scannedAt &&
+    Date.parse(row.observedAt) <= Date.parse(now);
   const paused = new Set<string>();
+  const userPaused = new Set<string>();
   if (connections !== undefined) {
     if (!isRecord(connections) || connections["version"] !== 4 || !Array.isArray(connections["connections"]) ||
         connections["connections"].length > 100) return null;
@@ -689,7 +730,8 @@ async function syncSnapshots({ directory, snapshots, now }: RunSyncOptions): Pro
       for (const id of login === null ? [record["id"]] : [record["id"], login]) {
         if (record["pause_reason"] == null) active.get(code)?.add(id);
         // Only a person's own pause outranks a login found on this computer.
-        else if (record["pause_reason"] === "paused_by_user" || !active.get(code)?.has(id)) paused.add(code + ":" + id);
+        else if (record["pause_reason"] === "paused_by_user") userPaused.add(code + ":" + id);
+        else if (!active.get(code)?.has(id)) paused.add(code + ":" + id);
       }
       // Only the desktop can open the other logins to learn their id, so the
       // scan alone cannot tell which readings this connection vouches for.
@@ -700,8 +742,14 @@ async function syncSnapshots({ directory, snapshots, now }: RunSyncOptions): Pro
     if (row.provider === "ANTIGRAVITY" && row.accountId && row.provenance?.sourceKind === "statusline_payload" &&
         row.provenance.observedVia === "antigravity_cli_statusline") active.get(row.provider)?.add(row.accountId);
   }
-  return projectSnapshots(snapshots.filter((row) => allowed.has(row.provider) && row.availability === undefined &&
-    !paused.has(row.provider + ":" + (row.accountId ?? "default"))), now, active).snapshots;
+  return snapshots.flatMap(row => {
+    const key = row.provider + ":" + (row.accountId ?? "default");
+    if (!allowed.has(row.provider) || row.availability !== undefined || userPaused.has(key)) return [];
+    // Vouch for this reading only, never other cached meters on the same login.
+    const local = row.accountId && localRead(row);
+    if (!local && paused.has(key)) return [];
+    return projectSnapshots([row], now, local ? undefined : active).snapshots;
+  });
 }
 
 /**
@@ -710,7 +758,7 @@ async function syncSnapshots({ directory, snapshots, now }: RunSyncOptions): Pro
  * never arrived leaves the same upload pending for the next run, and a
  * conflict names the hub's own sequence and is retried once.
  */
-async function runSyncLocked(options: RunSyncOptions): Promise<SyncResult> {
+async function runSyncLocked(options: RunSyncOptions, sessionOwned: () => Promise<boolean>): Promise<SyncResult> {
   const consent = await readSyncConsent(options.directory);
   if (consent !== true) return { kind: consent === false ? "off" : "unreadable" };
   const snapshots = await syncSnapshots(options);
@@ -748,26 +796,42 @@ async function runSyncLocked(options: RunSyncOptions): Promise<SyncResult> {
         const current = await syncSnapshots(options);
         if (current === null) return { kind: "providers_unreadable" } as const;
         if (canonicalJson(current) !== canonicalJson(snapshots)) return { kind: "nothing_to_sync" } as const;
-        const choice = await readSyncConsent(options.directory);
-        if (choice !== true) {
-          if (choice === false && await owned()) await discardPending(options.directory);
-          return { kind: choice === false ? "off" : "unreadable" } as const;
-        }
         if (resumed || attempt > 0) {
           const saved = await loadCursor(options.directory, options.deviceId);
           if (saved.pendingEventId !== envelope.event_id) return { kind: "nothing_to_sync" } as const;
         }
+        if (!resumed && attempt === 0) {
+          const canWrite = async () => await sessionOwned() && await owned();
+          try {
+            await saveCursor(options.directory, cursorAwaiting(cursor, envelope), canWrite);
+          } catch (error) {
+            if (!await canWrite()) return { kind: "unavailable" } as const;
+            throw error;
+          }
+        }
+        if (!await sessionOwned()) return { kind: "unavailable" } as const;
+        const choice = await readSyncConsent(options.directory);
+        if (choice !== true) return { kind: choice === false ? "off" : "unreadable" } as const;
         if (!await owned()) return { kind: "unavailable" } as const;
-        if (!resumed && attempt === 0) await saveCursor(options.directory, cursorAwaiting(cursor, envelope));
         return { kind: "sent", reply: options.transport(request).catch(() => null) } as const;
       });
-      if (started.kind !== "sent") return started;
+      if (started.kind !== "sent") {
+        // Reacquire after a lost lock. Another writer may already have moved on.
+        await withStateLock(options.directory, async (owned) => {
+          const saved = await loadCursor(options.directory, options.deviceId);
+          if (saved.pendingEventId === envelope.event_id) {
+            await saveCursor(options.directory, cursorSettled(saved, saved.sequence), owned);
+          }
+        });
+        return started;
+      }
       reply = await started.reply;
       if (reply) break;
     }
     if (!reply) return { kind: "unavailable" };
     resumed = null;
     if (reply.status === 401) return { kind: "revoked" };
+    if (!await sessionOwned()) return { kind: "unavailable" };
     const outcome = classifySyncReply(
       reply.status,
       parseHubJson(reply.body) ?? {},
@@ -775,23 +839,23 @@ async function runSyncLocked(options: RunSyncOptions): Promise<SyncResult> {
       cursor.sequence
     );
     if (outcome.kind === "sequence_mismatch") {
-      await saveCursor(options.directory, cursorSettled(cursor, cursor.sequence));
+      await saveCursor(options.directory, cursorSettled(cursor, cursor.sequence), sessionOwned);
       return { kind: "sequence_mismatch" };
     }
     if (outcome.kind === "accepted") {
       cursor = cursorSettled(cursor, outcome.sequence);
-      await saveCursor(options.directory, cursor);
+      await saveCursor(options.directory, cursor, sessionOwned);
       return { kind: "accepted", rows: usageSamples.length + apiSpendSamples.length, tier: outcome.tier };
     }
     if (outcome.kind === "reconcile") {
       cursor = cursorSettled(cursor, outcome.sequence);
-      await saveCursor(options.directory, cursor);
+      await saveCursor(options.directory, cursor, sessionOwned);
       if (round === 0) continue;
       return { kind: "rejected" };
     }
     if (outcome.kind === "rejected") {
       cursor = cursorSettled(cursor, cursor.sequence);
-      await saveCursor(options.directory, cursor);
+      await saveCursor(options.directory, cursor, sessionOwned);
       return { kind: "rejected" };
     }
     /* Unavailable: the cursor stays exactly as awaiting left it, so the next
@@ -802,8 +866,8 @@ async function runSyncLocked(options: RunSyncOptions): Promise<SyncResult> {
 }
 
 export async function runSync(options: RunSyncOptions): Promise<SyncResult> {
-  if (options.sessionLockHeld === true) return await runSyncLocked(options);
-  return await withSessionLock(options.directory, async () => await runSyncLocked(options));
+  if (options.sessionOwned) return runSyncLocked(options, options.sessionOwned);
+  return withSessionLock(options.directory, owned => runSyncLocked(options, owned));
 }
 
 /** The state directory's default, exported so a caller need not repeat it. */

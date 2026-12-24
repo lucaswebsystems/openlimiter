@@ -22,6 +22,7 @@ const ACCOUNT_CREDENTIAL_ID: &str = "openlimiter-account-session";
 const SYNC_SETTING_CREDENTIAL_ID: &str = "openlimiter-sync-enabled";
 const SYNC_CONSENT_FILE: &str = "sync-consent.json";
 const CLI_CURSOR_FILE: &str = "openlimiter-sync-cursor.json";
+const LEGACY_CLI_SESSION_FILE: &str = "openlimiter-session.json";
 const SYNC_DEVICE_CREDENTIAL_ID: &str = "openlimiter-sync-device-id";
 const SYNC_CURSOR_CREDENTIAL_ID: &str = "openlimiter-sync-cursor";
 const CONFIGURED_PROVIDERS_CREDENTIAL_ID: &str = "openlimiter-configured-providers";
@@ -96,6 +97,7 @@ pub enum AccountFailure {
     },
     Network,
     Storage,
+    LegacySession,
     OauthBusy,
     OauthTimeout,
     OauthRejected,
@@ -245,6 +247,7 @@ pub struct AccountStatus {
     pub email: Option<String>,
     pub sync_enabled: bool,
     pub sync_unreadable: bool,
+    pub legacy_sync_warning: bool,
     pub backend_reachable: bool,
 }
 
@@ -423,7 +426,10 @@ fn discard_desktop_pending(store: &dyn SecretStore) -> Result<(), AccountFailure
         Err(CredentialError::Store) => return Err(AccountFailure::Storage),
         Ok(raw) => raw,
     };
-    let cursor: SyncCursor = serde_json::from_str(&raw).map_err(|_| AccountFailure::Storage)?;
+    let cursor = match serde_json::from_str::<SyncCursor>(&raw) {
+        Ok(cursor) if cursor.version == SYNC_CURSOR_VERSION && cursor.sequence < u64::MAX => cursor,
+        _ => return store.delete_secret(SYNC_CURSOR_CREDENTIAL_ID).map_err(|_| AccountFailure::Storage),
+    };
     let settled = cursor.settled(cursor.sequence);
     if cursor != settled {
         save_cursor(store, &settled)?;
@@ -432,22 +438,44 @@ fn discard_desktop_pending(store: &dyn SecretStore) -> Result<(), AccountFailure
 }
 
 // The terminal may be closed. Keep the accepted sequence for its next upload.
-fn discard_terminal_pending(directory: &Path) -> Result<(), AccountFailure> {
+fn check_terminal_cursor(directory: &Path, discard_pending: bool) -> Result<(), AccountFailure> {
     let path = directory.join(CLI_CURSOR_FILE);
+    match std::fs::symlink_metadata(&path) {
+        Ok(info) if info.is_file() => {}
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        _ => return Err(AccountFailure::Storage),
+    }
     let text = match crate::fsx::bounded_read_result(&path, crate::fsx::MAX_STATE_FILE_BYTES) {
         Err(crate::fsx::ReadFailure::Missing) => return Ok(()),
+        Err(crate::fsx::ReadFailure::TooLarge | crate::fsx::ReadFailure::InvalidText) => String::new(),
         Err(_) => return Err(AccountFailure::Storage),
         Ok(text) => text,
     };
-    let mut cursor: serde_json::Value =
-        serde_json::from_str(&text).map_err(|_| AccountFailure::Storage)?;
-    if cursor["version"] != 1 || !cursor["deviceId"].is_string() || !cursor["sequence"].is_u64() {
-        return Err(AccountFailure::Storage);
+    let mut cursor: serde_json::Value = serde_json::from_str(&text).unwrap_or_default();
+    if cursor["version"] != 1 || !cursor["deviceId"].is_string()
+        || !cursor["sequence"].as_u64().is_some_and(|value| value <= 9_007_199_254_740_991)
+    {
+        // A missing cursor starts at zero and adopts the server's sequence.
+        return std::fs::remove_file(path).map_err(|_| AccountFailure::Storage);
+    }
+    if !discard_pending {
+        return Ok(());
     }
     let fields = cursor.as_object_mut().ok_or(AccountFailure::Storage)?;
     fields.retain(|key, _| !matches!(key.as_str(),
         "pendingEventId" | "pendingSequence" | "pendingObservedAt" | "pendingDigest"));
     crate::fsx::atomic_write(&path, &cursor.to_string()).map_err(|_| AccountFailure::Storage)
+}
+
+// Older terminals read this name without checking consent. Remove the entry
+// itself, without reading the credentials or following a link.
+fn retire_legacy_session(directory: &Path) -> Result<(), AccountFailure> {
+    crate::fsx::reject_symlink(directory).map_err(|_| AccountFailure::LegacySession)?;
+    match std::fs::remove_file(directory.join(LEGACY_CLI_SESSION_FILE)) {
+        Ok(()) => Ok(()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(_) => Err(AccountFailure::LegacySession),
+    }
 }
 
 // Only a missing file can inherit a keyring value. A failed migration leaves
@@ -457,6 +485,9 @@ fn sync_choice(store: &dyn SecretStore, requested: Option<bool>) -> Result<bool,
     if requested.is_none() {
         if let Some(choice) = read_consent(&directory)? {
             if !choice.reset_desktop {
+                if !choice.enabled {
+                    retire_legacy_session(&directory)?;
+                }
                 return Ok(choice.enabled);
             }
         }
@@ -470,7 +501,12 @@ fn sync_choice(store: &dyn SecretStore, requested: Option<bool>) -> Result<bool,
             (Some(enabled), reset)
         } else {
             match previous? {
-                Some(choice) if !choice.reset_desktop => return Ok(choice.enabled),
+                Some(choice) if !choice.reset_desktop => {
+                    if !choice.enabled {
+                        retire_legacy_session(&directory)?;
+                    }
+                    return Ok(choice.enabled);
+                }
                 Some(choice) => (Some(choice.enabled), true),
                 None => {
                     let legacy = match store.read_secret(SYNC_SETTING_CREDENTIAL_ID) {
@@ -493,15 +529,16 @@ fn sync_choice(store: &dyn SecretStore, requested: Option<bool>) -> Result<bool,
         };
         // Block both writers before cleanup. A terminal that already turned
         // sync on again may have a new pending event of its own.
-        if reset && enabled == Some(true) && requested.is_some() {
-            discard_terminal_pending(&directory)?;
+        if enabled == Some(true) && requested.is_some() {
+            check_terminal_cursor(&directory, reset)?;
         }
         write(reset)?;
         let enabled = enabled.ok_or(AccountFailure::Storage)?;
+        let retired = if enabled { Ok(()) } else { retire_legacy_session(&directory) };
         // A downgrade still reads this copy. It never overrides the file.
         let _ = store.store_secret(SYNC_SETTING_CREDENTIAL_ID, if enabled { "true" } else { "false" });
         if !enabled {
-            discard_terminal_pending(&directory)?;
+            retired.and(check_terminal_cursor(&directory, true))?;
         }
         if reset && discard_desktop_pending(store).is_ok() {
             write(false)?;
@@ -1475,12 +1512,18 @@ fn post_envelope<S>(
             return Ok(None);
         };
         let payload = serde_json::to_vec(&envelope).map_err(|_| AccountFailure::Storage)?;
-        if !held.owned() || !matches!(read_consent(&directory)?, Some(SyncConsent {
+        let pending = cursor.awaiting(&envelope);
+        save_cursor(store, &pending)?;
+        let choice = read_consent(&directory);
+        if !matches!(choice, Ok(Some(SyncConsent {
             enabled: true, reset_desktop: false, ..
-        })) {
+        }))) || !held.owned() {
+            if load_cursor(store, device_id) == pending {
+                save_cursor(store, &cursor.settled(cursor.sequence))?;
+            }
+            choice?;
             return Ok(None);
         }
-        save_cursor(store, &cursor.awaiting(&envelope))?;
         Ok(Some(send(cursor, envelope.sequence, payload)))
     }).map_err(|_| AccountFailure::Storage)?
 }
@@ -1679,6 +1722,7 @@ fn status_for(store: &dyn SecretStore, backend_reachable: bool) -> AccountStatus
         signed_in: session.is_some(),
         email: session.map(|value| value.email),
         sync_unreadable: choice.is_err(),
+        legacy_sync_warning: matches!(choice, Err(AccountFailure::LegacySession)),
         sync_enabled: choice.unwrap_or(false),
         backend_reachable,
     }
@@ -2314,6 +2358,7 @@ mod tests {
             email: Some("person@example.com".to_string()),
             sync_enabled: true,
             sync_unreadable: false,
+            legacy_sync_warning: false,
             backend_reachable: false,
         })
         .expect("status");
@@ -2794,6 +2839,76 @@ mod tests {
         assert_eq!((next.previous_sequence, next.sequence), (4, 5));
         assert_ne!(next.event_id, pending.event_id);
         assert_eq!(cursor_after(&recovered, sync_outcome(200, &serde_json::json!({"accepted":true}), next.sequence)).sequence, 5);
+    }
+
+    #[test]
+    fn sync_consent_off_retires_legacy_terminal_sessions_even_on_restart() {
+        let store = InMemorySecrets::new();
+        let directory = crate::state::state_directory().unwrap();
+        let old = directory.join("openlimiter-session.json");
+        let current = directory.join("openlimiter-cli-session.json");
+        std::fs::write(&current, "current").unwrap();
+        std::fs::write(&old, "{").unwrap();
+        assert!(!sync_choice(&store, Some(false)).unwrap());
+        assert!(!old.exists());
+        std::fs::write(&old, "{").unwrap();
+        migrate_sync_settings(&store);
+        assert!(!old.exists());
+        assert_eq!(std::fs::read_to_string(current).unwrap(), "current");
+        std::fs::create_dir(&old).unwrap();
+        migrate_sync_settings(&store);
+        let status = serde_json::to_value(status_for(&store, true)).unwrap();
+        assert_eq!(status["legacySyncWarning"], true);
+        assert_eq!(status["syncEnabled"], false);
+    }
+
+    #[test]
+    fn sync_consent_resets_torn_cursors_but_refuses_a_directory() {
+        let store = InMemorySecrets::new();
+        let file = crate::state::state_directory().unwrap().join(CLI_CURSOR_FILE);
+        for enabled in [false, true] {
+            std::fs::write(&file, "{").unwrap();
+            store.store_secret(SYNC_CURSOR_CREDENTIAL_ID, "{").unwrap();
+            assert_eq!(sync_choice(&store, Some(enabled)).unwrap(), enabled);
+            assert_eq!(load_cursor(&store, "device").sequence, 0);
+            assert!(!read_consent(file.parent().unwrap()).unwrap().unwrap().reset_desktop);
+        }
+        if file.exists() {
+            std::fs::remove_file(&file).unwrap();
+        }
+        std::fs::create_dir(&file).unwrap();
+        assert!(sync_choice(&store, Some(true)).is_err());
+        assert!(sync_choice(&store, Some(false)).is_err());
+        assert!(sync_choice(&store, Some(true)).is_err());
+    }
+
+    #[test]
+    fn sync_consent_rechecks_after_saving_the_pending_cursor() {
+        struct Interrupted(InMemorySecrets);
+        impl SecretStore for Interrupted {
+            fn read_secret(&self, id: &str) -> Result<Zeroizing<String>, CredentialError> {
+                self.0.read_secret(id)
+            }
+            fn store_secret(&self, id: &str, text: &str) -> Result<(), CredentialError> {
+                self.0.store_secret(id, text)?;
+                if id == SYNC_CURSOR_CREDENTIAL_ID && serde_json::from_str::<SyncCursor>(text).unwrap().pending_event_id.is_some() {
+                    let dir = crate::state::state_directory().unwrap();
+                    std::fs::remove_dir_all(dir.join("openlimiter.lock")).unwrap();
+                    std::fs::write(dir.join(SYNC_CONSENT_FILE), r#"{"version":1,"enabled":false}"#).unwrap();
+                }
+                Ok(())
+            }
+            fn delete_secret(&self, id: &str) -> Result<(), CredentialError> {
+                self.0.delete_secret(id)
+            }
+        }
+        let store = Interrupted(InMemorySecrets::new());
+        cache_sync_reading(&store);
+        assert!(sync_choice(&store, Some(true)).unwrap());
+        let device = "9c1d4f60-2e83-4b17-8a5c-71e0d3f95b46";
+        let sent = post_envelope(&store, device, false, false, |_, _, _| ()).unwrap();
+        assert!(sent.is_none(), "request started after Off");
+        assert!(load_cursor(&store, device).pending_event_id.is_none());
     }
 
     #[test]

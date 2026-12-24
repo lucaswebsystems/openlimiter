@@ -943,6 +943,10 @@ pub fn purge_connection_rows(
 }
 
 pub fn prune_cache(writer: &CacheWriter, now: u64) -> Result<usize, CacheWriteError> {
+    CacheWriter::retry_stale(|| prune_cache_once(writer, now))
+}
+
+fn prune_cache_once(writer: &CacheWriter, now: u64) -> Result<usize, CacheWriteError> {
     let (begun, opaque_removed) = writer.begin_retaining(|row| {
         row["observedAt"].as_str().and_then(epoch_ms_from_rfc3339)
             .is_some_and(|at| at >= now.saturating_sub(crate::data_rules::RETENTION_MS))

@@ -1,5 +1,6 @@
 // @vitest-environment node
-import { readFileSync } from "node:fs";
+import { copyFileSync, readFileSync } from "node:fs";
+import { resolve } from "node:path";
 import { unstable_doesMiddlewareMatch } from "next/experimental/testing/server";
 import { expect, it, vi } from "vitest";
 import { config } from "../middleware";
@@ -46,29 +47,39 @@ it("uses one copy of the engine registry for the app and phone", () => {
 const files = vi.hoisted(() => new Map<string, string>());
 vi.mock("node:fs", async (original) => {
   const fs = await original<typeof import("node:fs")>();
-  const name = (path: string) => path.split(/[\\/]/u).pop()!;
   return {
     ...fs,
-    existsSync: (path: string) => files.has(name(path)),
-    readFileSync: (path: string) => files.get(name(path)) ?? fs.readFileSync(path, "utf8"),
+    existsSync: (path: string) => files.has(path),
+    readFileSync: (path: string) => files.get(path) ?? fs.readFileSync(path, "utf8"),
     copyFileSync: vi.fn(),
   };
 });
 
+async function pull(entry: string, path = resolve("../../CHANGELOG.md")) {
+  vi.resetModules();
+  files.set(resolve("lib/site.ts"), 'export const CURRENT_VERSION = "2.1.14";');
+  files.set(path, entry);
+  const script = "../scripts/pull-changelog.mjs";
+  await import(script);
+}
+
 it("fails the build for an older or missing release and compares versions numerically", async () => {
-  const pull = async (entry: string) => {
-    vi.resetModules();
-    files.set("site.ts", 'export const CURRENT_VERSION = "2.1.14";');
-    files.set("CHANGELOG.md", entry);
-    const script = "../scripts/pull-changelog.mjs";
-    await import(script);
-  };
   await expect(pull("## [2.1.9] (2026-10-09)")).rejects.toThrow(/2\.1\.14/u);
   await expect(pull("## [Unreleased]")).rejects.toThrow();
   await expect(pull("## [2.1.14-rc.1]")).rejects.toThrow(/2\.1\.14/u);
   await expect(pull("## [2.1.14] (2026-10-20)")).resolves.toBeUndefined();
   await expect(pull("## [Unreleased]\n## [2.1.14]")).resolves.toBeUndefined();
   await expect(pull("## [2.1.15]")).resolves.toBeUndefined();
+  expect(copyFileSync).toHaveBeenCalledWith(resolve("../../CHANGELOG.md"), resolve("CHANGELOG.md"));
+});
+
+it("validates the local changelog without copying when only apps/web is present", async () => {
+  files.delete(resolve("../../CHANGELOG.md"));
+  vi.mocked(copyFileSync).mockClear();
+  const local = resolve("CHANGELOG.md");
+  await expect(pull("## [2.1.9]", local)).rejects.toThrow(/2\.1\.9.*2\.1\.14/u);
+  await expect(pull("## [2.1.14]", local)).resolves.toBeUndefined();
+  expect(copyFileSync).not.toHaveBeenCalled();
 });
 
 it("checks release notes before Next can build even when invoked directly", () => {

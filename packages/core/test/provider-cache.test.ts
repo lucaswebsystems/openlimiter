@@ -8,7 +8,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import {
   applyCollectionReportToCache, AUTHORITATIVE_CACHE_FILE_NAME, CACHE_FILE_NAME, LEGACY_PROVIDER_CODES,
   MAX_CACHE_ENTRIES, mergeAcquiredSnapshots, mergeAuthoritativeSnapshotCache, mergeSnapshotCache, mergeSnapshots,
-  normalizeMeter, pruneSnapshotCache, readCacheState, readSnapshotCache, recordAcquisitionAvailability,
+  normalizeMeter, persistAcquiredReport, pruneSnapshotCache, readCacheState, readSnapshotCache, recordAcquisitionAvailability,
   writeSnapshotCache
 } from "../src/index.js";
 import { snapshot } from "./helpers.js";
@@ -127,6 +127,16 @@ it.each(["", "{", '{"version":9,"snapshots":[]}', '{"version":3,"snapshots":[],"
     }
   }
 );
+
+it("repairs an empty main cache after an authoritative Claude poll", async () => {
+  await writeFile(main, "{");
+  await writeFile(path.join(directory, "claude-poll.json"), '{"version":1,"enabled":true}');
+  const session = snapshot({ accountId: "a", provenance: { sourceKind: "remote_api", observedVia: "remote_http" } });
+  await persistAcquiredReport({ ok: true, provider: "CLAUDE", accountId: "a",
+    observedAt: session.observedAt, snapshots: [session] }, directory);
+  expect(await readSnapshotCache(directory)).toMatchObject({ ok: true, snapshots: [session] });
+  expect((await read(main)).snapshots).toEqual([]);
+});
 
 it("skips each unchanged file and never creates an unused extra file", async () => {
   await writeSnapshotCache([snapshot()], directory);

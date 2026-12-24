@@ -494,6 +494,7 @@ describe("the actual service worker cache boundary", () => {
     const fetcher = vi.fn(async (input: string | Request) => {
       if (offline) throw new Error("offline");
       const path = typeof input === "string" ? input : new URL(input.url).pathname;
+      if (path === "/app-assets.json") return Response.json(["/_next/static/chunks/app-shell.js"]);
       if (path === "/app" || path === "/app/pair") {
         return new Response('<main id="app">waiting</main><script src="/_next/static/app-shell.js"></script>', {
           headers: { "cache-control": "public, max-age=60" },
@@ -519,6 +520,7 @@ describe("the actual service worker cache boundary", () => {
     expect(entries.has("/app")).toBe(true);
     expect(entries.has("/app/pair")).toBe(true);
     expect(entries.has("/_next/static/app-shell.js")).toBe(true);
+    expect(entries.has("/_next/static/chunks/app-shell.js")).toBe(true);
     expect(entries.has("/brand/openlimiter-lockup-dark.svg")).toBe(true);
     expect(entries.has("/brand/openlimiter-lockup-light.svg")).toBe(true);
     expect(skipWaiting).toHaveBeenCalledOnce();

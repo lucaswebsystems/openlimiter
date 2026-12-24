@@ -1,10 +1,10 @@
-import { mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, realpath, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
-import { PROVIDER_CODES, opaqueAccountId, writeSnapshotCache, type Snapshot } from "@openlimiter/core";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { CACHE_FILE_NAME, CACHE_LOCK_NAME, PROVIDER_CODES, mergeSnapshotCache, opaqueAccountId, writeSnapshotCache, type Snapshot } from "@openlimiter/core";
 import { runCli } from "../src/cli.js";
-import { writeSession } from "../src/session.js";
+import { readSession, writeSession } from "../src/session.js";
 import type { HubReply, HubRequest, HubTransport } from "../src/hub.js";
 import { SYNTHETIC_TOKEN } from "./fixtures/acquisition.js";
 import {
@@ -27,6 +27,21 @@ const TOKEN = "t".repeat(32);
 const DEVICE_ID = "device-1234";
 const NOW = "2026-09-07T12:00:00.000Z";
 
+// Suspend a writer after the temporary file is durable, before replacement.
+const flushed = vi.hoisted(() => vi.fn(async (_file: string) => {}));
+vi.mock("node:fs/promises", async (original) => {
+  const fs = await original<typeof import("node:fs/promises")>();
+  return { ...fs, open: async (...args: Parameters<typeof fs.open>) => {
+    const handle = await fs.open(...args);
+    const file = String(args[0]);
+    if (file.endsWith(".tmp")) {
+      const sync = handle.sync.bind(handle);
+      handle.sync = async () => { await sync(); await flushed(file); };
+    }
+    return handle;
+  } };
+});
+
 let canonicalTemp: string | undefined;
 async function scratchRoot(): Promise<string> {
   canonicalTemp ??= await realpath(tmpdir());
@@ -42,6 +57,7 @@ async function temporaryDirectory(prefix: string): Promise<string> {
 }
 
 afterEach(async () => {
+  flushed.mockReset();
   for (const directory of created.splice(0)) {
     await rm(directory, { recursive: true, force: true });
   }
@@ -343,6 +359,95 @@ describe("sync consent", () => {
     return { directory, cli, sent, options, file: path.join(directory, "sync-consent.json") };
   }
 
+  it.each(["detection-policy.json", "connections.json", "autostart.json"])("waits for a desktop choice before refresh or renewal with %s", async (marker) => {
+    const { directory, cli, sent } = await signedIn();
+    await writeFile(path.join(directory, marker), "{}");
+    await runCli(["refresh"], cli);
+    expect(sent).toHaveLength(0);
+    expect(await syncIsDue(directory, NOW)).toBe(false);
+  });
+
+  it("disables a legacy terminal even with a corrupt file and warns on removal failure", async () => {
+    const { directory, cli } = await signedIn();
+    const old = path.join(directory, "openlimiter-session.json");
+    await expect(readFile(old)).rejects.toMatchObject({ code: "ENOENT" });
+    await writeFile(old, "{");
+    expect((await runCli(["sync", "off"], cli)).exitCode).toBe(0);
+    await expect(readFile(old)).rejects.toMatchObject({ code: "ENOENT" });
+    expect((await readSession(directory))?.deviceId).toBe(DEVICE_ID);
+    const target = await temporaryDirectory("legacy-target-");
+    const keep = path.join(target, "keep");
+    await writeFile(keep, "untouched");
+    await symlink(target, old, "junction");
+    expect((await runCli(["sync", "off"], cli)).exitCode).toBe(0);
+    expect(await readFile(keep, "utf8")).toBe("untouched");
+    await mkdir(old);
+    const failed = await runCli(["sync", "off"], cli);
+    expect(failed.exitCode).toBe(1);
+    expect(failed.stderr).toContain("an older terminal may still sync");
+    expect(await syncIsDue(directory, NOW)).toBe(false);
+  });
+
+  it("checks consent and ownership after the cursor flush and cancels the unsent event", async () => {
+    const { options, directory, file, sent } = await signedIn();
+    const before = { version: 1, deviceId: DEVICE_ID, sequence: 2 };
+    await writeFile(path.join(directory, SYNC_CURSOR_FILE_NAME), JSON.stringify(before));
+    flushed.mockImplementation(async (name) => {
+      if (!name.includes(SYNC_CURSOR_FILE_NAME)) return;
+      flushed.mockReset();
+      await rm(path.join(directory, CACHE_LOCK_NAME), { recursive: true });
+      await writeFile(file, '{"version":1,"enabled":false}');
+    });
+    await runSync(options);
+    expect(sent).toHaveLength(0);
+    expect(await readCursor(directory)).toEqual(before);
+  });
+
+  it("checks consent even when its own lock survives the cursor flush", async () => {
+    const { options, directory, file, sent } = await signedIn();
+    flushed.mockImplementation(async (name) => {
+      if (name.includes(SYNC_CURSOR_FILE_NAME)) await writeFile(file, '{"version":1,"enabled":false}');
+    });
+    expect((await runSync(options)).kind).toBe("off");
+    expect(sent).toHaveLength(0);
+    expect((await readCursor(directory))["pendingEventId"]).toBeUndefined();
+  });
+
+  it("restarts a cache merge if another provider takes the lock during flush", async () => {
+    const { directory } = await signedIn();
+    const other = usageSnapshot({ provider: "CODEX" });
+    flushed.mockImplementation(async (name) => {
+      if (!name.includes(CACHE_FILE_NAME)) return;
+      flushed.mockReset();
+      await rm(path.join(directory, CACHE_LOCK_NAME), { recursive: true });
+      await writeFile(path.join(directory, CACHE_FILE_NAME), JSON.stringify({ version: 3, snapshots: [other] }));
+    });
+    const next = usageSnapshot({ value: 51 });
+    await mergeSnapshotCache([next], directory, Date.parse(NOW));
+    const saved = JSON.parse(await readFile(path.join(directory, CACHE_FILE_NAME), "utf8"));
+    expect(saved.snapshots).toEqual([next, other]);
+  });
+
+  it("resets torn cursors on either choice and reconciles from zero", async () => {
+    const { directory, cli, options } = await signedIn();
+    const cursor = path.join(directory, SYNC_CURSOR_FILE_NAME);
+    for (const choice of ["off", "on"]) {
+      await writeFile(cursor, "{");
+      expect((await runCli(["sync", choice], cli)).exitCode).toBe(0);
+    }
+    const { transport, sent } = recordingTransport((_, call) => call === 1
+      ? { status: 409, body: '{"current_sequence":8}' } : accepted(9));
+    expect((await runSync({ ...options, transport })).kind).toBe("accepted");
+    expect(sent.map(request => JSON.parse(request.body).previous_sequence)).toEqual([0, 8]);
+    await rm(cursor);
+    await mkdir(cursor);
+    expect((await runCli(["sync", "on"], cli)).exitCode).toBe(1);
+    expect((await runCli(["sync", "off"], cli)).exitCode).toBe(1);
+    await rm(cursor, { recursive: true });
+    await symlink(await temporaryDirectory("cursor-"), cursor, "junction");
+    expect((await runCli(["sync", "on"], cli)).exitCode).toBe(1);
+  });
+
   it("honours desktop off before renewal, explicit sync and automatic refresh", async () => {
     const { cli, directory, file, sent } = await signedIn();
     await writeFile(file, JSON.stringify({ version: 1, enabled: false }));
@@ -445,6 +550,8 @@ describe("sync consent", () => {
     await runSync({ ...options, transport: lost });
     const pending = await readCursor(directory);
     expect(pending["pendingEventId"]).toBe(JSON.parse(original[0]!.body).event_id);
+    expect((await runCli(["sync", "on"], cli)).exitCode).toBe(0);
+    expect(await readCursor(directory)).toEqual(pending);
     await runCli(["sync", "off"], cli);
     expect(await readCursor(directory)).toEqual({ version: 1, deviceId: DEVICE_ID, sequence: 0 });
     await runCli(["sync", "on"], cli);
@@ -482,8 +589,37 @@ describe("sync consent", () => {
     expect(JSON.parse(await readFile(file, "utf8"))).toMatchObject({ enabled: true, resetDesktop: true });
   });
 
+  async function desktopOn() {
+    const machine = await signedIn();
+    await writeFile(machine.file, '{"version":1,"enabled":true}');
+    return machine;
+  }
+
+  it("accepts only terminal reads newer than the scan, subject to switches and user pauses", async () => {
+    const { directory, options } = await desktopOn();
+    await writeFile(path.join(directory, "detection-policy.json"), JSON.stringify({
+      scanned_at: Date.parse(NOW) - 60_000, accounts: { ...detected, CODEX: [] }
+    }));
+    const login = opaqueAccountId("CODEX", "local");
+    const row = usageSnapshot({ provider: "CODEX", accountId: login, writer: "cli",
+      provenance: { sourceKind: "remote_api", observedVia: "remote_http" } });
+    const snapshots = [row, { ...row, accountId: "old", observedAt: "2026-09-07T11:59:00.000Z" },
+      { ...row, accountId: "other", writer: "desktop" as const }];
+    const { transport, sent } = recordingTransport(() => accepted(1));
+    const sync = () => runSync({ ...options, snapshots, transport });
+    expect((await sync()).kind).toBe("accepted");
+    expect(JSON.parse(sent[0]!.body).usage_samples).toEqual([expect.objectContaining({ account_id: login })]);
+    await writeFile(path.join(directory, "provider-switches.json"), '["codex"]');
+    expect((await sync()).kind).toBe("nothing_to_sync");
+    await writeFile(path.join(directory, "provider-switches.json"), "[]");
+    await writeFile(path.join(directory, "connections.json"), JSON.stringify({ version: 4, connections: [
+      { id: "saved", provider_id: "codex", codex_account_id: "local", pause_reason: "paused_by_user" }
+    ] }));
+    expect((await sync()).kind).toBe("nothing_to_sync");
+  });
+
   it("filters switched off providers, hidden meters and removed connections from usage and spend", async () => {
-    const { options, directory } = await signedIn();
+    const { options, directory } = await desktopOn();
     await writeFile(path.join(directory, "provider-switches.json"), '["claude","gemini_cli","codex"]');
     await writeFile(path.join(directory, "detection-policy.json"), JSON.stringify({
       scanned_at: Date.parse(NOW), accounts: detected
@@ -508,7 +644,7 @@ describe("sync consent", () => {
 
   it.each(["absent", "expired", "future", "partial"])(
     "ignores %s detection evidence but still honours switches and pauses", async (state) => {
-      const { options, directory } = await signedIn();
+      const { options, directory } = await desktopOn();
       if (state !== "absent") {
         const scanned_at = Date.parse(NOW) + (state === "future" ? 1 : state === "expired" ? -7 * 86_400_000 : 0);
         const accounts = state === "partial" ? { CLAUDE: [] } : detected;
@@ -529,7 +665,7 @@ describe("sync consent", () => {
   );
 
   it("honours the known entries of a current scan from a desktop with nine more providers", async () => {
-    const { options, directory } = await signedIn();
+    const { options, directory } = await desktopOn();
     const extra = Object.fromEntries(Array.from({ length: 9 }, (_, i) => ["NEW_" + i, []]));
     await writeFile(path.join(directory, "provider-switches.json"), '["new_0","grok"]');
     await writeFile(path.join(directory, "connections.json"), JSON.stringify({ version: 4, connections: [
@@ -548,7 +684,7 @@ describe("sync consent", () => {
   });
 
   it("keeps the readings of a connected account the scan cannot name", async () => {
-    const { options, directory } = await signedIn();
+    const { options, directory } = await desktopOn();
     await writeFile(path.join(directory, "detection-policy.json"), JSON.stringify({
       scanned_at: Date.parse(NOW), accounts: { ...detected, GROK: [] }
     }));
@@ -563,7 +699,7 @@ describe("sync consent", () => {
   });
 
   it("matches a Codex connection by its own id and by its login", async () => {
-    const { options, directory } = await signedIn();
+    const { options, directory } = await desktopOn();
     await writeFile(path.join(directory, "detection-policy.json"), JSON.stringify({
       scanned_at: Date.parse(NOW), accounts: { ...detected, CODEX: [] }
     }));
@@ -582,7 +718,7 @@ describe("sync consent", () => {
   });
 
   it("never treats a broken provider list as unrestricted", async () => {
-    const { options, directory, sent } = await signedIn();
+    const { options, directory, sent } = await desktopOn();
     for (const file of ["detection-policy.json", "provider-switches.json", "connections.json"]) {
       const target = path.join(directory, file);
       await writeFile(target, "{");
@@ -597,7 +733,7 @@ describe("sync consent", () => {
     ["connections.json", { version: 4, connections: [{ provider_id: "other", id: 1 }] }],
     ["detection-policy.json", { scanned_at: 0, accounts: { ...detected, CLAUDE: "wrong" } }]
   ] as const)("blocks malformed settings in %s", async (file, contents) => {
-    const { options, directory, sent } = await signedIn();
+    const { options, directory, sent } = await desktopOn();
     await writeFile(path.join(directory, file), JSON.stringify(contents));
     expect((await runSync(options)).kind).toBe("providers_unreadable");
     expect(sent).toHaveLength(0);

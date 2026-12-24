@@ -283,7 +283,8 @@ mod tests {
         assert_eq!(prune_cache(&writer, at + 8 * 86400000).unwrap(), 1);
         assert_eq!(read(&extra)["snapshots"], json!([]));
         assert_eq!(read(&extra)["suppressions"], json!([hidden]));
-        assert_eq!(std::fs::read_to_string(main).unwrap(), "{");
+        // A torn document holds nothing worth keeping, so the next writer repairs it.
+        assert_eq!(read(&main)["snapshots"], json!([]));
     }
 
     #[test]
@@ -308,8 +309,7 @@ mod tests {
         std::fs::write(&extra, "{").unwrap();
         writer.record_availability("CODEX", None, "access_denied", None, now).unwrap();
         assert_eq!(display_snapshots(super::read_cache().as_deref()).len(), 1);
-        assert_eq!(std::fs::read_to_string(&extra).unwrap(), "{");
-        std::fs::remove_file(&extra).unwrap();
+        assert!(!extra.exists(), "a torn second file with nothing to hold is removed");
         std::fs::create_dir(&extra).unwrap();
         let unchanged = std::fs::read(&main).unwrap();
         let session = writer.begin().unwrap();
