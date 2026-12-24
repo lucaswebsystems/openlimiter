@@ -686,29 +686,6 @@ impl SystemDeviceLoginRunner {
     }
 }
 
-fn device_login_command(executable: &Path) -> Command {
-    #[cfg(windows)]
-    if executable.extension().is_some_and(|extension| {
-        matches!(
-            extension.to_string_lossy().to_ascii_lowercase().as_str(),
-            "cmd" | "bat"
-        )
-    }) {
-        /* npm exposes Windows command shims as `.cmd` or `.bat` files. They
-        are not direct executables, so route them through cmd.exe while
-        keeping the discovered launcher and its arguments bounded. */
-        let mut command = Command::new(crate::windows_system_tool::tool(&["cmd.exe"]));
-        command
-            .args(["/d", "/s", "/c"])
-            .arg(format!("\"{}\" login --device-auth", executable.display()));
-        return command;
-    }
-
-    let mut command = Command::new(executable);
-    command.args(["login", "--device-auth"]);
-    command
-}
-
 /// Send one stream's lines until it ends or nobody is listening.
 ///
 /// Bounded on both counts: a line longer than the bound is truncated rather
@@ -759,8 +736,13 @@ impl DeviceLoginChild for SystemChild {
 
 impl DeviceLoginRunner for SystemDeviceLoginRunner {
     fn start(&self, home: &Path) -> Result<Box<dyn DeviceLoginChild>, DeviceLoginFailure> {
-        let mut command = device_login_command(&self.executable);
+        // Discovery already maps package manager shims to the vendor binary.
+        let executable = crate::provider_detection::program::executable(&self.executable)
+            .ok_or(DeviceLoginFailure::Spawn)?;
+        let mut command = Command::new(executable);
         command
+            .args(["login", "--device-auth"])
+            .env("PATH", crate::provider_detection::program::search_path(std::env::var_os("PATH")))
             /* The client's own configuration variable, pointed at a folder
             this product owns. The person's own Codex home is never named and
             never touched. */

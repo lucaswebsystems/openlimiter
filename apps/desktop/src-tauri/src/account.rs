@@ -2090,25 +2090,63 @@ pub fn account_set_sync(
     Ok(status_for(store.inner(), true))
 }
 
+fn logout_requests(
+    http: &reqwest::Client,
+    base: &str,
+    bearer: &str,
+    device: Option<&str>,
+) -> impl Iterator<Item = reqwest::RequestBuilder> {
+    let post = |path: &str| {
+        http.post(format!("{}{path}", base.trim_end_matches('/')))
+            .timeout(Duration::from_secs(2))
+            .header("apikey", configured_key())
+            .bearer_auth(bearer)
+    };
+    let grant = device.map(|id| {
+        post("/functions/v1/cli-login")
+            .header(CONTENT_TYPE, "application/json")
+            .body(serde_json::json!({ "action": "desktop_logout", "device_id": id }).to_string())
+    });
+    grant.into_iter().chain([post("/auth/v1/logout?scope=local")])
+}
+
 #[tauri::command]
 pub async fn account_logout(store: State<'_, KeyringStore>) -> Result<(), AccountFailure> {
-    if let Ok(access_token) = current_access_token(store.inner()).await {
-        let endpoint = format!("{}/auth/v1/logout", configured_url().trim_end_matches('/'));
-        if let Ok(client) = client() {
-            let _ = client
-                .post(endpoint)
-                .header("apikey", configured_key())
-                .bearer_auth(&*access_token)
-                .send()
-                .await;
+    // A refresh already in flight must finish before we forget the session.
+    let (session, device, account_cleared) = {
+        let _held = session_refresh_lock().lock().await;
+        let session = stored_session(store.inner()).ok();
+        let cleared = matches!(
+            store.delete_secret(ACCOUNT_CREDENTIAL_ID),
+            Ok(()) | Err(CredentialError::NotFound)
+        );
+        let device = crate::pro::clear_authorization_for_logout(
+            store.inner(),
+            session.as_ref().map(|s| s.account_id.as_str()),
+        );
+        (session, device, cleared)
+    };
+    if let Some(session) = session.filter(|_| configured()) {
+        // Refresh only in memory. Never recreate a local session after logout.
+        let refreshed = if session.expires_at <= now_seconds() + 5 {
+            tokio::time::timeout(Duration::from_secs(2), refresh_session(&session))
+                .await
+                .ok()
+                .and_then(Result::ok)
+                .and_then(|response| response.access_token)
+        } else {
+            None
+        };
+        let bearer = Zeroizing::new(refreshed.unwrap_or(session.access_token));
+        if let Ok(http) = client() {
+            let id = device.as_ref().ok().and_then(|id| id.as_deref());
+            // Older servers refuse the new action. Always finish local Auth logout.
+            for request in logout_requests(&http, configured_url(), &bearer, id) {
+                let _ = request.send().await;
+            }
         }
     }
-    let account_cleared = matches!(
-        store.delete_secret(ACCOUNT_CREDENTIAL_ID),
-        Ok(()) | Err(CredentialError::NotFound)
-    );
-    let pro_cleared = crate::pro::clear_local_authorization(store.inner()).is_ok();
-    if account_cleared && pro_cleared {
+    if account_cleared && device.is_ok() {
         Ok(())
     } else {
         Err(AccountFailure::Storage)
@@ -2144,6 +2182,29 @@ pub fn spawn_sync() {
 mod tests {
     use super::*;
     use crate::test_support::InMemorySecrets;
+
+    #[test]
+    fn logout_only_ends_this_session_and_its_desktop_grant() {
+        let _ = rustls::crypto::ring::default_provider().install_default();
+        let http = client().unwrap();
+        let base = "https://project.example.test/";
+        for device in [None, Some("this-device")] {
+            let mut requests = logout_requests(&http, base, "session", device).map(|r| r.build().unwrap());
+            if let Some(id) = device {
+                let grant = requests.next().unwrap();
+                assert_eq!(grant.url().path(), "/functions/v1/cli-login");
+                assert_eq!(grant.headers()["authorization"], "Bearer session");
+                assert_eq!(
+                    serde_json::from_slice::<serde_json::Value>(grant.body().unwrap().as_bytes().unwrap()).unwrap(),
+                    serde_json::json!({ "action": "desktop_logout", "device_id": id })
+                );
+            }
+            let auth = requests.next().unwrap();
+            assert_eq!(auth.url().as_str(), "https://project.example.test/auth/v1/logout?scope=local");
+            assert_eq!(auth.headers()["authorization"], "Bearer session");
+            assert!(requests.next().is_none());
+        }
+    }
 
     #[test]
     fn account_failure_crosses_ipc_without_payload() {

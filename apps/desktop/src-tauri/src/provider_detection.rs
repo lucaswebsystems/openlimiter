@@ -13,6 +13,9 @@ use zeroize::Zeroizing;
 use crate::fsx;
 use crate::native_snapshot::{epoch_ms_from_rfc3339, iso_from_epoch_ms};
 
+#[path = "provider_detection/program.rs"]
+pub(crate) mod program;
+
 const MAX_PROFILE_DIRECTORIES: usize = 32;
 const MAX_MANAGED_CODEX_ACCOUNTS: usize = 32;
 const MAX_ACCOUNTS_PER_FILE: usize = 16;
@@ -1448,6 +1451,9 @@ fn installed_executable(
     for directory in &context.path_entries {
         for name in &names {
             let candidate = directory.join(name);
+            if program::executable(&candidate).is_none() {
+                continue;
+            }
             // A winget link stands for its target from here on.
             let candidate = winget_link_target(context, &candidate).unwrap_or(candidate);
             if let Some(resolved) = validated_launcher(provider, context, &candidate) {
@@ -1522,7 +1528,9 @@ fn codex_native_executable(
         ] {
             for binary_directory in ["codex", "bin"] {
                 let candidate = vendor.join(binary_directory).join(executable_name);
-                if let Some(native) = validated_executable_in_roots(&candidate, &roots) {
+                if let Some(native) = validated_executable_in_roots(&candidate, &roots)
+                    .filter(|file| program::executable(file).is_some())
+                {
                     return Some(native);
                 }
             }
@@ -3399,6 +3407,24 @@ pub(crate) mod tests {
         )
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn program_search_skips_a_shared_bin_before_a_private_install() {
+        let dir = TempDir::new();
+        let shared = dir.path().join("bin");
+        let private = dir.path().join(".nvm").join("bin");
+        write(&shared.join("codex"), "shared");
+        write(&private.join("codex"), "private");
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&shared, fs::Permissions::from_mode(0o777)).unwrap();
+        let mut discovery = context(DiscoveryPlatform::Linux, dir.path());
+        discovery.path_entries = vec![PathBuf::from("bin"), shared, private.clone()];
+        assert_eq!(
+            installed_executable(DetectedProviderId::Codex, &discovery),
+            canonical_existing_path(&private.join("codex"))
+        );
+    }
+
     #[test]
     fn executable_validation_returns_canonical_vendor_files_only() {
         let dir = TempDir::new();
@@ -3842,8 +3868,8 @@ pub(crate) mod tests {
     /// asks for must exist, so the test never passes without its links.
     #[cfg(windows)]
     fn junction(link: &Path, target: &Path) -> bool {
-        std::process::Command::new("cmd")
-            .args(["/C", "mklink", "/J"])
+        std::process::Command::new(crate::windows_system_tool::tool(&["cmd.exe"]))
+            .args(["/d", "/C", "mklink", "/J"])
             .arg(link)
             .arg(target)
             .output()

@@ -213,6 +213,74 @@ describe("openlimiter login", () => {
 });
 
 describe("openlimiter logout and whoami", () => {
+  it("deletes the session before asking the hub to revoke only this terminal", async () => {
+    const stateDirectory = await temporaryDirectory("openlimiter-hub-");
+    const saved = session();
+    await writeSession(saved, { directory: stateDirectory, platform: "linux" });
+    const sent: HubRequest[] = [];
+    let deleted = false;
+    const result = await runCli(["logout"], {
+      stateDirectory, environment: CONFIGURED,
+      hubTransport: async request => {
+        deleted = await readSession(stateDirectory) === null;
+        sent.push(request);
+        return { status: 200, body: '{"status":"revoked"}' };
+      }
+    });
+    expect(sent).toHaveLength(1);
+    expect(deleted).toBe(true);
+    expect(sent[0]?.endpoint).toBe("cli_login");
+    expect(sent[0]?.headers["authorization"]).toBeUndefined();
+    expect(JSON.parse(sent[0]!.body)).toEqual({
+      action: "logout", device_id: saved.deviceId, refresh_credential: saved.refreshCredential
+    });
+    expect(result).toMatchObject({ exitCode: 0, stdout: "Signed out.", stderr: "" });
+  });
+
+  it.each(["offline", "old server", "slow server", "unexpected reply"])(
+    "signs out locally and gives removal instructions with %s", async ending => {
+      const stateDirectory = await temporaryDirectory("openlimiter-hub-");
+      await writeSession(session(), { directory: stateDirectory, platform: "linux" });
+      let signal: AbortSignal | undefined;
+      const result = await runCli(["logout"], {
+        stateDirectory, environment: CONFIGURED,
+        hubTransport: async (_, abort) => {
+          signal = abort;
+          if (ending === "offline") throw new Error(session().refreshCredential);
+          if (ending === "slow server") return new Promise<HubReply>(() => {});
+          if (ending === "old server") return { status: 400, body: '{"error":"invalid action"}' };
+          return { status: 200, body: "{}" };
+        }
+      });
+      expect(await readSession(stateDirectory)).toBeNull();
+      expect(result.exitCode).toBe(0);
+      expect(result.stdout).toContain("Signed out here.");
+      expect(result.stdout).toContain("Remove this terminal");
+      expect(result.stdout).toContain("https://openlimiter.com/app");
+      expect(JSON.stringify(result)).not.toContain(session().refreshCredential);
+      if (ending === "slow server") expect(signal?.aborted).toBe(true);
+    }, 4500
+  );
+
+  it("does not call the hub when the session is missing", async () => {
+    const stateDirectory = await temporaryDirectory("openlimiter-hub-");
+    const { transport, sent } = scriptedTransport([]);
+    const result = await runCli(["logout"], { stateDirectory, environment: CONFIGURED, hubTransport: transport });
+    expect(result).toMatchObject({ exitCode: 0, stdout: "Signed out." });
+    expect(sent).toHaveLength(0);
+  });
+
+  it("says where to remove the terminal when the hub is switched off", async () => {
+    const stateDirectory = await temporaryDirectory("openlimiter-hub-");
+    await writeFile(path.join(stateDirectory, "openlimiter-session.json"), JSON.stringify(session()), { mode: 0o600 });
+    const result = await runCli(["logout"], {
+      stateDirectory, environment: { OPENLIMITER_SUPABASE_ANON_KEY: "off" }
+    });
+    expect(result.stdout).toContain("Signed out here.");
+    expect(result.stdout).toContain("https://openlimiter.com/app");
+    expect(await readSession(stateDirectory)).toBeNull();
+  });
+
   it("whoami fails plainly when nobody is signed in", async () => {
     const stateDirectory = await temporaryDirectory("openlimiter-hub-");
     const result = await runCli(["whoami"], { stateDirectory });

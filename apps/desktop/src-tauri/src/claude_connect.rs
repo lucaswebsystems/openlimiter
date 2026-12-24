@@ -1,4 +1,4 @@
-use std::collections::HashSet;
+use crate::provider_detection::program;
 use std::fmt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -180,27 +180,7 @@ fn suppress_probe_window(command: &mut Command) {
 fn suppress_probe_window(_command: &mut Command) {}
 
 fn regular_absolute(candidate: &Path) -> Option<PathBuf> {
-    let absolute = std::fs::canonicalize(candidate).ok()?;
-    if !absolute.is_absolute() || !absolute.metadata().ok()?.is_file() {
-        return None;
-    }
-    let usable = without_verbatim_prefix(absolute);
-    if !usable.is_absolute() {
-        return None;
-    }
-    usable.to_str()?;
-    Some(usable)
-}
-
-fn canonical_directory(candidate: &Path) -> Option<PathBuf> {
-    if candidate.as_os_str().is_empty() || !candidate.is_absolute() {
-        return None;
-    }
-    let absolute = std::fs::canonicalize(candidate).ok()?;
-    if !absolute.is_absolute() || !absolute.metadata().ok()?.is_dir() {
-        return None;
-    }
-    let usable = without_verbatim_prefix(absolute);
+    let usable = without_verbatim_prefix(program::executable(candidate)?);
     if !usable.is_absolute() {
         return None;
     }
@@ -233,50 +213,29 @@ impl CliRuntime for SystemCliRuntime {
                 }
             }
         }
-        let mut candidates = Vec::new();
-        let current_directory = std::env::current_dir()
-            .ok()
-            .and_then(|directory| canonical_directory(&directory));
-        if let (Some(path), Some(current_directory)) = (std::env::var_os("PATH"), current_directory)
-        {
-            for directory in std::env::split_paths(&path) {
-                let Some(directory) = canonical_directory(&directory) else {
-                    continue;
-                };
-                if directory == current_directory {
-                    continue;
-                }
-                for name in executable_names() {
-                    candidates.push(directory.join(name));
-                }
-            }
-        }
+        let started_in = std::env::current_dir().and_then(std::fs::canonicalize).ok();
+        let mut folders: Vec<_> = std::env::var_os("PATH")
+            .iter()
+            .flat_map(std::env::split_paths)
+            .filter(|folder| std::fs::canonicalize(folder).ok() != started_in)
+            .collect();
         if cfg!(windows) {
             if let Some(app_data) = std::env::var_os("APPDATA") {
-                for name in executable_names() {
-                    candidates.push(PathBuf::from(&app_data).join("npm").join(name));
-                }
+                folders.push(PathBuf::from(app_data).join("npm"));
             }
         } else {
-            for directory in ["/usr/local/bin", "/opt/homebrew/bin"] {
-                candidates.push(PathBuf::from(directory).join("openlimiter"));
-            }
+            folders.extend(["/usr/local/bin", "/opt/homebrew/bin"].map(PathBuf::from));
             if let Some(home) = crate::state::home() {
-                candidates.push(home.join(".npm-global").join("bin").join("openlimiter"));
+                folders.push(home.join(".npm-global").join("bin"));
             }
         }
-        let mut seen = HashSet::new();
-        candidates.into_iter().find_map(|candidate| {
-            let path = regular_absolute(&candidate)?;
-            if seen.insert(path.clone()) {
-                Some(path)
-            } else {
-                None
-            }
+        folders.iter().find_map(|folder| {
+            executable_names().iter().find_map(|name| regular_absolute(&folder.join(name)))
         })
     }
 
     fn probe(&self, path: &Path) -> bool {
+        let Some(path) = regular_absolute(path) else { return false };
         let mut command = if cfg!(windows)
             && matches!(
                 path.extension().and_then(|value| value.to_str()),
@@ -301,6 +260,7 @@ impl CliRuntime for SystemCliRuntime {
             command
         };
         command
+            .env("PATH", program::search_path(std::env::var_os("PATH")))
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null());

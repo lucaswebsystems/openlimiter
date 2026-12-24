@@ -171,8 +171,10 @@ import { readApiSpend } from "./api-spend.js";
 import type { TerminalHostContext } from "./terminal.js";
 import type { Launcher } from "./terminal-launcher.js";
 import {
+  cliLogoutRequest,
   createFetchHubTransport,
   hubConfigured,
+  parseHubJson,
   type HubTransport
 } from "./hub.js";
 import { disabledProviders, readSyncConsent, recordSyncAttempt, runSync, setSyncConsent, syncIsDue } from "./hub-sync.js";
@@ -2150,14 +2152,39 @@ async function loginCommand(
   return fail(EXIT_FAILURE, "openlimiter login: " + outcome.message + ".");
 }
 
-/** Forget the stored session. Nothing on the hub is asked to do anything. */
 async function logoutCommand(dependencies: CliDependencies): Promise<CliResult> {
   const directory = dependencies.stateDirectory ?? resolveStateDirectory();
-  await withSessionLock(directory, async () => {
-    await removeLegacySession(directory);
-    await deleteSession(directory);
+  const session = await withSessionLock(directory, async owned => {
+    const saved = await readSession(directory, owned).catch(() => null);
+    try {
+      await removeLegacySession(directory);
+    } finally {
+      await deleteSession(directory);
+    }
+    return saved;
   });
-  return succeed("Signed out.");
+  if (!session) return succeed("Signed out.");
+
+  // Release the session lock before waiting for the hub. A new login has its own grant.
+  const request = cliLogoutRequest(dependencies.environment, session.deviceId, session.refreshCredential);
+  if (request) {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 2500);
+    try {
+      const reply = await Promise.race([
+        dependencies.hubTransport(request, controller.signal),
+        new Promise<null>(resolve => controller.signal.addEventListener("abort", () => resolve(null), { once: true }))
+      ]);
+      if (reply?.status === 200 && parseHubJson(reply.body)?.["status"] === "revoked") {
+        return succeed("Signed out.");
+      }
+    } catch {
+      // The session is already gone. Do not print transport errors or credentials.
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+  return succeed("Signed out here. Remove this terminal under Devices in your account: https://openlimiter.com/app");
 }
 
 /** Print who is signed in, or say plainly that nobody is. */
