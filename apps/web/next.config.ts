@@ -51,6 +51,7 @@ const nextConfig: NextConfig = {
         ...appFiles(manifest, "surface", "./dashboard"),
         ...appFiles(manifest, "surface", "./device-view"),
         ...appFiles(manifest, "dashboard", "./connect"),
+        ...appFiles(manifest, "dashboard", "./usage-history"),
         ...appFiles(manifest, "pair/phone-settings", "@/components/theme-choice"),
         ...appFiles(manifest, "pair/pair-flow", "./pro-tab"),
         ...appFiles(manifest, "dashboard", "@/lib/session-runtime"),

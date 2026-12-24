@@ -2175,6 +2175,27 @@
       "ember": "die Designvorlage Ember"
     }
   },
+  "usageHistory": {
+    "title": "Verlauf",
+    "lead": "Jeder Balken zeigt den höchsten Prozentwert des Tages.",
+    "range": "Angezeigte Tage",
+    "days": "{count} Tage",
+    "loading": "Dein Verlauf wird geladen",
+    "empty": "Keine Messungen in diesen Tagen.",
+    "firstReadings": "Noch keine Messungen. Die ersten kommen mit der nächsten Synchronisierung.",
+    "since": "Erfasst seit dem {date}.",
+    "utc": "Die Tage werden in UTC gezählt.",
+    "chart": "{meter}: höchster Prozentwert pro Tag, letzte {count} Tage",
+    "highest": "Höchster Wert: {value} am {day}.",
+    "table": "Als Tabelle anzeigen",
+    "day": "Tag",
+    "value": "Höchster Wert",
+    "full": "Bei diesem Tempo ist es am {day} um {time} voll, bevor es zurückgesetzt wird.",
+    "lasts": "Bei diesem Tempo reicht es bis zum Zurücksetzen.",
+    "plan": "Neunzig Tage Verlauf mit einer Prognose gehören zu Pro.",
+    "signIn": "Melde dich erneut an, um deinen Verlauf zu sehen.",
+    "unavailable": "Dein Verlauf wurde nicht geladen. Prüfe deine Verbindung und versuche es erneut."
+  },
   "hub": {
     "meta": {
       "title": "Kontingente",
@@ -2353,6 +2374,7 @@
       "sync": "Nutzungsprozente synchronisieren",
       "theme": "Darstellung",
       "settings": "Einstellungen",
+      "history": "Verlauf",
       "phone": "Auf dem Telefon öffnen",
       "install": "App installieren",
       "installed": "Installiert",

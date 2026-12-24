@@ -59,7 +59,7 @@ it.skipIf(!existsSync(manifest) && !process.env.CI)("installs both real app view
   let installed!: Promise<void>;
   install({ waitUntil: work => { installed = work; } });
   await installed;
-  for (const view of ["./dashboard", "./device-view", "./connect", "@/lib/session-runtime", "@/components/theme-choice", "./pro-tab"]) {
+  for (const view of ["./dashboard", "./device-view", "./connect", "./usage-history", "@/lib/session-runtime", "@/components/theme-choice", "./pro-tab"]) {
     const key = Object.keys(build).find(name => name.endsWith(" -> " + view))!;
     expect(build[key].files.length).toBeGreaterThan(0);
     for (const file of build[key].files) expect(cached.has("/_next/" + file), file).toBe(true);

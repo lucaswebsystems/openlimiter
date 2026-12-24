@@ -794,6 +794,8 @@ export function SettingsMenu({
   showSettings,
   settingsSelected,
   onSettings,
+  historySelected = false,
+  onHistory,
   onPhone,
   onInstall,
   onLogout,
@@ -807,6 +809,9 @@ export function SettingsMenu({
   showSettings: boolean;
   settingsSelected: boolean;
   onSettings: () => void;
+  historySelected?: boolean;
+  /** Absent when there is no history to open, and then the menu does not mention it. */
+  onHistory?: () => void;
   onPhone: (returnFocus: HTMLButtonElement) => void;
   onInstall: (returnFocus: HTMLButtonElement) => void;
   onLogout: () => void;
@@ -899,6 +904,14 @@ export function SettingsMenu({
                 className="ol-menu-action focus-ring"
                 onClick={() => act(onSettings)}
               >{t("settings")}</button>
+            )}
+            {onHistory && (
+              <button
+                type="button"
+                aria-pressed={historySelected}
+                className="ol-menu-action focus-ring"
+                onClick={() => act(onHistory)}
+              >{t("history")}</button>
             )}
             <button type="button" className="ol-menu-action focus-ring" onClick={() => {
               const trigger = triggerRef.current;

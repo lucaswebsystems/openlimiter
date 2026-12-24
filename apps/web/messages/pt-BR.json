@@ -2175,6 +2175,27 @@
       "ember": "o tema Ember"
     }
   },
+  "usageHistory": {
+    "title": "Histórico",
+    "lead": "Cada barra é a maior porcentagem daquele dia.",
+    "range": "Dias exibidos",
+    "days": "{count} dias",
+    "loading": "Carregando seu histórico",
+    "empty": "Nenhuma leitura nestes dias.",
+    "firstReadings": "Ainda não há leituras. As primeiras chegam na próxima sincronização.",
+    "since": "Coletando desde {date}.",
+    "utc": "Os dias são contados em UTC.",
+    "chart": "{meter}: maior porcentagem de cada dia, últimos {count} dias",
+    "highest": "Máximo: {value} em {day}.",
+    "table": "Mostrar como tabela",
+    "day": "Dia",
+    "value": "Máximo",
+    "full": "Neste ritmo, enche antes de reiniciar: {day}, {time}.",
+    "lasts": "Neste ritmo, dura até reiniciar.",
+    "plan": "Noventa dias de histórico, com uma previsão, fazem parte do Pro.",
+    "signIn": "Entre de novo para ver seu histórico.",
+    "unavailable": "Seu histórico não carregou. Verifique sua conexão e tente de novo."
+  },
   "hub": {
     "meta": {
       "title": "Painel de cotas",
@@ -2353,6 +2374,7 @@
       "sync": "Sincronizar porcentagens de uso",
       "theme": "Tema",
       "settings": "Configurações",
+      "history": "Histórico",
       "phone": "Abrir no celular",
       "install": "Instalar aplicativo",
       "installed": "Instalado",

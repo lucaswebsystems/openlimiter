@@ -2024,6 +2024,228 @@ body:has(.ol-phone-shell) .ol-phone-pro .ol-control-primary:hover {
   color: var(--ol-accent);
 }
 
+/*
+  The ninety day history. One small drawing for each meter, with the same
+  numbers in words around it. The columns wear the bars' own band colours; the
+  text never does.
+*/
+.ol-history-range {
+  max-width: 24rem;
+  margin-bottom: var(--ol-space-4);
+}
+
+.ol-theme-choice.ol-history-range button {
+  min-height: var(--ol-control-height-touch);
+  font-size: var(--ol-text-body);
+}
+
+.ol-theme-choice.ol-history-range button:not([data-selected]) {
+  color: var(--ol-body);
+}
+
+.ol-history,
+.ol-history section,
+.ol-history-note {
+  display: grid;
+  align-content: start;
+  gap: var(--ol-space-3);
+}
+
+.ol-history,
+.ol-history-grid {
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 18rem), 1fr));
+  gap: var(--ol-space-4) var(--ol-space-5);
+}
+
+/* An account with one meter shares its row. Everything else has the full width. */
+.ol-history > :is(p, section:has(figure + figure)) {
+  grid-column: 1 / -1;
+}
+
+.ol-history,
+.ol-history-note {
+  color: var(--ol-body);
+  font-size: var(--ol-text-body);
+  line-height: var(--ol-leading-body);
+}
+
+.ol-history-note {
+  justify-items: start;
+}
+
+.ol-history-note .ol-menu-link {
+  min-height: var(--ol-control-height-touch);
+}
+
+.ol-history section {
+  padding-top: var(--ol-space-4);
+  border-top: 1px solid var(--ol-hairline);
+}
+
+.ol-history h3 {
+  display: flex;
+  align-items: center;
+  gap: var(--ol-space-3);
+  color: var(--ol-heading);
+  font-size: var(--ol-text-title);
+}
+
+.ol-history .ol-provider-mark svg {
+  fill: currentColor;
+}
+
+.ol-history-account {
+  min-width: 0;
+  overflow-wrap: anywhere;
+  color: var(--ol-muted);
+  font-size: var(--ol-text-body);
+}
+
+.ol-history-grid {
+  display: grid;
+}
+
+.ol-history figure {
+  min-width: 0;
+  margin: 0;
+}
+
+.ol-history-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 0 var(--ol-space-3);
+}
+
+.ol-history-head h4 {
+  color: var(--ol-heading);
+  font-size: var(--ol-text-label);
+}
+
+.ol-history-head p {
+  color: var(--ol-muted);
+  font-size: var(--ol-text-caption);
+  font-variant-numeric: tabular-nums;
+}
+
+.ol-history-head strong {
+  color: var(--ol-heading);
+  font-size: var(--ol-text-label);
+}
+
+.ol-history-plot {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: var(--ol-space-1) var(--ol-space-2);
+  margin-block: var(--ol-space-2);
+}
+
+.ol-history-scale,
+.ol-history-ends {
+  display: flex;
+  justify-content: space-between;
+  color: var(--ol-muted);
+  font-size: var(--ol-text-micro);
+  line-height: 1;
+  font-variant-numeric: tabular-nums;
+}
+
+.ol-history-scale {
+  flex-direction: column;
+  text-align: right;
+}
+
+.ol-history-ends {
+  grid-column: 2;
+}
+
+.ol-history svg[role="img"] {
+  display: block;
+  width: 100%;
+  height: 6rem;
+  overflow: hidden;
+  border-block: 1px solid var(--ol-hairline-strong);
+  /* A finger can walk along the days and still scroll the page. */
+  touch-action: pan-y;
+}
+
+.ol-history svg line {
+  stroke: var(--ol-hairline);
+}
+
+.ol-history rect[data-band="green"] {
+  fill: var(--ol-band-green-fill);
+}
+.ol-history rect[data-band="yellow"] {
+  fill: var(--ol-band-yellow-fill);
+}
+.ol-history rect[data-band="orange"] {
+  fill: var(--ol-band-orange-fill);
+}
+.ol-history rect[data-band="red"] {
+  fill: var(--ol-band-red-fill);
+}
+
+.ol-history-slot {
+  fill: var(--ol-hairline);
+}
+
+.ol-history-forecast {
+  color: var(--ol-heading);
+}
+
+.ol-history summary {
+  display: flex;
+  margin-top: var(--ol-space-1);
+  width: fit-content;
+  min-height: var(--ol-control-height-touch);
+  cursor: pointer;
+  align-items: center;
+  color: var(--ol-heading);
+  text-decoration: underline;
+  text-underline-offset: 0.2em;
+}
+
+.ol-history details > div {
+  max-height: 16rem;
+  overflow: auto;
+  border: 1px solid var(--ol-hairline);
+  border-radius: var(--ol-radius-sm);
+}
+
+.ol-history table {
+  width: 100%;
+  border-collapse: collapse;
+  font-variant-numeric: tabular-nums;
+}
+
+.ol-history :is(th, td) {
+  padding: var(--ol-space-2) var(--ol-space-3);
+  text-align: left;
+  font-weight: var(--ol-weight-regular);
+}
+
+.ol-history :is(td, th[scope="col"]:last-child) {
+  text-align: right;
+}
+
+.ol-history td {
+  color: var(--ol-heading);
+}
+
+.ol-history thead th {
+  position: sticky;
+  top: 0;
+  background: var(--ol-raised);
+  color: var(--ol-heading);
+  font-weight: var(--ol-weight-semibold);
+}
+
+.ol-history tbody tr {
+  border-top: 1px solid var(--ol-hairline);
+}
+
 .ol-account-name {
   display: flex;
   min-width: 0;

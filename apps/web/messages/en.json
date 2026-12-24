@@ -2175,6 +2175,27 @@
       "ember": "the Ember theme preset"
     }
   },
+  "usageHistory": {
+    "title": "History",
+    "lead": "Each bar is the highest percentage of that day.",
+    "range": "Days to show",
+    "days": "{count} days",
+    "loading": "Loading your history",
+    "empty": "No readings in these days.",
+    "firstReadings": "No readings yet. The first readings arrive with the next sync.",
+    "since": "Collecting since {date}.",
+    "utc": "Days are counted in UTC.",
+    "chart": "{meter}: highest percentage each day, last {count} days",
+    "highest": "Highest: {value} on {day}.",
+    "table": "Show as table",
+    "day": "Day",
+    "value": "Highest",
+    "full": "At this pace it is full on {day} at {time}, before it resets.",
+    "lasts": "At this pace it lasts until it resets.",
+    "plan": "Ninety days of history, with a forecast, are part of Pro.",
+    "signIn": "Sign in again to see your history.",
+    "unavailable": "Your history did not load. Check your connection and try again."
+  },
   "hub": {
     "meta": {
       "title": "Quota dashboard",
@@ -2353,6 +2374,7 @@
       "sync": "Sync usage percentages",
       "theme": "Theme",
       "settings": "Settings",
+      "history": "History",
       "phone": "Open on your phone",
       "install": "Install app",
       "installed": "Installed",
