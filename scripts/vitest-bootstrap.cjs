@@ -56,7 +56,7 @@ function guard(target, followFinal = true) {
   if (Buffer.isBuffer(target)) target = target.toString();
   if (typeof target !== "string") return;
   const absolute = path.resolve(target);
-  // Removing or replacing a link changes its directory entry, not its target.
+  // Making, removing or replacing an entry changes the entry, not what it points to.
   // In particular, Windows realpath rejects a junction after its target is gone.
   const resolved = followFinal ? canonical(absolute)
     : path.join(canonical(path.dirname(absolute)), path.basename(absolute));
@@ -73,7 +73,7 @@ const mutations = {
   unlink: [0], rename: [0, 1], copyFile: [1], cp: [1], link: [1], symlink: [1],
   chmod: [0], chown: [0], lchmod: [0], lchown: [0], utimes: [0], lutimes: [0], truncate: [0]
 };
-const entryMutations = new Set(["rm", "rmdir", "unlink", "rename", "symlink", "lchmod", "lchown", "lutimes"]);
+const entryMutations = new Set(["mkdir", "rm", "rmdir", "unlink", "rename", "symlink", "lchmod", "lchown", "lutimes"]);
 for (const [name, indices] of Object.entries(mutations)) {
   for (const [object, method] of [[fs, name], [fs, name + "Sync"], [fs.promises, name]]) {
     if (typeof object[method] !== "function") continue;
