@@ -95,6 +95,8 @@ export default async function AppLayout({ children, params }: LocaleParams & { c
       locale={locale}
       namespaces={[["common", "backToTop"], ["hub", "loadAgain", "syncFailed"]]}
     >
+      {/* What an open app compares itself with when it is asked to look for an update. */}
+      <span hidden data-ol-build={process.env.NEXT_PUBLIC_BUILD_KEY} />
       <RegisterServiceWorker locale={locale} />
       <FollowSystemTheme />
       {children}

@@ -80,6 +80,9 @@ let expiredSummary: unknown = {
 let checkoutUrl = "https://checkout.stripe.com/offer";
 let invoked: { fn: string; options: { body: unknown } }[] = [];
 let mounted: Mounted | null = null;
+let deviceRows: { device_id: string; label: string }[] = [];
+let listLost = false;
+let revokeAnswer: () => unknown = () => ({ data: { revoked: true }, error: null });
 
 const SESSION = { user: { id: "user-1", email: "person@example.com" } };
 
@@ -95,8 +98,10 @@ function fakeClient(): unknown {
     functions: {
       invoke: async (fn: string, options: { body: unknown }) => {
         invoked.push({ fn, options });
+        if ((options.body as { action?: string }).action === "revoke") return revokeAnswer();
+        if (fn === "entitlement" && listLost) return { data: null, error: new Error("lost") };
         if (fn === "entitlement") {
-          return { data: { entitlement: entitlementRow, devices: [] }, error: null };
+          return { data: { entitlement: entitlementRow, devices: deviceRows }, error: null };
         }
         if ((options.body as Record<string, unknown>).action === "read_expired_pro_summary") {
           return expiredSummary;
@@ -120,6 +125,8 @@ beforeEach(() => {
     error: null,
   };
   invoked = [];
+  deviceRows = [];
+  listLost = false;
   checkoutUrl = "https://checkout.stripe.com/offer";
   window.localStorage.clear();
 });
@@ -149,6 +156,37 @@ it("signs out only the current browser from the Pro page", async () => {
   const view = await open();
   press(byText(view.container, "button", portal.signOut));
   expect(signOut).toHaveBeenCalledWith({ scope: "local" });
+});
+
+describe("9: disconnecting a device whose answer was lost", () => {
+  const laptop = { device_id: "d1", label: "Laptop" };
+  const lost = { data: null, error: new Error("lost") };
+  async function revoke(effect: () => void, answer: unknown = lost) {
+    deviceRows = [laptop, { device_id: "d2", label: "Phone" }];
+    revokeAnswer = () => { effect(); return answer; };
+    const view = await open();
+    press(byText(view.container, "button", portal.devices.revoke));
+    await flush(6);
+    return view.container;
+  }
+
+  it("shows it gone when the server's list no longer has it", async () => {
+    const page = await revoke(() => { deviceRows = deviceRows.slice(1); });
+    expect(page.textContent).not.toContain("Laptop");
+    expect(page.querySelector("[role=alert]")).toBeNull();
+  });
+
+  it.each([["lost", lost], ["a refusal in a 200", { data: { revoked: false }, error: null }]])(
+    "says it is still connected when the list still has it, after %s", async (_case, answer) => {
+      const page = await revoke(() => undefined, answer);
+      expect(page.querySelector("[role=alert]")?.textContent).toBe(portal.devices.revokeKept.replace("{device}", "Laptop"));
+      expect(byText(page, "button", portal.devices.revoke)).not.toBeNull();
+    });
+
+  it("says it cannot confirm when the list does not answer either", async () => {
+    const page = await revoke(() => { listLost = true; });
+    expect(page.querySelector("[role=alert]")?.textContent).toBe(portal.devices.revokeUnknown.replace("{device}", "Laptop"));
+  });
 });
 
 describe("the trial on the Pro page", () => {

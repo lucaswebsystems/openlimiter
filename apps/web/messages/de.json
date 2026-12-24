@@ -285,7 +285,7 @@
       "bullets": {
         "window": "Rollierende neunzig Tage, solange Pro aktiv ist. Tag einundneunzig ist nicht abfragbar, weil er nicht da ist.",
         "gaps": "Eine Lücke bleibt eine Lücke. Nichts wird interpoliert, über einen fehlenden Zeitraum geschätzt oder erfunden, damit ein Diagramm durchgehend aussieht.",
-        "afterPro": "Wenn Pro endet, wird der gehostete Verlauf dreißig Tage aufbewahrt, damit du ihn exportieren kannst, und in dieser Zeit können Verlauf, Prognose und Warnungen ihn nicht lesen. Am Ende von Tag dreißig wird er gelöscht.",
+        "afterPro": "Wenn Pro endet, wird der gehostete Verlauf dreißig Tage aufbewahrt, damit du eine Kopie anfordern kannst, und in dieser Zeit können Verlauf, Prognose und Warnungen ihn nicht lesen. Am Ende von Tag dreißig wird er gelöscht.",
         "local": "Der Verlauf, den die Desktopanwendung lokal hält, gehört dir und wird davon nicht berührt. Das Ende von Pro löscht ihn nie."
       }
     },
@@ -407,7 +407,7 @@
         },
         "afterPro": {
           "what": "Pro Verlauf, nachdem Pro endet",
-          "howLong": "Dreißig Tage, nur zum Exportieren, dann gelöscht."
+          "howLong": "Dreißig Tage, nur damit du eine Kopie anfordern kannst, dann gelöscht."
         },
         "backups": {
           "what": "Verschlüsselte Sicherungskopien",
@@ -418,8 +418,8 @@
           "howLong": "Neunzig Tage. Geschwärzte Anbieterfehler dreißig Tage."
         },
         "exports": {
-          "what": "Ein Datenexport, den du angefordert hast",
-          "howLong": "Der Download verfällt nach vierundzwanzig Stunden."
+          "what": "Eine Kopie deiner Daten, die du angefordert hast",
+          "howLong": "Sie kommt per Mail zu dir, es gibt also keinen Download, der verfällt."
         },
         "billing": {
           "what": "Abrechnungs und Steuerunterlagen",
@@ -429,16 +429,16 @@
     },
     "rights": {
       "title": "Deine Rechte und die Bedienelemente, die sie einlösen",
-      "body": "Ein Recht, das du nicht ausüben kannst, ist keines, deshalb ist jeder Punkt unten ein Bedienelement im Produkt und kein Antrag, den du formulieren musst.",
+      "body": "Ein Recht, das du nicht ausüben kannst, ist keines, deshalb sind die meisten Punkte unten Bedienelemente im Produkt. Die Kopie deiner Daten und die Löschung deines Kontos laufen heute per Mail, bis der Kontobildschirm sie anbietet.",
       "bullets": {
-        "export": "Exportiere alles, was der gehostete Dienst über dich hält, als maschinenlesbares Archiv mit einer zugänglichen Tabelle daneben. Anbieterschlüssel werden nicht exportiert. Lokale Zugangsdaten erreichen den gehosteten Dienst nie, während ein optionaler Cloud API Schlüssel nur für die Messung gespeichert und beim Abschalten oder auf Wunsch gelöscht wird.",
-        "delete": "Dein Konto löschen. Die Produktdaten gehen binnen vierundzwanzig Stunden, verschlüsselte Sicherungskopien verfallen binnen dreißig Tagen, und nichts Lokales wird angerührt.",
+        "export": "Erhalte per Mail eine Kopie von allem, was der gehostete Dienst über dich hält. Schreibe dafür von der Mail Adresse deines Kontos an die Adresse unten. Anbieterschlüssel sind nicht in der Kopie. Lokale Zugangsdaten erreichen den gehosteten Dienst nie, während ein optionaler Cloud API Schlüssel nur für die Messung gespeichert und beim Abschalten oder auf Wunsch gelöscht wird.",
+        "delete": "Lösche dein Konto, per Mail. Die Produktdaten gehen binnen vierundzwanzig Stunden, verschlüsselte Sicherungskopien verfallen binnen dreißig Tagen, und nichts Lokales wird angerührt.",
         "devices": "Jedes an deinem Konto angemeldete Gerät sehen, auch ein per QR gekoppeltes Telefon, und jedes davon widerrufen. Ein widerrufenes Gerät verliert den gehosteten Zugriff sofort.",
         "channels": "E Mail oder Push getrennt abschalten, jederzeit, ohne das andere zu berühren.",
         "withdraw": "Die Einwilligung für ausführliche E Mails oder für Push widerrufen. Der Widerruf beendet die Ausführlichkeit, nicht das Konto.",
         "complain": "Dich bei deiner Datenschutzaufsicht beschweren, wenn du meinst, dass hier schlecht damit umgegangen wird. Du musst nicht zuerst zu uns kommen."
       },
-      "deletion": "Die Löschung läuft über den Kontobildschirm und verlangt vorher eine erneute Anmeldung, weil sie nicht rückgängig zu machen ist. Wenn du lieber möchtest, dass wir sie vornehmen, schreibe an die Adresse unten und sag <code>delete my account</code>."
+      "deletion": "Um dein Konto zu löschen, schreibe von der Mail Adresse deines Kontos an die Adresse unten und sag <code>delete my account</code>. Das lässt sich nicht rückgängig machen."
     },
     "children": {
       "title": "Kinder",
@@ -807,7 +807,7 @@
       },
       "phoneAccess": {
         "question": "Kann ich meine quota auf dem Telefon sehen?",
-        "answer": "Ja. Die Desktop Anwendung zeigt einen QR Code, der zwei Minuten gültig ist. Du scannst ihn mit dem Telefon und bestätigst die Kopplung am Desktop. Das Telefon hält danach ein schreibgeschütztes Token. Es kann das Konto nie ändern oder etwas hochladen, und der Widerruf des Geräts am Desktop oder auf deiner Kontoseite beendet den Zugriff sofort. Telefonzugriff braucht kein Pro."
+        "answer": "Ja, und zwar kostenlos: Öffne die Web App auf dem Telefon und melde dich an. Die Kopplung per QR Code gehört zu Pro und braucht keine Anmeldung auf dem Telefon. Die Desktop Anwendung zeigt einen Code, der zwei Minuten gültig ist, du scannst ihn mit dem Telefon und bestätigst die Kopplung am Desktop. Das Telefon hält danach ein schreibgeschütztes Token. Es kann das Konto nie ändern oder etwas hochladen, und der Widerruf des Geräts am Desktop oder auf deiner Kontoseite beendet den Zugriff sofort."
       },
       "spendCeiling": {
         "question": "Was umfasst die Cloud Messung von API Ausgaben?",
@@ -1090,7 +1090,7 @@
           },
           "phone": {
             "title": "Phone",
-            "body": "Öffnen Sie OpenLimiter auf Ihrem Computer, wählen Sie Pair your phone und scannen Sie den angezeigten QR Code. Die Kopplung benötigt keine Eingabe. Fügen Sie die Web App von dort zum Startbildschirm hinzu: Android bietet eine Installation an. Unter iOS wählen Sie Teilen und dann Zum Home Bildschirm."
+            "body": "Öffnen Sie OpenLimiter auf Ihrem Computer, wählen Sie Pair your phone und scannen Sie den angezeigten QR Code. Die Kopplung benötigt keine Eingabe. Fügen Sie die Web App von dort zum Startbildschirm hinzu: Android bietet eine Installation an. Unter iOS wählen Sie Teilen und dann Zum Home Bildschirm. Die Kopplung gehört zu Pro. Ohne Pro öffnest du die Web App auf dem Telefon und meldest dich kostenlos an."
           },
           "claude-code": {
             "title": "Claude Code manuell verbinden",
@@ -1985,9 +1985,9 @@
           },
           "mobile": {
             "title": "Shipped: the phone, planned: a native app",
-            "intro": "Das Telefon wird in der Desktop App per QR Code gekoppelt, ohne Eingabe, und von dort zum Startbildschirm hinzugefügt: Android bietet die Installation an, iOS verwendet Teilen und danach Zum Home Bildschirm. Telefonzugriff ist heute mit einem kostenlosen Konto verfügbar.",
+            "intro": "Das Telefon wird in der Desktop App per QR Code gekoppelt, ohne Eingabe, und von dort zum Startbildschirm hinzugefügt: Android bietet die Installation an, iOS verwendet Teilen und danach Zum Home Bildschirm. Die Kopplung gehört zu Pro. Die Anmeldung auf dem Telefon ist kostenlos.",
             "bullets": {
-              "status": "Status: Telefon Kopplung und installierbare Web App sind mit einem kostenlosen Konto verfügbar.",
+              "status": "Status: verfügbar. Die Anmeldung auf dem Telefon und die installierbare Web App sind kostenlos. Die Kopplung per Code gehört zu Pro.",
               "dependsOnSync": "A native application in an app store remains planned and does not exist today. The paired, installable web app is what replaces the need for one."
             }
           },
@@ -2059,7 +2059,7 @@
     },
     "actionError": {
       "title": "Diese Anfrage ist nicht durchgegangen",
-      "body": "Der gehostete Dienst hat sie abgelehnt. Es wurde nichts berechnet und nichts geändert. Versuche es gleich noch einmal."
+      "body": "Die Seite bei Stripe wurde nicht geöffnet. Es wurde nichts berechnet. Versuche es gleich noch einmal."
     },
     "plan": {
       "none": {
@@ -2111,6 +2111,8 @@
       "empty": "Noch hat kein Gerät eine Freigabe. Melde dich in der Desktopanwendung an, oder koppele von dort ein Telefon.",
       "current": "dieses",
       "revoke": "Widerrufen",
+      "revokeKept": "{device} ist noch verbunden. Versuche es erneut.",
+      "revokeUnknown": "Wir konnten nicht bestätigen, ob {device} getrennt wurde. Prüfe deine Verbindung, lade diese Seite neu und sieh in der Liste nach.",
       "lastSeen": "Zuletzt gesehen am {date}",
       "neverSeen": "Noch nicht gesehen"
     },
@@ -2233,9 +2235,12 @@
       "title": "Benachrichtigungen",
       "phone": "Hinweise auf diesem Handy",
       "email": "Hinweise per Mail",
+      "detail": "Ausführliche Mails",
+      "detailNote": "Ergänzt Hinweise per Mail um den genauen Prozentwert und das Modell.",
       "digest": "Tägliche Übersicht",
       "from": "Ruhezeit ab",
       "until": "Bis",
+      "zone": "Zeiten in {zone}.",
       "thresholds": "Du erhältst Hinweise bei {levels} und wenn ein Limit zurückgesetzt wird.",
       "watched": "{count, plural, one {# sichtbares Limit} other {# sichtbare Limits}}",
       "private": "Der Sperrbildschirm nennt das Tool und die Stufe, nie den genauen Wert.",
@@ -2325,6 +2330,13 @@
       "installed": "Installiert",
       "reinstall": "OpenLimiter vor Version 2.1 installiert? Entferne das alte Symbol und installiere die App erneut.",
       "updates": "Nach Updates suchen",
+      "update": {
+        "checking": "Updates werden gesucht.",
+        "current": "Du hast die neueste Version.",
+        "found": "Es gibt eine neue Version.",
+        "load": "Neue Version laden",
+        "unknown": "Hier war keine Prüfung möglich. Lade die Seite neu, um die neueste Version zu erhalten."
+      },
       "about": "Über OpenLimiter",
       "logout": "Abmelden"
     },
@@ -2381,6 +2393,7 @@
     "onboarding": {
       "label": "Ihr Konto wird eingerichtet",
       "progress": "Schritt {step} von {total}",
+      "notSaved": "Wir konnten in deinem Konto nicht speichern, dass die Einrichtung fertig ist. Beim nächsten Öffnen von OpenLimiter versuchen wir es erneut.",
       "profile": {
         "title": "Erstellen Sie Ihr Konto",
         "lead": "Ihre Balken sind auch ohne Konto kostenlos. Ein Konto sorgt dafür, dass sie zwischen Ihren Geräten synchronisiert werden.",
@@ -2388,7 +2401,8 @@
         "email": "E Mail",
         "emailFrom": "Aus Ihrem {provider} Konto",
         "continue": "Weiter",
-        "later": "Später"
+        "later": "Später",
+        "failed": "Dein Name wurde nicht gespeichert. Prüfe deine Verbindung und versuche es erneut."
       },
       "connect": {
         "continue": "Weiter",
@@ -2415,42 +2429,28 @@
       "free": "Keine Kreditkarte erforderlich",
       "label": "Starten Sie Ihre kostenlose Testphase",
       "title": "Pro 30 Tage kostenlos starten",
-      "lead": "Mit einem Klick wird Pro mit dem vollständigen empfohlenen Profil gestartet.",
-      "profile": "Das vollständige Pro Profil umfasst Verlauf, Push und E Mail Benachrichtigungen auf dem Telefon bei 60, 80 und 90 Prozent und beim Zurücksetzen, zusätzliche Konten und Cloud Messung von API Ausgaben.",
-      "progress": "Schritt {step} von {total}",
-      "back": "Zurück",
-      "cancel": "Jetzt nicht",
-      "alerts": {
-        "title": "Schalten Sie Ihre Benachrichtigungen ein",
-        "lead": "Jedes Fenster meldet sich, bevor es aufgebraucht ist.",
-        "threshold": "Bei {percent} Prozent",
-        "reset": "Wenn ein Fenster zurückgesetzt wird",
-        "continue": "Weiter"
-      },
+      "lead": "Ein Klick startet Pro. Über deine Hinweise entscheidest weiterhin du, in der Glocke.",
+      "profile": "Pro bringt Verlauf, Hinweise per Push und Mail bei 60, 80 und 90 Prozent und beim Zurücksetzen, zusätzliche Konten und die Messung von API Ausgaben über die Cloud.",
       "push": {
-        "title": "Push für diesen Browser",
-        "lead": "Eine Zeile auf Ihrem Bildschirm in dem Moment, in dem sich ein Fenster ändert. Eine Push Meldung enthält nie Nutzungsdetails, daher zeigt ein gesperrter Bildschirm nie eines an.",
         "optional": "Optional: Erlauben Sie Browser Push Benachrichtigungen, wenn sich ein Fenster ändert. Eine Ablehnung blockiert Pro nicht.",
-        "ask": "Push erlauben",
         "granted": "Push ist für diesen Browser aktiviert.",
         "denied": "Push ist in diesem Browser deaktiviert. Alles andere funktioniert, und Sie können es später erlauben.",
         "unsupported": "Dieser Browser unterstützt kein Push. Alles andere funktioniert.",
-        "start": "Meine Testphase starten",
         "working": "Wird gestartet"
       },
       "done": {
-        "title": "Pro wurde aktiviert",
-        "ends": "Ihre Testphase endet am {date}.",
-        "endsUnknown": "Ihre Testphase läuft 30 Tage.",
-      "lead": "Verlauf, Push und E Mail Benachrichtigungen bei 60, 80 und 90 Prozent und beim Zurücksetzen, zusätzliche Konten und Cloud Messung von API Ausgaben wurden aktiviert.",
-        "bars": "Meine Balken ansehen"
+        "title": "Deine Testphase läuft",
+        "emailOn": "Hinweise per Mail sind an.",
+        "emailOff": "Hinweise per Mail sind aus. Du kannst sie in der Glocke einschalten.",
+        "emailUnknown": "Wir konnten deine Hinweise per Mail nicht prüfen. Öffne die Glocke, um sie zu sehen."
       },
       "error": {
         "alreadyUsed": "Dieses Konto hatte bereits seine Testphase.",
         "switchedOff": "Testphasen sind gerade nicht verfügbar. Versuchen Sie es später erneut.",
         "unauthenticated": "Melden Sie sich erneut an, um Ihre Testphase zu starten.",
         "rateLimited": "Zu viele Versuche. Versuchen Sie es gleich noch einmal.",
-        "unavailable": "Das hat nicht funktioniert. Es wurde nichts berechnet und nichts geändert.",
+        "unavailable": "Deine Testphase wurde nicht gestartet. Es wurde nichts berechnet. Versuche es erneut.",
+        "unconfirmed": "Wir konnten nicht bestätigen, ob deine Testphase läuft. Es wurde nichts berechnet. Du kannst es gefahrlos erneut versuchen.",
         "retry": "Erneut versuchen"
       }
     },
@@ -2485,7 +2485,7 @@
       "prices": {
         "working": "Checkout wird geöffnet"
       },
-      "error": "Das hat nicht funktioniert. Es wurde nichts berechnet und nichts geändert."
+      "error": "Der Checkout wurde nicht geöffnet. Es wurde nichts berechnet. Versuche es erneut."
     },
     "phone": {
       "button": "Auf Ihrem Telefon öffnen",
@@ -2525,7 +2525,8 @@
       "installed": "Auf deinem Startbildschirm",
       "version": "Version",
       "unpair": "Dieses Handy entkoppeln",
-      "unpairing": "Wird entkoppelt"
+      "unpairing": "Wird entkoppelt",
+      "slotKept": "Dieses Handy zeigt dein Konto nicht mehr an. Wir konnten nicht bestätigen, dass sein Platz frei ist, daher zählt es vielleicht noch als eines deiner Geräte. Entferne es am Computer oder auf der Pro Seite."
     },
     "pairPage": {
       "retry": "Messungen aktualisieren",
@@ -2548,13 +2549,13 @@
       },
       "offline": {
         "title": "Der Dienst hat nicht geantwortet",
-        "body": "An der Kopplung hat sich nichts geändert. Dieses Telefon versucht es von selbst erneut.",
+        "body": "Dieses Handy versucht es von selbst erneut.",
         "staleMark": "Veraltet"
       },
       "setup": {
         "reading": {
           "title": "Code wird gelesen",
-          "body": "Einen Moment. Bisher wurde nichts gesendet."
+          "body": "Einen Moment. Der Code wird geprüft."
         },
         "noCode": {
           "title": "Handy mit Pro koppeln",
@@ -2577,7 +2578,7 @@
         },
         "error": {
           "title": "Die Kopplung konnte nicht abgeschlossen werden",
-          "body": "Der Dienst hat nicht geantwortet. Daher wurde nichts gekoppelt und nichts geändert. Erzeugen Sie am Desktop einen neuen Code und scannen Sie ihn erneut."
+          "body": "Der Dienst hat nicht geantwortet, daher konnten wir die Kopplung nicht bestätigen. Wenn dein Computer dieses Handy schon anzeigt, entferne es dort. Zeige dann einen neuen Code an und scanne ihn."
         }
       },
       "codeEntry": {
@@ -2615,14 +2616,14 @@
       "deny": "Ablehnen",
       "approving": "Wird bestätigt",
       "denying": "Wird abgelehnt",
-      "successTitle": "Terminal angemeldet",
-      "successBody": "Ihr Terminal ist angemeldet, kehren Sie dorthin zurück",
+      "successTitle": "Freigegeben",
+      "successBody": "Geh zurück zum Terminal, um abzuschließen.",
       "deniedTitle": "Anmeldung abgelehnt",
       "deniedBody": "Die Terminal Anmeldung wurde abgelehnt.",
       "errorUnknownCode": "Dieser Code wurde nicht erkannt. Prüfen Sie den Code in Ihrem Terminal und versuchen Sie es erneut.",
       "errorExpired": "Dieser Code ist abgelaufen. Führen Sie den Anmeldebefehl in Ihrem Terminal aus, um einen neuen Code zu erhalten.",
       "errorAlreadyUsed": "Dieser Code wurde bereits verwendet. Führen Sie den Anmeldebefehl in Ihrem Terminal aus, um einen neuen Code zu erhalten.",
-      "errorDeviceCap": "Gerätelimit erreicht. Entfernen Sie ein Gerät in Ihren Kontoeinstellungen oder erweitern Sie Ihren Plan.",
+      "errorDeviceCap": "Dieses Konto hat schon fünf Geräte, mehr erlaubt kein Tarif. Entferne eines auf der Pro Seite und versuche es erneut.",
       "errorGeneric": "Der Dienst hat nicht geantwortet. Prüfen Sie Ihre Verbindung und versuchen Sie es erneut.",
       "tryAgain": "Anderen Code versuchen",
       "openDashboard": "Dashboard öffnen",
@@ -2643,7 +2644,9 @@
         "body": "Starten Sie eine kostenlose Testphase, um Ausgaben über die Cloud zu messen, dreißig Tage lang ohne Karte."
       },
       "disabled": "Das ist gerade deaktiviert. Versuchen Sie es später erneut.",
+      "providerUnavailable": "Der Anbieter hat nicht geantwortet, daher wurde dieser Schlüssel nicht hinzugefügt. Versuche es später noch einmal.",
       "unavailable": "Der Dienst hat nicht geantwortet. Versuchen Sie es erneut.",
+      "unconfirmed": "Wir konnten nicht bestätigen, ob der Schlüssel gespeichert wurde. Sieh in der Konfiguration nach, bevor du ihn noch einmal hinzufügst.",
       "empty": "Noch keine Schlüssel werden über die Cloud gemessen.",
       "pollNow": "Jetzt abfragen",
       "polling": "Wird abgefragt",
@@ -2677,7 +2680,8 @@
         "body": "Melden Sie sich mit OpenRouters eigener Anmeldung an. Der ausgestellte Schlüssel wird verschlüsselt gespeichert und nie wieder angezeigt.",
         "connect": "Verbinden",
         "connecting": "Wird verbunden",
-        "error": "OpenRouter hat nicht geantwortet. Versuchen Sie es erneut."
+        "error": "OpenRouter hat nicht geantwortet. Versuchen Sie es erneut.",
+        "storage": "Dieser Browser kann nicht speichern, was die Anmeldung braucht. OpenRouter wurde deshalb nicht geöffnet. Verlasse den privaten Modus oder schaffe Speicherplatz und versuche es erneut."
       },
       "callback": {
         "authTitle": "Zum Fortfahren anmelden",
@@ -2687,6 +2691,7 @@
         "successTitle": "OpenRouter verbunden",
         "successBody": "Der Schlüssel ist verschlüsselt gespeichert. Ausgaben werden ab jetzt über die Cloud gelesen.",
         "errorTitle": "OpenRouter konnte nicht verbunden werden",
+        "unconfirmedTitle": "OpenRouter ist vielleicht verbunden",
         "errorBody": "Es wurde nichts gespeichert. Versuchen Sie erneut, von der Konfiguration aus zu verbinden.",
         "openDashboard": "Dashboard öffnen"
       }

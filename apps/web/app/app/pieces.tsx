@@ -757,6 +757,24 @@ function MenuGlyph() {
 }
 
 /**
+ * Whether the site now serves another build than the one running here.
+ *
+ * The app's layout prints the key of its deploy into every page, and this code
+ * carries the key it was built with. Asking the site needs no service worker,
+ * which a private window or an in app browser may not have.
+ */
+async function newerBuild(): Promise<"current" | "found" | "unknown"> {
+  try {
+    const response = await fetch(window.location.pathname, { cache: "no-store" });
+    const served = response.ok ? /data-ol-build="([^"]+)"/u.exec(await response.text())?.[1] : undefined;
+    if (served === undefined) return "unknown";
+    return served === process.env.NEXT_PUBLIC_BUILD_KEY ? "current" : "found";
+  } catch {
+    return "unknown";
+  }
+}
+
+/**
  * Settings, and the one drawer under it that developers need.
  *
  * Demo mode lives here and nowhere else. It used to be a button called Load
@@ -778,7 +796,6 @@ export function SettingsMenu({
   onSettings,
   onPhone,
   onInstall,
-  onCheckUpdate,
   onLogout,
   onOpen,
   installed,
@@ -792,7 +809,6 @@ export function SettingsMenu({
   onSettings: () => void;
   onPhone: (returnFocus: HTMLButtonElement) => void;
   onInstall: (returnFocus: HTMLButtonElement) => void;
-  onCheckUpdate: () => void;
   onLogout: () => void;
   onOpen: () => void;
   installed: boolean;
@@ -801,6 +817,7 @@ export function SettingsMenu({
   const t = useTranslations("hub.menu");
   const locale = useLocale();
   const [open, setOpen] = useState(false);
+  const [update, setUpdate] = useState<"checking" | "current" | "found" | "unknown" | null>(null);
   const wrap = useRef<HTMLDivElement | null>(null);
 
   const close = useCallback((restoreFocus = true): void => {
@@ -845,6 +862,7 @@ export function SettingsMenu({
           if (open) setOpen(false);
           else {
             onOpen();
+            setUpdate(null);
             setOpen(true);
           }
         }}
@@ -891,7 +909,15 @@ export function SettingsMenu({
               if (trigger !== null) act(() => onInstall(trigger));
             }}>{installed ? t("installed") : t("install")}</button>
             <p className="ol-menu-note">{t("reinstall")}</p>
-            <button type="button" className="ol-menu-action focus-ring" onClick={() => act(onCheckUpdate)}>{t("updates")}</button>
+            {update === "found" ? (
+              <button type="button" className="ol-menu-action focus-ring" onClick={() => window.location.reload()}>{t("update.load")}</button>
+            ) : (
+              <button type="button" className="ol-menu-action focus-ring" onClick={() => {
+                setUpdate("checking");
+                void newerBuild().then(setUpdate);
+              }}>{t("updates")}</button>
+            )}
+            {update !== null && <p role="status" className="ol-menu-note">{t(`update.${update}`)}</p>}
             <Link className="ol-menu-link focus-ring" href={localePath(isLocale(locale) ? locale : "en", "/docs")} onClick={() => close(false)}>{t("about")}</Link>
             <button type="button" className="ol-menu-action ol-menu-action-quiet focus-ring" onClick={() => act(onLogout)}>{t("logout")}</button>
           </div>

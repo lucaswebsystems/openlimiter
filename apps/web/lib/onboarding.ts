@@ -144,6 +144,13 @@ export function wantsTrial(search: string): boolean {
   return new URLSearchParams(search).get(TRIAL_DEEP_LINK_PARAM) === "1";
 }
 
+/** The address every alert carries: the hub with its alerts panel open. */
+export const ALERTS_DEEP_LINK_PARAM = "view";
+
+export function wantsAlerts(search: string): boolean {
+  return new URLSearchParams(search).get(ALERTS_DEEP_LINK_PARAM) === "alerts";
+}
+
 /**
  * The same deep link, for the one other flow that leaves this domain and has
  * to come back to a chosen screen rather than the opening one: the OpenRouter

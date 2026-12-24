@@ -313,11 +313,12 @@ describe("the sign in card", () => {
 
 describe("the first visit", () => {
   function mountFlow(overrides: { onSaveName?: (name: string) => void; onFinish?: () => void }) {
+    const save = overrides.onSaveName;
     return render(
       createElement(Onboarding, {
         profile: PROFILE,
         bars: createElement("p", { "data-testid": "bars" }, "bars go here"),
-        onSaveName: overrides.onSaveName ?? (() => undefined),
+        onSaveName: async (name: string) => { save?.(name); return true; },
         onFinish: overrides.onFinish ?? (() => undefined),
       }),
     );
@@ -351,7 +352,7 @@ describe("the first visit", () => {
     expect(finish).toHaveBeenCalledTimes(1);
   });
 
-  it("saves the name on the way to the connect screen", () => {
+  it("saves the name on the way to the connect screen", async () => {
     const saved: string[] = [];
     mounted = mountFlow({ onSaveName: (name) => saved.push(name) });
 
@@ -367,12 +368,14 @@ describe("the first visit", () => {
     });
 
     press(byText(mounted.container, "button", hub.onboarding.profile.continue));
+    await flush();
     expect(saved).toEqual(["Grace Hopper"]);
   });
 
-  it("shows every provider on the connect screen with the one command that connects them", () => {
+  it("shows every provider on the connect screen with the one command that connects them", async () => {
     mounted = mountFlow({});
     press(byText(mounted.container, "button", hub.onboarding.profile.continue));
+    await flush();
 
     expect(mounted.container.querySelector("h2")?.textContent).toBe(hub.connect.title);
     expect(mounted.container.querySelector(".ol-command code")?.textContent).toBe(CONNECT_COMMAND);
@@ -402,27 +405,30 @@ describe("the first visit", () => {
     expect(rail.map((node) => node.getAttribute("data-state"))).toEqual(["done", "here", null]);
   });
 
-  it("moves focus to the new screen rather than leaving it on a removed button", () => {
+  it("moves focus to the new screen rather than leaving it on a removed button", async () => {
     mounted = mountFlow({});
     press(byText(mounted.container, "button", hub.onboarding.profile.continue));
+    await flush();
 
     const head = mounted.container.querySelector("h2");
     expect(head?.textContent).toBe(hub.connect.title);
     expect(document.activeElement).toBe(head);
   });
 
-  it("lets somebody skip the connect screen out of the flow entirely", () => {
+  it("lets somebody skip the connect screen out of the flow entirely", async () => {
     const finish = vi.fn();
     mounted = mountFlow({ onFinish: finish });
     press(byText(mounted.container, "button", hub.onboarding.profile.continue));
+    await flush();
     press(byText(mounted.container, "button", hub.onboarding.connect.skip));
     expect(finish).toHaveBeenCalledTimes(1);
   });
 
-  it("ends on the hub's own bars, and finishes from there", () => {
+  it("ends on the hub's own bars, and finishes from there", async () => {
     const finish = vi.fn();
     mounted = mountFlow({ onFinish: finish });
     press(byText(mounted.container, "button", hub.onboarding.profile.continue));
+    await flush();
     press(byText(mounted.container, "button", hub.onboarding.connect.continue));
 
     expect(mounted.container.querySelector("h2")?.textContent).toBe(hub.onboarding.bars.title);

@@ -8,7 +8,7 @@ import { localePath } from "@/i18n/routing";
 import { isLocale } from "@/i18n/locales";
 import { BandHorizon } from "./horizon";
 import { Button } from "./pieces";
-import { registerProPush, subscribeBrowserPush, type PushOutcome } from "@/lib/pro-notifications";
+import { readProAlertPreferences, registerProPush, settlePushZone, subscribeBrowserPush, type PushOutcome } from "@/lib/pro-notifications";
 import {
   proAccessState,
   proTrialDaysLeft,
@@ -146,7 +146,7 @@ export function HeaderTrial({ client, entitlement, onStarted }: {
       setComplete(true);
       onStarted(result.value);
     } catch {
-      setFailure("unavailable");
+      setFailure("unconfirmed");
     } finally {
       inFlight.current = false;
       setStarting(false);
@@ -192,8 +192,8 @@ export function TrialWizard({
   onClose: () => void;
 }) {
   const t = useTranslations("hub.trial");
-  const [complete, setComplete] = useState(false);
-  const [pushIssue, setPushIssue] = useState<"denied" | "pushFailed" | null>(null);
+  /** What is on once the trial runs, one line per channel, as the server answered it. */
+  const [complete, setComplete] = useState<{ push: string; email: string } | null>(null);
   const alerts = useTranslations("hub.alerts");
   const [push, setPush] = useState<PushOutcome | null>(null);
   const [starting, setStarting] = useState(false);
@@ -228,19 +228,24 @@ export function TrialWizard({
       }
       const failed = outcome.state === "granted" &&
         !(await registerProPush(client, outcome.subscription, session, outcome.created)).ok;
+      const stored = await readProAlertPreferences(client);
       if (!inFlight.current) return;
+      const row = stored.ok && stored.value.preferences.find(({ channel }) => channel === "push");
+      if (row && outcome.state === "granted" && !failed) void settlePushZone(client, row);
       onStarted(result.value);
-      setComplete(true);
-      if (failed) setPushIssue("pushFailed");
-      else if (outcome.state === "denied") setPushIssue("denied");
-      else onClose();
+      setComplete({
+        push: failed ? alerts("pushFailed") : t(`push.${outcome.state}`),
+        email: t(!stored.ok ? "done.emailUnknown"
+          : stored.value.preferences.some((row) => row.channel === "email" && row.enabled)
+            ? "done.emailOn" : "done.emailOff"),
+      });
     } catch {
-      setFailure("unavailable");
+      setFailure("unconfirmed");
     } finally {
       inFlight.current = false;
       setStarting(false);
     }
-  }, [client, onClose, onStarted, push, session]);
+  }, [alerts, client, onStarted, push, session, t]);
 
   return (
     <section className="ol-onboarding" aria-label={t("label")}>
@@ -274,15 +279,17 @@ export function TrialWizard({
             <div className="ol-onboarding-head">
               <h2>{t("done.title")}</h2>
             </div>
-            <p className="ol-trial-note" data-state="done">
-              {t("done.lead")}
-            </p>
-            {pushIssue && (
-              <>
-                <p role="status">{alerts(pushIssue)}</p>
-                <Button tone="primary" onClick={onClose}>{alerts("done")}</Button>
-              </>
-            )}
+            <ul className="ol-lock-list" role="status">
+              {[complete.push, complete.email].map((line) => (
+                <li key={line}>
+                  <span aria-hidden="true" className="ol-lock-dot" />
+                  {line}
+                </li>
+              ))}
+            </ul>
+            <div className="ol-onboarding-actions">
+              <Button tone="primary" onClick={onClose}>{alerts("done")}</Button>
+            </div>
           </>
         )}
       </div>

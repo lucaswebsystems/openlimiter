@@ -206,27 +206,41 @@ self.addEventListener("push", (event) => {
   const title = typeof payload?.title === "string" ? payload.title : "OpenLimiter";
   const body = typeof payload?.body === "string" ? payload.body : "Usage notification";
   const tag = typeof payload?.tag === "string" ? payload.tag : "openlimiter";
+  const url = payload?.url ?? payload?.data?.url;
   event.waitUntil(
     self.registration.showNotification(title, {
       body,
       tag,
+      data: { url },
       icon: "/icons/openlimiter-192.png",
       badge: "/icons/openlimiter-192.png",
     }),
   );
 });
 
+/* A push names where it leads. Only this application's own pages are followed. */
+function appAddress(value) {
+  try {
+    const url = new URL(typeof value === "string" ? value : HUB_SHELL, self.location.origin);
+    if (url.origin === self.location.origin &&
+        (url.pathname === HUB_SHELL || url.pathname.startsWith(HUB_SHELL + "/"))) return url.pathname + url.search;
+  } catch { /* Not an address. */ }
+  return HUB_SHELL;
+}
+
 self.addEventListener("notificationclick", (event) => {
   event.notification.close();
+  const url = appAddress(event.notification.data?.url);
   event.waitUntil(
     self.clients.matchAll({ type: "window", includeUncontrolled: true }).then(async (clients) => {
-      for (const client of clients) {
-        if (client.url === new URL(HUB_SHELL, self.location.href).href) {
-          await client.focus();
-          return;
-        }
+      const open = clients.find((client) => new URL(client.url).pathname === url.split("?")[0]);
+      if (open === undefined) {
+        await self.clients.openWindow(url);
+        return;
       }
-      await self.clients.openWindow(HUB_SHELL);
+      /* The page opens the place itself, so nothing half typed in it is lost. */
+      open.postMessage({ type: "notificationclick", url });
+      await open.focus();
     }),
   );
 });

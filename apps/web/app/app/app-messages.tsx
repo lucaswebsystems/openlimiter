@@ -37,7 +37,7 @@ export function appMessagesFor(messages: AbstractIntlMessages, page: ClientPage)
   const { hub } = messages;
   if (!hub || typeof hub === "string" || typeof hub.cloud === "string") throw new Error("Missing app messages");
   if (page === "/app/cli") return pickClientMessages(messages, ["signIn", ["hub", "cliPage"]]);
-  if (page === "/app/openrouter/callback") return { hub: { cloud: { callback: hub.cloud.callback } } };
+  if (page === "/app/openrouter/callback") return { hub: { cloud: { callback: hub.cloud.callback, unconfirmed: hub.cloud.unconfirmed } } };
 
   const pair = page === "/app/pair";
   const shared = pickClientMessages(messages, [

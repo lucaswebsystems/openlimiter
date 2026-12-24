@@ -285,7 +285,7 @@
       "bullets": {
         "window": "Noventa dias corridos enquanto o Pro estiver ativo. O dia noventa e um não pode ser consultado, porque não está lá.",
         "gaps": "Uma lacuna continua sendo uma lacuna. Nada é interpolado, estimado sobre um período ausente ou inventado para deixar um gráfico contínuo.",
-        "afterPro": "Quando o Pro termina, o histórico hospedado é guardado por trinta dias para que você possa fazer a exportação, e nesse período ele não pode ser lido pelo histórico, pela previsão nem pelos alertas. No fim do dia trinta ele é apagado.",
+        "afterPro": "Quando o Pro termina, o histórico hospedado é guardado por trinta dias para que você possa pedir uma cópia, e nesse período ele não pode ser lido pelo histórico, pela previsão nem pelos alertas. No fim do dia trinta ele é apagado.",
         "local": "O histórico que o aplicativo de desktop guarda localmente é seu e não é tocado por nada disso. Encerrar o Pro nunca o apaga."
       }
     },
@@ -407,7 +407,7 @@
         },
         "afterPro": {
           "what": "Histórico Pro depois que o Pro termina",
-          "howLong": "Trinta dias, apenas para exportação, e então apagado."
+          "howLong": "Trinta dias, apenas para você poder pedir uma cópia, e então apagado."
         },
         "backups": {
           "what": "Cópias de backup criptografadas",
@@ -418,8 +418,8 @@
           "howLong": "Noventa dias. Erros de provedor redigidos, trinta dias."
         },
         "exports": {
-          "what": "Uma exportação de dados que você pediu",
-          "howLong": "O download expira em vinte e quatro horas."
+          "what": "Uma cópia dos seus dados que você pediu",
+          "howLong": "Ela é enviada a você por email, então não há download que expire."
         },
         "billing": {
           "what": "Registros de cobrança e de imposto",
@@ -429,16 +429,16 @@
     },
     "rights": {
       "title": "Seus direitos e os controles que os entregam",
-      "body": "Um direito que você não consegue exercer não é um direito, então cada item abaixo é um controle no produto e não um pedido que você precisa redigir.",
+      "body": "Um direito que você não consegue exercer não é um direito, então a maioria dos itens abaixo é um controle no produto. A cópia dos seus dados e a exclusão da sua conta são feitas por email hoje, até a tela da conta ter essas opções.",
       "bullets": {
-        "export": "Exporte tudo o que o serviço hospedado guarda sobre você, como um arquivo legível por máquina com uma tabela acessível ao lado. Chaves de provedor ficam fora das exportações. As credenciais locais nunca chegam ao serviço hospedado, enquanto uma chave opcional de API na nuvem é mantida apenas para medição e apagada quando você a desliga ou solicita.",
-        "delete": "Apagar a sua conta. Os dados do produto saem em vinte e quatro horas, as cópias de backup criptografadas expiram em trinta dias e nada local é tocado.",
+        "export": "Receba por email uma cópia de tudo o que o serviço hospedado guarda sobre você. Escreva para o endereço abaixo usando o email da sua conta. Chaves de provedor ficam fora da cópia. As credenciais locais nunca chegam ao serviço hospedado, enquanto uma chave opcional de API na nuvem é mantida apenas para medição e apagada quando você a desliga ou solicita.",
+        "delete": "Apague a sua conta, por email. Os dados do produto saem em vinte e quatro horas, as cópias de backup criptografadas expiram em trinta dias e nada local é tocado.",
         "devices": "Ver todos os dispositivos conectados à sua conta, inclusive um celular pareado por QR, e revogar qualquer um. Um dispositivo revogado perde o acesso hospedado na hora.",
         "channels": "Desligar email ou push separadamente, a qualquer momento, sem afetar o outro.",
         "withdraw": "Retirar o consentimento para emails detalhados ou para push. Retirar interrompe o detalhe, não a conta.",
         "complain": "Reclamar à autoridade de proteção de dados do seu país se achar que isto está sendo mal conduzido. Você não precisa falar conosco antes."
       },
-      "deletion": "A exclusão é feita na tela da conta e pede que você entre de novo antes, porque não dá para desfazer. Se preferir que seja feita por nós, escreva para o endereço abaixo e diga <code>delete my account</code>."
+      "deletion": "Para apagar a sua conta, escreva para o endereço abaixo usando o email da sua conta e diga <code>delete my account</code>. Não dá para desfazer."
     },
     "children": {
       "title": "Crianças",
@@ -807,7 +807,7 @@
       },
       "phoneAccess": {
         "question": "Consigo ver minha quota no celular?",
-        "answer": "Sim. O aplicativo desktop mostra um código QR válido por dois minutos. Você o escaneia com o celular e aprova o pareamento de volta no desktop. O celular então guarda um token somente de leitura: nunca pode alterar a conta ou enviar dados, e revogar esse dispositivo no desktop ou na página da conta encerra o acesso imediatamente. O acesso pelo celular não exige o Pro."
+        "answer": "Sim, e de graça: abra o web app no celular e entre na sua conta. O pareamento por código QR faz parte do Pro e não exige entrar na conta pelo celular. O aplicativo desktop mostra um código válido por dois minutos, você o escaneia com o celular e aprova o pareamento de volta no desktop. O celular então guarda um token somente de leitura: nunca pode alterar a conta ou enviar dados, e revogar esse dispositivo no desktop ou na página da conta encerra o acesso imediatamente."
       },
       "spendCeiling": {
         "question": "O que inclui a medição de gasto de API na nuvem?",
@@ -1090,7 +1090,7 @@
           },
           "phone": {
             "title": "Phone",
-            "body": "Abra o OpenLimiter no computador, escolha Pair your phone e escaneie o código QR exibido. O pareamento não exige digitação. Adicione o aplicativo web à tela inicial a partir dali: o Android oferece instalar; no iOS, use Compartilhar e depois Adicionar à Tela de Início."
+            "body": "Abra o OpenLimiter no computador, escolha Pair your phone e escaneie o código QR exibido. O pareamento não exige digitação. Adicione o aplicativo web à tela inicial a partir dali: o Android oferece instalar; no iOS, use Compartilhar e depois Adicionar à Tela de Início. O pareamento faz parte do Pro. Sem ele, abra o web app no celular e entre na sua conta de graça."
           },
           "claude-code": {
             "title": "Conecte o Claude Code manualmente",
@@ -1985,9 +1985,9 @@
           },
           "mobile": {
             "title": "Shipped: the phone, planned: a native app",
-            "intro": "O celular é pareado pelo aplicativo de desktop com um código QR, sem digitação, e instalado na tela inicial: o Android oferece a instalação e o iOS usa Compartilhar, depois Adicionar à Tela de Início. O acesso pelo celular está disponível hoje com uma conta gratuita.",
+            "intro": "O celular é pareado pelo aplicativo de desktop com um código QR, sem digitação, e instalado na tela inicial: o Android oferece a instalação e o iOS usa Compartilhar, depois Adicionar à Tela de Início. O pareamento faz parte do Pro. Entrar na conta pelo celular é grátis.",
             "bullets": {
-              "status": "Status: o pareamento do celular e o web app instalável estão disponíveis com uma conta gratuita.",
+              "status": "Status: disponível. Entrar na conta pelo celular e o web app instalável são grátis. O pareamento por código faz parte do Pro.",
               "dependsOnSync": "A native application in an app store remains planned and does not exist today. The paired, installable web app is what replaces the need for one."
             }
           },
@@ -2059,7 +2059,7 @@
     },
     "actionError": {
       "title": "Essa solicitação não foi concluída",
-      "body": "O serviço hospedado recusou. Nada foi cobrado e nada foi alterado. Tente de novo em instantes."
+      "body": "A página da Stripe não abriu. Nada foi cobrado. Tente de novo em instantes."
     },
     "plan": {
       "none": {
@@ -2111,6 +2111,8 @@
       "empty": "Nenhum dispositivo tem concessão ainda. Entre no aplicativo de desktop, ou pareie um celular a partir dele.",
       "current": "este",
       "revoke": "Revogar",
+      "revokeKept": "{device} ainda está conectado. Tente de novo.",
+      "revokeUnknown": "Não conseguimos confirmar se {device} foi desconectado. Confira sua conexão, recarregue esta página e veja a lista.",
       "lastSeen": "Visto por último em {date}",
       "neverSeen": "Ainda não visto"
     },
@@ -2233,9 +2235,12 @@
       "title": "Alertas",
       "phone": "Alertas neste celular",
       "email": "Alertas por email",
+      "detail": "Emails detalhados",
+      "detailNote": "Inclui a porcentagem exata e o modelo nos emails de alerta.",
       "digest": "Resumo diário",
       "from": "Silenciar das",
       "until": "Até",
+      "zone": "Horários em {zone}.",
       "thresholds": "Receba alertas em {levels} e quando um limite reiniciar.",
       "watched": "{count, plural, one {# limite na tela} other {# limites na tela}}",
       "private": "A tela bloqueada mostra a ferramenta e o nível, nunca o número exato.",
@@ -2325,6 +2330,13 @@
       "installed": "Instalado",
       "reinstall": "Instalou o OpenLimiter antes da versão 2.1? Remova o ícone antigo e instale novamente.",
       "updates": "Verificar atualizações",
+      "update": {
+        "checking": "Verificando atualizações.",
+        "current": "Você tem a versão mais nova.",
+        "found": "Há uma versão nova.",
+        "load": "Carregar a versão nova",
+        "unknown": "Não foi possível verificar aqui. Recarregue a página para ter a versão mais nova."
+      },
       "about": "Sobre o OpenLimiter",
       "logout": "Sair"
     },
@@ -2381,6 +2393,7 @@
     "onboarding": {
       "label": "Configurando sua conta",
       "progress": "Passo {step} de {total}",
+      "notSaved": "Não conseguimos salvar na sua conta que esta configuração terminou. Vamos tentar de novo na próxima vez que você abrir o OpenLimiter.",
       "profile": {
         "title": "Crie sua conta",
         "lead": "Suas barras são grátis mesmo sem conta. Uma conta é o que sincroniza elas entre seus dispositivos.",
@@ -2388,7 +2401,8 @@
         "email": "Email",
         "emailFrom": "Da sua conta {provider}",
         "continue": "Continuar",
-        "later": "Depois"
+        "later": "Depois",
+        "failed": "Seu nome não foi salvo. Confira sua conexão e tente de novo."
       },
       "connect": {
         "continue": "Continuar",
@@ -2415,42 +2429,28 @@
       "free": "Nenhum cartão de crédito é necessário",
       "label": "Comece seu teste grátis",
       "title": "Começar o Pro grátis por 30 dias",
-      "lead": "Um botão inicia o Pro com o perfil recomendado completo.",
-      "profile": "O perfil completo do Pro inclui histórico, alertas por push no celular e por email em 60, 80 e 90 por cento e no reinício, contas extras e medição de gasto de API na nuvem.",
-      "progress": "Passo {step} de {total}",
-      "back": "Voltar",
-      "cancel": "Agora não",
-      "alerts": {
-        "title": "Ative seus alertas",
-        "lead": "Cada janela avisa antes de acabar.",
-        "threshold": "Em {percent} por cento",
-        "reset": "Quando uma janela reinicia",
-        "continue": "Continuar"
-      },
+      "lead": "Um botão ativa o Pro. Os alertas continuam sendo escolha sua, no sino.",
+      "profile": "O Pro acrescenta histórico, alertas por push e por email em 60, 80 e 90 por cento e no reinício, contas extras e medição de gasto de API na nuvem.",
       "push": {
-        "title": "Notificações neste navegador",
-        "lead": "Uma linha na sua tela no momento em que uma janela muda. Uma notificação nunca carrega detalhes de uso, então uma tela bloqueada nunca mostra nenhum.",
         "optional": "Opcional: permita notificações push do navegador quando uma janela mudar. Recusar não bloqueia o Pro.",
-        "ask": "Permitir notificações",
         "granted": "As notificações estão ativas neste navegador.",
         "denied": "As notificações estão desativadas neste navegador. Tudo o resto funciona, e você pode ativar depois.",
         "unsupported": "Este navegador não aceita notificações. Tudo o resto funciona.",
-        "start": "Começar meu teste",
         "working": "Iniciando"
       },
       "done": {
-        "title": "O Pro foi ativado",
-        "ends": "Seu teste termina em {date}.",
-        "endsUnknown": "Seu teste dura 30 dias.",
-      "lead": "O histórico, os alertas por push no celular e por email em 60, 80 e 90 por cento e no reinício, as contas extras e a medição de gasto de API na nuvem foram ativados.",
-        "bars": "Ver minhas barras"
+        "title": "Seu teste começou",
+        "emailOn": "Os alertas por email estão ativos.",
+        "emailOff": "Os alertas por email estão desligados. Você pode ligar no sino.",
+        "emailUnknown": "Não conseguimos verificar seus alertas por email. Abra o sino para ver."
       },
       "error": {
         "alreadyUsed": "Esta conta já usou o teste grátis.",
         "switchedOff": "Os testes grátis não estão disponíveis agora. Tente de novo daqui a pouco.",
         "unauthenticated": "Entre de novo para começar seu teste.",
         "rateLimited": "Muitas tentativas. Tente de novo em instantes.",
-        "unavailable": "Isso não foi concluído. Nada foi cobrado e nada mudou.",
+        "unavailable": "Seu teste não começou. Nada foi cobrado. Tente de novo.",
+        "unconfirmed": "Não conseguimos confirmar se seu teste começou. Nada foi cobrado. Você pode tentar de novo sem risco.",
         "retry": "Tentar de novo"
       }
     },
@@ -2485,7 +2485,7 @@
       "prices": {
         "working": "Abrindo o checkout"
       },
-      "error": "Isso não foi concluído. Nada foi cobrado e nada mudou."
+      "error": "O checkout não abriu. Nada foi cobrado. Tente de novo."
     },
     "phone": {
       "button": "Abrir no seu celular",
@@ -2525,7 +2525,8 @@
       "installed": "Na sua Tela de Início",
       "version": "Versão",
       "unpair": "Desparear este celular",
-      "unpairing": "Despareando"
+      "unpairing": "Despareando",
+      "slotKept": "Este celular não mostra mais a sua conta. Não conseguimos confirmar que a vaga dele foi liberada, então ele ainda pode contar como um dos seus dispositivos. Remova este celular no computador ou na página do Pro."
     },
     "pairPage": {
       "retry": "Atualizar leituras",
@@ -2548,13 +2549,13 @@
       },
       "offline": {
         "title": "O serviço não respondeu",
-        "body": "Nada mudou no pareamento. Este celular vai tentar de novo sozinho.",
+        "body": "Este celular vai tentar de novo sozinho.",
         "staleMark": "Desatualizado"
       },
       "setup": {
         "reading": {
           "title": "Lendo o código",
-          "body": "Um momento. Nada foi enviado ainda."
+          "body": "Um momento. O código está sendo verificado."
         },
         "noCode": {
           "title": "Pareie este celular com o Pro",
@@ -2577,7 +2578,7 @@
         },
         "error": {
           "title": "Não foi possível concluir o pareamento",
-          "body": "O serviço não respondeu, então nada foi pareado e nada mudou. Gere um código novo no desktop e escaneie de novo."
+          "body": "O serviço não respondeu, então não conseguimos confirmar o pareamento. Se este celular já aparece no seu computador, remova ele lá. Depois mostre um novo código e escaneie."
         }
       },
       "codeEntry": {
@@ -2615,14 +2616,14 @@
       "deny": "Negar",
       "approving": "Aprovando",
       "denying": "Negando",
-      "successTitle": "Terminal conectado",
-      "successBody": "Seu terminal está conectado, volte para ele",
+      "successTitle": "Aprovado",
+      "successBody": "Volte ao terminal para concluir.",
       "deniedTitle": "Acesso negado",
       "deniedBody": "O acesso do terminal foi recusado.",
       "errorUnknownCode": "Esse código não foi reconhecido. Confira o código no seu terminal e tente de novo.",
       "errorExpired": "Esse código expirou. Rode o comando de acesso no seu terminal para receber um código novo.",
       "errorAlreadyUsed": "Esse código já foi usado. Rode o comando de acesso no seu terminal para receber um código novo.",
-      "errorDeviceCap": "Limite de dispositivos atingido. Remova um dispositivo nas configurações da conta ou faça upgrade do seu plano.",
+      "errorDeviceCap": "Esta conta já tem cinco dispositivos, o máximo em qualquer plano. Remova um na página do Pro e tente de novo.",
       "errorGeneric": "O serviço não respondeu. Confira sua conexão e tente de novo.",
       "tryAgain": "Tentar outro código",
       "openDashboard": "Abrir o painel",
@@ -2643,7 +2644,9 @@
         "body": "Comece um teste grátis para medir gastos pela nuvem, sem cartão por trinta dias."
       },
       "disabled": "Isso está desativado agora. Tente de novo mais tarde.",
+      "providerUnavailable": "O provedor não respondeu, então esta chave não foi adicionada. Tente de novo daqui a pouco.",
       "unavailable": "O serviço não respondeu. Tente de novo.",
+      "unconfirmed": "Não conseguimos confirmar se a chave foi guardada. Procure por ela na Configuração antes de adicionar de novo.",
       "empty": "Nenhuma chave é medida pela nuvem ainda.",
       "pollNow": "Consultar agora",
       "polling": "Consultando",
@@ -2677,7 +2680,8 @@
         "body": "Entre com o login do próprio OpenRouter. A chave que ele emite é guardada criptografada e nunca é mostrada de novo.",
         "connect": "Conectar",
         "connecting": "Conectando",
-        "error": "O OpenRouter não respondeu. Tente de novo."
+        "error": "O OpenRouter não respondeu. Tente de novo.",
+        "storage": "Este navegador não consegue guardar o que o login precisa, então o OpenRouter não foi aberto. Saia da navegação privada ou libere espaço e tente de novo."
       },
       "callback": {
         "authTitle": "Entre para continuar",
@@ -2687,6 +2691,7 @@
         "successTitle": "OpenRouter conectado",
         "successBody": "A chave está guardada criptografada. O gasto passa a ser lido pela nuvem a partir de agora.",
         "errorTitle": "Não foi possível conectar o OpenRouter",
+        "unconfirmedTitle": "O OpenRouter pode estar conectado",
         "errorBody": "Nada foi guardado. Tente conectar de novo pela Configuração.",
         "openDashboard": "Abrir o painel"
       }

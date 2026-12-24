@@ -20,7 +20,7 @@ import {
   storeOpenRouterVerifier,
   takeOpenRouterVerifier,
 } from "@/lib/openrouter-oauth";
-import { all, byText, flush, render, type Mounted } from "./render";
+import { all, byText, flush, messages, render, type Mounted } from "./render";
 import * as accountClient from "@/lib/account-client";
 
 /**
@@ -88,6 +88,11 @@ function typeInto(input: Element | null, value: string): void {
     );
     element.dispatchEvent(new Event("input", { bubbles: true }));
   });
+}
+
+/** A refusal as supabase-js hands it over: the response, its body still unread. */
+function refusal(status: number, error?: string) {
+  return { data: null, error: { context: error === undefined ? { status } : Response.json({ error }, { status }) } };
 }
 
 /* ------------------------------------------------------------- the contract */
@@ -194,7 +199,23 @@ describe("the four actions, against a scripted client", () => {
     });
   });
 
-  it("answers needsPro on a 403, disabled on a 503, and invalidKey on a 400 from store", async () => {
+  /* A 503 used to mean switched off whatever its body said, so a provider that
+     did not answer read as a switch somebody had turned. The body decides now,
+     and only a server that names the reason is believed. */
+  it.each([
+    [503, "disabled", "disabled"],
+    [503, "cloud metering temporarily unavailable", "unavailable"],
+    [502, "provider_unavailable", "providerUnavailable"],
+    [503, "could not verify cloud meter key", "unavailable"],
+    [500, "cloud meter unavailable", "unavailable"],
+    [503, "cloud meter unavailable", "unavailable"],
+    [429, "poll rate limited", "rateLimited"],
+    [503, undefined, "unavailable"],
+  ])("17: reads %s %s as %s", async (status, error, reason) => {
+    expect(await listCloudKeys(fakeClient(async () => refusal(status, error)))).toEqual({ ok: false, reason });
+  });
+
+  it("answers needsPro on a 403 and invalidKey on a 400 from store", async () => {
     const forbidden = fakeClient(async () => ({
       data: null,
       error: { context: { status: 403 } },
@@ -203,9 +224,6 @@ describe("the four actions, against a scripted client", () => {
       ok: false,
       reason: "needsPro",
     });
-
-    const off = fakeClient(async () => ({ data: null, error: { context: { status: 503 } } }));
-    expect(await listCloudKeys(off)).toEqual({ ok: false, reason: "disabled" });
 
     const invalid = fakeClient(async () => ({ data: null, error: { context: { status: 400 } } }));
     expect(await storeCloudKey(invalid, { provider: "xai", label: "x", key: "k" })).toEqual({
@@ -315,8 +333,8 @@ describe("the Configuration panel", () => {
     expect(mounted.container.textContent).toContain("Start a free trial to meter spend from the cloud");
   });
 
-  it("shows switched off on a 503", async () => {
-    const client = fakeClient(async () => ({ data: null, error: { context: { status: 503 } } }));
+  it("shows switched off when the server says so", async () => {
+    const client = fakeClient(async () => refusal(503, "disabled"));
     mounted = render(createElement(CloudMeterPanel, { client, onStartTrial: () => undefined }));
     await flush(3);
     expect(mounted.container.textContent).toContain("switched off");
@@ -408,6 +426,59 @@ describe("the Configuration panel", () => {
     expect((mounted.container.querySelector("input[type='password']") as HTMLInputElement).value).toBe("");
   });
 
+  /** The panel with a key sent, against a server whose list and store the test decides. */
+  async function added(list: () => unknown, store: () => unknown) {
+    const client = fakeClient(async (_fn, options) =>
+      (options as { body: { action: string } }).body.action === "list" ? list() : store());
+    mounted = render(createElement(CloudMeterPanel, { client, onStartTrial: () => undefined }));
+    await flush(3);
+    typeInto(all(mounted.container, "input[type='text']")[0] ?? null, "Label");
+    typeInto(mounted.container.querySelector("input[type='password']"), "sk-secret");
+    await flush();
+    press(byText(mounted.container, "button", "Add"));
+    await flush(6);
+    return mounted.container;
+  }
+  const rows = (...labels: string[]) => ({
+    data: { rows: labels.map((label) => ({ id: label, provider: "anthropic_admin", label, last_status: "ok" })) }, error: null,
+  });
+
+  it("17: does not offer xAI while its spend cannot be read, and still shows a stored one", async () => {
+    const view = await added(() => ({ data: { rows: [{ id: "x", provider: "xai", label: "Old", last_status: "ok" }] }, error: null }), () => refusal(400));
+    expect([...view.querySelectorAll("option")].map((option) => option.value)).toEqual(["anthropic_admin", "openai_admin", "moonshot"]);
+    expect(view.textContent).toContain("xAI (Management key)");
+  });
+
+  it("17: says the provider did not answer, which is not a switch and not a bad key", async () => {
+    const view = await added(() => rows(), () => refusal(502, "provider_unavailable"));
+    expect(view.querySelector("form [role=alert]")?.textContent).toBe(messages.hub.cloud.providerUnavailable);
+  });
+
+  it("9: finds a key that was stored although its answer was lost", async () => {
+    let stored = false;
+    const view = await added(() => stored ? rows("Other", "Label") : rows("Other"), () => { stored = true; return { data: null, error: new Error("lost") }; });
+    expect(view.querySelector("form [role=alert]")).toBeNull();
+    expect(view.querySelectorAll(".ol-directory-row")).toHaveLength(2);
+  });
+
+  it("9: says it cannot confirm when the list does not answer either", async () => {
+    let lost = false;
+    const view = await added(() => lost ? { data: null, error: new Error("lost") } : rows(), () => { lost = true; return refusal(500); });
+    expect(view.querySelector("form [role=alert]")?.textContent).toBe(messages.hub.cloud.unconfirmed);
+  });
+
+  it("23: stays here and says so when the browser will not keep the verifier", async () => {
+    const assign = vi.fn();
+    vi.stubGlobal("location", { ...window.location, origin: "https://app.test", assign });
+    vi.spyOn(Storage.prototype, "setItem").mockImplementation(() => { throw new Error("full"); });
+    mounted = render(createElement(CloudMeterPanel, { client: fakeClient(async () => rows()), onStartTrial: () => undefined }));
+    await flush(3);
+    press(byText(mounted.container, "button", messages.hub.cloud.openRouter.connect));
+    await flush(6);
+    expect(assign).not.toHaveBeenCalled();
+    expect(mounted.container.querySelector("[role=alert]")?.textContent).toBe(messages.hub.cloud.openRouter.storage);
+  });
+
   it("shows the invalid key sentence, never the outage sentence, on a 400 from store", async () => {
     const client = fakeClient(async (_fn, options) => {
       const body = (options as { body: { action: string } }).body;
@@ -464,7 +535,7 @@ describe("the bars view's cloud spend rows", () => {
     press(buttons[action === "poll_now" ? 0 : 1]);
     await flush();
     expect(buttons.every((button) => button.disabled)).toBe(true);
-    await mounted.run(async () => { finish({ data: null, error: { context: { status: 503 } } }); });
+    await mounted.run(async () => { finish(refusal(503)); });
     await flush(3);
     expect(buttons.every((button) => !button.disabled)).toBe(true);
     expect(row.querySelector("[role=alert]")?.textContent).toContain("not");
@@ -615,6 +686,54 @@ describe("the OpenRouter callback page", () => {
     );
     await flush(4);
     expect(mounted.container.textContent).toContain("OpenRouter could not connect");
+  });
+
+  /** The callback with a good exchange, against the lists and the store the test decides. */
+  async function callback(before: unknown, store: unknown, after: unknown) {
+    storeOpenRouterVerifier("nonce-3", "verifier-3");
+    vi.stubGlobal("fetch", vi.fn(async () => new Response(JSON.stringify({ key: "sk-or-v1-xyz" }), { status: 200 })));
+    let sent = false;
+    const client = fakeClient(async (_fn, options) => {
+      if ((options as { body: { action: string } }).body.action === "list") return sent ? after : before;
+      sent = true;
+      return store;
+    });
+    mounted = render(createElement(OpenRouterCallbackPage, { client, session: fakeSession(), search: "?code=abc123&n=nonce-3" }));
+    await flush(8);
+    return mounted.container.textContent;
+  }
+  /* A second store under the same name replaces the key in its row and forgets
+     when it was last polled, which is all a list can show of it. */
+  const openRouter = (polled: string | null) => ({
+    data: { rows: [{ id: "a", provider: "openrouter", label: "OpenRouter", last_status: "ok", last_polled_at: polled }] }, error: null,
+  });
+  const none = { data: { rows: [] }, error: null };
+  const noon = "2026-12-24T12:00:00Z";
+  const lost = { data: null, error: new Error("lost") };
+  const copy = messages.hub.cloud;
+
+  it.each([
+    ["is there", none, openRouter(null)],
+    ["replaced the older one", openRouter(noon), openRouter(null)],
+  ])("9: connects when the answer was lost but the key %s", async (_case, before, after) => {
+    expect(await callback(before, lost, after)).toContain(copy.callback.successTitle);
+  });
+
+  it.each([
+    ["holds no key", none, none],
+    ["holds only the older key, untouched", openRouter(noon), openRouter(noon)],
+  ])("9: says nothing was stored when the server's own list %s", async (_case, before, after) => {
+    expect(await callback(before, refusal(500), after)).toContain(copy.callback.errorBody);
+  });
+
+  it.each([
+    ["the list is gone too", none, lost],
+    ["the older key could be this one", openRouter(null), openRouter(null)],
+    ["nobody knows what was there before", lost, openRouter(noon)],
+  ])("9: does not claim nothing was stored when %s", async (_case, before, after) => {
+    const text = await callback(before, lost, after);
+    expect(text).toContain(copy.unconfirmed);
+    expect(text).not.toContain(copy.callback.errorBody);
   });
 
   it("shows the error card when the exchange itself fails", async () => {

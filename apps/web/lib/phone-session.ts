@@ -446,18 +446,40 @@ export async function establishPhoneSession(
   }
 }
 
-/** End the pairing: clear both cookies server side, then the local marker. */
-export async function endPhoneSession(): Promise<void> {
+function forgetPhone(): void {
   invalidatePhoneRequests();
   clearPhonePairMeta();
   // Block recovery from cookies if logout happens offline or a read is still running.
   try { window.localStorage.setItem(PHONE_DISABLED_KEY, "true"); } catch { /* Storage refused. */ }
+}
+
+/** Free this phone's place and clear both cookies. True only when the server said so. */
+async function releasePhone(): Promise<boolean> {
   try {
-    await fetch("/app/pair/api/session", { method: "DELETE", credentials: "same-origin", cache: "no-store", signal: AbortSignal.timeout(10_000) });
+    const response = await fetch("/app/pair/api/session", { method: "DELETE", credentials: "same-origin", cache: "no-store", signal: AbortSignal.timeout(10_000) });
+    return record(await response.json())?.freed === true;
   } catch {
     /* The marker is cleared either way; a phone that cannot reach the server
        cannot be un-paired remotely, but it can still forget locally. */
+    return false;
   }
+}
+
+/** End the pairing at once, because the account or the grant behind it is gone. */
+export async function endPhoneSession(): Promise<void> {
+  forgetPhone();
+  await releasePhone();
+}
+
+/**
+ * The person's own Unpair. The phone keeps its pairing until the server has
+ * answered or could not be reached, then forgets it whatever the answer was.
+ * False means the account may still count this phone.
+ */
+export async function unpairPhone(): Promise<boolean> {
+  const freed = await releasePhone();
+  forgetPhone();
+  return freed;
 }
 
 export type RenewSessionOutcome =

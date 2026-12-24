@@ -93,6 +93,17 @@ export type ProFailure = "unauthenticated" | "alreadySubscribed" | "rateLimited"
 
 export type ProResult<T> = { ok: true; value: T } | { ok: false; reason: ProFailure };
 
+/** The word a refusal carries in its body, when a server sent one. */
+async function codeOf(error: unknown): Promise<string | null> {
+  const context = record(error)?.context as { json?: unknown } | null | undefined;
+  if (typeof context?.json !== "function") return null;
+  try {
+    return text(record(await context.json())?.error);
+  } catch {
+    return null;
+  }
+}
+
 function statusOf(error: unknown): number | null {
   if (error === null || typeof error !== "object") return null;
   const context = (error as Record<string, unknown>).context;
@@ -113,23 +124,24 @@ export function failureForStatus(status: number | null): ProFailure {
  *
  * The trial and the offer classify a refusal differently from the portal: a
  * 409 is "you already had your trial" on one path and "you are already paying"
- * on another, and a 503 is a kill switch rather than a broken service. So the
- * transport hands back the number and each caller decides what it means,
- * instead of two modules each holding their own copy of this function.
+ * on another, and a 503 is a kill switch or a broken service depending on the
+ * word in its body. So the transport hands back both and each caller decides
+ * what they mean, instead of two modules each holding their own copy of this
+ * function.
  */
 export async function callProFunction<T>(
   client: SupabaseClient,
   fn: string,
   body: Record<string, unknown>,
-): Promise<{ ok: true; value: T } | { ok: false; status: number | null }> {
+): Promise<{ ok: true; value: T } | { ok: false; status: number | null; code: string | null }> {
   try {
     const response = await client.functions.invoke<T>(fn, { body });
     if (response.error !== null || response.data === null || response.data === undefined) {
-      return { ok: false, status: statusOf(response.error) };
+      return { ok: false, status: statusOf(response.error), code: await codeOf(response.error) };
     }
     return { ok: true, value: response.data };
   } catch {
-    return { ok: false, status: null };
+    return { ok: false, status: null, code: null };
   }
 }
 

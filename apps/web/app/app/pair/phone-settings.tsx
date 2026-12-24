@@ -3,7 +3,7 @@
 import { lazy, Suspense, useRef, useState } from "react";
 import { useTranslations } from "next-intl";
 import { CURRENT_VERSION } from "@/lib/site";
-import { endPhoneSession } from "@/lib/phone-session";
+import { unpairPhone } from "@/lib/phone-session";
 import { InstallControl, type InstallControlHandle } from "../install";
 import { LanguageChoice } from "../language-choice";
 import { Sheet } from "../sheet";
@@ -20,7 +20,7 @@ function GearGlyph() {
   );
 }
 
-export function PhoneSettings({ label, onUnpaired }: { label: string; onUnpaired: () => void }) {
+export function PhoneSettings({ label, onUnpaired }: { label: string; onUnpaired: (freed: boolean) => void }) {
   const t = useTranslations("hub.phoneSettings");
   const [open, setOpen] = useState(false);
   const [installed, setInstalled] = useState(false);
@@ -70,7 +70,7 @@ export function PhoneSettings({ label, onUnpaired }: { label: string; onUnpaired
           disabled={busy}
           onClick={() => {
             setBusy(true);
-            void endPhoneSession().finally(onUnpaired);
+            void unpairPhone().then(onUnpaired);
           }}
         >{busy ? t("unpairing") : t("unpair")}</button>
       </Sheet>

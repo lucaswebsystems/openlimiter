@@ -3,23 +3,31 @@ import { cleanCliCode, validateCliCode } from "./cli-login";
 const KEY = "openlimiter-pending-intent";
 // Local storage also covers an email link returning in a new tab. No action is auto approved.
 export const INTENT_TTL_MS = 10 * 60_000;
-type Intent = { kind: "cli"; code: string } | { kind: "trial" };
+type Intent = { kind: "cli"; code: string } | { kind: "trial" } | { kind: "alerts" };
 type StoredIntent = Intent & { expiresAt: number; userId: string | null };
+// A full or refused storage still lets this page finish what its own link asked for.
+let memory: string | null = null;
 
-export function rememberIntent(intent: Intent, userId: string | null = null): boolean {
+function write(value: StoredIntent): boolean {
+  const text = JSON.stringify(value);
   try {
-    window.localStorage.setItem(KEY, JSON.stringify({
-      ...intent,
-      expiresAt: Date.now() + INTENT_TTL_MS,
-      userId,
-    } satisfies StoredIntent));
+    window.localStorage.setItem(KEY, text);
+    memory = null;
     return true;
-  } catch { return false; }
+  } catch {
+    memory = text;
+    return false;
+  }
+}
+
+/** False when the intent lives only in this page and a sign in elsewhere would lose it. */
+export function rememberIntent(intent: Intent, userId: string | null = null): boolean {
+  return write({ ...intent, expiresAt: Date.now() + INTENT_TTL_MS, userId });
 }
 
 export function pendingIntent(userId?: string | null): Intent | null {
   try {
-    const value = JSON.parse(window.localStorage.getItem(KEY) ?? "null");
+    const value = JSON.parse(memory ?? window.localStorage.getItem(KEY) ?? "null");
     if (!value || !Number.isFinite(value.expiresAt) || value.expiresAt <= Date.now() ||
         value.expiresAt > Date.now() + INTENT_TTL_MS) {
       clearIntent();
@@ -36,10 +44,10 @@ export function pendingIntent(userId?: string | null): Intent | null {
         return null;
       }
       if (storedUserId === null && userId !== null) {
-        window.localStorage.setItem(KEY, JSON.stringify({ ...value, userId } satisfies StoredIntent));
+        write({ ...value, userId });
       }
     }
-    if (value.kind === "trial") return { kind: "trial" };
+    if (value.kind === "trial" || value.kind === "alerts") return { kind: value.kind };
     if (value.kind === "cli" && typeof value.code === "string" && validateCliCode(value.code).valid) {
       return { kind: "cli", code: cleanCliCode(value.code) };
     }
@@ -48,5 +56,6 @@ export function pendingIntent(userId?: string | null): Intent | null {
 }
 
 export function clearIntent(): void {
+  memory = null;
   try { window.localStorage.removeItem(KEY); } catch { /* Nothing persisted. */ }
 }

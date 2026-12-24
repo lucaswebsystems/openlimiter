@@ -82,14 +82,19 @@ function verifierKey(nonce: string): string {
   return `${VERIFIER_STORAGE_PREFIX}${nonce}`;
 }
 
-/** Write the verifier under its nonce, the one time it is ever stored. */
-export function storeOpenRouterVerifier(nonce: string, verifier: string): void {
-  if (typeof window === "undefined") return;
+/**
+ * Write the verifier under its nonce, the one time it is ever stored.
+ *
+ * False when the browser would not keep it. The sign in cannot finish without
+ * it, so nobody is sent to OpenRouter on that answer.
+ */
+export function storeOpenRouterVerifier(nonce: string, verifier: string): boolean {
+  if (typeof window === "undefined") return false;
   try {
     window.sessionStorage.setItem(verifierKey(nonce), verifier);
+    return true;
   } catch {
-    /* A browser refusing storage cannot complete this flow; the callback page
-       reports it as any other missing verifier would be reported. */
+    return false;
   }
 }
 
