@@ -28,6 +28,7 @@
         "order": 15,
         "rowId": "amp/amp",
         "label": "Amp",
+        "loginCommand": "amp login",
         "connectorId": "amp",
         "access": "automatic"
       },
@@ -85,6 +86,19 @@
           },
           "optional": true,
           "meterCode": "FREE"
+        },
+        {
+          "id": "tier",
+          "label": "Paid tier",
+          "kind": "subscription_quota",
+          "unit": "percent_used",
+          "scope": "account",
+          "sourceFormat": "json_path",
+          "window": {
+            "kind": "provider_defined"
+          },
+          "optional": true,
+          "meterCode": "TIER"
         },
         {
           "id": "balance",
@@ -262,7 +276,9 @@
         "desktop",
         "rail",
         "tray",
-        "cli_cache"
+        "cli_cache",
+        "web",
+        "phone"
       ],
       "acquisitionMethod": "remote_http_internal",
       "d5Review": "Reads the Hyper sign in Crush saved, read only and never refreshed. Only hyper.charm.land receives the token. Honest OpenLimiter identity, no header taken from a file.",
@@ -331,220 +347,6 @@
       ]
     },
     {
-      "id": "cline/clinepass",
-      "pollSeconds": 300,
-      "providerId": "cline",
-      "productId": "clinepass",
-      "displayName": "Cline",
-      "headlineMeter": "five_hour",
-      "weeklyMeter": "weekly",
-      "noQuotaConcept": false,
-      "acquisitionSurfaces": [
-        "desktop"
-      ],
-      "displaySurfaces": [
-        "desktop",
-        "rail",
-        "tray",
-        "cli_cache",
-        "web",
-        "phone"
-      ],
-      "acquisitionMethod": "remote_http_internal",
-      "d5Review": "Reads the sign in Cline saved, read only and never refreshed. Only the Cline API receives the token. Honest OpenLimiter identity, no Cline client headers.",
-      "maturity": "experimental",
-      "directory": {
-        "order": 12,
-        "rowId": "cline/clinepass",
-        "label": "Cline",
-        "connectorId": "cline",
-        "access": "automatic"
-      },
-      "docsUrl": "https://github.com/steipete/CodexBar/blob/main/Sources/CodexBarCore/Resources/Plugins/clinepass.ts",
-      "reviewedAt": "2026-11-04",
-      "sourceStatus": "community",
-      "support": {
-        "parser": "implemented",
-        "reader": "implemented",
-        "auth": "implemented",
-        "verification": "unverified"
-      },
-      "collection": {
-        "readers": [
-          {
-            "readerId": "cline_usage",
-            "endpointId": "cline_usage",
-            "credentialKind": "cline_session",
-            "evidenceFixture": "cline.provisional.usage_limits",
-            "evidenceStatus": "pending_capture",
-            "lastVerifiedAt": null
-          }
-        ]
-      },
-      "honesty": {
-        "connectorId": "cline",
-        "credentialOrigin": "official-local-tool",
-        "dataInterfaceStatus": "internal-endpoint",
-        "automationRisk": "high",
-        "verification": "UNVERIFIED"
-      },
-      "lastVerifiedAt": null,
-      "readers": [
-        "experimental"
-      ],
-      "authModes": [
-        "existing_local_cli"
-      ],
-      "platforms": [
-        "windows",
-        "macos",
-        "linux"
-      ],
-      "meters": [
-        {
-          "id": "five_hour",
-          "label": "5 hour limit",
-          "kind": "subscription_quota",
-          "unit": "percent_used",
-          "scope": "account",
-          "sourceFormat": "json_path",
-          "window": {
-            "kind": "rolling",
-            "durationSeconds": 18000
-          },
-          "optional": true,
-          "meterCode": "FIVE_HOUR"
-        },
-        {
-          "id": "weekly",
-          "label": "Weekly limit",
-          "kind": "subscription_quota",
-          "unit": "percent_used",
-          "scope": "account",
-          "sourceFormat": "json_path",
-          "window": {
-            "kind": "rolling",
-            "durationSeconds": 604800
-          },
-          "optional": true,
-          "meterCode": "SEVEN_DAY"
-        },
-        {
-          "id": "monthly",
-          "label": "Monthly limit",
-          "kind": "subscription_quota",
-          "unit": "percent_used",
-          "scope": "account",
-          "sourceFormat": "json_path",
-          "window": {
-            "kind": "rolling",
-            "durationSeconds": 2592000
-          },
-          "optional": true,
-          "meterCode": "MONTHLY"
-        }
-      ]
-    },
-    {
-      "id": "codebuff/codebuff",
-      "pollSeconds": 300,
-      "providerId": "codebuff",
-      "productId": "codebuff",
-      "displayName": "Codebuff",
-      "headlineMeter": "weekly",
-      "noQuotaConcept": false,
-      "acquisitionSurfaces": [
-        "desktop"
-      ],
-      "displaySurfaces": [
-        "desktop",
-        "rail",
-        "tray",
-        "cli_cache",
-        "web",
-        "phone"
-      ],
-      "acquisitionMethod": "remote_http_internal",
-      "d5Review": "Reads the sign in the Codebuff CLI saved, read only. Only codebuff.com receives the token, in the Authorization header of two constant requests. Honest OpenLimiter identity, nothing taken from the file but the token.",
-      "maturity": "experimental",
-      "directory": {
-        "order": 16,
-        "rowId": "codebuff/codebuff",
-        "label": "Codebuff",
-        "connectorId": "codebuff",
-        "access": "automatic"
-      },
-      "docsUrl": "https://github.com/CodebuffAI/codebuff/blob/main/cli/src/hooks/use-usage-query.ts",
-      "reviewedAt": "2026-11-04",
-      "sourceStatus": "provisional",
-      "support": {
-        "parser": "implemented",
-        "reader": "implemented",
-        "auth": "implemented",
-        "verification": "unverified"
-      },
-      "collection": {
-        "readers": [
-          {
-            "readerId": "codebuff_usage",
-            "endpointId": "codebuff_usage",
-            "credentialKind": "codebuff_session",
-            "evidenceFixture": "codebuff.official_source.usage",
-            "evidenceStatus": "pending_capture",
-            "lastVerifiedAt": null
-          }
-        ]
-      },
-      "honesty": {
-        "connectorId": "codebuff",
-        "credentialOrigin": "official-local-tool",
-        "dataInterfaceStatus": "internal-endpoint",
-        "automationRisk": "high",
-        "verification": "UNVERIFIED"
-      },
-      "lastVerifiedAt": null,
-      "readers": [
-        "experimental"
-      ],
-      "authModes": [
-        "existing_local_cli"
-      ],
-      "platforms": [
-        "windows",
-        "macos",
-        "linux"
-      ],
-      "meters": [
-        {
-          "id": "weekly",
-          "label": "Weekly limit",
-          "kind": "subscription_quota",
-          "unit": "percent_used",
-          "scope": "account",
-          "sourceFormat": "json_path",
-          "window": {
-            "kind": "rolling",
-            "durationSeconds": 604800
-          },
-          "optional": true,
-          "meterCode": "SEVEN_DAY"
-        },
-        {
-          "id": "balance",
-          "label": "Credits left",
-          "kind": "credits",
-          "unit": "credits",
-          "scope": "account",
-          "sourceFormat": "json_path",
-          "window": {
-            "kind": "credit_balance"
-          },
-          "optional": false,
-          "meterCode": "BALANCE"
-        }
-      ]
-    },
-    {
       "id": "commandcode/command-code",
       "pollSeconds": 300,
       "providerId": "commandcode",
@@ -574,7 +376,7 @@
         "connectorId": "commandcode",
         "access": "automatic"
       },
-      "docsUrl": "https://unpkg.com/command-code@1.88.2/dist/cli.mjs",
+      "docsUrl": "https://unpkg.com/command-code@1.95.0/dist/cli.mjs",
       "reviewedAt": "2026-11-04",
       "sourceStatus": "provisional",
       "support": {
@@ -916,6 +718,19 @@
           },
           "optional": true,
           "meterCode": "CHAT"
+        },
+        {
+          "id": "completions",
+          "label": "Completions",
+          "kind": "subscription_quota",
+          "unit": "percent_used",
+          "scope": "account",
+          "sourceFormat": "json_path",
+          "window": {
+            "kind": "calendar_month"
+          },
+          "optional": true,
+          "meterCode": "COMPLETIONS"
         }
       ]
     },
@@ -1136,91 +951,6 @@
       ]
     },
     {
-      "id": "kilocode/kilo-code",
-      "pollSeconds": 300,
-      "providerId": "kilocode",
-      "productId": "kilo-code",
-      "displayName": "Kilo Code",
-      "headlineMeter": "balance",
-      "noQuotaConcept": false,
-      "acquisitionSurfaces": [
-        "desktop"
-      ],
-      "displaySurfaces": [
-        "desktop",
-        "rail",
-        "tray",
-        "cli_cache",
-        "web",
-        "phone"
-      ],
-      "acquisitionMethod": "remote_http_internal",
-      "d5Review": "Reads the sign in Kilo saved, read only and never refreshed. Only the Kilo API receives the token. Honest OpenLimiter identity, no header taken from a file.",
-      "maturity": "experimental",
-      "directory": {
-        "order": 13,
-        "rowId": "kilocode/kilo-code",
-        "label": "Kilo Code",
-        "connectorId": "kilocode",
-        "access": "automatic"
-      },
-      "docsUrl": "https://github.com/Kilo-Org/kilocode/blob/main/packages/kilo-gateway/src/api/profile.ts",
-      "reviewedAt": "2026-11-04",
-      "sourceStatus": "provisional",
-      "support": {
-        "parser": "implemented",
-        "reader": "implemented",
-        "auth": "implemented",
-        "verification": "unverified"
-      },
-      "collection": {
-        "readers": [
-          {
-            "readerId": "kilocode_balance",
-            "endpointId": "kilocode_balance",
-            "credentialKind": "kilocode_session",
-            "evidenceFixture": "kilocode.official_source.balance",
-            "evidenceStatus": "pending_capture",
-            "lastVerifiedAt": null
-          }
-        ]
-      },
-      "honesty": {
-        "connectorId": "kilocode",
-        "credentialOrigin": "official-local-tool",
-        "dataInterfaceStatus": "internal-endpoint",
-        "automationRisk": "high",
-        "verification": "UNVERIFIED"
-      },
-      "lastVerifiedAt": null,
-      "readers": [
-        "experimental"
-      ],
-      "authModes": [
-        "existing_local_cli"
-      ],
-      "platforms": [
-        "windows",
-        "macos",
-        "linux"
-      ],
-      "meters": [
-        {
-          "id": "balance",
-          "label": "Balance",
-          "kind": "credits",
-          "unit": "currency",
-          "scope": "account",
-          "sourceFormat": "json_path",
-          "window": {
-            "kind": "credit_balance"
-          },
-          "optional": false,
-          "meterCode": "BALANCE"
-        }
-      ]
-    },
-    {
       "id": "kiro/kiro-cli",
       "pollSeconds": 300,
       "providerId": "kiro",
@@ -1246,6 +976,7 @@
         "order": 17,
         "rowId": "kiro/kiro-cli",
         "label": "Kiro",
+        "loginCommand": "kiro-cli login",
         "connectorId": "kiro",
         "access": "automatic"
       },
@@ -1576,6 +1307,7 @@
         "order": 10,
         "rowId": "nous/hermes",
         "label": "Hermes",
+        "loginCommand": "hermes auth login",
         "connectorId": "hermes",
         "access": "automatic"
       },
@@ -1621,8 +1353,34 @@
       ],
       "meters": [
         {
+          "id": "daily",
+          "label": "Daily limit",
+          "kind": "subscription_quota",
+          "unit": "percent_used",
+          "scope": "account",
+          "sourceFormat": "json_path",
+          "window": {
+            "kind": "calendar_day"
+          },
+          "optional": true,
+          "meterCode": "DAILY"
+        },
+        {
+          "id": "weekly",
+          "label": "Weekly limit",
+          "kind": "subscription_quota",
+          "unit": "percent_used",
+          "scope": "account",
+          "sourceFormat": "json_path",
+          "window": {
+            "kind": "calendar_week"
+          },
+          "optional": true,
+          "meterCode": "SEVEN_DAY"
+        },
+        {
           "id": "monthly",
-          "label": "Monthly credits",
+          "label": "Monthly limit",
           "kind": "subscription_quota",
           "unit": "percent_used",
           "scope": "account",
@@ -1632,6 +1390,19 @@
           },
           "optional": true,
           "meterCode": "MONTHLY"
+        },
+        {
+          "id": "top_tier",
+          "label": "Top tier limit",
+          "kind": "subscription_quota",
+          "unit": "percent_used",
+          "scope": "account",
+          "sourceFormat": "json_path",
+          "window": {
+            "kind": "provider_defined"
+          },
+          "optional": true,
+          "meterCode": "TOP_TIER"
         },
         {
           "id": "balance",

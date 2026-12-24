@@ -1,12 +1,8 @@
-# GitHub Copilot, and its premium request and chat quotas.
-#
-# The desktop reads the sign in the GitHub Copilot editor and language server
-# saved: apps.json under local application data on Windows and ~/.config
-# elsewhere, the entry github.com:Iv1.b507a08c87ecfe98 (the GitHub Copilot
-# OAuth app), field oauth_token, account user. An entry for any other host,
-# an enterprise one included, or any other app is never read. Read only; the
-# token does not expire and is never refreshed. No generic GitHub credential
-# is read: never gh auth token, never a GitHub CLI login.
+# GitHub Copilot stores the editor login under github-copilot in XDG_CONFIG_HOME
+# or the platform configuration folder. Read one github.com schema zero token
+# from auth.db. Only when that file is absent may apps.json supply a login.
+# Free seats may report limited_user_quotas instead of quota_snapshots.
+# A public user name is only a masked label.
 #
 # Verified in source: Crush (charmbracelet/crush, internal/oauth/copilot/
 # disk.go) reads the same file, key and field; CodexBar (Sources/CodexBarCore/
@@ -156,3 +152,16 @@ meters:
     reset_encoding: iso8601
     optional: true
     meter_code: CHAT
+  - id: completions
+    label: Completions
+    kind: subscription_quota
+    unit: percent_used
+    scope: account
+    window:
+      kind: calendar_month
+    source_format: json_path
+    source_path: limited_user_quotas.completions
+    reset_path: limited_user_reset_date
+    reset_encoding: iso8601
+    optional: true
+    meter_code: COMPLETIONS

@@ -3,20 +3,20 @@
     "outcome": "readings",
     "readings": [
       {
-        "provider": "KILOCODE",
-        "meter": "BALANCE",
-        "value": 0,
-        "unit": "CREDITS",
+        "provider": "AMP",
+        "meter": "TIER",
+        "value": 7.15,
+        "unit": "PERCENT",
         "window": {
-          "kind": "lifetime",
+          "kind": "unknown",
           "durationSeconds": null
         },
         "resetAt": null,
         "precision": "exact",
         "source": "internal_payload",
-        "kind": "money_balance",
+        "kind": null,
         "availability": null,
-        "currency": "USD",
+        "currency": null,
         "usedAmount": null,
         "limitAmount": null,
         "observedAt": "2026-08-07T12:00:00.000Z"

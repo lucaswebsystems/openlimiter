@@ -15,9 +15,9 @@ describe("generated provider directory", () => {
          the same automatic access path as Kimi's, field for field. */
       const kimi = expected.find((row) => row.connectorId === "kimi")!;
       const opencode = { ...kimi, key: "opencode/opencode", specId: "opencode/opencode", connectorId: "opencode", displayName: "OpenCode" };
-      /* Cursor and the nine tools read from their own saved sign in arrived later. */
+      /* Cursor and the six tools read from their own saved sign in arrived later. */
       const later = new Set([
-        "cursor", "hermes", "commandcode", "cline", "kilocode", "copilot", "amp", "codebuff", "kiro", "crush"
+        "cursor", "hermes", "commandcode", "copilot", "amp", "kiro", "crush"
       ]);
       expect(buildProviderDirectory(registry, { states }).filter(row => !later.has(row.connectorId ?? "")))
         .toEqual(expected.map((row) => row.connectorId === "opencode" ? opencode : row));
@@ -27,14 +27,21 @@ describe("generated provider directory", () => {
       "cursor/editor",
       "nous/hermes",
       "commandcode/command-code",
-      "cline/clinepass",
-      "kilocode/kilo-code",
       "github/copilot",
       "amp/amp",
-      "codebuff/codebuff",
       "kiro/kiro-cli",
       "charm/crush",
     ]);
+  });
+
+  it("lists only active login readers, with sources and all sync surfaces", () => {
+    const tools = registry.providers.filter(spec => spec.directory && spec.directory.order >= 10);
+    expect(tools.map(tool => tool.id)).toEqual([
+      "amp/amp", "charm/crush", "commandcode/command-code", "github/copilot", "kiro/kiro-cli", "nous/hermes"
+    ]);
+    for (const tool of tools) {
+      expect(tool.displaySurfaces).toEqual(expect.arrayContaining(["web", "phone"]));
+    }
   });
 
   it("takes labels and ordering from the supplied registry", () => {

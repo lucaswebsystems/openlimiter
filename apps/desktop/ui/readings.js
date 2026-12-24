@@ -504,7 +504,7 @@ export function splitInventory(model = []) {
     } else {
       tools.push(tool);
       if (tool.usage === "waiting") usage.push({ ...tool, extra: [] });
-      if (tool.usage === "signin") usage.push({ ...tool, note: say("fixSignInIssue"), extra: [] });
+      if (tool.usage === "signin") usage.push({ ...tool, note: tool.note ?? say("fixSignInIssue"), extra: [] });
     }
   }
   return { usage, tools };
@@ -549,6 +549,10 @@ export function connectionView(code, view = {}, hasReading = false) {
   const check = (label = say("fixOpenAppAction"), title = null) => ({ kind: "check", label, title });
   const pending = progress?.get(code);
   if (removed.includes(code) || own.some((flag) => flag.fixKind === "switch_on")) return result("off", say("toolOff"));
+  if (code === "AMP" && (pending?.state === "signedOut" ||
+      !pending && detection?.accounts?.some(entry => entry.auth_state === "stale"))) {
+    return result("signedOut", say("fixOpenAppDetail", { name }), check(), "signin");
+  }
   if (pending?.state === "signedOut") return result("signedOut", pending.note, connect(say("fixSignInAgainIssue")), "waiting");
   if (pending?.state === "signingIn") return result("signingIn", pending.note, connect("Show code"), "waiting");
   if (pending) return result(pending.state, pending.note, pending.state === "failed" ? connect("Try again") : null, "waiting");
@@ -576,6 +580,12 @@ export function connectionView(code, view = {}, hasReading = false) {
     if (present || signedOut) return result("setup", null, connect("Set up"));
   }
   if (hasReading && !signedOut) return result("connected");
+  if (Object.hasOwn(LOGIN_TOOL_NAMES, code)) {
+    // Only display the fixed responses the reader can publish.
+    const note = ["toolNoLimit", "toolMoved", "kiroProfile", "kiroRegion"].map(key => say(key))
+      .find(text => account.some(row => row.collection_state === "fallback" && row.message === text));
+    if (note) return result("unsupported", note);
+  }
   if (code === "GEMINI_CLI" && flag?.reason === "quota_unavailable") return result("unsupported", say("geminiCliConsumerRetired"));
   if (flag?.fixKind === "unsupported") return result("unsupported", say("fixUnsupportedIssue"));
   if (flag?.reason === "account_unresolved") return result("signedOut", null, check(undefined, say("fixToolDetail", { name })));

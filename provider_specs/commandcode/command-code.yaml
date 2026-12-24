@@ -49,7 +49,7 @@ directory:
   access: automatic
 
 source:
-  docs_url: https://unpkg.com/command-code@1.88.2/dist/cli.mjs
+  docs_url: https://unpkg.com/command-code@1.95.0/dist/cli.mjs
   reviewed_at: "2026-11-04"
   source_status: provisional
 
@@ -95,6 +95,18 @@ honesty:
   data_interface_status: internal-endpoint
   automation_risk: high
   verification: UNVERIFIED
+
+provenance:
+  endpoint_terms: unreviewed
+  terms_note: The Command Code terms have not been reviewed for this internal address.
+  sources:
+    - name: Command Code
+      package: command-code@1.95.0
+      files:
+        - dist/cli.mjs
+      licence: unlicensed
+  mark: initials
+  mark_licence: null
 
 meters:
   - id: five_hour

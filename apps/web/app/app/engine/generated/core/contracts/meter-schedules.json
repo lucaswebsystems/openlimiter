@@ -13,6 +13,7 @@
       "cli": 900,
       "meters": {
         "FREE": 300,
+        "TIER": 300,
         "BALANCE": 300
       }
     },
@@ -28,23 +29,6 @@
       "desktop": 300,
       "cli": 900,
       "meters": {
-        "BALANCE": 300
-      }
-    },
-    "CLINE": {
-      "desktop": 300,
-      "cli": 900,
-      "meters": {
-        "FIVE_HOUR": 300,
-        "SEVEN_DAY": 300,
-        "MONTHLY": 300
-      }
-    },
-    "CODEBUFF": {
-      "desktop": 300,
-      "cli": 900,
-      "meters": {
-        "SEVEN_DAY": 300,
         "BALANCE": 300
       }
     },
@@ -71,7 +55,8 @@
       "cli": 900,
       "meters": {
         "PREMIUM": 300,
-        "CHAT": 300
+        "CHAT": 300,
+        "COMPLETIONS": 300
       }
     },
     "ANTIGRAVITY": {
@@ -90,13 +75,6 @@
       "meters": {
         "GEMINI_3_1_PRO_PREVIEW": 900,
         "GEMINI_3_FLASH_PREVIEW": 900
-      }
-    },
-    "KILOCODE": {
-      "desktop": 300,
-      "cli": 900,
-      "meters": {
-        "BALANCE": 300
       }
     },
     "KIRO": {
@@ -118,7 +96,10 @@
       "desktop": 300,
       "cli": 900,
       "meters": {
+        "DAILY": 300,
+        "SEVEN_DAY": 300,
         "MONTHLY": 300,
+        "TOP_TIER": 300,
         "BALANCE": 300
       }
     },
@@ -159,11 +140,8 @@
   "loginNames": {
     "AMP": "Amp",
     "CRUSH": "Crush",
-    "CLINE": "Cline",
-    "CODEBUFF": "Codebuff",
     "COMMANDCODE": "Command Code",
     "COPILOT": "GitHub Copilot",
-    "KILOCODE": "Kilo Code",
     "KIRO": "Kiro",
     "HERMES": "Hermes"
   },
@@ -175,6 +153,14 @@
       "unit": "percent_used",
       "compact": "Free",
       "order": 10
+    },
+    "ampTier": {
+      "provider": "AMP",
+      "meter": "TIER",
+      "label": "Paid tier",
+      "unit": "percent_used",
+      "compact": "Tier",
+      "order": 20
     },
     "ampBalance": {
       "provider": "AMP",
@@ -189,46 +175,6 @@
       "meter": "BALANCE",
       "label": "Balance",
       "unit": "credits_or_currency",
-      "compact": "Balance",
-      "order": 100
-    },
-    "clineFiveHour": {
-      "provider": "CLINE",
-      "meter": "FIVE_HOUR",
-      "label": "5 hour limit",
-      "unit": "percent_used",
-      "compact": "5h",
-      "order": 10
-    },
-    "clineWeekly": {
-      "provider": "CLINE",
-      "meter": "SEVEN_DAY",
-      "label": "Weekly limit",
-      "unit": "percent_used",
-      "compact": "7d",
-      "order": 20
-    },
-    "clineMonthly": {
-      "provider": "CLINE",
-      "meter": "MONTHLY",
-      "label": "Monthly limit",
-      "unit": "percent_used",
-      "compact": "Monthly",
-      "order": 30
-    },
-    "codebuffWeekly": {
-      "provider": "CODEBUFF",
-      "meter": "SEVEN_DAY",
-      "label": "Weekly limit",
-      "unit": "percent_used",
-      "compact": "7d",
-      "order": 10
-    },
-    "codebuffBalance": {
-      "provider": "CODEBUFF",
-      "meter": "BALANCE",
-      "label": "Credits left",
-      "unit": "credits",
       "compact": "Balance",
       "order": 100
     },
@@ -272,13 +218,13 @@
       "compact": "Chat",
       "order": 20
     },
-    "kilocodeBalance": {
-      "provider": "KILOCODE",
-      "meter": "BALANCE",
-      "label": "Balance",
-      "unit": "currency",
-      "compact": "Balance",
-      "order": 100
+    "copilotCompletions": {
+      "provider": "COPILOT",
+      "meter": "COMPLETIONS",
+      "label": "Completions",
+      "unit": "percent_used",
+      "compact": "Completions",
+      "order": 30
     },
     "kiroMonthly": {
       "provider": "KIRO",
@@ -288,13 +234,37 @@
       "compact": "Monthly",
       "order": 10
     },
+    "hermesDaily": {
+      "provider": "HERMES",
+      "meter": "DAILY",
+      "label": "Daily limit",
+      "unit": "percent_used",
+      "compact": "Daily",
+      "order": 10
+    },
+    "hermesWeekly": {
+      "provider": "HERMES",
+      "meter": "SEVEN_DAY",
+      "label": "Weekly limit",
+      "unit": "percent_used",
+      "compact": "7d",
+      "order": 20
+    },
     "hermesMonthly": {
       "provider": "HERMES",
       "meter": "MONTHLY",
-      "label": "Monthly credits",
+      "label": "Monthly limit",
       "unit": "percent_used",
       "compact": "Monthly",
-      "order": 10
+      "order": 30
+    },
+    "hermesTopTier": {
+      "provider": "HERMES",
+      "meter": "TOP_TIER",
+      "label": "Top tier limit",
+      "unit": "percent_used",
+      "compact": "TopTier",
+      "order": 40
     },
     "hermesBalance": {
       "provider": "HERMES",

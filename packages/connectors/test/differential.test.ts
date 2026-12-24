@@ -10,29 +10,24 @@ import { parseCursorPayload } from "../src/cursor.js";
 import { parseOpencodePayload } from "../src/opencode.js";
 import {
   parseAmpPayload,
-  parseClinePayload,
-  parseCodebuffPayload,
-  parseCodebuffSubscriptionPayload,
   parseCommandcodePayload,
   parseCopilotPayload,
   parseCrushPayload,
   parseHermesPayload,
-  parseKilocodePayload,
   parseKiroPayload
 } from "../src/tool-logins.js";
 
 const root = resolve(process.cwd(), "packages/connectors/fixtures");
 const providers = [
   "claude", "codex", "openrouter", "kimi", "cursor", "opencode",
-  "hermes", "commandcode", "cline", "kilocode",
-  "copilot", "amp", "codebuff", "kiro", "crush"
+  "hermes", "commandcode", "copilot", "amp", "kiro", "crush"
 ] as const;
 type Provider = typeof providers[number];
 type Answer = { outcome: "readings" | "rejected"; readings: unknown[] };
 interface Case {
   provider: Provider;
   case: string;
-  reader: "usage" | "credits" | "key" | "subscription";
+  reader: "usage" | "credits" | "key";
   now: string;
   status: number;
   headers: Record<string, string>;
@@ -47,11 +42,8 @@ interface Expected {
 const toolParsers = {
   hermes: parseHermesPayload,
   commandcode: parseCommandcodePayload,
-  cline: parseClinePayload,
-  kilocode: parseKilocodePayload,
   copilot: parseCopilotPayload,
   amp: parseAmpPayload,
-  codebuff: parseCodebuffPayload,
   kiro: parseKiroPayload,
   crush: parseCrushPayload
 };
@@ -120,7 +112,6 @@ describe("shared differential provider corpus", () => {
         expect(spec.now).toBe("2026-08-07T12:00:00.000Z");
         expect(spec.reader).toMatch(
           provider === "openrouter" ? /^(key|credits)$/u
-            : provider === "codebuff" ? /^(usage|subscription)$/u
             : /^usage$/u
         );
         expect([200, 401, 403, 429]).toContain(spec.status);
@@ -128,9 +119,7 @@ describe("shared differential provider corpus", () => {
         expect(spec.fixture === undefined).toBe(Object.hasOwn(spec, "body"));
         const body = spec.fixture === undefined ? spec.body : json<unknown>(resolve(root, spec.fixture));
         // Even error bodies reach the parser. No test-only HTTP status shortcut can hide acceptance.
-        /* Codebuff's subscription is its balance's companion, read by its own parser. */
-        const parse = spec.reader === "subscription" ? parseCodebuffSubscriptionPayload : parsers[provider];
-        const rows = parse(body, spec.now);
+        const rows = parsers[provider](body, spec.now);
         const actual = normalize(rows);
         if (provider in toolParsers) {
           for (const row of normalizeMeters(rows ?? [])) {

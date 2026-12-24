@@ -336,25 +336,24 @@ impl RequestPolicy {
     ) {
         let now_ms = self.clock.map_or(now_ms, |clock| clock().max(now_ms));
         let next = now_ms.saturating_add(BLOCKED_PROVIDER_SECONDS * 1000);
+        let code = provider.slug().to_uppercase().replace('-', "_");
+        // A saved tool's 403 follows the account even when its token rotates.
         let revision = self
             .inner
             .lock()
             .ok()
-            .and_then(|inner| inner.credential_revision.clone());
+            .and_then(|inner| inner.credential_revision.clone())
+            .filter(|_| !denied || crate::reader_registry::login_tool_name(&code).is_none());
         /* The shared lease names the refused login too, so the command line
         tool releases this refusal once the login rotates. */
         if !self.complete_shared(next, 0, revision.as_deref()) {
             return;
         }
-        let code = provider.slug().to_uppercase().replace('-', "_");
         self.mutate_durable(|document| {
             let state = document.providers.entry(provider).or_default();
             state.attempts.remove(account_id);
             state.accounts.insert(account_id.to_string(), next);
-            // A tool's 403 survives account changes. Persist both deadlines together.
-            if denied && crate::reader_registry::login_tool_name(&code).is_some() {
-                state.blocked_until = Some(state.blocked_until.unwrap_or_default().max(next));
-            }
+            state.refusal_revisions.remove(account_id);
             if let Some(revision) = revision {
                 state
                     .refusal_revisions
@@ -981,7 +980,7 @@ mod tests {
     }
 
     #[test]
-    fn denying_a_saved_tool_login_blocks_another_account_after_restart() {
+    fn denying_a_saved_tool_login_only_blocks_that_account_after_restart() {
         let dir = TempDir::new();
         let first = policy(&dir);
         let provider = DetectedProviderId::Hermes;
@@ -989,8 +988,9 @@ mod tests {
         first.refuse_account(provider, "first", NOW, true);
         drop(lease);
         let restarted = policy(&dir);
-        assert!(matches!(restarted.begin(provider, "second", NOW + 60_000),
+        assert!(matches!(restarted.begin(provider, "first", NOW + 60_000),
             Err(GateRejection::Deferred { retry_at }) if retry_at == NOW + 86_400_000));
+        assert!(restarted.begin(provider, "second", NOW + 60_000).is_ok());
     }
 
     #[test]

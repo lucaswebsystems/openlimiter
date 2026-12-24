@@ -377,11 +377,8 @@ mod tests {
             ("CURSOR", "cursor/editor"),
             ("HERMES", "nous/hermes"),
             ("COMMANDCODE", "commandcode/command-code"),
-            ("CLINE", "cline/clinepass"),
-            ("KILOCODE", "kilocode/kilo-code"),
             ("COPILOT", "github/copilot"),
             ("AMP", "amp/amp"),
-            ("CODEBUFF", "codebuff/codebuff"),
             ("KIRO", "kiro/kiro-cli"),
             ("CRUSH", "charm/crush"),
             ("MANUAL", "openlimiter/manual"),
@@ -389,7 +386,7 @@ mod tests {
             assert_eq!(super::spec_id(code), Some(id), "{code}");
         }
         assert_eq!(super::spec_id("UNRECOGNIZED"), None);
-        assert_eq!(super::display_name("KILOCODE"), Some("Kilo Code"));
+        assert_eq!(super::display_name("COPILOT"), Some("GitHub Copilot"));
     }
 
     use super::*;

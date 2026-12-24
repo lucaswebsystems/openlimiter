@@ -32,13 +32,10 @@ import { opencodeConnector } from "./opencode";
 import { openrouterConnector } from "./openrouter";
 import {
   ampConnector,
-  clineConnector,
-  codebuffConnector,
   commandcodeConnector,
   copilotConnector,
   crushConnector,
   hermesConnector,
-  kilocodeConnector,
   kiroConnector
 } from "./tool-logins";
 
@@ -54,11 +51,8 @@ export const connectors: readonly ConnectorContract[] = [
   kimiConnector,
   hermesConnector,
   commandcodeConnector,
-  clineConnector,
-  kilocodeConnector,
   copilotConnector,
   ampConnector,
-  codebuffConnector,
   kiroConnector,
   crushConnector,
   manualConnector

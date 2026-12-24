@@ -1,6 +1,6 @@
 {
   "expected": {
-    "outcome": "rejected",
+    "outcome": "readings",
     "readings": []
   }
 }

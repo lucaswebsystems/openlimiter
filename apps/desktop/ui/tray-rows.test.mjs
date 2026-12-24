@@ -59,7 +59,6 @@ test("the tray gives tool windows the same names as Home", () => {
   assert.equal(windowLabel("PREMIUM", "COPILOT"), "Premium requests");
   assert.equal(windowLabel("FREE", "AMP"), "Amp Free");
   assert.equal(windowLabel("MONTHLY", "KIRO"), "Monthly credits");
-  assert.equal(windowLabel("BALANCE", "KILOCODE"), "Balance");
 });
 
 /** A live row, unless a test says otherwise. */
@@ -98,7 +97,6 @@ const alwaysGreen = () => "green";
 
 test("a tool balance is never pressure or a percent in the tray", () => {
   for (const [provider, currency, label] of [
-    ["KILOCODE", "USD", "$18.25"], ["CODEBUFF", undefined, "18.25 credits"],
     ["CRUSH", undefined, "18.25 credits"], ["CRUSH", "USD", "$18.25"],
   ]) {
     const input = snapshot({ provider, meter: "BALANCE", kind: "money_balance", unit: "CREDITS",

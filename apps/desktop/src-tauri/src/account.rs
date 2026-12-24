@@ -2226,14 +2226,17 @@ pub async fn account_sync_configured_snapshot(
     sync_snapshot(&app, store.inner()).await
 }
 
+async fn sync_timer(view: AppHandle<impl tauri::Runtime>) -> tokio::time::Interval {
+    // An upload sends only what the window shows. Without a view the first
+    // one would fail and the next is five minutes away.
+    let _ = tauri::async_runtime::spawn_blocking(move || crate::desktop_view::first(&view).is_ok()).await;
+    tokio::time::interval(Duration::from_secs(5 * 60))
+}
+
 pub fn spawn_sync(app: AppHandle) {
     tauri::async_runtime::spawn(async move {
-        // An upload sends only what the window shows. Without a view the first
-        // one would fail and the next is five minutes away.
-        let view = app.clone();
-        let _ = tauri::async_runtime::spawn_blocking(move || crate::desktop_view::first(&view).is_ok()).await;
+        let mut interval = sync_timer(app.clone()).await;
         let store = KeyringStore;
-        let mut interval = tokio::time::interval(Duration::from_secs(5 * 60));
         loop {
             interval.tick().await;
             let _ = sync_snapshot(&app, &store).await;
@@ -2768,6 +2771,22 @@ mod tests {
             .build(tauri::generate_context!(test = true)).unwrap();
         crate::desktop_view::test_cache(app.handle()).unwrap();
         app
+    }
+
+    #[tokio::test]
+    async fn first_upload_waits_for_the_first_published_view() {
+        let app = tauri::test::mock_builder()
+            .manage(crate::desktop_view::DesktopView::default())
+            .build(tauri::generate_context!(test = true)).unwrap();
+        let store = InMemorySecrets::new();
+        cache_sync_reading(&store);
+        let mut first = Box::pin(sync_timer(app.handle().clone()));
+        assert!(tokio::time::timeout(Duration::from_millis(50), &mut first).await.is_err());
+        crate::desktop_view::test_cache(app.handle()).unwrap();
+        let mut timer = first.await;
+        tokio::time::timeout(Duration::from_secs(1), timer.tick()).await.unwrap();
+        let upload = prepare_upload(app.handle(), &store, "device", false, false).unwrap().unwrap();
+        assert_eq!(upload.1.usage_samples.len(), 1);
     }
 
     #[test]
@@ -4069,13 +4088,13 @@ mod tests {
             "observedAt": "2026-09-07T11:59:30.000Z", "expiresAt": "2026-09-07T12:04:30.000Z"
         });
         let document = serde_json::json!({ "version": 2, "snapshots": [
-            balance("CODEBUFF", 8.0),
+            balance("COPILOT", 8.0),
             { "provider": "AMP", "meter": "OTHER", "unit": "PERCENT", "value": 3.0 },
             { "provider": "AMP", "meter": "FREE", "unit": "PERCENT", "value": 3.0,
               "observedAt": "2026-09-07T12:01:00.000Z" },
             balance("HERMES", 0.0),
             balance("COMMANDCODE", 15.0),
-            balance("KILOCODE", 18.25),
+            balance("CRUSH", 18.25),
             {
                 "provider": "HERMES", "meter": "MONTHLY", "unit": "PERCENT", "value": 30.0,
                 "accountId": "hermes-personal", "resetAt": "2026-09-30T00:00:00.000Z",
@@ -4088,12 +4107,12 @@ mod tests {
                 "observedAt": "2026-09-07T11:59:30.000Z", "expiresAt": "2026-09-07T12:04:30.000Z"
             },
             {
-                "provider": "KILOCODE", "meter": "OTHER", "unit": "CREDITS", "value": 3.0,
-                "kind": "money_balance", "accountId": "kilocode-personal", "resetAt": null,
+                "provider": "CRUSH", "meter": "OTHER", "unit": "CREDITS", "value": 3.0,
+                "kind": "money_balance", "accountId": "crush-personal", "resetAt": null,
                 "observedAt": "2026-09-07T11:59:30.000Z", "expiresAt": "2026-09-07T12:04:30.000Z"
             }
         ]});
-        let configured = ["HERMES", "COMMANDCODE", "KILOCODE", "CODEX", "AMP", "CODEBUFF"]
+        let configured = ["HERMES", "COMMANDCODE", "CRUSH", "CODEX", "AMP", "COPILOT"]
             .into_iter()
             .map(str::to_string)
             .collect::<HashSet<String>>();
@@ -4107,9 +4126,9 @@ mod tests {
             shown,
             vec![
                 ("COMMANDCODE", "BALANCE", None, Some(15.0), Some("USD")),
+                ("CRUSH", "BALANCE", None, Some(18.25), Some("USD")),
                 ("HERMES", "BALANCE", None, Some(0.0), Some("USD")),
                 ("HERMES", "MONTHLY", Some(30.0), None, None),
-                ("KILOCODE", "BALANCE", None, Some(18.25), Some("USD")),
             ]
         );
     }

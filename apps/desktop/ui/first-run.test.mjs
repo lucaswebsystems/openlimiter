@@ -808,6 +808,18 @@ test("unknown providers never enter the first run rows", () => {
   assert.equal(result.providers.some((entry) => entry.code === "OTHER"), false);
 });
 
+test("Add a tool includes only current readers in directory order", () => {
+  assert.deepEqual(CONNECT_PROVIDERS.map(tool => tool.code), [
+    "CODEX", "CLAUDE", "GEMINI_CLI", "ANTIGRAVITY", "GROK", "KIMI", "OPENCODE", "CURSOR",
+    "HERMES", "COMMANDCODE", "COPILOT", "AMP", "KIRO", "CRUSH",
+  ]);
+  assert.equal(READINGS_COPY.toolLoginLine, "Reads limits with the {name} login on this computer.");
+  for (const tool of CONNECT_PROVIDERS.slice(8)) {
+    assert.equal(tool.line, "Reads limits with the " + tool.name + " login on this computer.");
+  }
+  assert.equal(CONNECT_PROVIDERS.find(tool => tool.code === "AMP").command, "amp login");
+});
+
 test("accepts the future detector aliases for Grok and Kimi", () => {
   const result = normalizeDetections({
     providers: [
@@ -978,7 +990,7 @@ test("a successful empty scan has marked choices, a retry and an API key path", 
   const h = firstScreen([]);
   await h.publish();
   assert.match(h.status.textContent, /did not find|could not find/u);
-  assert.equal(h.providers.querySelectorAll(".first-run-mark").length, 8);
+  assert.equal(h.providers.querySelectorAll(".first-run-mark").length, 14);
   assert.equal(h.providers.querySelector("button").textContent, "Check again");
   assert.match(h.screen.textContent, /Check again/u);
   await h.screen.querySelectorAll("button").find((button) => button.textContent === "Add a key").fire("click");

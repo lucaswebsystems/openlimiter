@@ -16,12 +16,12 @@ import type { ProviderCode } from "@openlimiter/core";
 
 const MARKS_DIRECTORY = path.join(process.cwd(), "packages", "ui", "src", "marks");
 
-// Cursor, Hermes, Command Code, Cline, GitHub Copilot, Amp, Codebuff, Kiro
+// Cursor, Hermes, Command Code, GitHub Copilot, Amp, Kiro
 // and Crush use a text fallback: no official mark with a licence that allows
 // it was found in their own repositories.
 type MarkProvider = Exclude<
   ProviderCode,
-  "CURSOR" | "HERMES" | "COMMANDCODE" | "CLINE" | "COPILOT" | "AMP" | "CODEBUFF" | "KIRO" | "CRUSH"
+  "CURSOR" | "HERMES" | "COMMANDCODE" | "COPILOT" | "AMP" | "KIRO" | "CRUSH"
 > | "DEEPSEEK";
 
 const FILE_BY_PROVIDER: Readonly<Record<MarkProvider, string>> = {
@@ -33,7 +33,6 @@ const FILE_BY_PROVIDER: Readonly<Record<MarkProvider, string>> = {
   OPENCODE: "opencode.svg",
   GROK: "grok.svg",
   KIMI: "kimi.svg",
-  KILOCODE: "kilocode.svg",
   DEEPSEEK: "deepseek.svg",
   MANUAL: "manual.svg",
 };

@@ -1,6 +1,4 @@
-//! The sign ins nine coding tools save on this computer, read so their bars
-//! appear with nothing to paste: Hermes (Nous Portal), Command Code, Cline,
-//! Kilo Code, GitHub Copilot, Amp, Codebuff, Kiro and Crush (Charm Hyper).
+//! Six tools save their sign in on this computer. Read only the active login.
 //!
 //! Every file is read only, bounded and never through a link (`fsx`). Nothing
 //! here writes it, refreshes it or runs the tool: Hermes rotates its refresh
@@ -27,9 +25,6 @@ const MAX_TOKEN_BYTES: usize = 4_096;
 /// Hermes keeps another portal only for development; that token is never sent.
 const NOUS_PORTAL: &str = "https://portal.nousresearch.com";
 
-/// Cline writes its OAuth bearer with this scheme prefix and sends it as is.
-const CLINE_TOKEN_SCHEME: &str = "workos:";
-
 /// The one `apps.json` entry read: the GitHub Copilot OAuth app on github.com
 /// (Crush `oauth/copilot/disk.go`; the client id CodexBar's device flow uses).
 /// An entry for any other host or app, an enterprise one included, is not.
@@ -39,13 +34,12 @@ const COPILOT_APP_KEY: &str = "github.com:Iv1.b507a08c87ecfe98";
 /// with the URL normalized to `https://ampcode.com/` (the Amp CLI bundle).
 const AMP_API_KEY: &str = "apiKey@https://ampcode.com/";
 
-/// The mark of a saved Amp account beside the legacy login. The newer Amp CLI
-/// keeps several accounts and a selection whose format no readable source
-/// confirms, so a file holding one is not read at all.
 const AMP_ACCOUNT_MARK: &str = "#cli-account=";
 
 /// The Kiro CLI's token and profile rows (CodexBar `KiroUsageLimitsAPI.swift`).
 const KIRO_TOKEN_KEY: &str = "kirocli:odic:token";
+const KIRO_SOCIAL_KEY: &str = "kirocli:social:token";
+const BUILDER_PROFILE: &str = "arn:aws:codewhisperer:us-east-1:638616132270:profile/AAAACCCCXXXX";
 const KIRO_PROFILE_KEY: &str = "api.codewhisperer.profile";
 
 /// The largest value read from the Kiro state database.
@@ -54,7 +48,7 @@ const MAX_KIRO_VALUE_BYTES: i64 = 65_536;
 // Deliberately neither Debug nor Serialize: credentials never enter diagnostics.
 pub(crate) struct ToolLogin {
     pub token: Zeroizing<String>,
-    /// A stable account identity the file states, when it states one.
+    /// Command Code states an id. Copilot states a name for the masked label only.
     pub account: Option<String>,
     pub expires_at_ms: Option<u64>,
     /// The one non secret value a request needs beside the token: Kiro's
@@ -63,7 +57,11 @@ pub(crate) struct ToolLogin {
 }
 
 fn token(value: Option<&Value>) -> Option<Zeroizing<String>> {
-    let text = value?.as_str()?.trim();
+    token_text(value?.as_str()?)
+}
+
+fn token_text(text: &str) -> Option<Zeroizing<String>> {
+    let text = text.trim();
     (!text.is_empty() && text.len() <= MAX_TOKEN_BYTES && text.bytes().all(|byte| byte.is_ascii_graphic()))
         .then(|| Zeroizing::new(text.to_string()))
 }
@@ -94,8 +92,12 @@ fn expiry(value: Option<&Value>) -> Option<u64> {
 /// a second Nous login in the pool would make the account ambiguous.
 fn hermes(root: &Map<String, Value>) -> Option<ToolLogin> {
     let nous = object(object(root.get("providers"))?.get("nous"))?;
+    if nous.get("auth_method").and_then(Value::as_str) == Some("anonymous") {
+        return None;
+    }
+    // Hermes mirrors the active login in the pool under device_code.
     if let Some(pool) = root.get("credential_pool").and_then(|pool| pool.get("nous")) {
-        if !pool.as_array()?.is_empty() {
+        if pool.as_array()?.iter().any(|entry| entry.get("source").and_then(Value::as_str) != Some("device_code")) {
             return None;
         }
     }
@@ -125,48 +127,7 @@ fn commandcode(root: &Map<String, Value>) -> Option<ToolLogin> {
     })
 }
 
-/// Cline's `providers.json`: `providers.cline.settings.auth.accessToken`, the
-/// bearer Cline itself sends, `workos:` prefixed. The ClinePass entry and
-/// every other provider beside it are ignored, and so is any stored key.
-fn cline(root: &Map<String, Value>) -> Option<ToolLogin> {
-    let cline = object(object(root.get("providers"))?.get("cline"))?;
-    let auth = object(object(cline.get("settings"))?.get("auth"))?;
-    let stored = token(auth.get("accessToken"))?;
-    let bearer = if stored.starts_with(CLINE_TOKEN_SCHEME) {
-        stored
-    } else {
-        Zeroizing::new(format!("{CLINE_TOKEN_SCHEME}{}", stored.as_str()))
-    };
-    (bearer.len() <= MAX_TOKEN_BYTES).then_some(ToolLogin {
-        token: bearer,
-        account: None,
-        expires_at_ms: None,
-        provider_account_id: None,
-    })
-}
-
-/// Kilo Code (`packages/opencode/src/auth/index.ts`): the `kilo` entry of
-/// `auth.json`, an `oauth` value `{access, refresh, expires, accountId?}`.
-/// A legacy migrated login states `expires: 0`, which means unknown, not past.
-fn kilocode(root: &Map<String, Value>) -> Option<ToolLogin> {
-    let kilo = object(root.get("kilo"))?;
-    if kilo.get("type").and_then(Value::as_str) != Some("oauth") {
-        return None;
-    }
-    Some(ToolLogin {
-        token: token(kilo.get("access"))?,
-        account: None,
-        expires_at_ms: expiry(kilo.get("expires")),
-        provider_account_id: None,
-    })
-}
-
-/// GitHub Copilot's `apps.json`: `{"github.com:<app id>": {"user",
-/// "oauth_token", "githubAppId"}}` (Crush `oauth/copilot/disk.go`). Only the
-/// github.com Copilot app's entry is read; the account is its `user`. The
-/// Copilot CLI's own store (the `copilot-cli` system credential and
-/// `~/.copilot/config.json`) is not read: its format is in the CLI's native
-/// runtime and could not be confirmed from source.
+/// Only the public Copilot app in the older JSON file is eligible.
 fn copilot(root: &Map<String, Value>) -> Option<ToolLogin> {
     let app = object(root.get(COPILOT_APP_KEY))?;
     Some(ToolLogin {
@@ -177,37 +138,19 @@ fn copilot(root: &Map<String, Value>) -> Option<ToolLogin> {
     })
 }
 
-/// Amp's file secret storage, `secrets.json` in its data folder: a flat map of
-/// `${name}@${url}` to the secret (`gf4` in the Amp CLI bundle). Only the API
-/// key for the public server is read, and only from a file that holds no
-/// saved multi account login beside it.
+/// One public key, with or without the account suffix. A second makes the login ambiguous.
 fn amp(root: &Map<String, Value>) -> Option<ToolLogin> {
-    if root.keys().any(|key| key.contains(AMP_ACCOUNT_MARK)) {
+    let mut keys = root.iter().filter(|(name, _)| {
+        name.strip_prefix(AMP_API_KEY).is_some_and(|suffix| suffix.is_empty() ||
+            suffix.strip_prefix(AMP_ACCOUNT_MARK).is_some_and(|account| !account.is_empty()))
+    });
+    let (_, key) = keys.next()?;
+    if keys.next().is_some() {
         return None;
     }
     Some(ToolLogin {
-        token: token(root.get(AMP_API_KEY))?,
+        token: token(Some(key))?,
         account: None,
-        expires_at_ms: None,
-        provider_account_id: None,
-    })
-}
-
-/// Codebuff's `credentials.json`: the `default` profile's `authToken`, its
-/// account the profile's `id` (`cli/src/utils/auth.ts`). A profile whose token
-/// moved to the system keychain (`tokenStore: "keychain"`) has none here.
-fn codebuff(root: &Map<String, Value>) -> Option<ToolLogin> {
-    if root.iter().any(|(name, profile)| name != "default" &&
-        (profile.get("authToken").is_some() || profile.get("tokenStore").is_some())) {
-        return None;
-    }
-    let profile = object(root.get("default"))?;
-    if profile.get("tokenStore").and_then(Value::as_str) == Some("keychain") {
-        return None;
-    }
-    Some(ToolLogin {
-        token: token(profile.get("authToken"))?,
-        account: short_text(profile, "id"),
         expires_at_ms: None,
         provider_account_id: None,
     })
@@ -219,6 +162,12 @@ fn codebuff(root: &Map<String, Value>) -> Option<ToolLogin> {
 /// an environment variable (`$NAME`) is not a key and is not read.
 fn crush(root: &Map<String, Value>) -> Option<ToolLogin> {
     let hyper = object(object(root.get("providers"))?.get("hyper"))?;
+    if let Some(base) = hyper.get("base_url") {
+        let base = base.as_str()?.trim_end_matches('/');
+        if !matches!(base, "https://hyper.charm.land" | "https://hyper.charm.land/v1") {
+            return None;
+        }
+    }
     if let Some(oauth) = hyper.get("oauth") {
         let oauth = oauth.as_object()?;
         if hyper.contains_key("api_key") && hyper.get("api_key") != oauth.get("access_token") {
@@ -242,21 +191,15 @@ fn crush(root: &Map<String, Value>) -> Option<ToolLogin> {
 }
 
 /// Bound the returned bytes without hiding a second row for the same key.
-fn kiro_value(db: &Connection, sql: &str, key: &str) -> Option<Zeroizing<String>> {
+fn kiro_value(db: &Connection, sql: &str, key: &str) -> Option<Option<Zeroizing<String>>> {
     let mut statement = db.prepare(sql).ok()?;
     let mut rows = statement.query(rusqlite::params![key, MAX_KIRO_VALUE_BYTES]).ok()?;
-    let value = Zeroizing::new(rows.next().ok()??.get::<_, String>(0).ok()?);
-    rows.next().ok()?.is_none().then_some(value)
+    let Some(row) = rows.next().ok()? else { return Some(None) };
+    let value = Zeroizing::new(row.get::<_, String>(0).ok()?);
+    rows.next().ok()?.is_none().then_some(Some(value))
 }
 
-/// The Kiro CLI's `data.sqlite3`: table `auth_kv`, key `kirocli:odic:token`,
-/// a JSON token with `access_token` and an RFC3339 `expires_at` (the token
-/// layout of the Amazon Q Developer CLI, `auth/builder_id.rs`, which Kiro's
-/// CLI continues); table `state`, key `api.codewhisperer.profile`, a JSON
-/// profile whose `arn` the usage request names. Opened read only on the live
-/// database and its WAL, never copied, never written, never refreshed. The
-/// account is the profile.
-fn kiro(path: &Path) -> Option<ToolLogin> {
+fn login_database(path: &Path) -> Option<Connection> {
     let metadata = std::fs::symlink_metadata(path).ok()?;
     if !metadata.is_file() || metadata.file_type().is_symlink() {
         return None;
@@ -268,7 +211,33 @@ fn kiro(path: &Path) -> Option<ToolLogin> {
     )
     .ok()?;
     db.busy_timeout(Duration::from_millis(250)).ok()?;
-    kiro_login(&db, || ())
+    Some(db)
+}
+
+/// Only schema zero stores a plain token. Count other rows before accepting it.
+fn copilot_database(path: &Path) -> Option<ToolLogin> {
+    let db = login_database(path)?;
+    // A display name is optional and never identifies the account.
+    let label = if db.prepare("SELECT username FROM oauth_tokens LIMIT 0").is_ok() {
+        "CASE WHEN length(CAST(username AS BLOB)) <= 256 THEN username END"
+    } else {
+        "NULL"
+    };
+    let mut statement = db.prepare(&format!(
+        "SELECT CASE WHEN token_schema_version = 0 AND length(CAST(token AS BLOB)) <= ?1
+                     THEN CAST(token AS TEXT) END, {label}
+         FROM oauth_tokens WHERE auth_authority = 'github.com' LIMIT 2"
+    )).ok()?;
+    let mut rows = statement.query([MAX_TOKEN_BYTES as i64]).ok()?;
+    let row = rows.next().ok()??;
+    let access = token_text(row.get_ref(0).ok()?.as_str().ok()?)?;
+    let account = row.get::<_, Option<String>>(1).ok()?;
+    rows.next().ok()?.is_none().then_some(ToolLogin {
+        token: access,
+        account,
+        expires_at_ms: None,
+        provider_account_id: None,
+    })
 }
 
 /// The token and the profile from one committed state of the database. Both
@@ -279,24 +248,36 @@ fn kiro(path: &Path) -> Option<ToolLogin> {
 /// committed: dropping the connection ends it.
 fn kiro_login(db: &Connection, between: impl FnOnce()) -> Option<ToolLogin> {
     db.execute_batch("BEGIN").ok()?;
-    let token_text = kiro_value(
-        db,
-        "SELECT CASE WHEN length(CAST(value AS BLOB)) <= ?2 THEN value END FROM auth_kv WHERE key = ?1",
-        KIRO_TOKEN_KEY,
-    )?;
+    const TOKEN_SQL: &str =
+        "SELECT CASE WHEN length(CAST(value AS BLOB)) <= ?2 THEN value END FROM auth_kv WHERE key = ?1";
+    // A damaged or duplicated primary row must not select another login.
+    let (token_text, social) = match kiro_value(db, TOKEN_SQL, KIRO_TOKEN_KEY)? {
+        Some(value) => (value, false),
+        None => (kiro_value(db, TOKEN_SQL, KIRO_SOCIAL_KEY)??, true),
+    };
     between();
-    let profile_text = kiro_value(
+    let saved = serde_json::from_str::<crate::strict_json::StrictValue>(&token_text).ok()?.0;
+    let saved = saved.as_object()?;
+    let arn = if social {
+        short_text(saved, "profile_arn")?
+    } else if let Some(profile_text) = kiro_value(
         db,
         "SELECT CASE WHEN length(CAST(value AS BLOB)) <= ?2 THEN value END FROM state WHERE key = ?1",
         KIRO_PROFILE_KEY,
-    )?;
-    let saved: Value = serde_json::from_str::<crate::strict_json::StrictValue>(&token_text).ok()?.0;
-    let saved = saved.as_object()?;
-    let profile: Value = serde_json::from_str::<crate::strict_json::StrictValue>(&profile_text).ok()?.0;
-    let arn = short_text(profile.as_object()?, "arn")?;
+    )? {
+        let profile = serde_json::from_str::<crate::strict_json::StrictValue>(&profile_text).ok()?.0;
+        short_text(profile.as_object()?, "arn")?
+    } else {
+        if let Some(start) = saved.get("start_url").filter(|value| !value.is_null()) {
+            if !matches!(start.as_str()?, "" | "https://view.awsapps.com/start" | "https://view.awsapps.com/start/") {
+                return None;
+            }
+        }
+        BUILDER_PROFILE.to_string()
+    };
     Some(ToolLogin {
         token: token(saved.get("access_token"))?,
-        account: Some(arn.clone()),
+        account: None,
         expires_at_ms: expiry(saved.get("expires_at")),
         provider_account_id: Some(arn),
     })
@@ -308,13 +289,18 @@ pub(crate) fn read(provider: DetectedProviderId, path: &Path) -> Option<ToolLogi
     let parse: fn(&Map<String, Value>) -> Option<ToolLogin> = match provider {
         DetectedProviderId::Hermes => hermes,
         DetectedProviderId::Commandcode => commandcode,
-        DetectedProviderId::Cline => cline,
-        DetectedProviderId::Kilocode => kilocode,
-        DetectedProviderId::Copilot => copilot,
+        DetectedProviderId::Copilot => {
+            // A present database supersedes apps.json even if it cannot be read.
+            let database = path.with_file_name("auth.db");
+            match std::fs::symlink_metadata(&database) {
+                Ok(_) => return copilot_database(&database),
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => copilot,
+                Err(_) => return None,
+            }
+        }
         DetectedProviderId::Amp => amp,
-        DetectedProviderId::Codebuff => codebuff,
         DetectedProviderId::Crush => crush,
-        DetectedProviderId::Kiro => return kiro(path),
+        DetectedProviderId::Kiro => return kiro_login(&login_database(path)?, || ()),
         DetectedProviderId::Claude
         | DetectedProviderId::Codex
         | DetectedProviderId::Antigravity
@@ -343,9 +329,39 @@ mod tests {
     }
 
     #[test]
+    fn hermes_guests_and_manual_pool_entries_are_not_a_single_login() {
+        for source in ["manual", "manual:device_code"] {
+            let root = serde_json::json!({
+                "providers":{"nous":{"access_token":"first"}},
+                "credential_pool":{"nous":[{"source":"device_code"},{"source":source}]}
+            });
+            assert!(login(DetectedProviderId::Hermes, &root.to_string()).is_none());
+        }
+        assert!(login(DetectedProviderId::Hermes,
+            r#"{"providers":{"nous":{"auth_method":"anonymous","access_token":"guest"}}}"#).is_none());
+    }
+
+    #[test]
+    fn crush_only_reads_the_hyper_address() {
+        for url in ["https://hyper.charm.land.invalid", "", "https://elsewhere.invalid"] {
+            let root = serde_json::json!({"providers":{"hyper":{"api_key":"synthetic","base_url":url}}});
+            assert!(login(DetectedProviderId::Crush, &root.to_string()).is_none(), "{url}");
+        }
+        assert!(login(DetectedProviderId::Crush,
+            r#"{"providers":{"hyper":{"api_key":"synthetic","base_url":"https://hyper.charm.land/v1"}}}"#).is_some());
+    }
+
+    #[test]
+    fn amp_reads_one_named_account() {
+        assert!(login(DetectedProviderId::Amp,
+            r#"{"apiKey@https://ampcode.com/#cli-account=a":"first","apiKey@https://ampcode.com/#cli-account=b":"second"}"#).is_none());
+        let saved = login(DetectedProviderId::Amp, r#"{"apiKey@https://ampcode.com/#cli-account=a":"one"}"#);
+        assert_eq!(saved.unwrap().token.as_str(), "one");
+    }
+
+    #[test]
     fn ambiguous_logins_do_not_choose_an_account() {
         for (provider, text) in [
-            (DetectedProviderId::Codebuff, r#"{"default":{"authToken":"first"},"other":{"authToken":"second"}}"#),
             (DetectedProviderId::Hermes, r#"{"providers":{"nous":{"access_token":"first"}},"credential_pool":{"nous":[{"access_token":"second"}]}}"#),
             (DetectedProviderId::Crush, r#"{"providers":{"hyper":{"oauth":{"access_token":"first"},"api_key":"second"}}}"#),
             (DetectedProviderId::Commandcode, r#"{"apiKey":"first","apiKey":"second"}"#),
@@ -358,7 +374,7 @@ mod tests {
     fn hermes_reads_only_the_nous_login_of_the_public_portal() {
         let found = login(
             DetectedProviderId::Hermes,
-            r#"{"version":1,"active_provider":"nous","providers":{"nous":{"access_token":"hermes-token","refresh_token":"never-read","expires_at":"2026-08-07T13:00:00+00:00","portal_base_url":"https://portal.nousresearch.com/"},"openai":{"access_token":"other"}},"credential_pool":{"nous":[]}}"#,
+            r#"{"version":1,"active_provider":"nous","providers":{"nous":{"access_token":"hermes-token","refresh_token":"never-read","expires_at":"2026-08-07T13:00:00+00:00","portal_base_url":"https://portal.nousresearch.com/"},"openai":{"access_token":"other"}},"credential_pool":{"nous":[{"source":"device_code","access_token":"hermes-token","expires_at":"2026-08-07T13:00:00+00:00"}]}}"#,
         )
         .expect("nous login");
         assert_eq!(found.token.as_str(), "hermes-token");
@@ -390,40 +406,14 @@ mod tests {
     }
 
     #[test]
-    fn cline_reads_the_cline_entry_and_keeps_the_workos_scheme() {
-        let file = |settings: &str| {
-            format!(r#"{{"providers":{{"cline":{{"settings":{settings}}},"cline-pass":{{"settings":{{"auth":{{"accessToken":"other"}}}}}}}}}}"#)
-        };
-        let prefixed = login(DetectedProviderId::Cline, &file(r#"{"auth":{"accessToken":"workos:abc"}}"#)).unwrap();
-        assert_eq!(prefixed.token.as_str(), "workos:abc");
-        let bare = login(DetectedProviderId::Cline, &file(r#"{"auth":{"accessToken":" abc "}}"#)).unwrap();
-        assert_eq!(bare.token.as_str(), "workos:abc");
-        for refused in [
-            file(r#"{"apiKey":"a-key"}"#),
-            file(r#"{"auth":{"accessToken":"  "}}"#),
-            r#"{"providers":{"cline-pass":{"settings":{"auth":{"accessToken":"other"}}}}}"#.to_string(),
-        ] {
-            assert!(login(DetectedProviderId::Cline, &refused).is_none(), "{refused}");
-        }
-    }
-
-    #[test]
-    fn kilo_reads_only_its_oauth_entry_and_a_zero_expiry_is_unknown() {
-        let found = login(
-            DetectedProviderId::Kilocode,
-            r#"{"kilo":{"type":"oauth","access":"kilo-token","refresh":"kilo-token","expires":1786107600000},"openai":{"type":"api","key":"other"}}"#,
-        )
-        .unwrap();
-        assert_eq!(found.token.as_str(), "kilo-token");
-        assert_eq!(found.expires_at_ms, Some(1_786_107_600_000));
-        let legacy = login(
-            DetectedProviderId::Kilocode,
-            r#"{"kilo":{"type":"oauth","access":"kilo-token","refresh":"","expires":0,"accountId":"org"}}"#,
-        )
-        .unwrap();
-        assert_eq!(legacy.expires_at_ms, None);
-        assert!(login(DetectedProviderId::Kilocode, r#"{"kilo":{"type":"api","key":"k"}}"#).is_none());
-        assert!(login(DetectedProviderId::Kilocode, r#"{"openai":{"type":"oauth","access":"x","refresh":"x","expires":1}}"#).is_none());
+    fn copilot_does_not_need_a_name_to_read_a_single_login() {
+        let dir = TempDir::new();
+        let db = Connection::open(dir.path().join("auth.db")).unwrap();
+        db.execute_batch("CREATE TABLE oauth_tokens(auth_authority TEXT, token_schema_version INTEGER, token BLOB);
+            INSERT INTO oauth_tokens VALUES ('github.com',0,CAST('current' AS BLOB));").unwrap();
+        let found = read(DetectedProviderId::Copilot, &dir.path().join("apps.json")).expect("one login");
+        assert_eq!(found.token.as_str(), "current");
+        assert!(found.account.is_none());
     }
 
     #[test]
@@ -461,23 +451,6 @@ mod tests {
         ] {
             assert!(login(DetectedProviderId::Amp, refused).is_none(), "{refused}");
         }
-    }
-
-    #[test]
-    fn codebuff_reads_the_default_profile_and_not_a_keychain_pointer() {
-        let found = login(
-            DetectedProviderId::Codebuff,
-            r#"{"default":{"id":"user-1","name":"","authToken":"cb-token","fingerprintId":"fp"}}"#,
-        )
-        .expect("token");
-        assert_eq!(found.token.as_str(), "cb-token");
-        assert_eq!(found.account.as_deref(), Some("user-1"));
-        assert!(login(
-            DetectedProviderId::Codebuff,
-            r#"{"default":{"id":"user-1","tokenStore":"keychain"}}"#
-        )
-        .is_none());
-        assert!(login(DetectedProviderId::Codebuff, r#"{"other":{"authToken":"x"}}"#).is_none());
     }
 
     #[test]
@@ -531,6 +504,40 @@ mod tests {
     }
 
     #[test]
+    fn kiro_social_requires_its_own_profile() {
+        let dir = TempDir::new();
+        let path = dir.path().join("data.sqlite3");
+        kiro_database(&path, None, Some(r#"{"arn":"unrelated"}"#));
+        let db = Connection::open(&path).unwrap();
+        db.execute("INSERT INTO auth_kv VALUES ('kirocli:social:token', ?1)", [r#"{"access_token":"social"}"#]).unwrap();
+        assert!(read(DetectedProviderId::Kiro, &path).is_none());
+        let arn = "arn:aws:codewhisperer:us-east-1:123456789012:profile/SOCIAL";
+        let saved = serde_json::json!({"access_token":"social","profile_arn":arn});
+        db.execute("UPDATE auth_kv SET value = ?1", [saved.to_string()]).unwrap();
+        let found = read(DetectedProviderId::Kiro, &path).expect("social login");
+        assert_eq!(found.provider_account_id.as_deref(), Some(arn));
+        db.execute("INSERT INTO auth_kv VALUES ('kirocli:odic:token', 'broken')", []).unwrap();
+        assert!(read(DetectedProviderId::Kiro, &path).is_none());
+    }
+
+    #[test]
+    fn kiro_only_defaults_a_public_builder_profile() {
+        for start in ["", "https://view.awsapps.com/start", "https://private.invalid/start", "///"] {
+            let dir = TempDir::new();
+            let path = dir.path().join("data.sqlite3");
+            let saved = serde_json::json!({"access_token":"builder","start_url":start});
+            kiro_database(&path, Some(&saved.to_string()), None);
+            let found = read(DetectedProviderId::Kiro, &path);
+            if start.contains("private") || start == "///" {
+                assert!(found.is_none());
+            } else {
+                assert_eq!(found.expect("Builder ID").provider_account_id.as_deref(),
+                    Some("arn:aws:codewhisperer:us-east-1:638616132270:profile/AAAACCCCXXXX"));
+            }
+        }
+    }
+
+    #[test]
     fn kiro_reads_its_token_and_profile_read_only() {
         let dir = TempDir::new();
         let path = dir.path().join("data.sqlite3");
@@ -544,10 +551,10 @@ mod tests {
         assert_eq!(found.token.as_str(), "kiro-token");
         assert_eq!(found.expires_at_ms, Some(1_786_107_600_000));
         assert_eq!(found.provider_account_id.as_deref(), Some(arn));
-        assert_eq!(found.account.as_deref(), Some(arn));
+        assert_eq!(found.account, None);
         let missing = dir.path().join("no-profile.sqlite3");
         kiro_database(&missing, Some(r#"{"access_token":"kiro-token"}"#), None);
-        assert!(read(DetectedProviderId::Kiro, &missing).is_none());
+        assert!(read(DetectedProviderId::Kiro, &missing).is_some());
         let not_a_database = dir.path().join("plain.sqlite3");
         std::fs::write(&not_a_database, "not sqlite").unwrap();
         assert!(read(DetectedProviderId::Kiro, &not_a_database).is_none());

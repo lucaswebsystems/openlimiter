@@ -16,8 +16,8 @@
 # US dollars. Nous documents none of this. The address is a Rust constant in
 # apps/desktop/src-tauri/src/net.rs and is deliberately absent from this file.
 #
-# Not read: usage window plans (usage_window.gauges), whose gauge format this
-# build has not verified; such an account shows its top up balance only.
+# A device_code pool entry mirrors providers.nous. Guests have no account.
+# Window plans state usage in basis points instead of a monthly allowance.
 
 provider_id: nous
 product_id: hermes
@@ -47,6 +47,7 @@ directory:
   label: Hermes
   connectorId: hermes
   access: automatic
+  loginCommand: hermes auth login
 
 source:
   docs_url: https://github.com/NousResearch/hermes-agent/blob/main/hermes_cli/nous_account.py
@@ -96,9 +97,51 @@ honesty:
   automation_risk: high
   verification: UNVERIFIED
 
+provenance:
+  endpoint_terms: unreviewed
+  terms_note: The Nous Portal terms have not been reviewed for this internal address.
+  sources:
+    - name: Hermes Agent
+      repository: NousResearch/hermes-agent
+      files:
+        - hermes_cli/nous_account.py
+        - hermes_cli/auth_nous.py
+        - agent/credential_pool/seeding.py
+        - agent/usage_gauges.py
+        - agent/billing_usage.py
+      licence: MIT
+  mark: initials
+  mark_licence: null
+
 meters:
+  - id: daily
+    label: Daily limit
+    kind: subscription_quota
+    unit: percent_used
+    scope: account
+    window:
+      kind: calendar_day
+    source_format: json_path
+    source_path: usage_window.gauges.used_bp
+    reset_path: usage_window.gauges.resets_at_ms
+    reset_encoding: unix_milliseconds
+    optional: true
+    meter_code: DAILY
+  - id: weekly
+    label: Weekly limit
+    kind: subscription_quota
+    unit: percent_used
+    scope: account
+    window:
+      kind: calendar_week
+    source_format: json_path
+    source_path: usage_window.gauges.used_bp
+    reset_path: usage_window.gauges.resets_at_ms
+    reset_encoding: unix_milliseconds
+    optional: true
+    meter_code: SEVEN_DAY
   - id: monthly
-    label: Monthly credits
+    label: Monthly limit
     kind: subscription_quota
     unit: percent_used
     scope: account
@@ -110,6 +153,19 @@ meters:
     reset_encoding: iso8601
     optional: true
     meter_code: MONTHLY
+  - id: top_tier
+    label: Top tier limit
+    kind: subscription_quota
+    unit: percent_used
+    scope: account
+    window:
+      kind: provider_defined
+    source_format: json_path
+    source_path: usage_window.gauges.used_bp
+    reset_path: usage_window.gauges.resets_at_ms
+    reset_encoding: unix_milliseconds
+    optional: true
+    meter_code: TOP_TIER
   - id: balance
     label: Purchased credits
     kind: credits

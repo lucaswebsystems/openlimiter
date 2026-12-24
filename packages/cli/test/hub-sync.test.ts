@@ -261,7 +261,7 @@ describe("usageSamplesFromSnapshots", () => {
 
 describe("stated money balances", () => {
   it("keeps only the newest window per tool login and refuses mismatched units", () => {
-    const row = usageSnapshot({ provider: "CODEBUFF", meter: "SEVEN_DAY", accountId: "work" });
+    const row = usageSnapshot({ provider: "COPILOT", meter: "CHAT", accountId: "work" });
     const rows = usageSamplesFromSnapshots([
       row, { ...row, accountId: "home" }, { ...row, observedAt: NOW, value: 12 },
       { ...row, meter: "BALANCE", kind: "money_balance", unit: "CREDITS", currency: "USD" },
@@ -271,7 +271,7 @@ describe("stated money balances", () => {
   });
 
   it("syncs the balance a tool states in money with its amount and currency, zero included", () => {
-    const balance = (provider: "HERMES" | "COMMANDCODE" | "KILOCODE", value: number) => usageSnapshot({
+    const balance = (provider: "HERMES" | "COMMANDCODE" | "CRUSH", value: number) => usageSnapshot({
       provider,
       meter: "BALANCE",
       value,
@@ -284,14 +284,14 @@ describe("stated money balances", () => {
     const rows = usageSamplesFromSnapshots([
       balance("HERMES", 0),
       balance("COMMANDCODE", 15),
-      balance("KILOCODE", 18.25),
-      (({ currency: _currency, ...rest }) => ({ ...rest, meter: "NO_CURRENCY" }))(balance("KILOCODE", 3)),
+      balance("CRUSH", 18.25),
+      (({ currency: _currency, ...rest }) => ({ ...rest, meter: "NO_CURRENCY" }))(balance("CRUSH", 3)),
       usageSnapshot({ provider: "CODEX", meter: "CREDITS", unit: "CREDITS", value: 40 }),
     ], NOW);
     expect(rows.map((row) => [row.provider, row.meter, row.usage_percent, row.amount, row.currency])).toEqual([
       ["HERMES", "BALANCE", null, 0, "USD"],
       ["COMMANDCODE", "BALANCE", null, 15, "USD"],
-      ["KILOCODE", "BALANCE", null, 18.25, "USD"],
+      ["CRUSH", "BALANCE", null, 18.25, "USD"],
     ]);
   });
 });

@@ -1248,7 +1248,34 @@ fn parse_hermes(body: &str, now_ms: u64, account_id: &str) -> Option<Vec<Snapsho
     let root = root.as_object()?;
     let observed_at = iso_from_epoch_ms(now_ms)?;
     let mut snapshots = Vec::new();
-    if let Some(subscription) = root.get("subscription").and_then(Value::as_object) {
+    if let Some(gauges) = root.get("usage_window").and_then(|window| window.get("gauges")).and_then(Value::as_array) {
+        for gauge in gauges {
+            if !matches!(gauge.get("scope").and_then(Value::as_str), Some("all" | "top_tier")) {
+                continue;
+            }
+            let (meter, seconds) = match gauge.get("id").and_then(Value::as_str) {
+                Some("day") => ("DAILY", Some(86_400)),
+                Some("week") => ("SEVEN_DAY", Some(604_800)),
+                Some("month") => ("MONTHLY", Some(MONTH_SECONDS)),
+                Some("top_tier") => ("TOP_TIER", None),
+                _ => continue,
+            };
+            let Some(used) = gauge.get("used_bp").and_then(Value::as_u64).filter(|bp| *bp <= 10_000) else {
+                continue;
+            };
+            let Some(reset) = gauge.get("resets_at_ms").and_then(Value::as_u64)
+                .filter(|ms| (1..=8_640_000_000_000_000).contains(ms)) else { continue };
+            if snapshots.iter().any(|row: &Snapshot| row.meter == meter) {
+                continue;
+            }
+            snapshots.push(tool_percent(
+                "HERMES", meter, used as f64 / 100.0,
+                SnapshotWindow { kind: "fixed".to_string(), duration_seconds: seconds },
+                future_epoch_seconds(reset as f64 / 1_000.0, now_ms, Some(seconds.unwrap_or(MONTH_SECONDS) * 2 + CLOCK_SKEW_SECONDS)),
+                &observed_at, account_id,
+            ));
+        }
+    } else if let Some(subscription) = root.get("subscription").and_then(Value::as_object) {
         let cap = finite(subscription.get("monthly_credits")).filter(|cap| *cap > 0.0);
         let remaining = finite(subscription.get("credits_remaining"));
         if let (Some(cap), Some(remaining)) = (cap, remaining) {
@@ -1264,10 +1291,7 @@ fn parse_hermes(body: &str, now_ms: u64, account_id: &str) -> Option<Vec<Snapsho
                     "HERMES",
                     "MONTHLY",
                     percent,
-                    SnapshotWindow {
-                        kind: "fixed".to_string(),
-                        duration_seconds: Some(MONTH_SECONDS),
-                    },
+                    month_window(),
                     reset_at,
                     &observed_at,
                     account_id,
@@ -1309,8 +1333,9 @@ fn parse_commandcode(body: &str, now_ms: u64, account_id: &str) -> Option<Vec<Sn
     let credits = root.get("credits")?.as_object()?;
     let parts: Vec<f64> = ["monthlyCredits", "purchasedCredits", "freeCredits"]
         .iter()
-        .filter_map(|name| finite(credits.get(*name)))
-        .collect();
+        .filter_map(|name| credits.get(*name))
+        .map(|value| finite(Some(value)).filter(|part| *part >= 0.0))
+        .collect::<Option<_>>()?;
     if parts.is_empty() {
         return None;
     }
@@ -1340,57 +1365,9 @@ fn parse_commandcode(body: &str, now_ms: u64, account_id: &str) -> Option<Vec<Sn
             account_id,
         ));
     }
-    let total: f64 = parts.iter().map(|part| part.max(0.0)).sum();
+    let total: f64 = parts.iter().sum();
     snapshots.push(tool_balance("COMMANDCODE", total, &observed_at, account_id)?);
     Some(snapshots)
-}
-
-/// ClinePass's limits (CodexBar `clinepass.ts`, oh-my-pi `cline-pass.ts`):
-/// `{"success": true, "data": {"limits": [{"type", "percentUsed",
-/// "resetsAt"}]}}`, of which `five_hour`, `weekly` and `monthly` are read.
-/// An unknown type is skipped; a known one without a numeric percentage
-/// costs the whole reply.
-fn parse_cline(body: &str, now_ms: u64, account_id: &str) -> Option<Vec<Snapshot>> {
-    let root: Value = serde_json::from_str(body).ok()?;
-    if root.get("success")?.as_bool()? != true {
-        return None;
-    }
-    let limits = root.get("data")?.as_object()?.get("limits")?.as_array()?;
-    let observed_at = iso_from_epoch_ms(now_ms)?;
-    let mut snapshots: Vec<Snapshot> = Vec::new();
-    for limit in limits {
-        let limit = limit.as_object()?;
-        let (meter, seconds) = match limit.get("type")?.as_str()? {
-            "five_hour" => ("FIVE_HOUR", 18_000),
-            "weekly" => ("SEVEN_DAY", 604_800),
-            "monthly" => ("MONTHLY", MONTH_SECONDS),
-            _ => continue,
-        };
-        let percent = finite(limit.get("percentUsed"))?.clamp(0.0, 100.0);
-        let reset_at = match limit.get("resetsAt") {
-            None | Some(Value::Null) => None,
-            Some(Value::String(text)) => {
-                future_rfc3339(text, now_ms, seconds * 2 + CLOCK_SKEW_SECONDS)
-            }
-            Some(_) => return None,
-        };
-        if snapshots.iter().any(|row| row.meter == meter) {
-            continue;
-        }
-        snapshots.push(tool_percent(
-            "CLINE",
-            meter,
-            percent,
-            SnapshotWindow {
-                kind: "rolling".to_string(),
-                duration_seconds: Some(seconds),
-            },
-            reset_at,
-            &observed_at,
-            account_id,
-        ));
-    }
-    (!snapshots.is_empty()).then_some(snapshots)
 }
 
 /// One Copilot quota snapshot as a percentage used, or None when it draws no
@@ -1398,14 +1375,8 @@ fn parse_cline(body: &str, now_ms: u64, account_id: &str) -> Option<Vec<Snapshot
 /// `percent_remaining` is preferred; without it, `remaining` of `entitlement`
 /// (CodexBar `CopilotUsageModels.swift`).
 fn copilot_used_percent(snapshot: &Map<String, Value>) -> Option<f64> {
-    if snapshot.get("unlimited").and_then(Value::as_bool) == Some(true) {
-        return None;
-    }
     let entitlement = finite(snapshot.get("entitlement"));
     let remaining = finite(snapshot.get("remaining"));
-    if entitlement == Some(0.0) && remaining == Some(0.0) {
-        return None;
-    }
     let percent_remaining = finite(snapshot.get("percent_remaining")).or_else(|| {
         let (entitlement, remaining) = (entitlement?, remaining?);
         (entitlement > 0.0).then(|| remaining / entitlement * 100.0)
@@ -1435,40 +1406,51 @@ fn date_or_instant(value: Option<&Value>, now_ms: u64, max_ahead_seconds: u64) -
 /// and `CopilotUsageModels.swift`): `quota_snapshots.premium_interactions`
 /// and `quota_snapshots.chat`, each used percent = 100 minus
 /// `percent_remaining`, reset at `quota_reset_date`. An unlimited snapshot
-/// draws no bar; an ended subscription and a reply with no bar are not read.
+/// draws no bar. Free accounts may instead state two remaining counts.
 fn parse_copilot(body: &str, now_ms: u64, account_id: &str) -> Option<Vec<Snapshot>> {
     let root: Value = serde_json::from_str(body).ok()?;
     let root = root.as_object()?;
     if root.get("access_type_sku").and_then(Value::as_str) == Some("subscription_ended") {
         return None;
     }
-    let snapshots = root.get("quota_snapshots")?.as_object()?;
+    let free = root.get("access_type_sku").and_then(Value::as_str) == Some("free_limited_copilot")
+        && !root.contains_key("quota_snapshots");
     let observed_at = iso_from_epoch_ms(now_ms)?;
     let reset_at = date_or_instant(
-        root.get("quota_reset_date"),
+        root.get(if free { "limited_user_reset_date" } else { "quota_reset_date" }),
         now_ms,
         MONTH_SECONDS * 2 + CLOCK_SKEW_SECONDS,
     );
     let mut rows = Vec::new();
-    for (name, meter) in [("premium_interactions", "PREMIUM"), ("chat", "CHAT")] {
-        let Some(percent) = snapshots
-            .get(name)
-            .and_then(Value::as_object)
-            .and_then(copilot_used_percent)
-        else {
-            continue;
-        };
-        rows.push(tool_percent(
-            "COPILOT",
-            meter,
-            percent,
-            month_window(),
-            reset_at.clone(),
-            &observed_at,
-            account_id,
-        ));
+    let mut no_limit = false;
+    let mut add = |meter: &str, percent| rows.push(tool_percent(
+        "COPILOT", meter, percent, month_window(), reset_at.clone(), &observed_at, account_id,
+    ));
+    if free {
+        let limits = root.get("monthly_quotas")?.as_object()?;
+        let remaining = root.get("limited_user_quotas")?.as_object()?;
+        for (name, meter) in [("chat", "CHAT"), ("completions", "COMPLETIONS")] {
+            let Some(limit) = finite(limits.get(name)) else { continue };
+            let Some(left) = finite(remaining.get(name)) else { continue };
+            if limit > 0.0 {
+                add(meter, (100.0 - left / limit * 100.0).clamp(0.0, 100.0));
+            } else if limit == 0.0 && left == 0.0 {
+                no_limit = true;
+            }
+        }
+    } else {
+        let snapshots = root.get("quota_snapshots")?.as_object()?;
+        for (name, meter) in [("premium_interactions", "PREMIUM"), ("chat", "CHAT")] {
+            let Some(snapshot) = snapshots.get(name).and_then(Value::as_object) else { continue };
+            if snapshot.get("unlimited").and_then(Value::as_bool) == Some(true)
+                || finite(snapshot.get("entitlement")) == Some(0.0) {
+                no_limit = true;
+            } else if let Some(percent) = copilot_used_percent(snapshot) {
+                add(meter, percent);
+            }
+        }
     }
-    (!rows.is_empty()).then_some(rows)
+    (no_limit || !rows.is_empty()).then_some(rows)
 }
 
 /// A dollar amount as the Amp CLI prints it: digits with optional thousands
@@ -1491,11 +1473,11 @@ fn amp_amount(text: &str) -> Option<f64> {
 /// {"displayText"}}`, a text whose lines state "Amp Free: $R / $Q remaining"
 /// (or "Amp Free: N% remaining") and "Individual credits: $N remaining". The
 /// free allowance is drawn as a percentage used, the credits as dollars left.
-/// Subscription and workspace lines are not read.
+/// A paid tier states usage separately. Workspace credits are not personal.
 fn parse_amp(body: &str, now_ms: u64, account_id: &str) -> Option<Vec<Snapshot>> {
     use std::sync::OnceLock;
-    static PATTERNS: OnceLock<Option<[regex::Regex; 4]>> = OnceLock::new();
-    let [ansi, free, free_percent, credits] = PATTERNS
+    static PATTERNS: OnceLock<Option<[regex::Regex; 6]>> = OnceLock::new();
+    let [ansi, free, free_percent, credits, paid, workspace] = PATTERNS
         .get_or_init(|| {
             let amount = r"([0-9][0-9,]*(?:\.[0-9]+)?)";
             Some([
@@ -1506,9 +1488,12 @@ fn parse_amp(body: &str, now_ms: u64, account_id: &str) -> Option<Vec<Snapshot>>
                 .ok()?,
                 regex::Regex::new(&format!(r"(?im)^[ \t]*Amp Free:[ \t]*{amount}[ \t]*%[ \t]+remaining")).ok()?,
                 regex::Regex::new(&format!(
-                    r"(?im)^[ \t]*Individual credits:[ \t]*\$?{amount}[ \t]+remaining"
-                ))
-                .ok()?,
+                    r"(?im)^[ \t]*Individual credits:[ \t]*[$]{amount}[ \t]+remaining"
+                )).ok()?,
+                regex::Regex::new(&format!(
+                    r"(?im)^[ \t]*Amp [^:\r\n]+ Tier:[ \t]*agent usage[ \t]+[$]{amount}[ \t]+of[ \t]+[$]{amount}[ \t]+remaining"
+                )).ok()?,
+                regex::Regex::new(r"(?im)^[ \t]*Workspace(?:[ \t]+[^:\r\n]+)?:").ok()?,
             ])
         })
         .as_ref()?;
@@ -1547,6 +1532,16 @@ fn parse_amp(body: &str, now_ms: u64, account_id: &str) -> Option<Vec<Snapshot>>
             account_id,
         ));
     }
+    if let Some(found) = paid.captures(&text) {
+        let left = amp_amount(found.get(1)?.as_str())?;
+        let total = amp_amount(found.get(2)?.as_str()).filter(|total| *total > 0.0)?;
+        let used = ((total - left) / total * 100.0).clamp(0.0, 100.0);
+        rows.push(tool_percent(
+            "AMP", "TIER", (used * 1e12).round() / 1e12,
+            SnapshotWindow { kind: "unknown".to_string(), duration_seconds: None },
+            None, &observed_at, account_id,
+        ));
+    }
     if let Some(balance) = credits
         .captures(&text)
         .and_then(|found| amp_amount(found.get(1)?.as_str()))
@@ -1554,53 +1549,7 @@ fn parse_amp(body: &str, now_ms: u64, account_id: &str) -> Option<Vec<Snapshot>>
     {
         rows.push(balance);
     }
-    (!rows.is_empty()).then_some(rows)
-}
-
-/// Codebuff's usage reply (`fetchUsageData` in the Codebuff CLI):
-/// `{"type": "usage-response", "usage", "remainingBalance", ...}`. The
-/// remaining balance is Codebuff credits, not money, drawn as credits left.
-/// A null balance is not read as zero.
-fn parse_codebuff(body: &str, now_ms: u64, account_id: &str) -> Option<Vec<Snapshot>> {
-    let root: Value = serde_json::from_str(body).ok()?;
-    let balance = finite(root.as_object()?.get("remainingBalance"))?;
-    let observed_at = iso_from_epoch_ms(now_ms)?;
-    Some(vec![tool_credits("CODEBUFF", balance, &observed_at, account_id)?])
-}
-
-/// Codebuff's subscription reply (`SubscriptionResponse` in
-/// `common/src/types/subscription.ts`): with `hasSubscription` true,
-/// `rateLimit.weeklyUsed` of `rateLimit.weeklyLimit`, reset at
-/// `rateLimit.weeklyResetsAt`. No subscription is no weekly bar, not an error.
-pub fn parse_codebuff_subscription(body: &str, now_ms: u64, account_id: &str) -> Option<Vec<Snapshot>> {
-    let root: Value = serde_json::from_str(body).ok()?;
-    let root = root.as_object()?;
-    if !root.get("hasSubscription")?.as_bool()? {
-        return Some(Vec::new());
-    }
-    let limit = root.get("rateLimit")?.as_object()?;
-    let cap = finite(limit.get("weeklyLimit")).filter(|cap| *cap > 0.0)?;
-    let used = finite(limit.get("weeklyUsed")).filter(|used| *used >= 0.0)?;
-    let observed_at = iso_from_epoch_ms(now_ms)?;
-    let reset_at = limit
-        .get("weeklyResetsAt")
-        .and_then(Value::as_str)
-        .and_then(|text| future_rfc3339(text, now_ms, 604_800 * 2 + CLOCK_SKEW_SECONDS));
-    let mut row = tool_percent(
-        "CODEBUFF",
-        "SEVEN_DAY",
-        (used / cap * 100.0).min(100.0),
-        SnapshotWindow {
-            kind: "rolling".to_string(),
-            duration_seconds: Some(604_800),
-        },
-        reset_at,
-        &observed_at,
-        account_id,
-    );
-    let ttl = crate::reader_registry::freshness_seconds(&row.provider, &row.meter, "desktop", &row.source);
-    row.expires_at = iso_from_epoch_ms(now_ms.saturating_add(ttl * 1_000))?;
-    Some(vec![row])
+    (!rows.is_empty() || workspace.is_match(&text)).then_some(rows)
 }
 
 /// Kiro's usage limits (CodexBar `KiroUsageLimitsAPI.swift`): the one
@@ -1659,15 +1608,6 @@ fn parse_crush(body: &str, now_ms: u64, account_id: &str) -> Option<Vec<Snapshot
     Some(vec![tool_balance("CRUSH", dollars, &observed_at, account_id)?])
 }
 
-/// Kilo Code's balance (`fetchBalance` in `packages/kilo-gateway`):
-/// `{"balance": <dollars>}`. A missing balance is not read as zero.
-fn parse_kilocode(body: &str, now_ms: u64, account_id: &str) -> Option<Vec<Snapshot>> {
-    let root: Value = serde_json::from_str(body).ok()?;
-    let balance = finite(root.as_object()?.get("balance"))?;
-    let observed_at = iso_from_epoch_ms(now_ms)?;
-    Some(vec![tool_balance("KILOCODE", balance, &observed_at, account_id)?])
-}
-
 pub fn parse_body(
     reader: ReaderId,
     body: &str,
@@ -1686,11 +1626,8 @@ pub fn parse_body(
         ReaderId::CursorUsage => cursor::parse(body, now_ms, account_id),
         ReaderId::HermesAccount => parse_hermes(body, now_ms, account_id),
         ReaderId::CommandcodeCredits => parse_commandcode(body, now_ms, account_id),
-        ReaderId::ClineUsage => parse_cline(body, now_ms, account_id),
-        ReaderId::KilocodeBalance => parse_kilocode(body, now_ms, account_id),
         ReaderId::CopilotUser => parse_copilot(body, now_ms, account_id),
         ReaderId::AmpBalance => parse_amp(body, now_ms, account_id),
-        ReaderId::CodebuffUsage => parse_codebuff(body, now_ms, account_id),
         ReaderId::KiroUsageLimits => parse_kiro(body, now_ms, account_id),
         ReaderId::CrushCredits => parse_crush(body, now_ms, account_id),
     }?;

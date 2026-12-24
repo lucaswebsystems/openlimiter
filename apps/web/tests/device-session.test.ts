@@ -122,7 +122,7 @@ describe("meter contract v2", () => {
   };
 
   it("draws tool balances once in the phone provider row with the desktop expiry", () => {
-    for (const provider of ["HERMES", "COMMANDCODE", "KILOCODE", "AMP", "CRUSH"]) {
+    for (const provider of ["HERMES", "COMMANDCODE", "AMP", "CRUSH"]) {
       const row = meterRowOf({ ...balanceRow, provider, code: "BALANCE", currency: "USD", stale: false })!;
       expect(snapshotFromMeterRow(row)).toMatchObject({
         provider, value: 15, unit: "CREDITS", kind: "money_balance", currency: "USD",

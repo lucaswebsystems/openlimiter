@@ -125,11 +125,8 @@ mod tests {
             ReaderId::CommandcodeCredits => {
                 (ProviderId::Commandcode, CredentialKind::CommandcodeApiKey)
             }
-            ReaderId::ClineUsage => (ProviderId::Cline, CredentialKind::ClineSession),
-            ReaderId::KilocodeBalance => (ProviderId::Kilocode, CredentialKind::KilocodeSession),
             ReaderId::CopilotUser => (ProviderId::Copilot, CredentialKind::CopilotSession),
             ReaderId::AmpBalance => (ProviderId::Amp, CredentialKind::AmpApiKey),
-            ReaderId::CodebuffUsage => (ProviderId::Codebuff, CredentialKind::CodebuffSession),
             ReaderId::KiroUsageLimits => (ProviderId::Kiro, CredentialKind::KiroSession),
             ReaderId::CrushCredits => (ProviderId::Crush, CredentialKind::CrushSession),
         };
@@ -172,11 +169,8 @@ mod tests {
             (ReaderId::CursorUsage, Some(300)),
             (ReaderId::HermesAccount, Some(300)),
             (ReaderId::CommandcodeCredits, Some(300)),
-            (ReaderId::ClineUsage, Some(300)),
-            (ReaderId::KilocodeBalance, Some(300)),
             (ReaderId::CopilotUser, Some(300)),
             (ReaderId::AmpBalance, Some(300)),
-            (ReaderId::CodebuffUsage, Some(300)),
             (ReaderId::KiroUsageLimits, Some(300)),
             (ReaderId::CrushCredits, Some(300)),
         ];

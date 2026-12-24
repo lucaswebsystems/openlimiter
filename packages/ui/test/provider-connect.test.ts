@@ -19,20 +19,17 @@ describe("provider connection directory", () => {
       "cursor/editor",
       "nous/hermes",
       "commandcode/command-code",
-      "cline/clinepass",
-      "kilocode/kilo-code",
       "github/copilot",
       "amp/amp",
-      "codebuff/codebuff",
       "kiro/kiro-cli",
       "charm/crush",
     ]);
   });
 
-  it("shows only the eighteen providers with collecting connectors", () => {
+  it("shows only the fifteen providers with collecting connectors", () => {
     const rows = buildProviderDirectory(providerSpecs);
 
-    expect(rows).toHaveLength(18);
+    expect(rows).toHaveLength(15);
     expect(rows.filter((row) => row.availability === "ready").map((row) => row.displayName))
       .toEqual([
         "Codex",
@@ -46,11 +43,8 @@ describe("provider connection directory", () => {
         "Cursor",
         "Hermes",
         "Command Code",
-        "Cline",
-        "Kilo Code",
         "GitHub Copilot",
         "Amp",
-        "Codebuff",
         "Kiro",
         "Crush",
       ]);
@@ -58,7 +52,7 @@ describe("provider connection directory", () => {
     expect(rows.some((row) => row.connectorId === "manual")).toBe(false);
   });
 
-  it("classifies the eighteen collecting providers by their real access path", () => {
+  it("classifies the fifteen collecting providers by their real access path", () => {
     const rows = buildProviderDirectory(providerSpecs);
     const byId = new Map(rows.map((row) => [row.specId, row]));
 
@@ -83,8 +77,7 @@ describe("provider connection directory", () => {
       availability: "ready",
     });
     for (const specId of [
-      "nous/hermes", "commandcode/command-code", "cline/clinepass", "kilocode/kilo-code",
-      "github/copilot", "amp/amp", "codebuff/codebuff", "kiro/kiro-cli", "charm/crush",
+      "nous/hermes", "commandcode/command-code", "github/copilot", "amp/amp", "kiro/kiro-cli", "charm/crush",
     ]) {
       expect(byId.get(specId)).toMatchObject({ access: "automatic", availability: "ready" });
     }
@@ -118,7 +111,7 @@ describe("provider connection directory", () => {
     });
   });
 
-  it("keeps every required connection state distinct across all eighteen rows", () => {
+  it("keeps every required connection state distinct across all fifteen rows", () => {
     const rows = buildProviderDirectory(providerSpecs, {
       states: {
         claude: "CONNECTED",
@@ -129,7 +122,7 @@ describe("provider connection directory", () => {
     });
     const byConnector = new Map(rows.map((row) => [row.connectorId, row]));
 
-    expect(rows).toHaveLength(18);
+    expect(rows).toHaveLength(15);
     expect(byConnector.get("claude")).toMatchObject({
       access: "automatic",
       stateLabel: "Connected",

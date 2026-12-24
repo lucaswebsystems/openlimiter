@@ -297,6 +297,7 @@ export function initConnections({ api = backend, onMetersChanged, repaint, now =
         const other = state === "missing" || state === "off";
         const check = checksForTool(step);
         const hint = state === "off" ? "Turn this tool back on." : check ? "Check for " + name + " on this computer."
+          : state === "signedOut" && code === "AMP" && step.note ? step.note
           : state === "setup" || attempts.get(code)?.setupFailed ? "Set up the status line." : state === "signedOut" ? "Sign in to " + name + "."
           : state === "waiting" ? usageTrigger(code) : "Read limits with your current login.";
         add(other ? 1 : 0, code, name, hint, null, { check });
@@ -554,7 +555,13 @@ export function initConnections({ api = backend, onMetersChanged, repaint, now =
       } else if (state === "signedOut") {
         if (code === "CODEX") add(task.note && !task.found ? "Try again" : "Sign in", "device");
         else {
-          body.append(line("Run this command and sign in. We will check for your login."), commandBox(tool.command, live));
+          const renewal = code === "AMP" && decision(code).note;
+          if (renewal) body.append(line(renewal));
+          else if (tool.command) {
+            body.append(line("Run this command and sign in. We will check for your login."), commandBox(tool.command, live));
+          } else {
+            body.append(line(say("fixToolDetail", { name })));
+          }
           add("Check again", "scan");
         }
       } else if (state === "unsupported" || state === "paused") {
@@ -593,7 +600,17 @@ export function initConnections({ api = backend, onMetersChanged, repaint, now =
       const fresh = view.snapshots.filter((row) => row.provider === code && Date.parse(row.observedAt) > since &&
         (!task.excluded || row.accountId && !task.excluded.has(row.accountId)) &&
         (!task.accountId || row.accountId === task.accountId) && (!meter || row.meter === meter));
-      if (!fresh.length) return;
+      if (!fresh.length) {
+        if (!key && task.waiting && connectionView(code, view).state === "unsupported") {
+          attempts.delete(code);
+          progress.delete(code);
+          task.waiting = false;
+          task.state = "unsupported";
+          task.note = "";
+          if (active(task)) paint(task);
+        }
+        return;
+      }
       const bars = limitsModel(fresh, stamp());
       if (!bars[0]?.windows.length) return;
       task.done = bars;
@@ -864,7 +881,7 @@ export function initConnections({ api = backend, onMetersChanged, repaint, now =
       task.checkAt = (kind === "read" ? started : now()) + CHECK_DELAY_MS;
       task.note = kind === "setup" || TERMINAL.has(code) && !key ? usageTrigger(code) : waitingNote;
       finish(task);
-      if (!task.done) track("waiting");
+      if (task.waiting && !task.done) track("waiting");
     } catch (error) {
       if (attempts.get(code) !== task) return;
       task.busy = false;
@@ -881,8 +898,8 @@ export function initConnections({ api = backend, onMetersChanged, repaint, now =
         ? error?.message === "setup_unavailable" ? "Set up needs Node.js. Install it from nodejs.org and try again."
           : error?.message === "setup_busy" ? "Set up is already running. Try again when it finishes."
           : "Set up did not finish. Run the commands below in a terminal."
-        : failure(error, key, task.saved);
-      track(task.rejected && code === "CODEX" ? "signedOut" : "failed");
+        : task.rejected && code === "AMP" ? "" : failure(error, key, task.saved);
+      track(task.rejected && (code === "CODEX" || code === "AMP") ? "signedOut" : "failed");
     } finally {
       if (installer === task) installer = null;
       if (kind !== "scan") void onMetersChanged();

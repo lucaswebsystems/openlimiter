@@ -319,7 +319,7 @@ mod tests {
         let every = crate::native_snapshot::PROVIDER_CODES.iter()
             .map(|code| status(code, Some(10.0)))
             .collect::<Vec<_>>();
-        assert_eq!(every.len(), 19);
+        assert_eq!(every.len(), 16);
         let rendered = view(every.clone()).expect("every provider is valid");
         assert_eq!(rendered.providers.len(), PROVIDER_LIMIT);
         let named = |code| rendered.providers.iter().find(|entry| entry.code == code).map(|entry| entry.name);
@@ -328,8 +328,6 @@ mod tests {
         for (code, name) in [
             ("HERMES", "Hermes"),
             ("COMMANDCODE", "Command Code"),
-            ("CLINE", "Cline"),
-            ("KILOCODE", "Kilo Code"),
         ] {
             assert_eq!(named(code), Some(name));
         }
@@ -358,8 +356,6 @@ mod tests {
             ("MANUAL", "Manual"),
             ("HERMES", "Hermes"),
             ("COMMANDCODE", "Command Code"),
-            ("CLINE", "Cline"),
-            ("KILOCODE", "Kilo Code"),
         ] {
             assert_eq!(provider(code), Some((code, name)));
             assert_eq!(provider(&code.to_ascii_lowercase()), Some((code, name)));

@@ -68,14 +68,6 @@ export const GROK_BILLING_SOURCE_URL =
 export const HERMES_ACCOUNT_SOURCE_URL =
   "https://github.com/NousResearch/hermes-agent/blob/main/hermes_cli/nous_account.py";
 
-/** The Kilo Code gateway source that reads the account balance. */
-export const KILOCODE_BALANCE_SOURCE_URL =
-  "https://github.com/Kilo-Org/kilocode/blob/main/packages/kilo-gateway/src/api/profile.ts";
-
-/** The Codebuff CLI source that reads the credit balance. */
-export const CODEBUFF_USAGE_SOURCE_URL =
-  "https://github.com/CodebuffAI/codebuff/blob/main/cli/src/hooks/use-usage-query.ts";
-
 /** The Crush source that reads the Charm Hyper credit balance. */
 export const CRUSH_CREDITS_SOURCE_URL =
   "https://github.com/charmbracelet/crush/blob/main/internal/agent/hyper/provider.go";
@@ -318,25 +310,6 @@ export function commandcodeFixture(now: string = FIXTURE_NOW): Record<string, un
   };
 }
 
-/** ClinePass's limits, in the shape CodexBar and oh-my-pi read. */
-export function clineFixture(now: string = FIXTURE_NOW): Record<string, unknown> {
-  return {
-    success: true,
-    data: {
-      limits: [
-        { type: "five_hour", percentUsed: 12, resetsAt: offset(now, 3 * 3_600) },
-        { type: "weekly", percentUsed: 40, resetsAt: offset(now, 3 * ONE_DAY) },
-        { type: "monthly", percentUsed: 20, resetsAt: offset(now, 21 * ONE_DAY) }
-      ]
-    }
-  };
-}
-
-/** Kilo Code's balance, in the shape its gateway reads. */
-export function kilocodeFixture(): Record<string, unknown> {
-  return { balance: 18.25 };
-}
-
 /** GitHub Copilot's quota report, in the shape CodexBar reads. */
 export function copilotFixture(now: string = FIXTURE_NOW): Record<string, unknown> {
   return {
@@ -358,11 +331,6 @@ export function ampFixture(): Record<string, unknown> {
         "Individual credits: $4.25 remaining"
     }
   };
-}
-
-/** Codebuff's usage reply, in the shape its CLI reads. */
-export function codebuffFixture(): Record<string, unknown> {
-  return { type: "usage-response", usage: 80, remainingBalance: 420, next_quota_reset: null };
 }
 
 /** Kiro's usage limits, in the shape CodexBar reads. */
@@ -599,28 +567,6 @@ export const documentedFixtures: readonly DocumentedFixture[] = [
     build: (now) => commandcodeFixture(now)
   },
   {
-    id: "cline.provisional.usage_limits",
-    connector: "cline",
-    docsUrl: null,
-    reviewedAt: "2026-11-04",
-    sourceStatus: "provisional",
-    note: "The ClinePass usage limits reply as CodexBar and oh-my-pi read it on 2026-11-04: " +
-      "limits with a type, a percentUsed and an RFC3339 resetsAt. Cline documents " +
-      "none of it, so this is design evidence only.",
-    expectedMeters: 3,
-    build: (now) => clineFixture(now)
-  },
-  {
-    id: "kilocode.official_source.balance",
-    connector: "kilocode",
-    docsUrl: KILOCODE_BALANCE_SOURCE_URL,
-    reviewedAt: "2026-11-04",
-    sourceStatus: "official",
-    note: "The official Kilo Code gateway source reads the balance field of the profile balance reply.",
-    expectedMeters: 1,
-    build: () => kilocodeFixture()
-  },
-  {
     id: "copilot.provisional.user",
     connector: "copilot",
     docsUrl: null,
@@ -643,16 +589,6 @@ export const documentedFixtures: readonly DocumentedFixture[] = [
       "documents none of it, so this is design evidence only.",
     expectedMeters: 2,
     build: () => ampFixture()
-  },
-  {
-    id: "codebuff.official_source.usage",
-    connector: "codebuff",
-    docsUrl: CODEBUFF_USAGE_SOURCE_URL,
-    reviewedAt: "2026-11-04",
-    sourceStatus: "official",
-    note: "The official Codebuff CLI source reads remainingBalance from the usage reply.",
-    expectedMeters: 1,
-    build: () => codebuffFixture()
   },
   {
     id: "kiro.provisional.usage_limits",
@@ -923,26 +859,6 @@ export const toolLoginSanitizedLive: readonly SanitizedLiveFixture[] = [
     build: () => null
   },
   {
-    id: "cline.live.pending",
-    connector: "cline",
-    status: "pending_capture",
-    capturedAt: null,
-    providerVersion: null,
-    skipReason: "PENDING CAPTURE: the fixture follows the tool's own source, not a live Cline account.",
-    expectedMeters: 0,
-    build: () => null
-  },
-  {
-    id: "kilocode.live.pending",
-    connector: "kilocode",
-    status: "pending_capture",
-    capturedAt: null,
-    providerVersion: null,
-    skipReason: "PENDING CAPTURE: the fixture follows the tool's own source, not a live Kilo Code account.",
-    expectedMeters: 0,
-    build: () => null
-  },
-  {
     id: "copilot.live.pending",
     connector: "copilot",
     status: "pending_capture",
@@ -959,16 +875,6 @@ export const toolLoginSanitizedLive: readonly SanitizedLiveFixture[] = [
     capturedAt: null,
     providerVersion: null,
     skipReason: "PENDING CAPTURE: the fixture follows a meter that reads the tool, not a live Amp account.",
-    expectedMeters: 0,
-    build: () => null
-  },
-  {
-    id: "codebuff.live.pending",
-    connector: "codebuff",
-    status: "pending_capture",
-    capturedAt: null,
-    providerVersion: null,
-    skipReason: "PENDING CAPTURE: the fixture follows the tool's own source, not a live Codebuff account.",
     expectedMeters: 0,
     build: () => null
   },
@@ -1271,11 +1177,8 @@ const genericIds: readonly ConnectorId[] = [
   "kimi",
   "hermes",
   "commandcode",
-  "cline",
-  "kilocode",
   "copilot",
   "amp",
-  "codebuff",
   "kiro",
   "crush",
   "manual"

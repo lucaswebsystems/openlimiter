@@ -657,7 +657,7 @@ describe("terminal show and hide", () => {
     const homeDirectory = await temporaryDirectory("openlimiter-terminal-");
     const stateDirectory = await temporaryDirectory("openlimiter-terminal-state-");
     const ctx: TerminalHostContext = { homeDirectory, stateDirectory, platform: "win32", detectedProviders: [] };
-    for (const provider of ["HERMES", "COMMANDCODE", "CLINE", "KILOCODE", "COPILOT", "AMP", "CODEBUFF", "KIRO", "CRUSH"] as const) {
+    for (const provider of ["HERMES", "COMMANDCODE", "COPILOT", "AMP", "KIRO", "CRUSH"] as const) {
       const name = provider.toLowerCase();
       const shown = await terminalShow([PROVIDER_SHORT_TAGS[provider]], ctx);
       expect(shown.ok).toBe(true);

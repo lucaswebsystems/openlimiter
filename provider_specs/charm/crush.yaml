@@ -6,7 +6,7 @@
 # seconds when Crush signed in, else providers.hyper.api_key. Read only; the
 # OAuth token expires and Crush renews it, never this, so an expired one
 # shows the reopen sentence. A key naming an environment variable ($NAME) is
-# not a key and is not read.
+# not a key and is not read. A different base_url disqualifies the login.
 #
 # Verified in source (charmbracelet/crush at 3b1f860): internal/config/load.go
 # (GlobalConfigData) places the file, internal/config/store.go writes
@@ -35,6 +35,8 @@ displaySurfaces:
   - rail
   - tray
   - cli_cache
+  - web
+  - phone
 platforms:
   - windows
   - macos

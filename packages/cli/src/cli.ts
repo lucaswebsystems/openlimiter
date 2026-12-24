@@ -10,6 +10,7 @@ import {
   clearRefreshSpawnFailure,
   credentialRevision,
   persistAcquiredReport,
+  LOGIN_TOOL_NAMES,
   providerMeterLabel,
   providerMeterVisible,
   resetPassed,
@@ -2403,6 +2404,7 @@ const SETUP_TOOLS = [
 ] as const;
 
 function setupName(provider: ProviderCode): string {
+  if (Object.hasOwn(LOGIN_TOOL_NAMES, provider)) return LOGIN_TOOL_NAMES[provider as keyof typeof LOGIN_TOOL_NAMES];
   return SETUP_TOOLS.find(tool => tool.provider === provider)?.name ??
     (provider === "MANUAL" ? "Manual" : "OpenRouter");
 }

@@ -8,6 +8,10 @@
 # database is opened read only on its live WAL, never copied, never written.
 # The token lasts about an hour and the Kiro CLI renews it; it is never
 # refreshed here, and an expired one shows the reopen sentence.
+# Only a public Builder ID may use the default profile when its row is absent.
+# Without an odic row, kirocli:social:token must state its own profile_arn.
+# The profile belongs in the request body only. External company sign ins
+# under kirocli:external-idp:token are not read.
 #
 # Verified in source: CodexBar (Sources/CodexBarCore/Providers/Kiro/
 # KiroUsageLimitsAPI.swift) reads the same rows and posts GetUsageLimits to
@@ -55,6 +59,7 @@ directory:
   label: Kiro
   connectorId: kiro
   access: automatic
+  loginCommand: kiro-cli login
 
 source:
   docs_url: null

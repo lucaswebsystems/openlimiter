@@ -421,11 +421,8 @@ const READER_IDS = new Set([
   "kimi_usage",
   "hermes_account",
   "commandcode_credits",
-  "cline_usage",
-  "kilocode_balance",
   "copilot_user",
   "amp_balance",
-  "codebuff_usage",
   "kiro_usage_limits",
   "crush_credits"
 ]);
@@ -441,11 +438,8 @@ const ENDPOINT_IDS = new Set([
   "kimi_usage",
   "hermes_account",
   "commandcode_credits",
-  "cline_usage",
-  "kilocode_balance",
   "copilot_user",
   "amp_balance",
-  "codebuff_usage",
   "kiro_usage_limits",
   "crush_credits"
 ]);
@@ -461,11 +455,8 @@ const CREDENTIAL_KINDS = new Set([
   "kimi_session",
   "hermes_session",
   "commandcode_api_key",
-  "cline_session",
-  "kilocode_session",
   "copilot_session",
   "amp_api_key",
-  "codebuff_session",
   "kiro_session",
   "crush_session"
 ]);
@@ -503,11 +494,8 @@ const CONNECTOR_IDS = new Set([
   "kimi",
   "hermes",
   "commandcode",
-  "cline",
-  "kilocode",
   "copilot",
   "amp",
-  "codebuff",
   "kiro",
   "crush",
   "manual"
@@ -779,7 +767,7 @@ export function validateSpec(document, file, relative, fixtureIds) {
   if (document.directory !== undefined) {
     const block = requireObject(document, file, "directory");
     for (const key of Object.keys(block)) {
-      if (!["order", "rowId", "label", "connectorId", "access"].includes(key)) {
+      if (!["order", "rowId", "label", "connectorId", "access", "loginCommand"].includes(key)) {
         fail(file, "unknown directory field " + key);
       }
     }
@@ -794,6 +782,7 @@ export function validateSpec(document, file, relative, fixtureIds) {
       order: block.order,
       rowId,
       label: requireString(block, file, "label"),
+      ...(block.loginCommand === undefined ? {} : { loginCommand: requireString(block, file, "loginCommand") }),
       connectorId: requireString(block, file, "connectorId"),
       access: requireString(block, file, "access", new Set(["automatic", "key", "manual"]))
     };

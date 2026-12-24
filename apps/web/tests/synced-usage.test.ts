@@ -325,20 +325,20 @@ describe("the read path", () => {
       used_percent: null, amount, currency: "USD",
     });
     const grouped = groupLatestSyncedUsage([
-      money("CODEBUFF", 42),
-      { ...money("KILOCODE", 3), window_id: "OTHER" },
+      money("COPILOT", 42),
+      { ...money("CRUSH", 3), window_id: "OTHER" },
       money("HERMES", 0),
       money("COMMANDCODE", 15),
-      money("KILOCODE", 18.25),
-      { ...money("KILOCODE", 3), window_id: "OTHER", currency: undefined },
-      { ...money("KILOCODE", 3), window_id: "BIG", amount: 2_000_000 },
+      money("CRUSH", 18.25),
+      { ...money("CRUSH", 3), window_id: "OTHER", currency: undefined },
+      { ...money("CRUSH", 3), window_id: "BIG", amount: 2_000_000 },
     ]);
     expect(grouped.flatMap((provider) => provider.windows.map((window) =>
       [provider.provider, window.windowName, window.amount, window.currency, window.kind])).sort())
       .toEqual([
         ["COMMANDCODE", "BALANCE", 15, "USD", "money_balance"],
+        ["CRUSH", "BALANCE", 18.25, "USD", "money_balance"],
         ["HERMES", "BALANCE", 0, "USD", "money_balance"],
-        ["KILOCODE", "BALANCE", 18.25, "USD", "money_balance"],
       ]);
   });
 

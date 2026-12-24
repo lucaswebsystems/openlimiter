@@ -1,6 +1,6 @@
 import { freshness } from "./freshness.js";
 import { isSnapshotDisplayEligible, resetPassed } from "./data-rules.js";
-import { providerMeterPresentation } from "./provider-presentation.js";
+import { LOGIN_TOOL_NAMES, providerMeterPresentation } from "./provider-presentation.js";
 import {
   PROVIDER_CODES,
   type Advice,
@@ -60,6 +60,9 @@ export function buildAdvice(
   now: string,
   expectedProviders: readonly ProviderCode[] = PROVIDER_CODES
 ): Advice {
+  // Desktop only logins join advice once their first reading reaches the cache.
+  expectedProviders = expectedProviders.filter(provider =>
+    !Object.hasOwn(LOGIN_TOOL_NAMES, provider) || snapshots.some(row => row.provider === provider));
   const known: AdviceProvider[] = [];
   for (const provider of expectedProviders) {
     const candidates = snapshots

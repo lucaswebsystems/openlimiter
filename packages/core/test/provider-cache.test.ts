@@ -59,7 +59,7 @@ it("survives a real 2.1.14 Claude merge", async ({ skip }) => {
   expect(row).toEqual(fixture.row);
   const extraRows = PROVIDER_CODES.filter(code => !LEGACY_PROVIDER_CODES.includes(code))
     .map(provider => ({ ...row, provider }));
-  expect(extraRows.map(item => item.provider)).toEqual(["HERMES","COMMANDCODE","CLINE","KILOCODE","COPILOT","AMP","CODEBUFF","KIRO","CRUSH"]);
+  expect(extraRows.map(item => item.provider)).toEqual(["HERMES","COMMANDCODE","COPILOT","AMP","KIRO","CRUSH"]);
   for (const item of extraRows) expect(load("./normalizer.js").normalizeMeter(item)).toBeNull();
   await mergeSnapshotCache(extraRows, directory, now);
   await load("./cache.js").mergeSnapshotCache([snapshot()], directory, now);

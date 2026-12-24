@@ -2549,9 +2549,9 @@ mod tests {
                     ReaderId::KimiUsage => json!({"usage":{"used":5,"limit":20,"resetTime":reset}}),
                     // These two require a second credential from local detection.
                     ReaderId::GrokUsage | ReaderId::CursorUsage => continue,
-                    ReaderId::HermesAccount | ReaderId::CommandcodeCredits | ReaderId::ClineUsage
-                    | ReaderId::KilocodeBalance | ReaderId::CopilotUser | ReaderId::AmpBalance
-                    | ReaderId::CodebuffUsage | ReaderId::KiroUsageLimits | ReaderId::CrushCredits => {
+                    ReaderId::HermesAccount | ReaderId::CommandcodeCredits
+                    | ReaderId::CopilotUser | ReaderId::AmpBalance
+                    | ReaderId::KiroUsageLimits | ReaderId::CrushCredits => {
                         assert!(validate_secret_shape(credential, "pasted", None).is_err(),
                             "{provider:?} must only read an existing login");
                         continue;

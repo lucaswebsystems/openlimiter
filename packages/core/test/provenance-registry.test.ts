@@ -9,12 +9,13 @@ const { parseYamlSubset, validateSpec } = await import(registryModule) as {
   validateSpec(document: Record<string, unknown>, file: string, relative: string, fixtures: Set<string>): unknown;
 };
 
-/* The five wave 2 specs record their endpoint terms, their sources with
+/* The saved login specs record their endpoint terms, their sources with
    licences and their mark; the validator holds every one of those fields. */
 const SPECS: readonly [string, readonly string[]][] = [
   ["github/copilot.yaml", ["copilot.provisional.user", "copilot.live.pending"]],
   ["amp/amp.yaml", ["amp.provisional.balance", "amp.live.pending"]],
-  ["codebuff/codebuff.yaml", ["codebuff.official_source.usage", "codebuff.live.pending"]],
+  ["nous/hermes.yaml", ["hermes.official_source.account", "hermes.live.pending"]],
+  ["commandcode/command-code.yaml", ["commandcode.provisional.credits", "commandcode.live.pending"]],
   ["kiro/kiro-cli.yaml", ["kiro.provisional.usage_limits", "kiro.live.pending"]],
   ["charm/crush.yaml", ["crush.official_source.credits", "crush.live.pending"]],
 ];

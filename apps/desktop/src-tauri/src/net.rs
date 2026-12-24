@@ -79,17 +79,9 @@ pub const OPENCODE_USAGE_URL: &str = "https://opencode.ai/zen/go/v1/usage";
 pub const HERMES_ACCOUNT_URL: &str = "https://portal.nousresearch.com/api/oauth/account";
 
 /// Command Code's credits and its five hour and weekly windows, read by its
-/// own CLI with the saved API key (`/alpha/billing/credits` in the
+/// own CLI with the saved API key (`/v1/billing/credits` in the
 /// command-code bundle). Not documented.
-pub const COMMANDCODE_CREDITS_URL: &str = "https://api.commandcode.ai/alpha/billing/credits";
-
-/// ClinePass's five hour, weekly and monthly limits for the bearer of a Cline
-/// sign in. Not documented by Cline.
-pub const CLINE_USAGE_URL: &str = "https://api.cline.bot/api/v1/users/me/plan/usage-limits";
-
-/// The Kilo Code account balance its own gateway reads
-/// (`packages/kilo-gateway/src/api/profile.ts`). Not documented.
-pub const KILOCODE_BALANCE_URL: &str = "https://api.kilo.ai/api/profile/balance";
+pub const COMMANDCODE_CREDITS_URL: &str = "https://api.commandcode.ai/v1/billing/credits";
 
 /// GitHub Copilot's own quota report for the signed in user, read with the
 /// Copilot OAuth token as `Authorization: token <t>` (CodexBar
@@ -99,15 +91,6 @@ pub const COPILOT_USER_URL: &str = "https://api.github.com/copilot_internal/user
 /// Amp's balance procedure, the one `amp usage` calls (`userDisplayBalanceInfo`
 /// on `/api/internal` in the Amp CLI bundle). Not documented.
 pub const AMP_BALANCE_URL: &str = "https://ampcode.com/api/internal?userDisplayBalanceInfo";
-
-/// Codebuff's credit balance (`fetchUsageData` in the Codebuff CLI,
-/// `CodebuffUsageFetcher.swift` in CodexBar). Not documented.
-pub const CODEBUFF_USAGE_URL: &str = "https://www.codebuff.com/api/v1/usage";
-
-/// Codebuff's subscription and its weekly limit, the plain GET its CLI makes
-/// (`use-subscription-query.ts`). Read only after the balance answered, with
-/// the same token, as that endpoint's companion. Not documented.
-pub const CODEBUFF_SUBSCRIPTION_URL: &str = "https://www.codebuff.com/api/user/subscription";
 
 /// Kiro's usage limits, the CodeWhisperer service the Kiro CLI itself calls
 /// (CodexBar `KiroUsageLimitsAPI.swift`). Only the us-east-1 service is in
@@ -137,12 +120,8 @@ pub enum ProviderEndpoint {
     CursorUsage,
     HermesAccount,
     CommandcodeCredits,
-    ClineUsage,
-    KilocodeBalance,
     CopilotUser,
     AmpBalance,
-    CodebuffUsage,
-    CodebuffSubscription,
     KiroUsageLimits,
     CrushCredits,
 }
@@ -151,7 +130,7 @@ impl ProviderEndpoint {
     /// The whole allowlist, for the tests that prove it closed. The product
     /// itself never needs the list, only a variant at a time.
     #[cfg_attr(not(test), allow(dead_code))]
-    pub const ALL: [ProviderEndpoint; 19] = [
+    pub const ALL: [ProviderEndpoint; 15] = [
         ProviderEndpoint::OpenrouterKey,
         ProviderEndpoint::OpenrouterCredits,
         ProviderEndpoint::GeminiCliLoad,
@@ -163,12 +142,8 @@ impl ProviderEndpoint {
         ProviderEndpoint::CursorUsage,
         ProviderEndpoint::HermesAccount,
         ProviderEndpoint::CommandcodeCredits,
-        ProviderEndpoint::ClineUsage,
-        ProviderEndpoint::KilocodeBalance,
         ProviderEndpoint::CopilotUser,
         ProviderEndpoint::AmpBalance,
-        ProviderEndpoint::CodebuffUsage,
-        ProviderEndpoint::CodebuffSubscription,
         ProviderEndpoint::KiroUsageLimits,
         ProviderEndpoint::CrushCredits,
     ];
@@ -187,12 +162,8 @@ impl ProviderEndpoint {
             ProviderEndpoint::CursorUsage => CURSOR_USAGE_URL,
             ProviderEndpoint::HermesAccount => HERMES_ACCOUNT_URL,
             ProviderEndpoint::CommandcodeCredits => COMMANDCODE_CREDITS_URL,
-            ProviderEndpoint::ClineUsage => CLINE_USAGE_URL,
-            ProviderEndpoint::KilocodeBalance => KILOCODE_BALANCE_URL,
             ProviderEndpoint::CopilotUser => COPILOT_USER_URL,
             ProviderEndpoint::AmpBalance => AMP_BALANCE_URL,
-            ProviderEndpoint::CodebuffUsage => CODEBUFF_USAGE_URL,
-            ProviderEndpoint::CodebuffSubscription => CODEBUFF_SUBSCRIPTION_URL,
             ProviderEndpoint::KiroUsageLimits => KIRO_USAGE_LIMITS_URL,
             ProviderEndpoint::CrushCredits => CRUSH_CREDITS_URL,
         }
@@ -212,15 +183,11 @@ impl ProviderEndpoint {
             | ProviderEndpoint::CursorUsage
             | ProviderEndpoint::HermesAccount
             | ProviderEndpoint::CommandcodeCredits
-            | ProviderEndpoint::ClineUsage
-            | ProviderEndpoint::KilocodeBalance
             | ProviderEndpoint::CopilotUser
-            | ProviderEndpoint::CodebuffSubscription
             | ProviderEndpoint::CrushCredits => HttpMethod::Get,
             ProviderEndpoint::GeminiCliLoad
             | ProviderEndpoint::GeminiCliQuota
             | ProviderEndpoint::AmpBalance
-            | ProviderEndpoint::CodebuffUsage
             | ProviderEndpoint::KiroUsageLimits => HttpMethod::Post,
         }
     }
@@ -233,7 +200,6 @@ impl ProviderEndpoint {
             identifier and is constructed only by `fetch_gemini_cli_quota`. */
             ProviderEndpoint::GeminiCliQuota => None,
             ProviderEndpoint::AmpBalance => Some(AMP_BALANCE_BODY),
-            ProviderEndpoint::CodebuffUsage => Some(CODEBUFF_USAGE_BODY),
             /* The Kiro body names one validated profile and is constructed
             only inside `fetch_endpoint`, from the profile the login states. */
             ProviderEndpoint::KiroUsageLimits => None,
@@ -246,38 +212,7 @@ impl ProviderEndpoint {
             | ProviderEndpoint::CursorUsage
             | ProviderEndpoint::HermesAccount
             | ProviderEndpoint::CommandcodeCredits
-            | ProviderEndpoint::ClineUsage
-            | ProviderEndpoint::KilocodeBalance
             | ProviderEndpoint::CopilotUser
-            | ProviderEndpoint::CodebuffSubscription
-            | ProviderEndpoint::CrushCredits => None,
-        }
-    }
-
-    /// The second constant address a pass reads after this one answered, with
-    /// the same token and scheme, or None. A companion is never routed on its
-    /// own: it exists only beside the endpoint named here, so a token reaches
-    /// it only after its own provider's first address answered.
-    pub const fn companion(self) -> Option<ProviderEndpoint> {
-        match self {
-            ProviderEndpoint::CodebuffUsage => Some(ProviderEndpoint::CodebuffSubscription),
-            ProviderEndpoint::OpenrouterKey
-            | ProviderEndpoint::OpenrouterCredits
-            | ProviderEndpoint::GeminiCliLoad
-            | ProviderEndpoint::GeminiCliQuota
-            | ProviderEndpoint::OpencodeUsage
-            | ProviderEndpoint::ClaudeOauthUsage
-            | ProviderEndpoint::GrokUsage
-            | ProviderEndpoint::KimiUsage
-            | ProviderEndpoint::CursorUsage
-            | ProviderEndpoint::HermesAccount
-            | ProviderEndpoint::CommandcodeCredits
-            | ProviderEndpoint::ClineUsage
-            | ProviderEndpoint::KilocodeBalance
-            | ProviderEndpoint::CopilotUser
-            | ProviderEndpoint::AmpBalance
-            | ProviderEndpoint::CodebuffSubscription
-            | ProviderEndpoint::KiroUsageLimits
             | ProviderEndpoint::CrushCredits => None,
         }
     }
@@ -287,11 +222,6 @@ impl ProviderEndpoint {
 /// `{"method", "params"}` to `/api/internal` and this procedure takes no
 /// parameters.
 pub const AMP_BALANCE_BODY: &str = r#"{"method":"userDisplayBalanceInfo","params":{}}"#;
-
-/// Codebuff's usage body. The token travels in the Authorization header, as
-/// CodexBar sends it; the fingerprint is a constant label naming OpenLimiter,
-/// never a value read from Codebuff's files.
-pub const CODEBUFF_USAGE_BODY: &str = r#"{"fingerprintId":"openlimiter-usage"}"#;
 
 /// The JSON protocol header and operation the CodeWhisperer service reads.
 pub const KIRO_TARGET_HEADER: &str = "x-amz-target";
@@ -998,7 +928,7 @@ mod tests {
     use crate::reader_registry::{reader_route, CredentialKind, ProviderId};
     use crate::test_support::RecordingTransport;
 
-    const ROUTED_ENDPOINTS: [ProviderEndpoint; 16] = [
+    const ROUTED_ENDPOINTS: [ProviderEndpoint; 13] = [
         ProviderEndpoint::OpenrouterKey,
         ProviderEndpoint::OpenrouterCredits,
         ProviderEndpoint::OpencodeUsage,
@@ -1008,11 +938,8 @@ mod tests {
         ProviderEndpoint::CursorUsage,
         ProviderEndpoint::HermesAccount,
         ProviderEndpoint::CommandcodeCredits,
-        ProviderEndpoint::ClineUsage,
-        ProviderEndpoint::KilocodeBalance,
         ProviderEndpoint::CopilotUser,
         ProviderEndpoint::AmpBalance,
-        ProviderEndpoint::CodebuffUsage,
         ProviderEndpoint::KiroUsageLimits,
         ProviderEndpoint::CrushCredits,
     ];
@@ -1096,18 +1023,6 @@ mod tests {
             .expect("fetch");
             recorded_urls.extend(transport.recorded_urls());
         }
-        /* The one companion, reached with its provider's own scheme. */
-        let companion = RecordingTransport::replying(200, b"{}".to_vec(), None);
-        fetch_endpoint(
-            &companion,
-            ProviderEndpoint::CodebuffSubscription,
-            AuthApplication::BearerAuthorization,
-            "fake",
-            None,
-        )
-        .await
-        .expect("companion");
-        recorded_urls.extend(companion.recorded_urls());
         let gemini_transport = RecordingTransport::replying(200, b"{}".to_vec(), None);
         fetch_gemini_cli_load(&gemini_transport, "gemini-secret")
             .await
@@ -1132,14 +1047,10 @@ mod tests {
                 CURSOR_USAGE_URL.to_string(),
                 HERMES_ACCOUNT_URL.to_string(),
                 COMMANDCODE_CREDITS_URL.to_string(),
-                CLINE_USAGE_URL.to_string(),
-                KILOCODE_BALANCE_URL.to_string(),
                 COPILOT_USER_URL.to_string(),
                 AMP_BALANCE_URL.to_string(),
-                CODEBUFF_USAGE_URL.to_string(),
                 KIRO_USAGE_LIMITS_URL.to_string(),
                 CRUSH_CREDITS_URL.to_string(),
-                CODEBUFF_SUBSCRIPTION_URL.to_string(),
                 GEMINI_CLI_LOAD_URL.to_string(),
                 GEMINI_CLI_QUOTA_URL.to_string(),
             ]
@@ -1163,7 +1074,6 @@ mod tests {
                 ProviderEndpoint::GeminiCliLoad
                     | ProviderEndpoint::GeminiCliQuota
                     | ProviderEndpoint::AmpBalance
-                    | ProviderEndpoint::CodebuffUsage
                     | ProviderEndpoint::KiroUsageLimits
             );
             assert_eq!(endpoint.method() == HttpMethod::Post, expected_post);
@@ -1178,21 +1088,8 @@ mod tests {
         );
         assert_eq!(ProviderEndpoint::GeminiCliQuota.body(), None);
         assert_eq!(ProviderEndpoint::AmpBalance.body(), Some(AMP_BALANCE_BODY));
-        assert_eq!(ProviderEndpoint::CodebuffUsage.body(), Some(CODEBUFF_USAGE_BODY));
         assert_eq!(ProviderEndpoint::KiroUsageLimits.body(), None);
-        for body in [AMP_BALANCE_BODY, CODEBUFF_USAGE_BODY] {
-            assert!(serde_json::from_str::<serde_json::Value>(body).is_ok());
-        }
-        /* Exactly one companion exists, and it is a GET of the same provider. */
-        let companions: Vec<_> = ProviderEndpoint::ALL
-            .iter()
-            .filter_map(|endpoint| endpoint.companion().map(|companion| (*endpoint, companion)))
-            .collect();
-        assert_eq!(
-            companions,
-            vec![(ProviderEndpoint::CodebuffUsage, ProviderEndpoint::CodebuffSubscription)]
-        );
-        assert_eq!(ProviderEndpoint::CodebuffSubscription.method(), HttpMethod::Get);
+        assert!(serde_json::from_str::<serde_json::Value>(AMP_BALANCE_BODY).is_ok());
     }
 
     #[tokio::test]
@@ -1685,7 +1582,7 @@ mod tests {
             .expect("the module has a body before its tests");
         assert_eq!(
             head.matches("https://").count(),
-            20,
+            16,
             "an address appeared outside the constants"
         );
     }

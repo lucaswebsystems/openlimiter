@@ -1,8 +1,5 @@
-//! One automatic read for the tools whose saved sign in is a single token:
-//! Hermes (Nous Portal), Command Code, Cline, Kilo Code, GitHub Copilot, Amp,
-//! Codebuff, Kiro and Crush (Charm Hyper). Each pass takes the login the tool
-//! saved on this computer (`tool_logins`), asks that tool's address (and, for
-//! Codebuff, its one constant companion) and caches the reply.
+//! One automatic read for the tools whose saved sign in is a single token.
+//! Each pass asks only the maker of the saved login and caches the reply.
 //!
 //! The orchestration is shared; the destination is not. `login_route` is an
 //! exhaustive match with no wildcard arm, and it names only who a login
@@ -25,7 +22,7 @@ use crate::cache_write::CacheWriter;
 use crate::native_readers::parse_body;
 use crate::native_snapshot::{iso_from_epoch_ms, write_report, CacheReport};
 use crate::net::{
-    fetch_endpoint, EndpointOutcome, KiroProfileArn, KiroProfileError, NetError, ProviderEndpoint,
+    fetch_endpoint, EndpointOutcome, KiroProfileArn, KiroProfileError, NetError,
     ReqwestTransport, Transport,
 };
 use crate::poll_identity::PollIdentity;
@@ -40,24 +37,18 @@ use crate::request_policy::{GateRejection, RequestPolicy};
 pub enum LoginProvider {
     Hermes,
     Commandcode,
-    Cline,
-    Kilocode,
     Copilot,
     Amp,
-    Codebuff,
     Kiro,
     Crush,
 }
 
 impl LoginProvider {
-    pub const ALL: [Self; 9] = [
+    pub const ALL: [Self; 6] = [
         Self::Hermes,
         Self::Commandcode,
-        Self::Cline,
-        Self::Kilocode,
         Self::Copilot,
         Self::Amp,
-        Self::Codebuff,
         Self::Kiro,
         Self::Crush,
     ];
@@ -90,16 +81,6 @@ pub const fn login_route(provider: LoginProvider) -> LoginRoute {
             provider: ProviderId::Commandcode,
             credential: CredentialKind::CommandcodeApiKey,
         },
-        LoginProvider::Cline => LoginRoute {
-            detected: DetectedProviderId::Cline,
-            provider: ProviderId::Cline,
-            credential: CredentialKind::ClineSession,
-        },
-        LoginProvider::Kilocode => LoginRoute {
-            detected: DetectedProviderId::Kilocode,
-            provider: ProviderId::Kilocode,
-            credential: CredentialKind::KilocodeSession,
-        },
         LoginProvider::Copilot => LoginRoute {
             detected: DetectedProviderId::Copilot,
             provider: ProviderId::Copilot,
@@ -109,11 +90,6 @@ pub const fn login_route(provider: LoginProvider) -> LoginRoute {
             detected: DetectedProviderId::Amp,
             provider: ProviderId::Amp,
             credential: CredentialKind::AmpApiKey,
-        },
-        LoginProvider::Codebuff => LoginRoute {
-            detected: DetectedProviderId::Codebuff,
-            provider: ProviderId::Codebuff,
-            credential: CredentialKind::CodebuffSession,
         },
         LoginProvider::Kiro => LoginRoute {
             detected: DetectedProviderId::Kiro,
@@ -141,7 +117,7 @@ pub enum LoginFailure {
     ProviderBlocked,
     Drift,
     Cache,
-    /// A login this build finds but does not read yet; no request was made.
+    /// The current login has no limit this build can show.
     Unsupported,
 }
 
@@ -235,9 +211,7 @@ async fn fallback_report(
     let _ = commit_report(writer, provider, account_id.to_string(), report).await;
 }
 
-/// One reply read by the shared rules: the body of a success, or the outcome
-/// that ends the pass. Every request of a pass, a companion's included, is
-/// read by these same rules.
+/// Read the body of a success or end the pass with the shared policy.
 async fn checked_body(
     provider: LoginProvider,
     writer: &Arc<CacheWriter>,
@@ -251,7 +225,11 @@ async fn checked_body(
             fallback_report(Arc::clone(writer), provider, account_id, false, now_ms).await;
             Err(LoginOutcome::reopen(provider, account_id))
         }
-        403 | 404 | 410 => {
+        404 => {
+            fallback_report(Arc::clone(writer), provider, account_id, true, now_ms).await;
+            Err(LoginOutcome::fallback(account_id, LoginFailure::Drift, None))
+        }
+        403 | 410 => {
             fallback_report(Arc::clone(writer), provider, account_id, false, now_ms).await;
             Err(LoginOutcome::fallback(account_id, LoginFailure::ProviderBlocked, None))
         }
@@ -264,24 +242,6 @@ async fn checked_body(
             ))
         }
         _ => Err(LoginOutcome::failed(account_id, LoginFailure::ProviderResponse)),
-    }
-}
-
-/// The rows a companion reply adds, or None when its shape is not one this
-/// build reads. An explicit "nothing to add" (Codebuff with no subscription)
-/// is an empty list; an unreadable reply is drift for the whole read, never an
-/// empty success that would drop the previous rows and mark the account ready.
-fn companion_rows(
-    companion: ProviderEndpoint,
-    body: Option<&str>,
-    now_ms: u64,
-    account_id: &str,
-) -> Option<Vec<crate::native_snapshot::Snapshot>> {
-    match companion {
-        ProviderEndpoint::CodebuffSubscription => {
-            crate::native_readers::parse_codebuff_subscription(body?, now_ms, account_id)
-        }
-        _ => None,
     }
 }
 
@@ -314,26 +274,15 @@ async fn collect_with_secret<T: Transport>(
     let snapshots = body
         .as_deref()
         .and_then(|body| parse_body(route.reader_id, body, now_ms, account_id));
-    let Some(mut snapshots) = snapshots else {
+    let Some(snapshots) = snapshots else {
         fallback_report(writer, provider, account_id, true, now_ms).await;
         return LoginOutcome::fallback(account_id, LoginFailure::Drift, None);
     };
-    if let Some(companion) = endpoint.companion() {
-        let response = match fetch_endpoint(transport, companion, route.auth, &secret.access_token, beside).await {
-            Ok(response) => response,
-            Err(error) => return LoginOutcome::failed(account_id, net_failure(error)),
-        };
-        let body = match checked_body(provider, &writer, account_id, response, now_ms).await {
-            Ok(body) => body,
-            Err(outcome) => return outcome,
-        };
-        let Some(rows) = companion_rows(companion, body.as_deref(), now_ms, account_id) else {
-            fallback_report(writer, provider, account_id, true, now_ms).await;
-            return LoginOutcome::fallback(account_id, LoginFailure::Drift, None);
-        };
-        snapshots.extend(rows);
-    }
+    let empty = snapshots.is_empty();
     if commit_report(writer, provider, account_id.to_string(), CacheReport::Success(snapshots)).await {
+        if empty {
+            return LoginOutcome::fallback(account_id, LoginFailure::Unsupported, None);
+        }
         LoginOutcome::CacheCommitted {
             account_id: account_id.to_string(),
         }
@@ -351,7 +300,8 @@ fn unread_login(provider: LoginProvider, secret: &DetectedSecret) -> Option<&'st
     }
     match secret.provider_account_id.as_deref().map(KiroProfileArn::parse) {
         Some(Err(KiroProfileError::OtherRegion)) => Some(KIRO_OTHER_REGION_MESSAGE),
-        Some(Ok(_)) | Some(Err(KiroProfileError::Malformed)) | None => None,
+        Some(Ok(_)) => None,
+        Some(Err(KiroProfileError::Malformed)) | None => Some("Open Kiro once to update its profile."),
     }
 }
 
@@ -396,6 +346,10 @@ async fn collect_account_guarded<T: Transport>(
     match &outcome {
         LoginOutcome::CacheCommitted { .. } => detection.mark_ready(detected, &account_id),
         LoginOutcome::ReopenCli { .. } => detection.mark_stale(detected, &account_id),
+        LoginOutcome::Fallback { reason: LoginFailure::Unsupported, .. } =>
+            detection.mark_unsupported(detected, &account_id, "There is no limit to show."),
+        LoginOutcome::Fallback { reason: LoginFailure::Drift, .. } =>
+            detection.mark_unsupported(detected, &account_id, "The tool changed. Trying again at the next update."),
         LoginOutcome::Fallback { .. } => detection.mark_fallback(detected, &account_id),
         LoginOutcome::Cached { .. } | LoginOutcome::Failed { .. } => {}
     }
@@ -513,9 +467,9 @@ mod tests {
     use crate::cache_write::PROVIDER_CACHE_FILE_NAME;
     use crate::native_snapshot::epoch_ms_from_rfc3339;
     use crate::net::{
-        AMP_BALANCE_URL, CLINE_USAGE_URL, CODEBUFF_SUBSCRIPTION_URL, CODEBUFF_USAGE_URL,
-        COMMANDCODE_CREDITS_URL, COPILOT_USER_URL, CRUSH_CREDITS_URL, HERMES_ACCOUNT_URL,
-        KILOCODE_BALANCE_URL, KIRO_USAGE_LIMITS_URL,
+        AMP_BALANCE_URL, ProviderEndpoint,
+        COPILOT_USER_URL, CRUSH_CREDITS_URL, HERMES_ACCOUNT_URL,
+        KIRO_USAGE_LIMITS_URL,
     };
     use crate::reader_registry::AuthApplication;
     use crate::test_support::{RecordingTransport, TempDir};
@@ -533,24 +487,11 @@ mod tests {
     fn url(provider: LoginProvider) -> &'static str {
         match provider {
             LoginProvider::Hermes => HERMES_ACCOUNT_URL,
-            LoginProvider::Commandcode => COMMANDCODE_CREDITS_URL,
-            LoginProvider::Cline => CLINE_USAGE_URL,
-            LoginProvider::Kilocode => KILOCODE_BALANCE_URL,
+            LoginProvider::Commandcode => "https://api.commandcode.ai/v1/billing/credits",
             LoginProvider::Copilot => COPILOT_USER_URL,
             LoginProvider::Amp => AMP_BALANCE_URL,
-            LoginProvider::Codebuff => CODEBUFF_USAGE_URL,
             LoginProvider::Kiro => KIRO_USAGE_LIMITS_URL,
             LoginProvider::Crush => CRUSH_CREDITS_URL,
-        }
-    }
-
-    /// Every address one pass reaches, in order: Codebuff reads its
-    /// subscription after its balance; every other tool makes one request.
-    fn urls(provider: LoginProvider) -> Vec<&'static str> {
-        if provider == LoginProvider::Codebuff {
-            vec![CODEBUFF_USAGE_URL, CODEBUFF_SUBSCRIPTION_URL]
-        } else {
-            vec![url(provider)]
         }
     }
 
@@ -560,10 +501,7 @@ mod tests {
             LoginProvider::Kiro => AuthApplication::KiroUsageBearer,
             LoginProvider::Hermes
             | LoginProvider::Commandcode
-            | LoginProvider::Cline
-            | LoginProvider::Kilocode
             | LoginProvider::Amp
-            | LoginProvider::Codebuff
             | LoginProvider::Crush => AuthApplication::BearerAuthorization,
         }
     }
@@ -577,20 +515,11 @@ mod tests {
             LoginProvider::Commandcode => {
                 r#"{"credits":{"monthlyCredits":12.5,"purchasedCredits":2,"freeCredits":0.5,"planId":"individual-pro"},"windowLimits":{"fiveHour":{"used":3,"cap":12,"resetAt":1786114800000},"weekly":{"used":30,"cap":60,"resetAt":1786406400000}}}"#
             }
-            LoginProvider::Cline => {
-                r#"{"success":true,"data":{"limits":[{"type":"five_hour","percentUsed":12,"resetsAt":"2026-08-07T15:00:00.000Z"},{"type":"weekly","percentUsed":40,"resetsAt":"2026-08-10T00:00:00.000Z"},{"type":"monthly","percentUsed":20,"resetsAt":"2026-08-30T00:00:00.000Z"}]}}"#
-            }
-            LoginProvider::Kilocode => r#"{"balance":18.25}"#,
             LoginProvider::Copilot => {
                 r#"{"copilot_plan":"individual","quota_reset_date":"2026-09-01","quota_snapshots":{"premium_interactions":{"entitlement":300,"remaining":210,"percent_remaining":70,"unlimited":false,"quota_id":"premium_interactions"},"chat":{"entitlement":0,"remaining":0,"percent_remaining":100,"unlimited":true,"quota_id":"chat"}}}"#
             }
             LoginProvider::Amp => {
                 r#"{"ok":true,"result":{"displayText":"Signed in as person\nAmp Free: $7.50 / $10 remaining (replenishes +$0.42 / hour)\nIndividual credits: $4.25 remaining"}}"#
-            }
-            /* One body both Codebuff readers accept: the balance reply and the
-            subscription reply the same transport answers with. */
-            LoginProvider::Codebuff => {
-                r#"{"type":"usage-response","usage":80,"remainingBalance":420,"next_quota_reset":null,"hasSubscription":true,"rateLimit":{"limited":false,"canStartNewBlock":true,"weeklyUsed":30,"weeklyLimit":120,"weeklyResetsAt":"2026-08-10T00:00:00.000Z","weeklyPercentUsed":25}}"#
             }
             LoginProvider::Kiro => {
                 r#"{"usageBreakdownList":[{"resourceType":"CREDIT","currentUsageWithPrecision":120,"usageLimitWithPrecision":500,"currentOveragesWithPrecision":0,"nextDateReset":1788220800}],"nextDateReset":1788220800}"#
@@ -604,11 +533,8 @@ mod tests {
         match provider {
             LoginProvider::Hermes => home.join(".hermes").join("auth.json"),
             LoginProvider::Commandcode => home.join(".commandcode").join("auth.json"),
-            LoginProvider::Cline => home.join(".cline/data/settings/providers.json"),
-            LoginProvider::Kilocode => home.join(".local/share/kilo/auth.json"),
             LoginProvider::Copilot => home.join(".config/github-copilot/apps.json"),
             LoginProvider::Amp => home.join(".local/share/amp/secrets.json"),
-            LoginProvider::Codebuff => home.join(".config/manicode/credentials.json"),
             LoginProvider::Kiro => home.join(".local/share/kiro-cli/data.sqlite3"),
             LoginProvider::Crush => home.join(".local/share/crush/crush.json"),
         }
@@ -617,23 +543,13 @@ mod tests {
     fn login_text(provider: LoginProvider, token: &str, expires: &str) -> String {
         match provider {
             LoginProvider::Hermes => format!(
-                r#"{{"providers":{{"nous":{{"access_token":"{token}","refresh_token":"never-sent","expires_at":"{expires}"}}}}}}"#
+                r#"{{"providers":{{"nous":{{"access_token":"{token}","refresh_token":"never-sent","expires_at":"{expires}"}}}},"credential_pool":{{"nous":[{{"source":"device_code","access_token":"{token}","expires_at":"{expires}"}}]}}}}"#
             ),
             LoginProvider::Commandcode => format!(r#"{{"apiKey":"{token}","userId":"user-1"}}"#),
-            LoginProvider::Cline => format!(
-                r#"{{"providers":{{"cline":{{"settings":{{"auth":{{"accessToken":"workos:{token}"}}}}}}}}}}"#
-            ),
-            LoginProvider::Kilocode => format!(
-                r#"{{"kilo":{{"type":"oauth","access":"{token}","refresh":"{token}","expires":{}}}}}"#,
-                epoch_ms_from_rfc3339(expires).unwrap()
-            ),
             LoginProvider::Copilot => format!(
                 r#"{{"github.com:Iv1.b507a08c87ecfe98":{{"user":"octo","oauth_token":"{token}","githubAppId":"Iv1.b507a08c87ecfe98"}}}}"#
             ),
             LoginProvider::Amp => format!(r#"{{"apiKey@https://ampcode.com/":"{token}"}}"#),
-            LoginProvider::Codebuff => format!(
-                r#"{{"default":{{"id":"user-1","name":"","authToken":"{token}","fingerprintId":"never-sent"}}}}"#
-            ),
             LoginProvider::Kiro => format!(
                 r#"{{"access_token":"{token}","refresh_token":"never-sent","expires_at":"{expires}","region":"us-east-1"}}"#
             ),
@@ -656,14 +572,6 @@ mod tests {
         db.execute("INSERT INTO auth_kv VALUES ('kirocli:odic:token', ?1)", [token_text]).unwrap();
         let profile = format!(r#"{{"arn":"{arn}","profile_name":"Synthetic"}}"#);
         db.execute("INSERT INTO state VALUES ('api.codewhisperer.profile', ?1)", [profile]).unwrap();
-    }
-
-    fn sent_token(provider: LoginProvider, token: &str) -> String {
-        if provider == LoginProvider::Cline {
-            format!("workos:{token}")
-        } else {
-            token.to_string()
-        }
     }
 
     fn write_login(provider: LoginProvider, home: &Path, token: &str, expires: &str) {
@@ -714,14 +622,6 @@ mod tests {
             assert_eq!(endpoint.url(), url(provider));
             assert!(!endpoints.contains(&endpoint), "two tools share an address");
             endpoints.push(endpoint);
-            /* A companion is reached only behind its own provider's address. */
-            if let Some(companion) = endpoint.companion() {
-                assert_eq!(urls(provider), vec![endpoint.url(), companion.url()]);
-                assert!(!endpoints.contains(&companion), "a companion is another tool's address");
-                endpoints.push(companion);
-            } else {
-                assert_eq!(urls(provider), vec![endpoint.url()]);
-            }
             for credential in CredentialKind::ALL {
                 assert_eq!(
                     reader_route(identity.provider, credential).is_ok(),
@@ -738,16 +638,10 @@ mod tests {
                 }
             }
         }
-        /* And none of these addresses is any other reader's, and no
-        companion is reachable as a route of its own. */
         for provider in ProviderId::ALL {
             for credential in CredentialKind::ALL {
                 if let Ok(route) = reader_route(provider, credential) {
                     if let Some(endpoint) = route.endpoint {
-                        assert!(
-                            ProviderEndpoint::ALL.iter().all(|other| other.companion() != Some(endpoint)),
-                            "a companion address is routed on its own"
-                        );
                         if endpoints.contains(&endpoint) {
                             assert!(LoginProvider::ALL.iter().any(|login| {
                                 let identity = login_route(*login);
@@ -760,7 +654,7 @@ mod tests {
         }
         assert_eq!(
             ProviderEndpoint::ALL.iter().filter(|endpoint| endpoints.contains(endpoint)).count(),
-            LoginProvider::ALL.len() + 1
+            LoginProvider::ALL.len()
         );
     }
 
@@ -797,11 +691,10 @@ mod tests {
             )
             .await;
             assert!(matches!(outcome, LoginOutcome::CacheCommitted { .. }), "{provider:?}: {outcome:?}");
-            let requests = urls(provider).len();
-            assert_eq!(transport.recorded_urls(), urls(provider));
-            assert_eq!(transport.recorded_secrets(), vec![sent_token(provider, &canary(provider)); requests]);
-            assert_eq!(transport.recorded_auths(), vec![auth(provider); requests]);
-            assert_eq!(transport.recorded_provider_account_ids(), vec![None; requests]);
+            assert_eq!(transport.recorded_urls(), vec![url(provider)]);
+            assert_eq!(transport.recorded_secrets(), vec![canary(provider)]);
+            assert_eq!(transport.recorded_auths(), vec![auth(provider)]);
+            assert_eq!(transport.recorded_provider_account_ids(), vec![None]);
             /* No body carries the token; only Kiro's names its profile. */
             for body in transport.recorded_bodies().into_iter().flatten() {
                 assert!(!body.contains("CANARY"), "{provider:?} put a token in a body");
@@ -825,7 +718,7 @@ mod tests {
         let state = crate::state::state_directory().unwrap();
         let cache = fs::read_to_string(state.join(PROVIDER_CACHE_FILE_NAME)).expect("cache");
         for code in [
-            "HERMES", "COMMANDCODE", "CLINE", "KILOCODE", "COPILOT", "AMP", "CODEBUFF", "KIRO", "CRUSH",
+            "HERMES", "COMMANDCODE", "COPILOT", "AMP", "KIRO", "CRUSH",
         ] {
             assert!(payload["snapshots"].as_array().unwrap().iter().any(|row| row["provider"] == code),
                 "{code} missing from the published view");
@@ -899,7 +792,7 @@ mod tests {
 
     #[tokio::test]
     async fn an_expired_login_is_never_sent() {
-        for provider in [LoginProvider::Hermes, LoginProvider::Kilocode, LoginProvider::Kiro, LoginProvider::Crush] {
+        for provider in [LoginProvider::Hermes, LoginProvider::Kiro, LoginProvider::Crush] {
             let dir = TempDir::new();
             write_login(provider, dir.path(), "expired-token", "2026-08-07T11:00:00Z");
             let detection = DetectionStore::for_test_home(dir.path(), now());
@@ -945,6 +838,54 @@ mod tests {
             assert!(matches!(later, LoginOutcome::Cached { .. }), "{later:?}");
             assert_eq!(transport.recorded_urls().len(), 1);
         }
+    }
+
+    #[tokio::test]
+    async fn a_moved_address_waits_one_poll_without_refusing_the_login() {
+        for provider in LoginProvider::ALL {
+            let dir = TempDir::new();
+            sign_in(provider, dir.path(), "first", "fake");
+            let detection = DetectionStore::for_test_home(dir.path(), now());
+            let detected = login_route(provider).detected;
+            let id = detection.account_ids(detected).pop().unwrap();
+            let policy = RequestPolicy::at(Some(dir.path().into()));
+            let reply = RecordingTransport::replying(404, Vec::new(), None);
+            let (outcome, abort) = restarted(provider, &detection, &policy, &dir, id.clone(), now(), &reply).await;
+            assert!(matches!(outcome, LoginOutcome::Fallback { reason: LoginFailure::Drift, .. }), "{outcome:?}");
+            assert!(!abort);
+            let seconds = crate::reader_registry::desktop_seconds(login_route(provider).provider.code(), "");
+            let due = now() + crate::request_policy::jittered_account_delay(detected, &id, seconds) * 1_000;
+            assert!(policy.begin(detected, &id, due - 1).is_err());
+            assert!(policy.begin(detected, &id, due).is_ok());
+        }
+    }
+
+    #[tokio::test]
+    async fn empty_seats_and_workspaces_explain_the_absence_of_a_bar() {
+        for (provider, body) in [
+            (LoginProvider::Copilot, r#"{"quota_snapshots":{"chat":{"entitlement":0,"remaining":0}}}"#),
+            (LoginProvider::Amp, r#"{"ok":true,"result":{"displayText":"Workspace credits: $15 remaining"}}"#),
+        ] {
+            let dir = TempDir::new();
+            sign_in(provider, dir.path(), "first", "fake");
+            let detection = DetectionStore::for_test_home(dir.path(), now());
+            let detected = login_route(provider).detected;
+            let id = detection.account_ids(detected).pop().unwrap();
+            let transport = RecordingTransport::replying(200, body.as_bytes().to_vec(), None);
+            let policy = RequestPolicy::at(Some(dir.path().into()));
+            let (outcome, _) = restarted(provider, &detection, &policy, &dir, id, now(), &transport).await;
+            assert!(pass_read_succeeded(&outcome), "{outcome:?}");
+            let report = detection.report();
+            let account = &report.providers.iter().find(|entry| entry.provider_id == detected).unwrap().accounts[0];
+            assert_eq!(account.message.as_deref(), Some("There is no limit to show."));
+        }
+    }
+
+    #[test]
+    fn malformed_kiro_profiles_explain_why_they_are_not_sent() {
+        let mut saved = secret("fake");
+        saved.provider_account_id = Some("invalid".into());
+        assert!(unread_login(LoginProvider::Kiro, &saved).is_some());
     }
 
     #[tokio::test]
@@ -1032,33 +973,15 @@ mod tests {
             let entry = report.providers.iter().find(|entry| entry.provider_id == detected).unwrap();
             assert_eq!(entry.state, crate::provider_detection::ProviderPresence::InstalledLoggedOut);
         }
-        /* Hermes keeps other providers beside its Nous
-        login, Kilo keeps other providers' logins, Cline keeps a ClinePass
-        entry: only the tool's own active login is an account. */
         fs::write(
             login_file(LoginProvider::Hermes, dir.path()),
             r#"{"providers":{"nous":{"access_token":"active"},"openai":{"access_token":"other"}}}"#,
-        )
-        .unwrap();
-        fs::write(
-            login_file(LoginProvider::Kilocode, dir.path()),
-            r#"{"kilo":{"type":"oauth","access":"active","refresh":"active","expires":0},"openai":{"type":"oauth","access":"other","refresh":"other","expires":1}}"#,
-        )
-        .unwrap();
-        fs::write(
-            login_file(LoginProvider::Cline, dir.path()),
-            r#"{"providers":{"cline":{"settings":{"auth":{"accessToken":"workos:active"}}},"cline-pass":{"settings":{"auth":{"accessToken":"workos:other"}}}}}"#,
         )
         .unwrap();
         /* Copilot keeps an enterprise host's login beside github.com's, Crush other providers' keys. */
         fs::write(
             login_file(LoginProvider::Copilot, dir.path()),
             r#"{"github.com:Iv1.b507a08c87ecfe98":{"user":"octo","oauth_token":"active"},"ghe.example.com:Iv1.b507a08c87ecfe98":{"user":"octo","oauth_token":"other"}}"#,
-        )
-        .unwrap();
-        fs::write(
-            login_file(LoginProvider::Codebuff, dir.path()),
-            r#"{"default":{"id":"user-1","authToken":"active"}}"#,
         )
         .unwrap();
         fs::write(
@@ -1069,17 +992,14 @@ mod tests {
         let detection = DetectionStore::for_test_home(dir.path(), now());
         for provider in [
             LoginProvider::Hermes,
-            LoginProvider::Kilocode,
-            LoginProvider::Cline,
             LoginProvider::Copilot,
-            LoginProvider::Codebuff,
             LoginProvider::Crush,
         ] {
             let detected = login_route(provider).detected;
             let accounts = detection.account_ids(detected);
             assert_eq!(accounts.len(), 1, "{provider:?}");
             let read = detection.read_credential(detected, &accounts[0]).unwrap();
-            assert_eq!(read.access_token.as_str(), sent_token(provider, "active"));
+            assert_eq!(read.access_token.as_str(), "active");
         }
     }
 
@@ -1089,12 +1009,8 @@ mod tests {
         format!("{}.{}.signature", encode(br#"{"alg":"none"}"#), encode(claims.to_string().as_bytes()))
     }
 
-    /// Save a login for `person`, as each tool states who is signed in: a JWT
-    /// subject for Hermes, Cline, Kilo, Amp and Crush, the user id for Command
-    /// Code and Codebuff, the `user` for Copilot, the profile for Kiro. The
-    /// returned bearer is exactly what the tool's own address must receive.
     fn sign_in(provider: LoginProvider, home: &Path, person: &str, secret: &str) -> String {
-        let token = jwt(serde_json::json!({ "sub": person, "jti": secret }));
+        let token = jwt(serde_json::json!({ "sub": person, "organization_id": "shared", "jti": secret }));
         let path = login_file(provider, home);
         fs::create_dir_all(path.parent().unwrap()).unwrap();
         let (text, sent) = match provider {
@@ -1106,23 +1022,11 @@ mod tests {
                 format!(r#"{{"apiKey":"{secret}","userId":"{person}"}}"#),
                 secret.to_string(),
             ),
-            LoginProvider::Cline => (
-                format!(r#"{{"providers":{{"cline":{{"settings":{{"auth":{{"accessToken":"workos:{token}"}}}}}}}}}}"#),
-                format!("workos:{token}"),
-            ),
-            LoginProvider::Kilocode => (
-                format!(r#"{{"kilo":{{"type":"oauth","access":"{token}","refresh":"{token}","expires":4070908800000}}}}"#),
-                token,
-            ),
             LoginProvider::Copilot => (
                 format!(r#"{{"github.com:Iv1.b507a08c87ecfe98":{{"user":"{person}","oauth_token":"gho_{secret}"}}}}"#),
                 format!("gho_{secret}"),
             ),
             LoginProvider::Amp => (format!(r#"{{"apiKey@https://ampcode.com/":"{token}"}}"#), token),
-            LoginProvider::Codebuff => (
-                format!(r#"{{"default":{{"id":"{person}","authToken":"{secret}"}}}}"#),
-                secret.to_string(),
-            ),
             LoginProvider::Kiro => {
                 let saved = format!(r#"{{"access_token":"{secret}","expires_at":"2099-01-01T00:00:00Z"}}"#);
                 kiro_database(&path, &saved, &format!("arn:aws:codewhisperer:us-east-1:123456789012:profile/{person}"));
@@ -1180,11 +1084,16 @@ mod tests {
             let outcome =
                 collect_account_guarded(provider, &detection, &RequestPolicy::at(Some(dir.path().into())), &transport, writer(&dir), person_a.clone(), now() + 361_000).await.0;
             assert!(matches!(outcome, LoginOutcome::CacheCommitted { .. }), "{provider:?}: {outcome:?}");
-            /* Codebuff's pass asks two addresses with the same token. */
-            let requests = urls(provider).len();
-            let sent: Vec<String> = [vec![first; requests], vec![rotated; requests]].concat();
+            let sent = vec![first, rotated];
             assert_eq!(transport.recorded_secrets(), sent, "{provider:?}");
 
+            if matches!(provider, LoginProvider::Copilot | LoginProvider::Kiro) {
+                assert_eq!(person_a, crate::provider_detection::provider_singleton_account_id(detected));
+                sign_in(provider, dir.path(), "person-b", "secret-three");
+                let rescanned = DetectionStore::for_test_home(dir.path(), now());
+                assert_eq!(rescanned.account_ids(detected), vec![person_a]);
+                continue;
+            }
             /* Another person signed in. Before a rescan the old account's
             reference no longer names the saved login, so nothing is sent under
             the old account; after it the new person is a new account. */
@@ -1192,7 +1101,7 @@ mod tests {
             let outcome =
                 collect_account_guarded(provider, &detection, &RequestPolicy::at(Some(dir.path().into())), &transport, writer(&dir), person_a.clone(), now() + 722_000).await.0;
             assert!(matches!(outcome, LoginOutcome::ReopenCli { .. }), "{provider:?}: {outcome:?}");
-            assert_eq!(transport.recorded_urls().len(), 2 * requests, "{provider:?}");
+            assert_eq!(transport.recorded_urls().len(), 2, "{provider:?}");
             let rescanned = DetectionStore::for_test_home(dir.path(), now());
             let accounts = rescanned.account_ids(detected);
             assert_eq!(accounts.len(), 1, "{provider:?}");
@@ -1203,43 +1112,8 @@ mod tests {
                 collect_account_guarded(provider, &rescanned, &RequestPolicy::at(Some(dir.path().into())), &transport, writer(&dir), person_b, now() + 1_083_000).await.0;
             assert!(matches!(outcome, LoginOutcome::CacheCommitted { .. }), "{provider:?}: {outcome:?}");
             assert_eq!(transport.recorded_secrets().last(), Some(&switched), "{provider:?}");
-            assert_eq!(transport.recorded_urls(), urls(provider).repeat(3), "{provider:?}");
+            assert_eq!(transport.recorded_urls(), vec![url(provider); 3], "{provider:?}");
         }
-    }
-
-    #[tokio::test]
-    async fn an_expired_cline_token_is_stale_with_its_sentence_and_never_sent() {
-        let dir = TempDir::new();
-        let token = jwt(serde_json::json!({ "sub": "person-a", "exp": 1_786_100_000u64 }));
-        let path = login_file(LoginProvider::Cline, dir.path());
-        fs::create_dir_all(path.parent().unwrap()).unwrap();
-        fs::write(
-            &path,
-            format!(r#"{{"providers":{{"cline":{{"settings":{{"auth":{{"accessToken":"workos:{token}"}}}}}}}}}}"#),
-        )
-        .unwrap();
-        let detection = DetectionStore::for_test_home(dir.path(), now());
-        let report = detection.report();
-        let shown = report
-            .providers
-            .iter()
-            .find(|entry| entry.provider_id == DetectedProviderId::Cline)
-            .and_then(|entry| entry.accounts.first())
-            .expect("the expired login is still an account");
-        assert_eq!(shown.auth_state, crate::provider_detection::DetectedAuthState::Stale);
-        assert_eq!(shown.message.as_deref(), Some("Open Cline once so it renews its sign in."));
-        let transport = RecordingTransport::replying(200, reply(LoginProvider::Cline).as_bytes().to_vec(), None);
-        let outcome = collect_account_guarded(
-            LoginProvider::Cline,
-            &detection,
-            &RequestPolicy::at(Some(dir.path().into())),
-            &transport,
-            writer(&dir),
-            shown.account_id.clone(),
-            now(),
-        ).await.0;
-        assert!(matches!(outcome, LoginOutcome::ReopenCli { .. }), "{outcome:?}");
-        assert!(transport.recorded_urls().is_empty());
     }
 
     async fn restarted(
@@ -1264,7 +1138,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_refusal_holds_the_whole_provider_for_a_day_across_rotation_and_account_change() {
+    async fn a_refusal_holds_only_the_same_account_for_a_day_across_rotation() {
         for provider in LoginProvider::ALL {
             let dir = TempDir::new();
             let detected = login_route(provider).detected;
@@ -1289,17 +1163,22 @@ mod tests {
             let (outcome, _) = guarded(&detection, person_a, now() + 3_600_000, &refusing).await;
             assert!(matches!(outcome, LoginOutcome::Cached { .. }), "{provider:?}: {outcome:?}");
 
-            /* So does another account of the same provider. */
+            /* A different account can read immediately. */
             sign_in(provider, dir.path(), "person-b", "secret-three");
             let rescanned = DetectionStore::for_test_home(dir.path(), now());
             let person_b = rescanned.account_ids(detected).pop().unwrap();
             let (outcome, _) = guarded(&rescanned, person_b.clone(), now() + 7_200_000, &refusing).await;
-            assert!(matches!(outcome, LoginOutcome::Cached { .. }), "{provider:?}: {outcome:?}");
-            assert_eq!(refusing.recorded_urls().len(), 1, "{provider:?}: the refusal was stepped around");
+            if matches!(provider, LoginProvider::Copilot | LoginProvider::Kiro) {
+                assert!(matches!(outcome, LoginOutcome::Cached { .. }), "{provider:?}: {outcome:?}");
+                assert_eq!(refusing.recorded_urls().len(), 1);
+            } else {
+                assert!(matches!(outcome, LoginOutcome::Fallback { reason: LoginFailure::ProviderBlocked, .. }), "{provider:?}: {outcome:?}");
+                assert_eq!(refusing.recorded_urls().len(), 2);
+            }
 
             /* The day over, the provider is read again. */
             let answering = RecordingTransport::replying(200, reply(provider).as_bytes().to_vec(), None);
-            let (outcome, _) = guarded(&rescanned, person_b, now() + 86_400_000 + 60_000, &answering).await;
+            let (outcome, _) = guarded(&rescanned, person_b, now() + 7_200_000 + 86_400_000 + 60_000, &answering).await;
             assert!(matches!(outcome, LoginOutcome::CacheCommitted { .. }), "{provider:?}: {outcome:?}");
         }
     }
@@ -1343,6 +1222,28 @@ mod tests {
     }
 
     #[test]
+    fn copilot_database_takes_precedence_even_when_ambiguous() {
+        let dir = TempDir::new();
+        let provider = LoginProvider::Copilot;
+        write_login(provider, dir.path(), "legacy", "2099-01-01T00:00:00Z");
+        let path = login_file(provider, dir.path()).with_file_name("auth.db");
+        let db = rusqlite::Connection::open(&path).unwrap();
+        db.execute_batch("CREATE TABLE oauth_tokens(auth_authority TEXT, username TEXT, token_schema_version INTEGER, token BLOB);
+            INSERT INTO oauth_tokens VALUES ('elsewhere.invalid','other',0,CAST('private' AS BLOB)),
+                ('github.com','one',0,CAST('current' AS BLOB));").unwrap();
+        let detected = DetectedProviderId::Copilot;
+        let scan = || DetectionStore::for_test_home(dir.path(), now());
+        let detection = scan();
+        let id = detection.account_ids(detected).pop().unwrap();
+        assert_eq!(detection.read_credential(detected, &id).unwrap().access_token.as_str(), "current");
+        db.execute_batch("INSERT INTO oauth_tokens VALUES ('github.com','two',0,CAST('second' AS BLOB))").unwrap();
+        assert!(scan().account_ids(detected).is_empty());
+        assert!(detection.read_credential(detected, &id).is_err());
+        db.execute_batch("DELETE FROM oauth_tokens WHERE username = 'two'; UPDATE oauth_tokens SET token_schema_version = 1;").unwrap();
+        assert!(scan().account_ids(detected).is_empty());
+    }
+
+    #[test]
     fn a_copilot_account_is_labelled_with_its_masked_github_user() {
         let dir = TempDir::new();
         write_login(LoginProvider::Copilot, dir.path(), "gho_synthetic", "2099-01-01T00:00:00Z");
@@ -1355,6 +1256,7 @@ mod tests {
             .and_then(|entry| entry.accounts.first())
             .expect("account row");
         assert_eq!(shown.label, "GitHub user o***");
+        assert_eq!(shown.account_id, crate::provider_detection::provider_singleton_account_id(DetectedProviderId::Copilot));
         let text = serde_json::to_string(&report).unwrap();
         assert!(!text.contains("octo"), "the GitHub user reached the report unmasked");
         assert!(!text.contains("gho_synthetic"));
@@ -1381,93 +1283,18 @@ mod tests {
         assert!(!cache.contains("\"CHAT\""), "an unlimited snapshot drew a bar");
     }
 
-    #[tokio::test]
-    async fn a_codebuff_companion_follows_the_same_rules_and_never_runs_alone() {
-        let usage = reply(LoginProvider::Codebuff).as_bytes().to_vec();
-        /* A refused balance stops the pass before the companion is asked. */
-        let dir = TempDir::new();
-        let refused = RecordingTransport::replying(403, Vec::new(), None);
-        let outcome = collect_with_secret(
-            LoginProvider::Codebuff, &refused, writer(&dir), "cb", &secret("t"), now(),
-        )
-        .await;
-        assert!(matches!(outcome, LoginOutcome::Fallback { reason: LoginFailure::ProviderBlocked, .. }));
-        assert_eq!(refused.recorded_urls(), vec![CODEBUFF_USAGE_URL]);
-        /* A refused companion is a refusal of the pass, never retried around. */
-        let dir = TempDir::new();
-        let companion_refused = RecordingTransport::scripted(vec![(200, usage.clone(), None), (403, Vec::new(), None)]);
-        let outcome = collect_with_secret(
-            LoginProvider::Codebuff, &companion_refused, writer(&dir), "cb", &secret("t"), now(),
-        )
-        .await;
-        assert!(matches!(outcome, LoginOutcome::Fallback { reason: LoginFailure::ProviderBlocked, .. }));
-        assert_eq!(companion_refused.recorded_urls(), vec![CODEBUFF_USAGE_URL, CODEBUFF_SUBSCRIPTION_URL]);
-        /* No subscription is no weekly bar, and the balance still stands. */
-        let dir = TempDir::new();
-        let no_plan = RecordingTransport::scripted(vec![
-            (200, usage, None),
-            (200, br#"{"hasSubscription":false,"fallbackToALaCarte":true}"#.to_vec(), None),
-        ]);
-        let outcome = collect_with_secret(
-            LoginProvider::Codebuff, &no_plan, writer(&dir), "cb", &secret("t"), now(),
-        )
-        .await;
-        assert!(matches!(outcome, LoginOutcome::CacheCommitted { .. }), "{outcome:?}");
-        let cache = fs::read_to_string(dir.path().join(PROVIDER_CACHE_FILE_NAME)).expect("cache");
-        assert!(cache.contains("\"BALANCE\""));
-        assert!(!cache.contains("\"SEVEN_DAY\""));
-        assert_eq!(
-            no_plan.recorded_bodies(),
-            vec![Some(crate::net::CODEBUFF_USAGE_BODY.to_string()), None]
-        );
-    }
-
-    #[tokio::test]
-    async fn a_valid_codebuff_balance_with_an_unreadable_subscription_is_drift_never_ready() {
-        let dir = TempDir::new();
-        write_login(LoginProvider::Codebuff, dir.path(), "cb-token", "2099-01-01T00:00:00Z");
-        let detection = DetectionStore::for_test_home(dir.path(), now());
-        let account = detection.account_ids(DetectedProviderId::Codebuff).pop().expect("account");
-        let transport = RecordingTransport::scripted(vec![
-            (200, reply(LoginProvider::Codebuff).as_bytes().to_vec(), None),
-            (200, br#"{"plan":"pro","rateLimits":[]}"#.to_vec(), None),
-        ]);
-        let outcome = collect_account_guarded(
-            LoginProvider::Codebuff,
-            &detection,
-            &RequestPolicy::at(Some(dir.path().into())),
-            &transport,
-            writer(&dir),
-            account,
-            now(),
-        ).await.0;
-        assert!(matches!(outcome, LoginOutcome::Fallback { reason: LoginFailure::Drift, .. }), "{outcome:?}");
-        assert_eq!(transport.recorded_urls(), vec![CODEBUFF_USAGE_URL, CODEBUFF_SUBSCRIPTION_URL]);
-        let cache = fs::read_to_string(dir.path().join(PROVIDER_CACHE_FILE_NAME)).expect("cache");
-        assert!(cache.contains("suppressions"), "the read was not marked as drift");
-        assert!(!cache.contains("\"BALANCE\""), "a partial read was committed as a success");
-        let shown = detection
-            .report()
-            .providers
-            .iter()
-            .find(|entry| entry.provider_id == DetectedProviderId::Codebuff)
-            .and_then(|entry| entry.accounts.first().cloned())
-            .expect("account row");
-        assert_ne!(shown.collection_state, crate::provider_detection::DetectedCollectionState::Ready);
-    }
-
     #[test]
     fn generic_and_detected_paths_dedupe_by_account_identity() {
         let account_id = "hermes-account".to_string();
         let covered = HashSet::from([PollIdentity::detected(ProviderId::Hermes, account_id.clone())]);
         assert!(uncovered_account_ids(LoginProvider::Hermes, vec![account_id.clone()], &covered).is_empty());
-        assert_eq!(uncovered_account_ids(LoginProvider::Cline, vec![account_id], &covered).len(), 1);
+        assert_eq!(uncovered_account_ids(LoginProvider::Amp, vec![account_id], &covered).len(), 1);
     }
 
     #[test]
     fn home_refresh_reports_a_committed_read_and_a_login_failure() {
         assert!(pass_read_succeeded(&LoginOutcome::CacheCommitted { account_id: "a".into() }));
-        assert!(!pass_read_succeeded(&LoginOutcome::reopen(LoginProvider::Kilocode, "a")));
+        assert!(!pass_read_succeeded(&LoginOutcome::reopen(LoginProvider::Crush, "a")));
         assert!(pass_read_succeeded(&LoginOutcome::fallback("a", LoginFailure::Unsupported, None)));
         assert!(!pass_read_succeeded(&LoginOutcome::fallback("a", LoginFailure::Drift, None)));
     }
@@ -1480,7 +1307,7 @@ mod tests {
             .nth(1)
             .and_then(|rest| rest.split("\n}\n").next())
             .expect("the route function");
-        assert!(body.contains("LoginProvider::Kilocode =>"));
+        assert!(body.contains("LoginProvider::Crush =>"));
         assert!(!body.contains("_ =>"));
         assert!(!body.contains("_ if"));
     }

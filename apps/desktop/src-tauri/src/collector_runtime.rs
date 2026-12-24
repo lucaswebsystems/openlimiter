@@ -521,24 +521,6 @@ pub async fn run_pass(
                     {
                         failed_providers.push(DetectedProviderId::Opencode);
                     }
-                    for provider in crate::tool_login_oauth::LoginProvider::ALL {
-                        let detected = crate::tool_login_oauth::login_route(provider).detected;
-                        if allowed(detected)
-                            && !crate::tool_login_oauth::run_pass(
-                                app,
-                                provider,
-                                &coverage.covered,
-                                automatic_account_limit(
-                                    multi_account,
-                                    &coverage.known_providers,
-                                    detected,
-                                ),
-                            )
-                            .await
-                        {
-                            failed_providers.push(detected);
-                        }
-                    }
                     if allowed(DetectedProviderId::Cursor)
                         && !crate::native_readers::cursor::run_pass(
                             app,
@@ -578,6 +560,24 @@ pub async fn run_pass(
                         .await
                     {
                         failed_providers.push(DetectedProviderId::GeminiCli);
+                    }
+                    for provider in crate::tool_login_oauth::LoginProvider::ALL {
+                        let detected = crate::tool_login_oauth::login_route(provider).detected;
+                        if allowed(detected)
+                            && !crate::tool_login_oauth::run_pass(
+                                app,
+                                provider,
+                                &coverage.covered,
+                                automatic_account_limit(
+                                    multi_account,
+                                    &coverage.known_providers,
+                                    detected,
+                                ),
+                            )
+                            .await
+                        {
+                            failed_providers.push(detected);
+                        }
                     }
                 }
                 Err(_) => last_failure = Some(CollectorFailure::Internal),
@@ -992,6 +992,15 @@ mod tests {
         }
         assert_eq!(owns("CONNECTED", false), (true, true), "working");
         assert_eq!(owns("CONNECTED", true), (true, true), "paused working");
+    }
+
+    #[test]
+    fn saved_logins_run_after_the_existing_bars() {
+        let pass = include_str!("collector_runtime.rs").split("pub async fn run_pass(").nth(1).unwrap();
+        let tools = pass.find("tool_login_oauth::run_pass(").unwrap();
+        for reader in ["codex_oauth", "kimi_oauth", "grok_oauth", "opencode_oauth", "cursor", "claude_oauth", "gemini_cli_oauth"] {
+            assert!(pass.find(&format!("{reader}::run_pass(")).unwrap() < tools, "{reader} waits for a new tool");
+        }
     }
 
     #[test]

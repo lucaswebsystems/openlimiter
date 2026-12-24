@@ -479,6 +479,15 @@ it("starts a ready tool without waiting for a different login", async () => {
   expect(m.requests).toEqual(["kimi_usage"]);
 });
 
+it("names saved desktop readings when first run streams a tool block", async () => {
+  const base = GOLDEN_SNAPSHOTS.find(row => row.provider === "CODEX")!;
+  await writeSnapshotCache([{ ...base, writer: "desktop", provider: "COMMANDCODE" }], state);
+  const m = machine([]);
+  await runCli([], m.options);
+  expect(m.events.some(line => line.startsWith("Command Code\n"))).toBe(true);
+  expect(m.events.some(line => line.startsWith("OpenRouter\n"))).toBe(false);
+});
+
 it("lines up windows and shows safe account labels, stale age, unknown readings and past resets within 80 columns", async () => {
   const base = GOLDEN_SNAPSHOTS.find(row => row.provider === "CODEX")!;
   const work = { ...base, accountId: "internal-one", accountLabel: "Work" };

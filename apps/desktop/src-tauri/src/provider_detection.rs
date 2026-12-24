@@ -148,17 +148,14 @@ pub enum DetectedProviderId {
     Cursor,
     Hermes,
     Commandcode,
-    Cline,
-    Kilocode,
     Copilot,
     Amp,
-    Codebuff,
     Kiro,
     Crush,
 }
 
 impl DetectedProviderId {
-    pub const ALL: [Self; 18] = [
+    pub const ALL: [Self; 15] = [
         Self::Claude,
         Self::Codex,
         Self::Antigravity,
@@ -170,11 +167,8 @@ impl DetectedProviderId {
         Self::Cursor,
         Self::Hermes,
         Self::Commandcode,
-        Self::Cline,
-        Self::Kilocode,
         Self::Copilot,
         Self::Amp,
-        Self::Codebuff,
         Self::Kiro,
         Self::Crush,
     ];
@@ -192,11 +186,8 @@ impl DetectedProviderId {
             Self::Cursor => "cursor",
             Self::Hermes => "hermes",
             Self::Commandcode => "commandcode",
-            Self::Cline => "cline",
-            Self::Kilocode => "kilocode",
             Self::Copilot => "copilot",
             Self::Amp => "amp",
-            Self::Codebuff => "codebuff",
             Self::Kiro => "kiro",
             Self::Crush => "crush",
         }
@@ -213,8 +204,8 @@ impl DetectedProviderId {
             Self::Grok => "Grok",
             Self::Kimi => "Kimi",
             Self::Cursor => "Cursor",
-            Self::Hermes | Self::Commandcode | Self::Cline | Self::Kilocode | Self::Copilot
-            | Self::Amp | Self::Codebuff | Self::Kiro | Self::Crush =>
+            Self::Hermes | Self::Commandcode | Self::Copilot
+            | Self::Amp | Self::Kiro | Self::Crush =>
                 crate::reader_registry::login_tool_name(&provider_code(self)).expect("login tool spec"),
         }
     }
@@ -231,11 +222,8 @@ impl DetectedProviderId {
                 | Self::Cursor
                 | Self::Hermes
                 | Self::Commandcode
-                | Self::Cline
-                | Self::Kilocode
                 | Self::Copilot
                 | Self::Amp
-                | Self::Codebuff
                 | Self::Kiro
                 | Self::Crush
         )
@@ -337,9 +325,9 @@ pub enum AntigravityStatuslineState {
 /// sentence they always had.
 pub(crate) fn reopen_message(provider: DetectedProviderId) -> String {
     match provider {
-        DetectedProviderId::Hermes | DetectedProviderId::Commandcode | DetectedProviderId::Cline
-        | DetectedProviderId::Kilocode | DetectedProviderId::Copilot | DetectedProviderId::Amp
-        | DetectedProviderId::Codebuff | DetectedProviderId::Kiro | DetectedProviderId::Crush =>
+        DetectedProviderId::Hermes | DetectedProviderId::Commandcode
+        | DetectedProviderId::Copilot | DetectedProviderId::Amp
+        | DetectedProviderId::Kiro | DetectedProviderId::Crush =>
             format!("Open {} once so it renews its sign in.", provider.display_name()),
         DetectedProviderId::Claude
         | DetectedProviderId::Codex
@@ -367,11 +355,8 @@ fn connection_mode(provider: DetectedProviderId) -> ConnectionMode {
         | DetectedProviderId::Cursor
         | DetectedProviderId::Hermes
         | DetectedProviderId::Commandcode
-        | DetectedProviderId::Cline
-        | DetectedProviderId::Kilocode
         | DetectedProviderId::Copilot
         | DetectedProviderId::Amp
-        | DetectedProviderId::Codebuff
         | DetectedProviderId::Kiro
         | DetectedProviderId::Crush => ConnectionMode::Automatic,
         DetectedProviderId::Openrouter => ConnectionMode::ApiKey,
@@ -397,11 +382,8 @@ fn provider_recovery(
         | DetectedProviderId::Cursor
         | DetectedProviderId::Hermes
         | DetectedProviderId::Commandcode
-        | DetectedProviderId::Cline
-        | DetectedProviderId::Kilocode
         | DetectedProviderId::Copilot
         | DetectedProviderId::Amp
-        | DetectedProviderId::Codebuff
         | DetectedProviderId::Kiro
         | DetectedProviderId::Crush => match state {
             ProviderPresence::InstalledLoggedOut => Some(RecoveryAction::SignInToCli),
@@ -466,6 +448,7 @@ struct DiscoveryContext {
     local: Option<PathBuf>,
     application_support: Option<PathBuf>,
     xdg_config: Option<PathBuf>,
+    xdg_config_explicit: bool,
     xdg_data: Option<PathBuf>,
     claude_config_dir: Option<PathBuf>,
     codex_home: Option<PathBuf>,
@@ -500,6 +483,7 @@ impl DiscoveryContext {
             local: Some(home.join("local")),
             application_support: Some(home.join("support")),
             xdg_config: Some(home.join("config")),
+            xdg_config_explicit: true,
             xdg_data: Some(home.join("data")),
             claude_config_dir: None,
             codex_home: None,
@@ -523,8 +507,9 @@ impl DiscoveryContext {
         let application_support = home
             .as_ref()
             .map(|value| value.join("Library").join("Application Support"));
-        let xdg_config = non_empty_path("XDG_CONFIG_HOME")
-            .or_else(|| home.as_ref().map(|value| value.join(".config")));
+        let explicit_config = non_empty_path("XDG_CONFIG_HOME");
+        let xdg_config_explicit = explicit_config.is_some();
+        let xdg_config = explicit_config.or_else(|| home.as_ref().map(|value| value.join(".config")));
         let xdg_data = non_empty_path("XDG_DATA_HOME").or_else(|| {
             home.as_ref()
                 .map(|value| value.join(".local").join("share"))
@@ -543,6 +528,7 @@ impl DiscoveryContext {
             local,
             application_support,
             xdg_config,
+            xdg_config_explicit,
             xdg_data,
             claude_config_dir: non_empty_path("CLAUDE_CONFIG_DIR"),
             codex_home: non_empty_path("CODEX_HOME"),
@@ -812,29 +798,13 @@ fn candidate_paths(provider: DetectedProviderId, context: &DiscoveryContext) -> 
             push_candidate(&mut paths, home, &[".commandcode", "auth.json"], Credential);
             push_candidate(&mut paths, home, &[".commandcode"], Marker);
         }
-        DetectedProviderId::Cline => {
-            push_candidate(
-                &mut paths,
-                home,
-                &[".cline", "data", "settings", "providers.json"],
-                Credential,
-            );
-            push_candidate(&mut paths, home, &[".cline"], Marker);
-        }
-        DetectedProviderId::Kilocode => {
-            /* Kilo resolves its data folder with xdg-basedir on every system,
-            Windows included. */
-            push_candidate(&mut paths, context.xdg_data.as_deref(), &["kilo", "auth.json"], Credential);
-            push_candidate(&mut paths, context.xdg_data.as_deref(), &["kilo"], Marker);
-        }
         DetectedProviderId::Copilot => {
-            /* The GitHub Copilot sign in's `apps.json`: local application data
-            on Windows, `~/.config` elsewhere (Crush `oauth/copilot/disk.go`). */
-            let base = if context.platform == DiscoveryPlatform::Windows {
-                context.local.clone()
+            let base = if context.platform == DiscoveryPlatform::Windows && !context.xdg_config_explicit {
+                &context.local
             } else {
-                home.map(|value| value.join(".config"))
+                &context.xdg_config
             };
+            // The reader checks for auth.db beside this path on every read.
             push_candidate(&mut paths, base.as_deref(), &["github-copilot", "apps.json"], Credential);
             push_candidate(&mut paths, base.as_deref(), &["github-copilot"], Marker);
         }
@@ -848,11 +818,6 @@ fn candidate_paths(provider: DetectedProviderId, context: &DiscoveryContext) -> 
             };
             push_candidate(&mut paths, base.as_deref(), &["amp", "secrets.json"], Credential);
             push_candidate(&mut paths, base.as_deref(), &["amp"], Marker);
-        }
-        DetectedProviderId::Codebuff => {
-            /* `~/.config/manicode` on every system (`cli/src/utils/config-dir.ts`). */
-            push_candidate(&mut paths, home, &[".config", "manicode", "credentials.json"], Credential);
-            push_candidate(&mut paths, home, &[".config", "manicode"], Marker);
         }
         DetectedProviderId::Kiro => {
             /* The Kiro CLI's state database: Application Support on macOS, the
@@ -967,11 +932,8 @@ fn candidate_paths(provider: DetectedProviderId, context: &DiscoveryContext) -> 
                 | DetectedProviderId::Cursor
                 | DetectedProviderId::Hermes
                 | DetectedProviderId::Commandcode
-                | DetectedProviderId::Cline
-                | DetectedProviderId::Kilocode
                 | DetectedProviderId::Copilot
                 | DetectedProviderId::Amp
-                | DetectedProviderId::Codebuff
                 | DetectedProviderId::Kiro
                 | DetectedProviderId::Crush => {}
             }
@@ -991,11 +953,8 @@ fn candidate_paths(provider: DetectedProviderId, context: &DiscoveryContext) -> 
                 | DetectedProviderId::Cursor
                 | DetectedProviderId::Hermes
                 | DetectedProviderId::Commandcode
-                | DetectedProviderId::Cline
-                | DetectedProviderId::Kilocode
                 | DetectedProviderId::Copilot
                 | DetectedProviderId::Amp
-                | DetectedProviderId::Codebuff
                 | DetectedProviderId::Kiro
                 | DetectedProviderId::Crush => {}
                 DetectedProviderId::Claude
@@ -1014,11 +973,8 @@ fn candidate_paths(provider: DetectedProviderId, context: &DiscoveryContext) -> 
                         | DetectedProviderId::Cursor
                         | DetectedProviderId::Hermes
                         | DetectedProviderId::Commandcode
-                        | DetectedProviderId::Cline
-                        | DetectedProviderId::Kilocode
                         | DetectedProviderId::Copilot
                         | DetectedProviderId::Amp
-                        | DetectedProviderId::Codebuff
                         | DetectedProviderId::Kiro
                         | DetectedProviderId::Crush => {
                             unreachable!()
@@ -1035,11 +991,8 @@ fn candidate_paths(provider: DetectedProviderId, context: &DiscoveryContext) -> 
                         | DetectedProviderId::Cursor
                         | DetectedProviderId::Hermes
                         | DetectedProviderId::Commandcode
-                        | DetectedProviderId::Cline
-                        | DetectedProviderId::Kilocode
                         | DetectedProviderId::Copilot
                         | DetectedProviderId::Amp
-                        | DetectedProviderId::Codebuff
                         | DetectedProviderId::Kiro
                         | DetectedProviderId::Crush => {
                             unreachable!()
@@ -1066,11 +1019,8 @@ fn candidate_paths(provider: DetectedProviderId, context: &DiscoveryContext) -> 
                     | DetectedProviderId::Kimi
                     | DetectedProviderId::Hermes
                     | DetectedProviderId::Commandcode
-                    | DetectedProviderId::Cline
-                    | DetectedProviderId::Kilocode
                     | DetectedProviderId::Copilot
                     | DetectedProviderId::Amp
-                    | DetectedProviderId::Codebuff
                     | DetectedProviderId::Kiro
                     | DetectedProviderId::Crush
             ) {
@@ -1087,11 +1037,8 @@ fn candidate_paths(provider: DetectedProviderId, context: &DiscoveryContext) -> 
                     | DetectedProviderId::Cursor
                     | DetectedProviderId::Hermes
                     | DetectedProviderId::Commandcode
-                    | DetectedProviderId::Cline
-                    | DetectedProviderId::Kilocode
                     | DetectedProviderId::Copilot
                     | DetectedProviderId::Amp
-                    | DetectedProviderId::Codebuff
                     | DetectedProviderId::Kiro
                     | DetectedProviderId::Crush => unreachable!(),
                 };
@@ -1180,11 +1127,8 @@ fn profile_prefix(provider: DetectedProviderId) -> Option<(&'static str, &'stati
         | DetectedProviderId::Cursor
         | DetectedProviderId::Hermes
         | DetectedProviderId::Commandcode
-        | DetectedProviderId::Cline
-        | DetectedProviderId::Kilocode
         | DetectedProviderId::Copilot
         | DetectedProviderId::Amp
-        | DetectedProviderId::Codebuff
         | DetectedProviderId::Kiro
         | DetectedProviderId::Crush => None,
     }
@@ -1270,11 +1214,8 @@ fn install_root_specs(
         | DetectedProviderId::Cursor
         | DetectedProviderId::Hermes
         | DetectedProviderId::Commandcode
-        | DetectedProviderId::Cline
-        | DetectedProviderId::Kilocode
         | DetectedProviderId::Copilot
         | DetectedProviderId::Amp
-        | DetectedProviderId::Codebuff
         | DetectedProviderId::Kiro
         | DetectedProviderId::Crush => &[],
     }
@@ -1546,9 +1487,9 @@ fn executable_names(provider: DetectedProviderId, platform: DiscoveryPlatform) -
         DetectedProviderId::Grok => "grok",
         DetectedProviderId::Kimi => "kimi",
         DetectedProviderId::Cursor => "cursor",
-        DetectedProviderId::Hermes | DetectedProviderId::Commandcode | DetectedProviderId::Cline
-        | DetectedProviderId::Kilocode | DetectedProviderId::Copilot | DetectedProviderId::Amp
-        | DetectedProviderId::Codebuff | DetectedProviderId::Kiro | DetectedProviderId::Crush => return Vec::new(),
+        DetectedProviderId::Hermes | DetectedProviderId::Commandcode
+        | DetectedProviderId::Copilot | DetectedProviderId::Amp
+        | DetectedProviderId::Kiro | DetectedProviderId::Crush => return Vec::new(),
     };
     if platform == DiscoveryPlatform::Windows {
         [".exe", ".cmd", ".bat"]
@@ -1883,11 +1824,8 @@ fn package_name(provider: DetectedProviderId) -> Option<&'static str> {
         | DetectedProviderId::Cursor
         | DetectedProviderId::Hermes
         | DetectedProviderId::Commandcode
-        | DetectedProviderId::Cline
-        | DetectedProviderId::Kilocode
         | DetectedProviderId::Copilot
         | DetectedProviderId::Amp
-        | DetectedProviderId::Codebuff
         | DetectedProviderId::Kiro
         | DetectedProviderId::Crush => None,
     }
@@ -2169,7 +2107,7 @@ struct ParsedCredential {
     token: Zeroizing<String>,
     provider_account_id: Option<String>,
     identity_material: String,
-    email: Option<String>,
+    label_hint: Option<String>,
     expires_at_ms: Option<u64>,
     identity_quality: IdentityQuality,
 }
@@ -2224,11 +2162,8 @@ fn token_object<'a>(
         DetectedProviderId::Cursor
         | DetectedProviderId::Hermes
         | DetectedProviderId::Commandcode
-        | DetectedProviderId::Cline
-        | DetectedProviderId::Kilocode
         | DetectedProviderId::Copilot
         | DetectedProviderId::Amp
-        | DetectedProviderId::Codebuff
         | DetectedProviderId::Kiro
         | DetectedProviderId::Crush => &[],
     };
@@ -2251,11 +2186,8 @@ fn access_token<'a>(
         DetectedProviderId::Cursor
         | DetectedProviderId::Hermes
         | DetectedProviderId::Commandcode
-        | DetectedProviderId::Cline
-        | DetectedProviderId::Kilocode
         | DetectedProviderId::Copilot
         | DetectedProviderId::Amp
-        | DetectedProviderId::Codebuff
         | DetectedProviderId::Kiro
         | DetectedProviderId::Crush => &[],
     };
@@ -2284,6 +2216,21 @@ fn claim_identity(claims: &Map<String, Value>) -> Option<(&str, IdentityQuality)
         .map(|value| (value, IdentityQuality::JwtSubject))
 }
 
+fn tool_identity(provider: DetectedProviderId, claims: Option<&Map<String, Value>>) -> (&str, IdentityQuality) {
+    // A public handle or a shared profile is not a person's account id.
+    if !matches!(provider, DetectedProviderId::Copilot | DetectedProviderId::Kiro) {
+        if let Some(claims) = claims {
+            if let Some(subject) = string_field(claims, &["sub"]) {
+                return (subject, IdentityQuality::JwtSubject);
+            }
+            if let Some(identity) = claim_identity(claims) {
+                return identity;
+            }
+        }
+    }
+    (PROVIDER_SINGLETON_MATERIAL, IdentityQuality::ProviderSingleton)
+}
+
 fn token_digest(token: &str) -> String {
     let mut digest = Sha256::new();
     digest.update(token.as_bytes());
@@ -2294,13 +2241,12 @@ pub(crate) fn resolved_credential_account_id(
     provider: DetectedProviderId,
     credential: &str,
 ) -> Option<String> {
-    let credential = if provider == DetectedProviderId::Cline {
-        credential.strip_prefix("workos:").unwrap_or(credential)
+    let claims = jwt_claims(credential);
+    let (material, _) = if crate::reader_registry::login_tool_name(&provider_code(provider)).is_some() {
+        tool_identity(provider, claims.as_ref())
     } else {
-        credential
+        claim_identity(claims.as_ref()?)?
     };
-    let claims = jwt_claims(credential)?;
-    let (material, _) = claim_identity(&claims)?;
     Some(opaque_account_id(provider, material))
 }
 
@@ -2328,7 +2274,7 @@ fn parse_credential_file(provider: DetectedProviderId, path: &Path) -> Vec<Parse
                     token: login.token,
                     provider_account_id: None,
                     identity_material,
-                    email: login.email,
+                    label_hint: login.email,
                     expires_at_ms: login.expires_at_ms,
                     identity_quality,
                 }
@@ -2337,30 +2283,12 @@ fn parse_credential_file(provider: DetectedProviderId, path: &Path) -> Vec<Parse
             .collect();
     }
     if crate::reader_registry::login_tool_name(&provider_code(provider)).is_some() {
-        /* One login per file, the tool's own active one. The account is the
-        identity the file states, else the token's JWT subject (a Cline
-        bearer is read past its `workos:` scheme), else the profile's single
-        account. The earliest stated expiry wins. */
         return crate::tool_logins::read(provider, path)
             .map(|login| {
-                let claims = jwt_claims(
-                    login
-                        .token
-                        .strip_prefix("workos:")
-                        .unwrap_or(login.token.as_str()),
-                );
-                let (identity_material, identity_quality) = match login.account {
-                    Some(account) => (account, IdentityQuality::ProviderAccount),
-                    None => claims
-                        .as_ref()
-                        .and_then(claim_identity)
-                        .map(|(value, quality)| (value.to_string(), quality))
-                        .unwrap_or_else(|| {
-                            (
-                                PROVIDER_SINGLETON_MATERIAL.to_string(),
-                                IdentityQuality::ProviderSingleton,
-                            )
-                        }),
+                let claims = jwt_claims(&login.token);
+                let (identity_material, identity_quality) = match login.account.as_deref() {
+                    Some(id) if provider == DetectedProviderId::Commandcode => (id, IdentityQuality::ProviderAccount),
+                    _ => tool_identity(provider, claims.as_ref()),
                 };
                 let token_expiry = claims.as_ref()
                     .and_then(|value| value.get("exp"))
@@ -2369,8 +2297,8 @@ fn parse_credential_file(provider: DetectedProviderId, path: &Path) -> Vec<Parse
                 ParsedCredential {
                     token: login.token,
                     provider_account_id: login.provider_account_id,
-                    identity_material,
-                    email: None,
+                    identity_material: identity_material.to_string(),
+                    label_hint: login.account,
                     expires_at_ms,
                     identity_quality,
                 }
@@ -2389,7 +2317,7 @@ fn parse_credential_file(provider: DetectedProviderId, path: &Path) -> Vec<Parse
             token: Zeroizing::new(session.access_token),
             provider_account_id: Some(session.auth_id.clone()),
             identity_material: session.auth_id,
-            email: None,
+            label_hint: None,
             expires_at_ms,
             identity_quality: IdentityQuality::ProviderAccount,
         }];
@@ -2505,7 +2433,7 @@ fn parse_credential_file(provider: DetectedProviderId, path: &Path) -> Vec<Parse
             token: Zeroizing::new(token.to_string()),
             provider_account_id,
             identity_material,
-            email,
+            label_hint: email,
             expires_at_ms,
             identity_quality,
         });
@@ -2544,14 +2472,13 @@ fn masked_github_user(value: &str) -> Option<String> {
 }
 
 fn account_label(provider: DetectedProviderId, parsed: &ParsedCredential, account_id: &str) -> String {
-    /* Copilot's login names the GitHub user its token belongs to; masked, it
-    tells two Copilot accounts apart without showing the name. */
-    if provider == DetectedProviderId::Copilot && parsed.identity_quality == IdentityQuality::ProviderAccount {
-        if let Some(label) = masked_github_user(&parsed.identity_material) {
-            return label;
-        }
-    }
-    masked_email(parsed.email.as_deref().unwrap_or_default()).unwrap_or_else(|| {
+    let hint = parsed.label_hint.as_deref().unwrap_or_default();
+    let label = if provider == DetectedProviderId::Copilot {
+        masked_github_user(hint)
+    } else {
+        masked_email(hint)
+    };
+    label.unwrap_or_else(|| {
         let suffix = account_id.rsplit('-').next().unwrap_or(account_id);
         let visible = suffix.get(..6).unwrap_or(suffix);
         format!("{} account {visible}", provider.display_name())
@@ -3179,8 +3106,7 @@ impl DetectionStore {
         );
     }
 
-    /// A login this build finds but does not read yet, with the reason shown
-    /// in its own words. No request was made for it.
+    /// Explain why there is no automatic bar for this login.
     pub fn mark_unsupported(&self, provider: DetectedProviderId, account_id: &str, message: &str) {
         self.update_collection(
             provider,
@@ -3244,6 +3170,7 @@ impl DetectionStore {
             local: None,
             application_support: None,
             xdg_config: Some(home.join(".config")),
+            xdg_config_explicit: true,
             xdg_data: Some(home.join(".local").join("share")),
             claude_config_dir: None,
             codex_home: None,
@@ -3740,6 +3667,7 @@ pub(crate) mod tests {
             local: Some(home.join("local")),
             application_support: Some(home.join("Library").join("Application Support")),
             xdg_config: Some(home.join("config")),
+            xdg_config_explicit: true,
             xdg_data: Some(home.join("data")),
             claude_config_dir: None,
             codex_home: Some(home.join("codex-home")),
@@ -4399,6 +4327,15 @@ pub(crate) mod tests {
         store.switches.set(DetectedProviderId::Codex, true).unwrap();
         store.rescan();
         assert!(!store.account_ids(DetectedProviderId::Codex).is_empty());
+    }
+
+    #[test]
+    fn copilot_follows_xdg_before_the_platform_default() {
+        let dir = TempDir::new();
+        for platform in [DiscoveryPlatform::Windows, DiscoveryPlatform::Linux, DiscoveryPlatform::Macos] {
+            let paths = candidate_paths(DetectedProviderId::Copilot, &context(platform, dir.path()));
+            assert!(paths[0].path.starts_with(dir.path().join("config/github-copilot")));
+        }
     }
 
     #[test]

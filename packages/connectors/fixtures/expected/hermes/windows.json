@@ -3,15 +3,15 @@
     "outcome": "readings",
     "readings": [
       {
-        "provider": "CLINE",
-        "meter": "FIVE_HOUR",
-        "value": 12,
+        "provider": "HERMES",
+        "meter": "DAILY",
+        "value": 12.34,
         "unit": "PERCENT",
         "window": {
-          "kind": "rolling",
-          "durationSeconds": 18000
+          "kind": "fixed",
+          "durationSeconds": 86400
         },
-        "resetAt": "2026-08-07T15:00:00.000Z",
+        "resetAt": "2026-08-07T14:00:00.000Z",
         "precision": "exact",
         "source": "internal_payload",
         "kind": null,
@@ -22,15 +22,15 @@
         "observedAt": "2026-08-07T12:00:00.000Z"
       },
       {
-        "provider": "CLINE",
+        "provider": "HERMES",
         "meter": "MONTHLY",
-        "value": 20,
+        "value": 0,
         "unit": "PERCENT",
         "window": {
-          "kind": "rolling",
+          "kind": "fixed",
           "durationSeconds": 2592000
         },
-        "resetAt": "2026-08-30T00:00:00.000Z",
+        "resetAt": "2026-08-07T14:00:00.000Z",
         "precision": "exact",
         "source": "internal_payload",
         "kind": null,
@@ -41,15 +41,34 @@
         "observedAt": "2026-08-07T12:00:00.000Z"
       },
       {
-        "provider": "CLINE",
+        "provider": "HERMES",
         "meter": "SEVEN_DAY",
-        "value": 40,
+        "value": 100,
         "unit": "PERCENT",
         "window": {
-          "kind": "rolling",
+          "kind": "fixed",
           "durationSeconds": 604800
         },
-        "resetAt": "2026-08-10T00:00:00.000Z",
+        "resetAt": "2026-08-07T14:00:00.000Z",
+        "precision": "exact",
+        "source": "internal_payload",
+        "kind": null,
+        "availability": null,
+        "currency": null,
+        "usedAmount": null,
+        "limitAmount": null,
+        "observedAt": "2026-08-07T12:00:00.000Z"
+      },
+      {
+        "provider": "HERMES",
+        "meter": "TOP_TIER",
+        "value": 50,
+        "unit": "PERCENT",
+        "window": {
+          "kind": "fixed",
+          "durationSeconds": null
+        },
+        "resetAt": "2026-08-07T14:00:00.000Z",
         "precision": "exact",
         "source": "internal_payload",
         "kind": null,

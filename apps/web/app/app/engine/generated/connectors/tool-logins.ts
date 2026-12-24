@@ -26,9 +26,9 @@ import {
 } from "./shared";
 
 /**
- * The readers for nine tools whose saved sign in the desktop app reads on its
- * own: Hermes (Nous Portal), Command Code, Cline, Kilo Code, GitHub Copilot,
- * Amp, Codebuff, Kiro and Crush (Charm Hyper). Each reply is one undocumented
+ * The readers for six tools whose saved sign in the desktop app reads on its
+ * own: Hermes (Nous Portal), Command Code, GitHub Copilot,
+ * Amp, Kiro and Crush (Charm Hyper). Each reply is one undocumented
  * endpoint's JSON; the field names come from each tool's own source, or the
  * meter that reads it, recorded beside every parser. The Rust twins live in
  * apps/desktop/src-tauri/src/native_readers.rs and both read the same shared
@@ -128,7 +128,26 @@ export function parseHermesPayload(payload: unknown, now: string): RawMeter[] | 
   if (root === null || !Number.isFinite(Date.parse(now))) return null;
   const meters: RawMeter[] = [];
   const subscription = record(root["subscription"]);
-  if (subscription !== null) {
+  const gauges = record(root["usage_window"])?.["gauges"];
+  if (Array.isArray(gauges)) {
+    for (const entry of gauges) {
+      const gauge = record(entry);
+      if (!gauge || (gauge["scope"] !== "all" && gauge["scope"] !== "top_tier")) continue;
+      const id = gauge["id"];
+      const [meter, seconds] = id === "day" ? ["DAILY", 86_400] as const
+        : id === "week" ? ["SEVEN_DAY", 604_800] as const
+        : id === "month" ? ["MONTHLY", MONTH_SECONDS] as const
+        : id === "top_tier" ? ["TOP_TIER", undefined] as const : [];
+      const bp = finite(gauge["used_bp"]);
+      const reset = finite(gauge["resets_at_ms"]);
+      if (!meter || bp === null || !Number.isInteger(bp) || bp < 0 || bp > 10_000 ||
+          reset === null || !Number.isInteger(reset) || reset <= 0 || reset > 8_640_000_000_000_000 ||
+          meters.some(row => row.meter === meter)) continue;
+      meters.push(percentMeter("HERMES", meter, bp / 100,
+        seconds === undefined ? { kind: "fixed" } : { kind: "fixed", durationSeconds: seconds },
+        futureInstantFromEpochSeconds(reset / 1000, now, plausibleResetHorizon(seconds ?? MONTH_SECONDS)), now));
+    }
+  } else if (subscription !== null) {
     const cap = finite(subscription["monthly_credits"]);
     const remaining = finite(subscription["credits_remaining"]);
     if (cap !== null && cap > 0 && remaining !== null && remaining <= cap) {
@@ -170,9 +189,13 @@ export function parseCommandcodePayload(payload: unknown, now: string): RawMeter
   const root = record(outer?.["data"]) ?? outer;
   const credits = record(root?.["credits"]);
   if (root === null || credits === null || !Number.isFinite(Date.parse(now))) return null;
-  const parts = ["monthlyCredits", "purchasedCredits", "freeCredits"]
-    .map((name) => finite(credits[name]))
-    .filter((part): part is number => part !== null);
+  const parts: number[] = [];
+  for (const name of ["monthlyCredits", "purchasedCredits", "freeCredits"]) {
+    if (!Object.hasOwn(credits, name)) continue;
+    const value = finite(credits[name]);
+    if (value === null || value < 0) return null;
+    parts.push(value);
+  }
   if (parts.length === 0) return null;
   const meters: RawMeter[] = [];
   const windows = record(root["windowLimits"]);
@@ -194,62 +217,11 @@ export function parseCommandcodePayload(payload: unknown, now: string): RawMeter
       now
     ));
   }
-  const total = parts.reduce((sum, part) => sum + Math.max(0, part), 0);
+  const total = parts.reduce((sum, part) => sum + part, 0);
   const balance = balanceMeter("COMMANDCODE", total, now);
   if (balance === null) return null;
   meters.push(balance);
   return meters;
-}
-
-/**
- * ClinePass's limits (CodexBar `clinepass.ts`, oh-my-pi `cline-pass.ts`):
- * `{"success": true, "data": {"limits": [{"type", "percentUsed", "resetsAt"}]}}`,
- * of which `five_hour`, `weekly` and `monthly` are read. An unknown type is
- * skipped; a known one without a numeric percentage costs the whole reply.
- */
-export function parseClinePayload(payload: unknown, now: string): RawMeter[] | null {
-  const root = record(payload);
-  if (root === null || !Number.isFinite(Date.parse(now)) || root["success"] !== true) return null;
-  const limits = record(root["data"])?.["limits"];
-  if (!Array.isArray(limits)) return null;
-  const types: Readonly<Record<string, readonly [string, number]>> = {
-    five_hour: ["FIVE_HOUR", 18_000],
-    weekly: ["SEVEN_DAY", 604_800],
-    monthly: ["MONTHLY", MONTH_SECONDS]
-  };
-  const meters: RawMeter[] = [];
-  for (const entry of limits) {
-    const limit = record(entry);
-    if (limit === null || typeof limit["type"] !== "string") return null;
-    const known = Object.hasOwn(types, limit["type"]) ? types[limit["type"]] : undefined;
-    if (known === undefined) continue;
-    const [meter, seconds] = known;
-    const percent = finite(limit["percentUsed"]);
-    if (percent === null) return null;
-    const stated = limit["resetsAt"];
-    if (stated !== undefined && stated !== null && typeof stated !== "string") return null;
-    if (meters.some((row) => row.meter === meter)) continue;
-    meters.push(percentMeter(
-      "CLINE",
-      meter,
-      Math.min(100, Math.max(0, percent)),
-      { kind: "rolling", durationSeconds: seconds },
-      futureInstantFromRfc3339(stated, now, plausibleResetHorizon(seconds)),
-      now
-    ));
-  }
-  return meters.length === 0 ? null : meters;
-}
-
-/**
- * Kilo Code's balance (`fetchBalance` in `packages/kilo-gateway`):
- * `{"balance": <dollars>}`. A missing balance is not read as zero.
- */
-export function parseKilocodePayload(payload: unknown, now: string): RawMeter[] | null {
-  const balance = finite(record(payload)?.["balance"]);
-  if (balance === null || !Number.isFinite(Date.parse(now))) return null;
-  const meter = balanceMeter("KILOCODE", balance, now);
-  return meter === null ? null : [meter];
 }
 
 /**
@@ -259,10 +231,8 @@ export function parseKilocodePayload(payload: unknown, now: string): RawMeter[] 
  * (CodexBar `CopilotUsageModels.swift`).
  */
 function copilotUsedPercent(snapshot: Record<string, unknown>): number | null {
-  if (snapshot["unlimited"] === true) return null;
   const entitlement = finite(snapshot["entitlement"]);
   const remaining = finite(snapshot["remaining"]);
-  if (entitlement === 0 && remaining === 0) return null;
   const stated = finite(snapshot["percent_remaining"]);
   const percentRemaining = stated ?? (
     entitlement !== null && remaining !== null && entitlement > 0 ? remaining / entitlement * 100 : null
@@ -284,30 +254,44 @@ function dateOrInstant(value: unknown, now: string, maxAheadSeconds: number): st
  * `CopilotUsageModels.swift`): `quota_snapshots.premium_interactions` and
  * `quota_snapshots.chat`, each used percent = 100 minus `percent_remaining`,
  * reset at `quota_reset_date`. An unlimited snapshot draws no bar; an ended
- * subscription and a reply with no bar are not read.
+ * subscription is not read. Free accounts may state two remaining counts.
  */
 export function parseCopilotPayload(payload: unknown, now: string): RawMeter[] | null {
   const root = record(payload);
   if (root === null || !Number.isFinite(Date.parse(now))) return null;
   if (root["access_type_sku"] === "subscription_ended") return null;
-  const snapshots = record(root["quota_snapshots"]);
-  if (snapshots === null) return null;
-  const resetAt = dateOrInstant(root["quota_reset_date"], now, plausibleResetHorizon(MONTH_SECONDS));
+  const free = root["access_type_sku"] === "free_limited_copilot" && !Object.hasOwn(root, "quota_snapshots");
+  const resetAt = dateOrInstant(root[free ? "limited_user_reset_date" : "quota_reset_date"], now,
+    plausibleResetHorizon(MONTH_SECONDS));
   const meters: RawMeter[] = [];
-  for (const [name, meter] of [["premium_interactions", "PREMIUM"], ["chat", "CHAT"]] as const) {
-    const snapshot = record(snapshots[name]);
-    const percent = snapshot === null ? null : copilotUsedPercent(snapshot);
-    if (percent === null) continue;
-    meters.push(percentMeter(
-      "COPILOT",
-      meter,
-      percent,
-      { kind: "fixed", durationSeconds: MONTH_SECONDS },
-      resetAt,
-      now
-    ));
+  let noLimit = false;
+  const add = (meter: string, percent: number) => meters.push(percentMeter(
+    "COPILOT", meter, percent, { kind: "fixed", durationSeconds: MONTH_SECONDS }, resetAt, now));
+  if (free) {
+    const limits = record(root["monthly_quotas"]);
+    const remaining = record(root["limited_user_quotas"]);
+    for (const [name, meter] of [["chat", "CHAT"], ["completions", "COMPLETIONS"]] as const) {
+      const limit = finite(limits?.[name]);
+      const left = finite(remaining?.[name]);
+      if (limit === null || left === null) continue;
+      if (limit > 0) add(meter, Math.min(100, Math.max(0, 100 - left / limit * 100)));
+      else if (limit === 0 && left === 0) noLimit = true;
+    }
+  } else {
+    const snapshots = record(root["quota_snapshots"]);
+    if (snapshots === null) return null;
+    for (const [name, meter] of [["premium_interactions", "PREMIUM"], ["chat", "CHAT"]] as const) {
+      const snapshot = record(snapshots[name]);
+      if (snapshot === null) continue;
+      if (snapshot["unlimited"] === true || snapshot["entitlement"] === 0) {
+        noLimit = true;
+        continue;
+      }
+      const percent = copilotUsedPercent(snapshot);
+      if (percent !== null) add(meter, percent);
+    }
   }
-  return meters.length === 0 ? null : meters;
+  return noLimit || meters.length > 0 ? meters : null;
 }
 
 /** A dollar amount as the Amp CLI prints it: digits, thousands commas, decimals. */
@@ -327,7 +311,12 @@ const AMP_FREE = new RegExp(
   "imu"
 );
 const AMP_FREE_PERCENT = new RegExp("^[ \\t]*Amp Free:[ \\t]*" + AMP_AMOUNT + "[ \\t]*%[ \\t]+remaining", "imu");
-const AMP_CREDITS = new RegExp("^[ \\t]*Individual credits:[ \\t]*\\$?" + AMP_AMOUNT + "[ \\t]+remaining", "imu");
+const AMP_CREDITS = new RegExp("^[ \\t]*Individual credits:[ \\t]*[$]" + AMP_AMOUNT + "[ \\t]+remaining", "imu");
+const AMP_PAID = new RegExp(
+  "^[ \\t]*Amp [^:\\r\\n]+ Tier:[ \\t]*agent usage[ \\t]+[$]" + AMP_AMOUNT + "[ \\t]+of[ \\t]+[$]" + AMP_AMOUNT + "[ \\t]+remaining",
+  "imu"
+);
+const AMP_WORKSPACE = /^[ \t]*Workspace(?:[ \t]+[^:\r\n]+)?:/imu;
 
 /**
  * Amp's balance procedure (`amp usage` in the Amp CLI bundle, the patterns
@@ -335,7 +324,7 @@ const AMP_CREDITS = new RegExp("^[ \\t]*Individual credits:[ \\t]*\\$?" + AMP_AM
  * {"displayText"}}`, a text whose lines state "Amp Free: $R / $Q remaining"
  * (or "Amp Free: N% remaining") and "Individual credits: $N remaining". The
  * free allowance is drawn as a percentage used, the credits as dollars left.
- * Subscription and workspace lines are not read.
+ * A paid tier states usage separately. Workspace credits are not personal.
  */
 export function parseAmpPayload(payload: unknown, now: string): RawMeter[] | null {
   const root = record(payload);
@@ -367,48 +356,19 @@ export function parseAmpPayload(payload: unknown, now: string): RawMeter[] | nul
       now
     ));
   }
+  const paid = AMP_PAID.exec(text);
+  if (paid) {
+    const left = ampAmount(paid[1]);
+    const total = ampAmount(paid[2]);
+    if (left === null || total === null || total <= 0) return null;
+    const percent = Math.min(100, Math.max(0, (total - left) / total * 100));
+    meters.push(percentMeter("AMP", "TIER", Math.round(percent * 1e12) / 1e12, { kind: "unknown" }, null, now));
+  }
   const credits = AMP_CREDITS.exec(text);
   const dollars = credits === null ? null : ampAmount(credits[1]);
   const balance = dollars === null ? null : balanceMeter("AMP", dollars, now);
   if (balance !== null) meters.push(balance);
-  return meters.length === 0 ? null : meters;
-}
-
-/**
- * Codebuff's usage reply (`fetchUsageData` in the Codebuff CLI):
- * `{"type": "usage-response", "usage", "remainingBalance", ...}`. The remaining
- * balance is Codebuff credits, not money, drawn as credits left. A null balance
- * is not read as zero.
- */
-export function parseCodebuffPayload(payload: unknown, now: string): RawMeter[] | null {
-  const balance = finite(record(payload)?.["remainingBalance"]);
-  if (balance === null || !Number.isFinite(Date.parse(now))) return null;
-  const meter = creditsMeter("CODEBUFF", balance, now);
-  return meter === null ? null : [meter];
-}
-
-/**
- * Codebuff's subscription reply (`SubscriptionResponse` in
- * `common/src/types/subscription.ts`): with `hasSubscription` true,
- * `rateLimit.weeklyUsed` of `rateLimit.weeklyLimit`, reset at
- * `rateLimit.weeklyResetsAt`. No subscription is no weekly bar, not an error.
- */
-export function parseCodebuffSubscriptionPayload(payload: unknown, now: string): RawMeter[] | null {
-  const root = record(payload);
-  if (root === null || !Number.isFinite(Date.parse(now)) || typeof root["hasSubscription"] !== "boolean") return null;
-  if (!root["hasSubscription"]) return [];
-  const limit = record(root["rateLimit"]);
-  const cap = finite(limit?.["weeklyLimit"]);
-  const used = finite(limit?.["weeklyUsed"]);
-  if (limit === null || cap === null || cap <= 0 || used === null || used < 0) return null;
-  return [percentMeter(
-    "CODEBUFF",
-    "SEVEN_DAY",
-    Math.min(100, used / cap * 100),
-    { kind: "rolling", durationSeconds: 604_800 },
-    futureInstantFromRfc3339(limit["weeklyResetsAt"], now, plausibleResetHorizon(604_800)),
-    now
-  )];
+  return meters.length > 0 || AMP_WORKSPACE.test(text) ? meters : null;
 }
 
 /**
@@ -489,10 +449,7 @@ function toolConnector(
 
 export const hermesConnector = toolConnector("hermes", "HERMES", parseHermesPayload);
 export const commandcodeConnector = toolConnector("commandcode", "COMMANDCODE", parseCommandcodePayload);
-export const clineConnector = toolConnector("cline", "CLINE", parseClinePayload);
-export const kilocodeConnector = toolConnector("kilocode", "KILOCODE", parseKilocodePayload);
 export const copilotConnector = toolConnector("copilot", "COPILOT", parseCopilotPayload);
 export const ampConnector = toolConnector("amp", "AMP", parseAmpPayload);
-export const codebuffConnector = toolConnector("codebuff", "CODEBUFF", parseCodebuffPayload);
 export const kiroConnector = toolConnector("kiro", "KIRO", parseKiroPayload);
 export const crushConnector = toolConnector("crush", "CRUSH", parseCrushPayload);

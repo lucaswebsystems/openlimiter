@@ -20,11 +20,8 @@ export const PROVIDER_CODES = [
   "CURSOR",
   "HERMES",
   "COMMANDCODE",
-  "CLINE",
-  "KILOCODE",
   "COPILOT",
   "AMP",
-  "CODEBUFF",
   "KIRO",
   "CRUSH",
   "MANUAL"

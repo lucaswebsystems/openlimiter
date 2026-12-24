@@ -202,7 +202,7 @@ describe("live synced usage", () => {
     expect(rows.map(row => freshness(row.observedAt, row.expiresAt, NOW))).toEqual(["stale"]);
   });
 
-  it("projects the balances Hermes, Command Code and Kilo Code state as money", () => {
+  it("projects the balances Hermes, Command Code and Crush state as money", () => {
     const money = (code: string, amount: number) => provider(code, code.toLowerCase() + "-account", [{
       windowName: "BALANCE",
       percentage: null,
@@ -213,11 +213,11 @@ describe("live synced usage", () => {
       observedAt: NOW,
       stale: false,
     }]);
-    const snapshots = snapshotsFromSyncedUsage([money("HERMES", 0), money("COMMANDCODE", 15), money("KILOCODE", 18.25)], NOW);
+    const snapshots = snapshotsFromSyncedUsage([money("HERMES", 0), money("COMMANDCODE", 15), money("CRUSH", 18.25)], NOW);
     expect(snapshots.map((row) => [row.provider, row.meter, row.unit, row.value, row.currency])).toEqual([
       ["COMMANDCODE", "BALANCE", "CREDITS", 15, "USD"],
+      ["CRUSH", "BALANCE", "CREDITS", 18.25, "USD"],
       ["HERMES", "BALANCE", "CREDITS", 0, "USD"],
-      ["KILOCODE", "BALANCE", "CREDITS", 18.25, "USD"],
     ]);
     expect(buildProviderAccountRows(snapshots, NOW).flatMap((row) => row.windows.map((window) => window.readout)))
       .toEqual(["$0.00", "$15.00", "$18.25"]);

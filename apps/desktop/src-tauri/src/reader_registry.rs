@@ -46,11 +46,8 @@ pub enum ProviderId {
     Cursor,
     Hermes,
     Commandcode,
-    Cline,
-    Kilocode,
     Copilot,
     Amp,
-    Codebuff,
     Kiro,
     Crush,
 }
@@ -62,7 +59,7 @@ impl ProviderId {
     variant at a time, so they are dead code outside a test build and are
     marked as such rather than deleted: the sweep is the security property. */
     #[cfg_attr(not(test), allow(dead_code))]
-    pub const ALL: [ProviderId; 15] = [
+    pub const ALL: [ProviderId; 12] = [
         ProviderId::Openrouter,
         ProviderId::Codex,
         ProviderId::Opencode,
@@ -71,17 +68,14 @@ impl ProviderId {
         ProviderId::Cursor,
         ProviderId::Hermes,
         ProviderId::Commandcode,
-        ProviderId::Cline,
-        ProviderId::Kilocode,
         ProviderId::Copilot,
         ProviderId::Amp,
-        ProviderId::Codebuff,
         ProviderId::Kiro,
         ProviderId::Crush,
     ];
 
     /// Providers whose current collection path is an HTTP reader.
-    pub const HTTP_READER_PROVIDERS: [ProviderId; 15] = [
+    pub const HTTP_READER_PROVIDERS: [ProviderId; 12] = [
         ProviderId::Openrouter,
         ProviderId::Codex,
         ProviderId::Opencode,
@@ -90,17 +84,14 @@ impl ProviderId {
         ProviderId::Cursor,
         ProviderId::Hermes,
         ProviderId::Commandcode,
-        ProviderId::Cline,
-        ProviderId::Kilocode,
         ProviderId::Copilot,
         ProviderId::Amp,
-        ProviderId::Codebuff,
         ProviderId::Kiro,
         ProviderId::Crush,
     ];
 
     /// Providers whose bounded cache rows may be uploaded to account sync.
-    pub const SYNC_ELIGIBLE: [ProviderId; 16] = [
+    pub const SYNC_ELIGIBLE: [ProviderId; 13] = [
         ProviderId::Openrouter,
         ProviderId::Codex,
         ProviderId::Antigravity,
@@ -110,11 +101,8 @@ impl ProviderId {
         ProviderId::Cursor,
         ProviderId::Hermes,
         ProviderId::Commandcode,
-        ProviderId::Cline,
-        ProviderId::Kilocode,
         ProviderId::Copilot,
         ProviderId::Amp,
-        ProviderId::Codebuff,
         ProviderId::Kiro,
         ProviderId::Crush,
     ];
@@ -133,11 +121,8 @@ impl ProviderId {
             ProviderId::Cursor => "CURSOR",
             ProviderId::Hermes => "HERMES",
             ProviderId::Commandcode => "COMMANDCODE",
-            ProviderId::Cline => "CLINE",
-            ProviderId::Kilocode => "KILOCODE",
             ProviderId::Copilot => "COPILOT",
             ProviderId::Amp => "AMP",
-            ProviderId::Codebuff => "CODEBUFF",
             ProviderId::Kiro => "KIRO",
             ProviderId::Crush => "CRUSH",
         }
@@ -160,11 +145,8 @@ pub enum ReaderId {
     CursorUsage,
     HermesAccount,
     CommandcodeCredits,
-    ClineUsage,
-    KilocodeBalance,
     CopilotUser,
     AmpBalance,
-    CodebuffUsage,
     KiroUsageLimits,
     CrushCredits,
 }
@@ -214,7 +196,7 @@ impl ReaderId {
     variant at a time, so they are dead code outside a test build and are
     marked as such rather than deleted: the sweep is the security property. */
     #[cfg_attr(not(test), allow(dead_code))]
-    pub const ALL: [ReaderId; 16] = [
+    pub const ALL: [ReaderId; 13] = [
         ReaderId::OpenrouterKey,
         ReaderId::OpenrouterCredits,
         ReaderId::CodexUsage,
@@ -224,11 +206,8 @@ impl ReaderId {
         ReaderId::CursorUsage,
         ReaderId::HermesAccount,
         ReaderId::CommandcodeCredits,
-        ReaderId::ClineUsage,
-        ReaderId::KilocodeBalance,
         ReaderId::CopilotUser,
         ReaderId::AmpBalance,
-        ReaderId::CodebuffUsage,
         ReaderId::KiroUsageLimits,
         ReaderId::CrushCredits,
     ];
@@ -247,11 +226,8 @@ impl ReaderId {
             ReaderId::CursorUsage => ProviderId::Cursor,
             ReaderId::HermesAccount => ProviderId::Hermes,
             ReaderId::CommandcodeCredits => ProviderId::Commandcode,
-            ReaderId::ClineUsage => ProviderId::Cline,
-            ReaderId::KilocodeBalance => ProviderId::Kilocode,
             ReaderId::CopilotUser => ProviderId::Copilot,
             ReaderId::AmpBalance => ProviderId::Amp,
-            ReaderId::CodebuffUsage => ProviderId::Codebuff,
             ReaderId::KiroUsageLimits => ProviderId::Kiro,
             ReaderId::CrushCredits => ProviderId::Crush,
         }
@@ -263,9 +239,9 @@ impl ReaderId {
             ReaderId::OpenrouterKey => "KEY_LIMIT",
             ReaderId::CodexUsage | ReaderId::AntigravityQuota | ReaderId::OpencodeUsage
             | ReaderId::GrokUsage | ReaderId::KimiUsage | ReaderId::CursorUsage
-            | ReaderId::HermesAccount | ReaderId::CommandcodeCredits | ReaderId::ClineUsage
-            | ReaderId::KilocodeBalance | ReaderId::CopilotUser | ReaderId::AmpBalance
-            | ReaderId::CodebuffUsage | ReaderId::KiroUsageLimits | ReaderId::CrushCredits => "",
+            | ReaderId::HermesAccount | ReaderId::CommandcodeCredits
+            | ReaderId::CopilotUser | ReaderId::AmpBalance
+            | ReaderId::KiroUsageLimits | ReaderId::CrushCredits => "",
         };
         desktop_seconds(self.provider().code(), meter)
     }
@@ -359,16 +335,10 @@ pub enum CredentialKind {
     HermesSession,
     /// The API key Command Code's CLI saved.
     CommandcodeApiKey,
-    /// The `workos:` bearer Cline's CLI saved after `cline auth`.
-    ClineSession,
-    /// The Kilo Code gateway token Kilo's CLI saved.
-    KilocodeSession,
     /// The GitHub Copilot OAuth token the Copilot sign in saved in `apps.json`.
     CopilotSession,
     /// The API key the Amp CLI saved in its `secrets.json`.
     AmpApiKey,
-    /// The auth token the Codebuff CLI saved in `credentials.json`.
-    CodebuffSession,
     /// The access token the Kiro CLI saved in its `data.sqlite3`.
     KiroSession,
     /// The Charm Hyper token Crush saved in `crush.json`.
@@ -381,7 +351,7 @@ impl CredentialKind {
     variant at a time, so they are dead code outside a test build and are
     marked as such rather than deleted: the sweep is the security property. */
     #[cfg_attr(not(test), allow(dead_code))]
-    pub const ALL: [CredentialKind; 16] = [
+    pub const ALL: [CredentialKind; 13] = [
         CredentialKind::OpenrouterInferenceKey,
         CredentialKind::OpenrouterManagementKey,
         CredentialKind::CodexSession,
@@ -391,11 +361,8 @@ impl CredentialKind {
         CredentialKind::CursorSession,
         CredentialKind::HermesSession,
         CredentialKind::CommandcodeApiKey,
-        CredentialKind::ClineSession,
-        CredentialKind::KilocodeSession,
         CredentialKind::CopilotSession,
         CredentialKind::AmpApiKey,
-        CredentialKind::CodebuffSession,
         CredentialKind::KiroSession,
         CredentialKind::CrushSession,
     ];
@@ -420,11 +387,8 @@ impl CredentialKind {
             | CredentialKind::KimiSession
             | CredentialKind::HermesSession
             | CredentialKind::CommandcodeApiKey
-            | CredentialKind::ClineSession
-            | CredentialKind::KilocodeSession
             | CredentialKind::CopilotSession
             | CredentialKind::AmpApiKey
-            | CredentialKind::CodebuffSession
             | CredentialKind::KiroSession
             | CredentialKind::CrushSession => MAX_KEY_SECRET_BYTES,
         }
@@ -447,11 +411,8 @@ impl CredentialKind {
             CredentialKind::CursorSession => ProviderId::Cursor,
             CredentialKind::HermesSession => ProviderId::Hermes,
             CredentialKind::CommandcodeApiKey => ProviderId::Commandcode,
-            CredentialKind::ClineSession => ProviderId::Cline,
-            CredentialKind::KilocodeSession => ProviderId::Kilocode,
             CredentialKind::CopilotSession => ProviderId::Copilot,
             CredentialKind::AmpApiKey => ProviderId::Amp,
-            CredentialKind::CodebuffSession => ProviderId::Codebuff,
             CredentialKind::KiroSession => ProviderId::Kiro,
             CredentialKind::CrushSession => ProviderId::Crush,
         }
@@ -554,11 +515,8 @@ pub const fn reader_route(
             | CredentialKind::CursorSession
             | CredentialKind::HermesSession
             | CredentialKind::CommandcodeApiKey
-            | CredentialKind::ClineSession
-            | CredentialKind::KilocodeSession
             | CredentialKind::CopilotSession
             | CredentialKind::AmpApiKey
-            | CredentialKind::CodebuffSession
             | CredentialKind::KiroSession
             | CredentialKind::CrushSession => mismatch,
         },
@@ -578,11 +536,8 @@ pub const fn reader_route(
             | CredentialKind::CursorSession
             | CredentialKind::HermesSession
             | CredentialKind::CommandcodeApiKey
-            | CredentialKind::ClineSession
-            | CredentialKind::KilocodeSession
             | CredentialKind::CopilotSession
             | CredentialKind::AmpApiKey
-            | CredentialKind::CodebuffSession
             | CredentialKind::KiroSession
             | CredentialKind::CrushSession => mismatch,
         },
@@ -603,11 +558,8 @@ pub const fn reader_route(
             | CredentialKind::CursorSession
             | CredentialKind::HermesSession
             | CredentialKind::CommandcodeApiKey
-            | CredentialKind::ClineSession
-            | CredentialKind::KilocodeSession
             | CredentialKind::CopilotSession
             | CredentialKind::AmpApiKey
-            | CredentialKind::CodebuffSession
             | CredentialKind::KiroSession
             | CredentialKind::CrushSession => mismatch,
         },
@@ -627,11 +579,8 @@ pub const fn reader_route(
             | CredentialKind::CursorSession
             | CredentialKind::HermesSession
             | CredentialKind::CommandcodeApiKey
-            | CredentialKind::ClineSession
-            | CredentialKind::KilocodeSession
             | CredentialKind::CopilotSession
             | CredentialKind::AmpApiKey
-            | CredentialKind::CodebuffSession
             | CredentialKind::KiroSession
             | CredentialKind::CrushSession => mismatch,
         },
@@ -651,11 +600,8 @@ pub const fn reader_route(
             | CredentialKind::CursorSession
             | CredentialKind::HermesSession
             | CredentialKind::CommandcodeApiKey
-            | CredentialKind::ClineSession
-            | CredentialKind::KilocodeSession
             | CredentialKind::CopilotSession
             | CredentialKind::AmpApiKey
-            | CredentialKind::CodebuffSession
             | CredentialKind::KiroSession
             | CredentialKind::CrushSession => mismatch,
         },
@@ -675,11 +621,8 @@ pub const fn reader_route(
             | CredentialKind::KimiSession
             | CredentialKind::HermesSession
             | CredentialKind::CommandcodeApiKey
-            | CredentialKind::ClineSession
-            | CredentialKind::KilocodeSession
             | CredentialKind::CopilotSession
             | CredentialKind::AmpApiKey
-            | CredentialKind::CodebuffSession
             | CredentialKind::KiroSession
             | CredentialKind::CrushSession => mismatch,
         },
@@ -699,11 +642,8 @@ pub const fn reader_route(
             | CredentialKind::KimiSession
             | CredentialKind::CursorSession
             | CredentialKind::CommandcodeApiKey
-            | CredentialKind::ClineSession
-            | CredentialKind::KilocodeSession
             | CredentialKind::CopilotSession
             | CredentialKind::AmpApiKey
-            | CredentialKind::CodebuffSession
             | CredentialKind::KiroSession
             | CredentialKind::CrushSession => mismatch,
         },
@@ -723,59 +663,8 @@ pub const fn reader_route(
             | CredentialKind::KimiSession
             | CredentialKind::CursorSession
             | CredentialKind::HermesSession
-            | CredentialKind::ClineSession
-            | CredentialKind::KilocodeSession
             | CredentialKind::CopilotSession
             | CredentialKind::AmpApiKey
-            | CredentialKind::CodebuffSession
-            | CredentialKind::KiroSession
-            | CredentialKind::CrushSession => mismatch,
-        },
-        ProviderId::Cline => match credential {
-            CredentialKind::ClineSession => Ok(ReaderRoute {
-                reader_id: ReaderId::ClineUsage,
-                endpoint: Some(ProviderEndpoint::ClineUsage),
-                auth: AuthApplication::BearerAuthorization,
-            }),
-            CredentialKind::OpenrouterInferenceKey
-            | CredentialKind::OpenrouterManagementKey
-            | CredentialKind::CodexSession
-            | CredentialKind::AntigravitySession
-            | CredentialKind::OpencodeBrowserSession
-            | CredentialKind::OpencodeApiKey
-            | CredentialKind::GrokSession
-            | CredentialKind::KimiSession
-            | CredentialKind::CursorSession
-            | CredentialKind::HermesSession
-            | CredentialKind::CommandcodeApiKey
-            | CredentialKind::KilocodeSession
-            | CredentialKind::CopilotSession
-            | CredentialKind::AmpApiKey
-            | CredentialKind::CodebuffSession
-            | CredentialKind::KiroSession
-            | CredentialKind::CrushSession => mismatch,
-        },
-        ProviderId::Kilocode => match credential {
-            CredentialKind::KilocodeSession => Ok(ReaderRoute {
-                reader_id: ReaderId::KilocodeBalance,
-                endpoint: Some(ProviderEndpoint::KilocodeBalance),
-                auth: AuthApplication::BearerAuthorization,
-            }),
-            CredentialKind::OpenrouterInferenceKey
-            | CredentialKind::OpenrouterManagementKey
-            | CredentialKind::CodexSession
-            | CredentialKind::AntigravitySession
-            | CredentialKind::OpencodeBrowserSession
-            | CredentialKind::OpencodeApiKey
-            | CredentialKind::GrokSession
-            | CredentialKind::KimiSession
-            | CredentialKind::CursorSession
-            | CredentialKind::HermesSession
-            | CredentialKind::CommandcodeApiKey
-            | CredentialKind::ClineSession
-            | CredentialKind::CopilotSession
-            | CredentialKind::AmpApiKey
-            | CredentialKind::CodebuffSession
             | CredentialKind::KiroSession
             | CredentialKind::CrushSession => mismatch,
         },
@@ -796,10 +685,7 @@ pub const fn reader_route(
             | CredentialKind::CursorSession
             | CredentialKind::HermesSession
             | CredentialKind::CommandcodeApiKey
-            | CredentialKind::ClineSession
-            | CredentialKind::KilocodeSession
             | CredentialKind::AmpApiKey
-            | CredentialKind::CodebuffSession
             | CredentialKind::KiroSession
             | CredentialKind::CrushSession => mismatch,
         },
@@ -820,34 +706,7 @@ pub const fn reader_route(
             | CredentialKind::CursorSession
             | CredentialKind::HermesSession
             | CredentialKind::CommandcodeApiKey
-            | CredentialKind::ClineSession
-            | CredentialKind::KilocodeSession
             | CredentialKind::CopilotSession
-            | CredentialKind::CodebuffSession
-            | CredentialKind::KiroSession
-            | CredentialKind::CrushSession => mismatch,
-        },
-        ProviderId::Codebuff => match credential {
-            CredentialKind::CodebuffSession => Ok(ReaderRoute {
-                reader_id: ReaderId::CodebuffUsage,
-                endpoint: Some(ProviderEndpoint::CodebuffUsage),
-                auth: AuthApplication::BearerAuthorization,
-            }),
-            CredentialKind::OpenrouterInferenceKey
-            | CredentialKind::OpenrouterManagementKey
-            | CredentialKind::CodexSession
-            | CredentialKind::AntigravitySession
-            | CredentialKind::OpencodeBrowserSession
-            | CredentialKind::OpencodeApiKey
-            | CredentialKind::GrokSession
-            | CredentialKind::KimiSession
-            | CredentialKind::CursorSession
-            | CredentialKind::HermesSession
-            | CredentialKind::CommandcodeApiKey
-            | CredentialKind::ClineSession
-            | CredentialKind::KilocodeSession
-            | CredentialKind::CopilotSession
-            | CredentialKind::AmpApiKey
             | CredentialKind::KiroSession
             | CredentialKind::CrushSession => mismatch,
         },
@@ -868,11 +727,8 @@ pub const fn reader_route(
             | CredentialKind::CursorSession
             | CredentialKind::HermesSession
             | CredentialKind::CommandcodeApiKey
-            | CredentialKind::ClineSession
-            | CredentialKind::KilocodeSession
             | CredentialKind::CopilotSession
             | CredentialKind::AmpApiKey
-            | CredentialKind::CodebuffSession
             | CredentialKind::CrushSession => mismatch,
         },
         ProviderId::Crush => match credential {
@@ -892,11 +748,8 @@ pub const fn reader_route(
             | CredentialKind::CursorSession
             | CredentialKind::HermesSession
             | CredentialKind::CommandcodeApiKey
-            | CredentialKind::ClineSession
-            | CredentialKind::KilocodeSession
             | CredentialKind::CopilotSession
             | CredentialKind::AmpApiKey
-            | CredentialKind::CodebuffSession
             | CredentialKind::KiroSession => mismatch,
         },
     }
@@ -1036,11 +889,8 @@ mod tests {
             (ProviderId::Opencode, "OPENCODE"),
             (ProviderId::Hermes, "HERMES"),
             (ProviderId::Commandcode, "COMMANDCODE"),
-            (ProviderId::Cline, "CLINE"),
-            (ProviderId::Kilocode, "KILOCODE"),
             (ProviderId::Copilot, "COPILOT"),
             (ProviderId::Amp, "AMP"),
-            (ProviderId::Codebuff, "CODEBUFF"),
             (ProviderId::Kiro, "KIRO"),
             (ProviderId::Crush, "CRUSH"),
         ];
@@ -1061,11 +911,8 @@ mod tests {
             (ReaderId::OpencodeUsage, 300),
             (ReaderId::HermesAccount, 300),
             (ReaderId::CommandcodeCredits, 300),
-            (ReaderId::ClineUsage, 300),
-            (ReaderId::KilocodeBalance, 300),
             (ReaderId::CopilotUser, 300),
             (ReaderId::AmpBalance, 300),
-            (ReaderId::CodebuffUsage, 300),
             (ReaderId::KiroUsageLimits, 300),
             (ReaderId::CrushCredits, 300),
         ];

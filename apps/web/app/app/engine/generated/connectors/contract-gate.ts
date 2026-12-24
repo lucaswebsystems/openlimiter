@@ -49,13 +49,10 @@ import { parseOpencodePayload } from "./opencode";
 import { parseOpenrouterPayload } from "./openrouter";
 import {
   parseAmpPayload,
-  parseClinePayload,
-  parseCodebuffPayload,
   parseCommandcodePayload,
   parseCopilotPayload,
   parseCrushPayload,
   parseHermesPayload,
-  parseKilocodePayload,
   parseKiroPayload
 } from "./tool-logins";
 
@@ -93,11 +90,8 @@ const PARSER_BY_PROVIDER: Readonly<Partial<Record<ProviderCode, Parser>>> = {
   KIMI: parseKimiPayload,
   HERMES: parseHermesPayload,
   COMMANDCODE: parseCommandcodePayload,
-  CLINE: parseClinePayload,
-  KILOCODE: parseKilocodePayload,
   COPILOT: parseCopilotPayload,
   AMP: parseAmpPayload,
-  CODEBUFF: parseCodebuffPayload,
   KIRO: parseKiroPayload,
   CRUSH: parseCrushPayload,
   MANUAL: parseManualPayload

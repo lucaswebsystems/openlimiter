@@ -255,7 +255,7 @@ mod tests {
             row["provider"] = serde_json::json!(code);
             rows.push(row);
         }
-        assert_eq!(rows.len(), 9);
+        assert_eq!(rows.len(), 6);
         let session = writer.begin().unwrap();
         let document = serde_json::json!({"version":3, "snapshots":rows});
         writer.commit(&document.to_string(), session.generation).unwrap();
@@ -263,7 +263,7 @@ mod tests {
         let before = std::fs::read(&extra).unwrap();
         std::fs::write(root.join(super::CACHE_FILE_NAME), DOCUMENT).unwrap();
         let text = super::read_cache_document().unwrap().unwrap();
-        assert_eq!(crate::native_snapshot::display_snapshots(Some(&text)).len(), 9);
+        assert_eq!(crate::native_snapshot::display_snapshots(Some(&text)).len(), 6);
         assert_eq!(std::fs::read(extra).unwrap(), before);
     }
 
