@@ -2,6 +2,34 @@
 
 All notable project changes appear in this file.
 
+## [3.0.0]
+
+Adding a tool is one dialog. OpenLimiter lists the tools it finds on this computer first, each one says what it needs, and the reading that proves the connection is the first bar you see.
+
+The terminal shows bars before it asks anything. npx openlimiter prints what it already knows, reads each tool and shows its bars as they arrive, and then asks once where the bars should appear.
+
+One login is one account, on the desktop, in the terminal and online. Pausing or removing it holds everywhere, and two saved copies of the same login no longer count twice.
+
+Alerts and the tray no longer depend on the window. They keep working while it is closed or asleep, and each window that crosses 60, 80 or 90 percent alerts once.
+
+Alerts on your phone can be switched on from the phone itself: open the bell in the web app, signed in to Pro. On an iPhone, add the app to the Home Screen first; the bell shows how.
+
+The phone opens on your last bars and refreshes them, shows how old every reading is, and says so when it cannot reach the service instead of showing an old number as new.
+
+Signing in by email uses a six digit code, on the site and in the desktop app, which no longer asks for a password. The code works inside the installed app on an iPhone, where a link never could.
+
+Pro shows History: ninety days, one bar a day with that day's highest percentage, the same numbers as a table, and whether the running window lasts at the present pace. After two days, readings that only repeat the one before them in the same hour are dropped, which changes no bar.
+
+Your account page has Your data: download everything the service holds about you as one file, or delete the account.
+
+Signing out signs out this device alone.
+
+Six more tools can be read: Hermes, Command Code, GitHub Copilot, Amp, Kiro and Crush. They are new and not yet confirmed with a real account.
+
+The web app and the phone page speak English, German, Spanish, Japanese and Portuguese, and every documentation page now does too.
+
+Percentages round the same way everywhere, to the nearest whole percent.
+
 ## [2.1.15]
 
 Signing in from the terminal works. openlimiter login opens the approval page, says plainly that this terminal will upload its readings, and signs in once you approve it. A sign in that the server did not confirm is reported and leaves your earlier one in place.
