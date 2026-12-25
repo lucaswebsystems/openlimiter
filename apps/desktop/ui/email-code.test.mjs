@@ -48,6 +48,11 @@ function sheetWith(replies) {
   const at = desk.byId;
   return {
     desk, way, said, at,
+    reopen() {
+      running = false;
+      way.busy(false);
+      way.rest();
+    },
     asked: (command) => desk.calls.filter(([name]) => name === command).map(([, args]) => args.input),
     step: () => ["account-email-toggle", "account-email-form", "account-code-form"].filter((id) => !at(id).hidden).join(),
     focused: () => desk.doc.activeElement?.id,
@@ -76,6 +81,21 @@ function sheetWith(replies) {
 const EMAIL = "person@example.com";
 const sent = { account_email_code: () => null };
 const refuse = (kind, more = {}) => () => { throw { kind, ...more }; };
+
+test("reopening while the email is in flight waits for the same address", async () => {
+  const pending = Promise.withResolvers();
+  const body = sheetWith({ account_email_code: () => pending.promise });
+  await body.sendAddress(EMAIL);
+  body.reopen();
+  await body.sendAddress(" " + EMAIL.toUpperCase() + " ");
+  assert.equal(body.asked("account_email_code").length, 1, "duplicate request after reset");
+  assert.equal(body.step(), "account-email-form");
+  pending.resolve(null);
+  await settled();
+  assert.equal(body.step(), "account-code-form");
+  await body.press("account-code-again");
+  assert.equal(body.asked("account_email_code").length, 2);
+});
 
 test("an address leads to the code field, which takes the focus and names the address", async () => {
   const body = sheetWith(sent);

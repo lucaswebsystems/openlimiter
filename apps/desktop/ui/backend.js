@@ -575,9 +575,15 @@ export async function accountStatus() {
   return call("account_status");
 }
 
-/** Ask for the email with the six digit code. Nothing is retained here. */
+// Closing the sheet does not stop an email already on its way.
+const pendingEmails = new Map();
 export async function accountEmailCode(email) {
-  return call("account_email_code", { input: { email } });
+  const address = email.trim().toLowerCase();
+  if (!pendingEmails.has(address)) {
+    pendingEmails.set(address, call("account_email_code", { input: { email } })
+      .finally(() => pendingEmails.delete(address)));
+  }
+  return pendingEmails.get(address);
 }
 
 /** Trade the six digits for a session, which the native broker keeps. */
@@ -663,6 +669,10 @@ export async function codexDeviceLoginCancel(sessionId) {
 /** Open the browser to the provider sign in already in flight, once more. */
 export async function accountOauthReopen() {
   return call("account_oauth_reopen");
+}
+
+export async function accountCancelLogin() {
+  return call("account_cancel_login");
 }
 
 /** Change the clear sync switch. The native upload path enforces this value. */

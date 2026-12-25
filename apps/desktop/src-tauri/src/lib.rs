@@ -223,6 +223,7 @@ pub fn run() {
             codex_device_login::codex_device_login_cancel,
             account::account_status,
             account::account_email_code,
+            account::account_cancel_login,
             account::account_email_verify,
             account::account_oauth,
             account::account_oauth_reopen,

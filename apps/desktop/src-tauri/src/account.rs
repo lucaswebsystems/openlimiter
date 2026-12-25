@@ -106,6 +106,7 @@ pub enum AccountFailure {
     OauthTimeout,
     OauthRejected,
     OauthFlowExpired,
+    LoginReplaced,
     UserBanned,
     SignupDisabled,
     /// The service has not switched this provider on. Answered before a
@@ -482,7 +483,7 @@ fn read_consent(directory: &Path) -> Result<Option<SyncConsent>, AccountFailure>
     }
 }
 
-fn discard_desktop_pending(store: &dyn SecretStore) -> Result<(), AccountFailure> {
+pub(crate) fn discard_desktop_pending(store: &dyn SecretStore) -> Result<(), AccountFailure> {
     let raw = match store.read_secret(SYNC_CURSOR_CREDENTIAL_ID) {
         Err(CredentialError::NotFound) => return Ok(()),
         Err(CredentialError::Store) => return Err(AccountFailure::Storage),
@@ -861,15 +862,57 @@ async fn refresh_session(session: &StoredSession) -> Result<AuthResponse, AuthPo
     .await
 }
 
-fn session_refresh_lock() -> &'static tokio::sync::Mutex<()> {
-    static LOCK: OnceLock<tokio::sync::Mutex<()>> = OnceLock::new();
-    LOCK.get_or_init(|| tokio::sync::Mutex::new(()))
+// A browser link and the right to save a session belong to the same attempt.
+#[derive(Default)]
+struct LoginState {
+    generation: u64,
+    authorize: Option<String>,
+}
+
+static SESSION: tokio::sync::Mutex<LoginState> =
+    tokio::sync::Mutex::const_new(LoginState { generation: 0, authorize: None });
+
+impl LoginState {
+    fn advance(&mut self) -> u64 {
+        self.authorize = None;
+        self.generation += 1;
+        self.generation
+    }
+
+    fn set_link(&mut self, attempt: u64, url: Option<String>) -> Result<(), AccountFailure> {
+        self.ensure_current(attempt)?;
+        self.authorize = url;
+        Ok(())
+    }
+
+    fn ensure_current(&self, attempt: u64) -> Result<(), AccountFailure> {
+        if self.generation != attempt {
+            return Err(AccountFailure::LoginReplaced);
+        }
+        Ok(())
+    }
+}
+
+async fn save_login(
+    session: &tokio::sync::Mutex<LoginState>,
+    attempt: u64,
+    store: &dyn SecretStore,
+    provider: &'static str,
+    response: Result<AuthResponse, AccountFailure>,
+) -> Result<AccountStatus, AccountFailure> {
+    let held = session.lock().await;
+    held.ensure_current(attempt)?;
+    let response = response?;
+    let previous = stored_session(store).ok();
+    save_session(store, response, previous.as_ref())
+        .map_err(|error| record_save_failure(provider, "save", error))?;
+    Ok(status_for(store, true))
 }
 
 pub(crate) async fn current_access_token(
     store: &dyn SecretStore,
 ) -> Result<Zeroizing<String>, AccountFailure> {
-    let _held = session_refresh_lock().lock().await;
+    let _held = SESSION.lock().await;
     let mut session = stored_session(store)?;
     if session.expires_at <= now_seconds() + 120 {
         let response = refresh_session(&session)
@@ -1592,6 +1635,10 @@ fn sync_request(
         .map_err(|_| AccountFailure::Network)
 }
 
+// Removal waits for a spend request still opening its connection, but
+// never for token renewal or a later retry.
+pub(crate) static SPEND_SEND: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
 fn post_envelope<S>(
     app: &AppHandle<impl tauri::Runtime>,
     store: &dyn SecretStore,
@@ -1599,10 +1646,9 @@ fn post_envelope<S>(
     entitled: bool,
     retry: bool,
     send: impl FnOnce(SyncCursor, u64, Vec<u8>) -> S,
-) -> Result<Option<S>, AccountFailure> {
+) -> Result<Option<(S, Option<tokio::sync::MutexGuard<'static, ()>>)>, AccountFailure> {
     let directory = crate::state::state_directory().ok_or(AccountFailure::Storage)?;
-    // Both setters take this lock. Hand the request to the client inside it,
-    // then release it before waiting for the network.
+    // Release the shared settings lock before waiting for the network.
     crate::cli_config::with_lock(&directory, |held| {
         let spend_allowed = spend_samples_allowed(entitled, crate::pro::api_spend_sync_enabled(store));
         let Some((cursor, envelope)) = prepare_upload(app, store, device_id, spend_allowed, retry)? else {
@@ -1612,16 +1658,22 @@ fn post_envelope<S>(
         let pending = cursor.awaiting(&envelope);
         save_cursor(store, &pending)?;
         let choice = read_consent(&directory);
+        let mut sending = None;
+        let sources_current = envelope.api_spend_samples.is_empty() || {
+            sending = SPEND_SEND.try_lock().ok();
+            let current = crate::api_spend::synced_spend_samples(SYNC_MAX_ROWS);
+            sending.is_some() && envelope.api_spend_samples.iter().all(|row| current.contains(row))
+        };
         if !matches!(choice, Ok(Some(SyncConsent {
             enabled: true, reset_desktop: false, ..
-        }))) || !held.owned() {
+        }))) || !sources_current || !held.owned() {
             if load_cursor(store, device_id) == pending {
                 save_cursor(store, &cursor.settled(cursor.sequence))?;
             }
             choice?;
             return Ok(None);
         }
-        Ok(Some(send(cursor, envelope.sequence, payload)))
+        Ok(Some((send(cursor, envelope.sequence, payload), sending)))
     }).map_err(|_| AccountFailure::Storage)?
 }
 
@@ -1803,7 +1855,7 @@ where
                     },
                 );
                 async move {
-                    let response = started.map_err(Stop::Failed)?.ok_or(Stop::Skipped)?;
+                    let (response, _sending) = started.map_err(Stop::Failed)?.ok_or(Stop::Skipped)?;
                     response.await.map_err(Stop::Failed)
                 }
             },
@@ -1890,6 +1942,7 @@ pub async fn account_email_code(input: EmailAddressInput) -> Result<(), AccountF
     if !configured() {
         return Err(AccountFailure::Unconfigured);
     }
+    SESSION.lock().await.advance();
     request_email_code(configured_url(), &input.email).await
 }
 
@@ -1929,14 +1982,16 @@ pub async fn account_email_verify(
     if !configured() {
         return Err(AccountFailure::Unconfigured);
     }
-    verify_email_code(configured_url(), store.inner(), input).await
+    verify_email_code(configured_url(), store.inner(), input, &SESSION).await
 }
 
 async fn verify_email_code(
     base: &str,
     store: &dyn SecretStore,
     input: EmailCodeInput,
+    session: &tokio::sync::Mutex<LoginState>,
 ) -> Result<AccountStatus, AccountFailure> {
+    let attempt = session.lock().await.advance();
     let email = input.email.trim().to_lowercase();
     if !valid_email(&email) || !valid_code(&input.code) {
         return Err(AccountFailure::InvalidInput);
@@ -1947,11 +2002,8 @@ async fn verify_email_code(
         serde_json::json!({ "type": "email", "email": email, "token": input.code }),
     )
     .await
-    .map_err(|error| record_auth_post_failure("email", "exchange", email_code_failure(error)))?;
-    let previous = stored_session(store).ok();
-    save_session(store, response, previous.as_ref())
-        .map_err(|error| record_save_failure("email", "save", error))?;
-    Ok(status_for(store, true))
+    .map_err(|error| record_auth_post_failure("email", "exchange", email_code_failure(error)));
+    save_login(session, attempt, store, "email", response).await
 }
 
 fn request_head(stream: &mut std::net::TcpStream, deadline: std::time::Instant) -> Option<String> {
@@ -2017,10 +2069,12 @@ fn answer_browser(mut browser: std::net::TcpStream, signed_in: bool) {
 fn oauth_request_with_timeout(
     listener: &TcpListener,
     timeout: Duration,
+    replaced: impl Fn() -> bool,
 ) -> Result<OauthCallback, AccountFailure> {
     oauth_request_with_connection_timeout(
         listener,
         timeout,
+        replaced,
         Duration::from_secs(OAUTH_CONNECTION_TIMEOUT_SECONDS),
     )
 }
@@ -2028,12 +2082,17 @@ fn oauth_request_with_timeout(
 fn oauth_request_with_connection_timeout(
     listener: &TcpListener,
     timeout: Duration,
+    replaced: impl Fn() -> bool,
     connection_timeout: Duration,
 ) -> Result<OauthCallback, AccountFailure> {
     let deadline = std::time::Instant::now() + timeout;
     loop {
         if std::time::Instant::now() >= deadline {
             return Err(AccountFailure::OauthTimeout);
+        }
+        // A closed attempt gives the port back, or the next one finds it busy.
+        if replaced() {
+            return Err(AccountFailure::LoginReplaced);
         }
         match listener.accept() {
             Ok((mut stream, _)) => {
@@ -2097,8 +2156,11 @@ fn oauth_request_with_connection_timeout(
     }
 }
 
-fn oauth_request(listener: &TcpListener) -> Result<OauthCallback, AccountFailure> {
-    oauth_request_with_timeout(listener, Duration::from_secs(OAUTH_TIMEOUT_SECONDS))
+fn oauth_request(
+    listener: &TcpListener,
+    replaced: impl Fn() -> bool,
+) -> Result<OauthCallback, AccountFailure> {
+    oauth_request_with_timeout(listener, Duration::from_secs(OAUTH_TIMEOUT_SECONDS), replaced)
 }
 
 /// Whether an authorize answer is the service refusing a provider it has not
@@ -2162,6 +2224,7 @@ pub async fn account_oauth(
     if !configured() {
         return Err(AccountFailure::Unconfigured);
     }
+    let attempt = SESSION.lock().await.advance();
     let listener = TcpListener::bind("127.0.0.1:17391").map_err(|_| AccountFailure::OauthBusy)?;
     listener
         .set_nonblocking(true)
@@ -2192,23 +2255,25 @@ pub async fn account_oauth(
     provider_switched_on(&authorize).await?;
     /* The address is kept for the length of this one attempt, so the window
     can open the browser to it again, and cleared however the attempt ends. */
-    set_pending_authorize(Some(authorize.to_string()));
+    SESSION.lock().await.set_link(attempt, Some(authorize.to_string()))?;
     let outcome = complete_oauth(
         &app,
         store.inner(),
+        attempt,
         input.provider,
         authorize,
         listener,
         verifier,
     )
     .await;
-    set_pending_authorize(None);
+    SESSION.lock().await.set_link(attempt, None)?;
     outcome
 }
 
 async fn complete_oauth(
     app: &AppHandle,
     store: &KeyringStore,
+    attempt: u64,
     provider: OauthProvider,
     authorize: Url,
     listener: TcpListener,
@@ -2225,7 +2290,8 @@ async fn complete_oauth(
         })?;
     /* The listener closes with this wait, so a slow exchange below holds one
     browser tab and nothing else. */
-    let (browser, code, _state) = tauri::async_runtime::spawn_blocking(move || oauth_request(&listener))
+    let replaced = move || SESSION.try_lock().is_ok_and(|held| held.generation != attempt);
+    let (browser, code, _state) = tauri::async_runtime::spawn_blocking(move || oauth_request(&listener, replaced))
         .await
         .map_err(|_| {
             record_plain_failure(
@@ -2235,60 +2301,38 @@ async fn complete_oauth(
             )
         })?
         .map_err(|failure| record_plain_failure(provider.as_str(), "callback", failure))?;
-    let saved = save_oauth_session(store, provider, code, verifier).await;
+    let saved = save_oauth_session(store, attempt, provider, code, verifier).await;
     answer_browser(browser, saved.is_ok());
-    saved?;
-    Ok(status_for(store, true))
+    saved
 }
 
 async fn save_oauth_session(
     store: &KeyringStore,
+    attempt: u64,
     provider: OauthProvider,
     code: String,
     verifier: String,
-) -> Result<(), AccountFailure> {
+) -> Result<AccountStatus, AccountFailure> {
     let response = auth_post(
         "/auth/v1/token?grant_type=pkce",
         serde_json::json!({ "auth_code": code, "code_verifier": verifier }),
     )
     .await
-    .map_err(|error| record_auth_post_failure(provider.as_str(), "exchange", error))?;
-    let previous = stored_session(store).ok();
-    save_session(store, response, previous.as_ref())
-        .map_err(|error| record_save_failure(provider.as_str(), "save", error))?;
-    Ok(())
+    .map_err(|error| record_auth_post_failure(provider.as_str(), "exchange", error));
+    save_login(&SESSION, attempt, store, provider.as_str(), response).await
 }
 
-/// The authorize address of the sign in in flight, if there is one.
-///
-/// A browser tab can be closed or lost while this window waits on it, and the
-/// window offers to open the link again. The address is set for the length of
-/// one attempt and cleared with it, whichever way the attempt ends, so a
-/// reopen outside an attempt has nothing to open.
-fn pending_authorize() -> &'static std::sync::Mutex<Option<String>> {
-    static PENDING: OnceLock<std::sync::Mutex<Option<String>>> = OnceLock::new();
-    PENDING.get_or_init(|| std::sync::Mutex::new(None))
-}
-
-fn set_pending_authorize(value: Option<String>) {
-    if let Ok(mut slot) = pending_authorize().lock() {
-        *slot = value;
-    }
-}
-
-fn pending_authorize_url() -> Option<String> {
-    pending_authorize()
-        .lock()
-        .ok()
-        .and_then(|slot| slot.clone())
+#[tauri::command]
+pub async fn account_cancel_login() {
+    SESSION.lock().await.advance();
 }
 
 /// Open the browser to the sign in already in flight, once more. Nothing in
 /// flight is an input error rather than a new attempt: a new attempt is what
 /// the provider buttons are for.
 #[tauri::command]
-pub fn account_oauth_reopen(app: AppHandle) -> Result<(), AccountFailure> {
-    let Some(url) = pending_authorize_url() else {
+pub async fn account_oauth_reopen(app: AppHandle) -> Result<(), AccountFailure> {
+    let Some(url) = SESSION.lock().await.authorize.clone() else {
         return Err(AccountFailure::InvalidInput);
     };
     app.opener()
@@ -2329,7 +2373,8 @@ fn logout_requests(
 pub async fn account_logout(store: State<'_, KeyringStore>) -> Result<(), AccountFailure> {
     // A refresh already in flight must finish before we forget the session.
     let (session, device, account_cleared) = {
-        let _held = session_refresh_lock().lock().await;
+        let mut held = SESSION.lock().await;
+        held.advance();
         let session = stored_session(store.inner()).ok();
         let cleared = matches!(
             store.delete_secret(ACCOUNT_CREDENTIAL_ID),
@@ -2643,7 +2688,7 @@ mod tests {
         let listener = TcpListener::bind("127.0.0.1:0").expect("the loopback port");
         let address = listener.local_addr().expect("the listener address");
         listener.set_nonblocking(true).expect("nonblocking");
-        let handle = std::thread::spawn(move || oauth_request(&listener));
+        let handle = std::thread::spawn(move || oauth_request(&listener, || false));
 
         /* A path this device never told the provider to use: answered and
         ignored, never read as this sign in's own code and state. */
@@ -2702,7 +2747,7 @@ mod tests {
             let listener = TcpListener::bind("127.0.0.1:0").expect("the loopback port");
             let address = listener.local_addr().expect("the listener address");
             listener.set_nonblocking(true).expect("nonblocking");
-            let handle = std::thread::spawn(move || oauth_request(&listener));
+            let handle = std::thread::spawn(move || oauth_request(&listener, || false));
             // Cancelled at the provider: said at once, and the wait goes on.
             let mut cancelled = TcpStream::connect(address).expect("connect");
             cancelled
@@ -2739,12 +2784,22 @@ mod tests {
         let address = listener.local_addr().expect("the listener address");
         listener.set_nonblocking(true).expect("nonblocking");
         let handle = std::thread::spawn(move || {
-            oauth_request_with_timeout(&listener, Duration::from_millis(120))
+            oauth_request_with_timeout(&listener, Duration::from_millis(120), || false)
         });
         let silent = TcpStream::connect(address).expect("connect");
         let answer = handle.join().expect("thread joined");
         assert!(matches!(answer, Err(AccountFailure::OauthTimeout)));
         drop(silent);
+    }
+
+    #[test]
+    fn a_closed_browser_login_gives_its_port_back() {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("the loopback port");
+        listener.set_nonblocking(true).expect("nonblocking");
+        let started = std::time::Instant::now();
+        let answer = oauth_request(&listener, || true);
+        assert!(matches!(answer, Err(AccountFailure::LoginReplaced)));
+        assert!(started.elapsed() < Duration::from_secs(2));
     }
 
     #[test]
@@ -2760,6 +2815,7 @@ mod tests {
             oauth_request_with_timeout(
                 &listener,
                 Duration::from_secs(OAUTH_CONNECTION_TIMEOUT_SECONDS + 3),
+                || false,
             )
         });
 
@@ -2787,7 +2843,7 @@ mod tests {
         let address = listener.local_addr().expect("the listener address");
         listener.set_nonblocking(true).expect("nonblocking");
         let handle = std::thread::spawn(move || {
-            oauth_request_with_timeout(&listener, Duration::from_secs(1))
+            oauth_request_with_timeout(&listener, Duration::from_secs(1), || false)
         });
         let mut callback = TcpStream::connect(address).expect("connect");
         callback
@@ -2966,6 +3022,29 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn only_the_newer_login_can_finish() {
+        let store = InMemorySecrets::new();
+        let reply = |id: &str| serde_json::json!({
+            "access_token": "a".repeat(32), "refresh_token": "r".repeat(12),
+            "user": { "id": id, "email": typed_code("").email.trim() }
+        }).to_string();
+        let newer = uuid::Uuid::new_v4().to_string();
+        let (first, served_first) = stub_service(vec![(200, reply(&uuid::Uuid::new_v4().to_string()))]);
+        let (second, served_second) = stub_service(vec![(200, reply(&newer))]);
+        let session = tokio::sync::Mutex::default();
+        let (old, new) = tokio::join!(biased;
+            verify_email_code(&first, &store, typed_code("123456"), &session),
+            verify_email_code(&second, &store, typed_code("654321"), &session)
+        );
+        served_first.join().unwrap();
+        served_second.join().unwrap();
+        assert!(old.is_err(), "superseded login was saved");
+        assert_eq!(serde_json::to_value(old.unwrap_err()).unwrap()["kind"], "login_replaced");
+        assert!(new.unwrap().signed_in);
+        assert_eq!(active_account_id(&store).unwrap(), newer);
+    }
+
+    #[tokio::test]
     async fn six_digits_end_in_the_session_every_other_way_in_saves() {
         let store = InMemorySecrets::new();
         persist_session(
@@ -2990,7 +3069,7 @@ mod tests {
             })
             .to_string(),
         )]);
-        let status = verify_email_code(&base, &store, typed_code("012345"))
+        let status = verify_email_code(&base, &store, typed_code("012345"), &Default::default())
             .await
             .expect("signed in");
         assert!(status.signed_in);
@@ -3013,7 +3092,7 @@ mod tests {
     async fn a_code_that_is_not_six_digits_never_leaves_this_machine() {
         let store = InMemorySecrets::new();
         /* Nothing listens here, so a request would answer as a network failure. */
-        let failure = verify_email_code("http://127.0.0.1:1/", &store, typed_code("12 345")).await;
+        let failure = verify_email_code("http://127.0.0.1:1/", &store, typed_code("12 345"), &Default::default()).await;
         assert!(matches!(failure, Err(AccountFailure::InvalidInput)));
         let failure = request_email_code("http://127.0.0.1:1/", "nobody").await;
         assert!(matches!(failure, Err(AccountFailure::InvalidInput)));
@@ -3138,7 +3217,7 @@ mod tests {
         let (answers, kinds): (Vec<_>, Vec<_>) = verify.into_iter().unzip();
         let (base, served) = stub_service(answers);
         for kind in kinds {
-            let failure = verify_email_code(&base, &store, typed_code("012345"))
+            let failure = verify_email_code(&base, &store, typed_code("012345"), &Default::default())
                 .await
                 .expect_err("refused");
             assert_eq!(serde_json::to_value(failure).expect("failure"), kind);
@@ -3150,7 +3229,7 @@ mod tests {
             request_email_code("http://127.0.0.1:1/", "person@example.com")
                 .await
                 .expect_err("nobody listens"),
-            verify_email_code("http://127.0.0.1:1/", &store, typed_code("012345"))
+            verify_email_code("http://127.0.0.1:1/", &store, typed_code("012345"), &Default::default())
                 .await
                 .expect_err("nobody listens"),
         ] {
@@ -3681,6 +3760,49 @@ mod tests {
     }
 
     #[test]
+    fn removal_during_cursor_save_stops_the_spend_upload() {
+        struct Removing(InMemorySecrets);
+        impl SecretStore for Removing {
+            fn read_secret(&self, id: &str) -> Result<Zeroizing<String>, CredentialError> {
+                self.0.read_secret(id)
+            }
+            fn store_secret(&self, id: &str, text: &str) -> Result<(), CredentialError> {
+                self.0.store_secret(id, text)?;
+                if id == SYNC_CURSOR_CREDENTIAL_ID && serde_json::from_str::<SyncCursor>(text).unwrap().pending_event_id.is_some() {
+                    let path = crate::state::state_directory().unwrap().join("api-spend-v1.json");
+                    let mut doc: serde_json::Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+                    doc["sources"].as_array_mut().unwrap().remove(0);
+                    std::fs::write(path, doc.to_string()).unwrap();
+                }
+                Ok(())
+            }
+            fn delete_secret(&self, id: &str) -> Result<(), CredentialError> {
+                self.0.delete_secret(id)
+            }
+        }
+        let store = Removing(InMemorySecrets::new());
+        let path = crate::state::state_directory().unwrap().join("api-spend-v1.json");
+        std::fs::write(&path, include_str!("../tests/fixtures/api-spend-v1-2.0.2.json")).unwrap();
+        save_configured_providers(&store, vec!["openrouter".into()]).unwrap();
+        assert!(sync_choice(&store, Some(true)).unwrap());
+        let device = uuid::Uuid::new_v4().to_string();
+        let app = publish_for_sync();
+        let before = crate::api_spend::synced_spend_samples(8);
+        let sent = post_envelope(app.handle(), &store, &device, false, false, |_, _, _| ()).unwrap();
+        let after = crate::api_spend::synced_spend_samples(8);
+        assert!(!after.is_empty());
+        assert_eq!(before.len(), after.len() + 1, "no pending spend upload");
+        assert!(sent.is_none(), "request started after source removal");
+        assert!(load_cursor(&store, &device).pending_event_id.is_none());
+
+        let started = post_envelope(app.handle(), &store.0, &device, false, false, |_, _, _| ()).unwrap();
+        assert!(started.is_some());
+        assert!(SPEND_SEND.try_lock().is_err(), "removal could pass a queued send");
+        drop(started);
+        assert!(SPEND_SEND.try_lock().is_ok());
+    }
+
+    #[test]
     fn sync_consent_rechecks_after_saving_the_pending_cursor() {
         struct Interrupted(InMemorySecrets);
         impl SecretStore for Interrupted {
@@ -3830,15 +3952,18 @@ mod tests {
 
     #[test]
     fn the_pending_link_is_kept_for_one_attempt_and_cleared_with_it() {
-        set_pending_authorize(Some(
-            "https://auth.example/authorize?provider=github".to_string(),
-        ));
-        assert_eq!(
-            pending_authorize_url().as_deref(),
-            Some("https://auth.example/authorize?provider=github")
-        );
-        set_pending_authorize(None);
-        assert_eq!(pending_authorize_url(), None);
+        let mut login = LoginState::default();
+        let first = login.advance();
+        let url = "https://auth.example/authorize?provider=github";
+        login.set_link(first, Some(url.into())).unwrap();
+        assert_eq!(login.authorize.as_deref(), Some(url));
+        let next = login.advance();
+        assert_eq!(login.authorize, None);
+        login.set_link(next, Some(url.into())).unwrap();
+        assert!(matches!(login.set_link(first, None), Err(AccountFailure::LoginReplaced)));
+        assert_eq!(login.authorize.as_deref(), Some(url));
+        login.set_link(next, None).unwrap();
+        assert_eq!(login.authorize, None);
     }
 
     #[test]

@@ -7,9 +7,9 @@ use std::{
 };
 use tauri::Manager;
 
-use crate::provider_detection::MAX_DIRECTORY_ENTRIES;
+use crate::provider_detection::{MAX_DIRECTORY_ENTRIES, PENDING_LOGIN_MARKER};
 
-pub(crate) const LOGIN_MARKER: &str = ".openlimiter-login";
+const LOGIN_MARKER: &str = ".openlimiter-login";
 const STUB: &[u8] = b"{\"stub\":true}";
 
 fn real(root: &Path, path: &Path) -> bool {
@@ -74,7 +74,10 @@ pub(crate) fn remove_login_home(home: &Path, startup: Option<SystemTime>) -> boo
     {
         return false;
     }
-    let marker = home.join(LOGIN_MARKER);
+    let mut marker = home.join(PENDING_LOGIN_MARKER);
+    if startup.is_some() && !marker.exists() {
+        marker = home.join(LOGIN_MARKER);
+    }
     if !real(root, &marker) { return false; }
     let Ok(meta) = fs::symlink_metadata(&marker) else { return false };
     if !meta.is_file() || meta.len() != 0 { return false; }
@@ -150,6 +153,16 @@ pub fn cleanup(root: &Path, references: &[PathBuf], now: SystemTime) -> Counts {
                 {
                     continue;
                 }
+                // Signed in, then closed before the app took the login over: finish it now.
+                // A cancelled login has no credential left.
+                let (pending, credential) = (path.join(PENDING_LOGIN_MARKER), path.join("auth.json"));
+                if real(&root, &pending)
+                    && real(&root, &credential)
+                    && fs::symlink_metadata(&credential).is_ok_and(|meta| meta.is_file() && meta.len() > 0)
+                {
+                    let _ = fs::remove_file(pending);
+                    continue;
+                }
                 let Ok(children) = fs::read_dir(&path)
                     .and_then(|entries| entries.take(2).collect::<Result<Vec<_>, _>>())
                 else {
@@ -161,7 +174,7 @@ pub fn cleanup(root: &Path, references: &[PathBuf], now: SystemTime) -> Counts {
                     }
                 } else if children.len() == 1 {
                     let file = children[0].path();
-                    if children[0].file_name() == LOGIN_MARKER {
+                    if children[0].file_name() == LOGIN_MARKER || children[0].file_name() == PENDING_LOGIN_MARKER {
                         if remove_login_home(&path, Some(now)) { counts.folders += 1; }
                         continue;
                     }
@@ -294,6 +307,20 @@ pub fn run(app: &tauri::AppHandle) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_login_finished_as_the_app_closed_is_taken_over_at_the_next_start() {
+        let dir = crate::test_support::TempDir::new();
+        let home = dir.path().join("accounts/codex").join("a".repeat(32));
+        fs::create_dir_all(&home).unwrap();
+        fs::write(home.join(PENDING_LOGIN_MARKER), "").unwrap();
+        fs::write(home.join("auth.json"), r#"{"tokens":{}}"#).unwrap();
+        cleanup(dir.path(), &[home.join("auth.json")], SystemTime::now());
+        assert!(home.join(PENDING_LOGIN_MARKER).exists(), "an open login was touched");
+        cleanup(dir.path(), &[], SystemTime::now());
+        assert!(!home.join(PENDING_LOGIN_MARKER).exists());
+        assert!(home.join("auth.json").exists());
+    }
 
     #[test]
     fn a_missing_credential_reference_still_protects_its_home() {

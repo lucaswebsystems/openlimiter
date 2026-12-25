@@ -398,7 +398,11 @@ async function inspectEmailSignIn(browser, origin, { width, height, theme }, sho
   const said = (row = "email-") => page.locator(`#sign-in-${row}status-text`).textContent();
   const focused = () => page.evaluate(() => document.activeElement?.id);
   const open = async () => { await page.locator("#menu-sign-in").click(); await page.locator("#sign-in").waitFor({ state: "visible" }); };
-  const close = async () => { await page.keyboard.press("Escape"); await page.locator("#sign-in").waitFor({ state: "hidden" }); };
+  const close = async () => {
+    await page.keyboard.press("Escape");
+    await page.locator("#sign-in").waitFor({ state: "hidden" });
+    await page.locator('#sign-in-body[aria-busy="false"]').waitFor({ state: "attached" });
+  };
   /* Every control on screen by its size, and what is cut off or a button on two lines. */
   const measure = () => page.evaluate(() => {
     const sizes = {};
@@ -508,10 +512,19 @@ async function inspectEmailSignIn(browser, origin, { width, height, theme }, sho
   await inView("too soon", "account-code", "sign-in-email-status");
   await shot("8-too-soon");
 
-  /* The session lands on a closed sheet all the same, as a provider's does. */
+  /* A closed attempt cannot apply a session or replace the next one. */
+  const signedIn = { signedIn: true, email: (await asked("account_email_code"))[0].email, syncEnabled: true, backendReachable: true };
   await page.keyboard.type("112233");
   await close();
-  await land("account_email_verify", { signedIn: true, email: "person@example.com", syncEnabled: true, backendReachable: true });
+  await land("account_email_verify", signedIn);
+  assert.equal(await page.locator("#menu-sign-in").isVisible(), true);
+  await open();
+  await page.locator("#account-github").click();
+  await close();
+  await open();
+  await page.keyboard.type("332211");
+  await land("account_email_verify", signedIn);
+  await land("account_oauth", { ...signedIn, email: "other." + signedIn.email });
   assert.equal(await page.locator("#menu-account-email").textContent(), "person@example.com");
   assert.equal(await page.locator("#menu-sign-in").isVisible(), false);
   assert.deepEqual(errors, []);

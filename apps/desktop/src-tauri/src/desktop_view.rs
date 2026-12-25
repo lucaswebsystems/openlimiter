@@ -22,6 +22,7 @@ pub(crate) struct DesktopView {
     current: Mutex<Option<Arc<Published>>>,
     ready: OnceLock<()>,
     wake: state::ViewWake,
+    spend_changed: std::sync::atomic::AtomicBool,
 }
 
 impl Default for DesktopView {
@@ -32,6 +33,7 @@ impl Default for DesktopView {
             current: Mutex::default(),
             ready: OnceLock::new(),
             wake: state::ViewWake::default(),
+            spend_changed: Default::default(),
         }
     }
 }
@@ -107,6 +109,13 @@ pub(crate) fn wake<R: Runtime>(app: &AppHandle<R>) {
     if let Some(view) = app.try_state::<DesktopView>() {
         view.wake.notify();
     }
+}
+
+// The window reads spending separately, so the cache payload may be identical.
+pub(crate) fn spend_changed<R: Runtime>(app: &AppHandle<R>) {
+    let view = app.state::<DesktopView>();
+    view.spend_changed.store(true, std::sync::atomic::Ordering::Release);
+    view.wake.notify();
 }
 
 /// Mirror parseManualPayload. The edit time comes from the bounded open
@@ -370,7 +379,8 @@ fn publish<R: Runtime>(
         .to_string()),
     };
     let tray_changed = last.as_ref().is_none_or(|old| old.tray != tray);
-    if tray_changed
+    if view.spend_changed.swap(false, std::sync::atomic::Ordering::AcqRel)
+        || tray_changed
         || last.as_ref().is_none_or(|old| {
             old.payload != payload
                 || old.stale != stale
@@ -631,6 +641,39 @@ mod tests {
             assert_eq!(events(&desktop)[0]["status"], status);
         }
         assert_eq!(desktop.state::<AtomicUsize>().load(Ordering::Relaxed), 1);
+    }
+
+    #[test]
+    fn automatic_spend_writes_wake_and_publish_once_per_round() {
+        let desktop = app();
+        desktop.manage(crate::api_spend::ApiSpendState::default());
+        let (sender, receiver) = mpsc::sync_channel(4);
+        desktop.state::<DesktopView>().wake.listen(&sender);
+        let now = connections::now_epoch_ms();
+        let file = state::state_directory().unwrap().join("api-spend-v1.json");
+        let mut fixture: Value = serde_json::from_str(include_str!("../tests/fixtures/api-spend-v1-2.0.2.json")).unwrap();
+        for source in fixture["sources"].as_array_mut().unwrap() {
+            source["lastObservedAt"] = Value::Null;
+            source["nextAllowedAt"] = 0.into();
+        }
+        fs::write(&file, fixture.to_string()).unwrap();
+        tick(&desktop, now);
+        // Missing test keys save failures without contacting a provider.
+        let keys = crate::test_support::InMemorySecrets::new();
+        let poll = || tauri::async_runtime::block_on(
+            crate::api_spend::refresh_due_sources(desktop.handle(), &keys));
+        poll();
+        let document: Value = serde_json::from_str(&fs::read_to_string(&file).unwrap()).unwrap();
+        let sources = document["sources"].as_array().unwrap();
+        assert_eq!(sources.iter().filter(|s| s["consecutiveFailures"] == 1).count(), 3);
+        assert_eq!(receiver.try_iter().count(), 1, "saved spending did not wake the view once");
+        publish(desktop.handle(), now, true, || None, |_, _| false);
+        assert_eq!(current(desktop.handle()).unwrap().revision, 2);
+        fs::remove_file(file).unwrap();
+        poll();
+        assert_eq!(receiver.try_iter().count(), 0);
+        publish(desktop.handle(), now, true, || None, |_, _| false);
+        assert_eq!(current(desktop.handle()).unwrap().revision, 2);
     }
 
     #[test]

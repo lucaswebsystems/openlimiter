@@ -6,7 +6,7 @@ use crate::fsx;
 
 /// Boolean only detection of the Claude Code wiring.
 ///
-/// The one question this module answers is whether `~/.claude/settings.json`
+/// The one question this module answers is whether the active settings file
 /// wires the openlimiter statusline command, and it answers in booleans and
 /// nothing else. The settings file belongs to another product and can contain
 /// anything at all, so not one character of it ever crosses this boundary:
@@ -15,7 +15,7 @@ use crate::fsx;
 /// person to run, exactly as the design decided for v1.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 pub struct LocalToolDetection {
-    /// `~/.claude/settings.json` exists and was readable as a regular file.
+    /// The settings file exists and was readable as a regular file.
     pub claude_settings_present: bool,
     /// The statusline command runs openlimiter.
     pub statusline_wired: bool,
@@ -29,12 +29,8 @@ const NOTHING: LocalToolDetection = LocalToolDetection {
     hook_wired: false,
 };
 
-/// Detect against the real home directory.
 pub fn detect() -> LocalToolDetection {
-    match crate::state::home() {
-        Some(home) => detect_in_home(&home),
-        None => NOTHING,
-    }
+    crate::claude_connect::configured_directory().as_deref().map_or(NOTHING, detect_in_directory)
 }
 
 /// Whether this command line runs openlimiter with the given verb. The
@@ -73,9 +69,8 @@ fn hook_wired(settings: &serde_json::Value) -> bool {
         .any(|command| runs_openlimiter(command, "hook"))
 }
 
-/// Detect against an explicit home directory, which is what tests use.
-pub(crate) fn detect_in_home(home: &Path) -> LocalToolDetection {
-    let settings_file = home.join(".claude").join("settings.json");
+fn detect_in_directory(claude: &Path) -> LocalToolDetection {
+    let settings_file = claude.join("settings.json");
     let Some(text) = fsx::bounded_read(&settings_file) else {
         return NOTHING;
     };
@@ -100,10 +95,29 @@ mod tests {
     use super::*;
     use crate::test_support::TempDir;
 
+    fn detect_in_home(home: &Path) -> LocalToolDetection {
+        detect_in_directory(&home.join(".claude"))
+    }
+
     fn write_settings(dir: &TempDir, text: &str) {
         let claude = dir.path().join(".claude");
         std::fs::create_dir_all(&claude).expect("dir");
         std::fs::write(claude.join("settings.json"), text).expect("write");
+    }
+
+    #[test]
+    fn detection_uses_the_configured_claude_profile() {
+        let profile = TempDir::new();
+        std::fs::write(profile.path().join("settings.json"),
+            r#"{"statusLine":{"type":"command","command":"openlimiter statusline"}}"#).unwrap();
+        let previous = std::env::var_os("CLAUDE_CONFIG_DIR");
+        std::env::set_var("CLAUDE_CONFIG_DIR", profile.path());
+        let detected = detect();
+        match previous {
+            Some(path) => std::env::set_var("CLAUDE_CONFIG_DIR", path),
+            None => std::env::remove_var("CLAUDE_CONFIG_DIR"),
+        }
+        assert!(detected.statusline_wired, "configured profile was ignored");
     }
 
     #[test]
