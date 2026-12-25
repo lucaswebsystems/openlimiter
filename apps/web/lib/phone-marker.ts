@@ -24,14 +24,12 @@ export const phoneFlags: {
 } = { generation: 0, pendingReplacement: null, renewalFlight: null };
 
 /**
- * The non-secret marker this browser is allowed to keep: a label, and when
- * the current read token expires. Neither reads a meter or proves anything to
- * the server; both exist purely so this tab (and its siblings) know when to
- * ask for a renewal without a round trip on every render.
+ * The label, device id and expiry grant no access. Older markers have no id.
  */
 export interface PhonePairMeta {
   label: string;
   expiresAt: number;
+  deviceId?: string;
 }
 
 export function instantSeconds(value: unknown): number | null {
@@ -51,7 +49,8 @@ function metaRecord(value: unknown): PhonePairMeta | null {
   const label = typeof row.label === "string" ? row.label : "";
   const expiresAt = instantSeconds(row.expiresAt);
   if (label === "" || expiresAt === null) return null;
-  return { label, expiresAt };
+  return typeof row.deviceId === "string" && row.deviceId
+    ? { label, expiresAt, deviceId: row.deviceId } : { label, expiresAt };
 }
 
 /** The stored marker, or null when there is none or it cannot be trusted. */
@@ -85,6 +84,54 @@ export function invalidatePhoneRequests(): void {
   try { window.localStorage.setItem(PHONE_REVISION_KEY, crypto.randomUUID()); } catch { /* Memory still fences this tab. */ }
 }
 
+function storedRevision(): string | null {
+  try { return window.localStorage.getItem(PHONE_REVISION_KEY); } catch { return null; }
+}
+export function phoneRequestGuard(): () => boolean {
+  const generation = phoneFlags.generation;
+  const revision = storedRevision();
+  return () => generation === phoneFlags.generation && revision === storedRevision();
+}
+
+// Keep the name older tabs use. The browser applies cookies before fetch resolves.
+const RENEW_LOCK_NAME = "openlimiter-phone-renew";
+
+/** Lamport's bakery lock for browsers without Web Locks. Tickets are per tab attempt.
+ * A lease outlives the bounded fetch; an expired waiter never starts a request.
+ * Refused shared storage fails closed, rather than rotating without exclusion.
+ */
+export async function withPhoneCookieLock<T>(run: () => Promise<T>, unavailable: T): Promise<T> {
+  try {
+    if (typeof navigator !== "undefined" && navigator.locks) return await navigator.locks.request(RENEW_LOCK_NAME, run);
+  } catch { return unavailable; }
+  const prefix = `${RENEW_LOCK_NAME}:`;
+  const id = crypto.randomUUID();
+  const key = prefix + id;
+  const until = Date.now() + 30_000;
+  try {
+    const store = window.localStorage;
+    const entries = () => Array.from({ length: store.length }, (_, index) => store.key(index))
+      .filter((name): name is string => name !== null && name.startsWith(prefix))
+      .map((name) => ({ name, ...JSON.parse(store.getItem(name) ?? "null") as { ticket: number; until: number } }))
+      .filter((entry) => entry.until > Date.now());
+    store.setItem(key, JSON.stringify({ ticket: 0, until }));
+    const ticket = 1 + Math.max(0, ...entries().map((entry) => entry.ticket));
+    store.setItem(key, JSON.stringify({ ticket, until }));
+    if (store.getItem(key) === null) return unavailable;
+    while (entries().some((entry) => entry.name !== key &&
+      (entry.ticket === 0 || entry.ticket < ticket || (entry.ticket === ticket && entry.name < key)))) {
+      if (Date.now() + 10_000 >= until) return unavailable;
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    }
+    if (Date.now() + 10_000 >= until) return unavailable;
+    return await run();
+  } catch {
+    return unavailable;
+  } finally {
+    try { window.localStorage.removeItem(key); } catch { /* Lease expires on its own. */ }
+  }
+}
+
 function forgetPhone(): void {
   invalidatePhoneRequests();
   clearPhonePairMeta();
@@ -109,7 +156,7 @@ let ending: Promise<void> | undefined;
 /** End the pairing at once, because the account or the grant behind it is gone. */
 export function endPhoneSession(): Promise<void> {
   forgetPhone();
-  return ending ??= releasePhone().then(() => { ending = undefined; });
+  return ending ??= withPhoneCookieLock(releasePhone, false).then(() => { ending = undefined; });
 }
 
 /**
@@ -118,7 +165,8 @@ export function endPhoneSession(): Promise<void> {
  * False means the account may still count this phone.
  */
 export async function unpairPhone(): Promise<boolean> {
-  const freed = await releasePhone();
-  forgetPhone();
+  const current = phoneRequestGuard();
+  const freed = await withPhoneCookieLock(releasePhone, false);
+  if (current()) forgetPhone();
   return freed;
 }

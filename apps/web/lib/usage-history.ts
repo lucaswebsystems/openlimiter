@@ -41,6 +41,7 @@ const isInstant = (value: unknown): value is string =>
 
 function readingOf(value: unknown): HistoryReading | null {
   const row = rowOf(value);
+  if (row.stale === true || row.availability != null) return null;
   return isPercent(row.value) && isInstant(row.observed_at)
     ? { value: row.value, observedAt: row.observed_at } : null;
 }
@@ -114,6 +115,7 @@ export function historyForecast({ provider, meter, pace }: HistorySeries, now: s
   if (pace === null) return null;
   const current = Date.parse(now);
   const reset = Date.parse(pace.resetAt);
+  // The server keeps stale readings out of the pace. This one still ages here.
   if (reset <= current || freshnessPolicy({
     sourceClass: "internal_payload", observedAt: pace.to.observedAt, now, provider, meter, writer: "desktop",
   }).availability !== "fresh") return null;

@@ -1,5 +1,5 @@
 import type { SupabaseClient } from "@/lib/account-sdk";
-import { callProFunction } from "./pro";
+import { callProFunction, currentProSession } from "./pro";
 
 /**
  * The cloud metering contract, as the hub calls it.
@@ -143,8 +143,9 @@ function failureOf(status: number | null, code: string | null): CloudMeterFailur
 async function callCloudMeter<T>(
   client: SupabaseClient,
   body: Record<string, unknown>,
+  headers?: Record<string, string>,
 ): Promise<CloudMeterResult<T>> {
-  const result = await callProFunction<T>(client, "cloud-meter", body);
+  const result = await callProFunction<T>(client, "cloud-meter", body, headers && { headers });
   return result.ok ? result : { ok: false, reason: failureOf(result.status, result.code) };
 }
 
@@ -171,13 +172,21 @@ export async function storeCloudKey(
   client: SupabaseClient,
   input: StoreCloudKeyInput,
   known: readonly CloudMeterKey[] | null = null,
+  userId?: string,
 ): Promise<CloudMeterResult<CloudMeterKey>> {
+  let headers: Record<string, string> | undefined;
+  if (input.provider === "openrouter") {
+    const session = await currentProSession(client);
+    if (!session || session.user.id !== userId) return { ok: false, reason: "unavailable" };
+    // The SDK can read a different session while sending. Keep this request with its owner.
+    headers = { Authorization: `Bearer ${session.access_token}` };
+  }
   const result = await callCloudMeter<unknown>(client, {
     action: "store",
     provider: input.provider,
     label: input.label,
     key: input.key,
-  });
+  }, headers);
   if (!result.ok && result.reason !== "unavailable") return result;
   const row = result.ok ? cloudMeterKeyOf(result.value) : null;
   if (row !== null) return { ok: true, value: row };

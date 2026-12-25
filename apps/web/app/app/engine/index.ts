@@ -65,16 +65,12 @@ import {
 import {
   PROVIDER_TABLE_HEADER_TAG,
   PROVIDER_ROW_TAG,
-  bandForPercent,
   buildProviderAccountRows,
   defineProviderTableHeaderElement,
   defineProviderRowElement,
-  headroomTone,
   providerMeterLabel,
   setProviderRowData,
-  type HeadroomTone,
   type ProviderAccountRowView,
-  type QuotaBand,
 } from "./generated/ui/provider-row";
 
 /**
@@ -126,11 +122,6 @@ export {
   resetPassed,
   PROVIDER_TABLE_HEADER_TAG,
   PROVIDER_ROW_TAG,
-  /* The band scale itself, so this application never restates the thresholds.
-     Two implementations of one rule is how a hero and the rows under it end up
-     disagreeing about which colour 80 percent is. */
-  bandForPercent,
-  headroomTone,
   providerMeterLabel,
   providerMeterPresentation,
   providerMeterVisible,
@@ -149,10 +140,8 @@ export type {
   AntigravityMeterLabelKey,
   ClaudeMeterLabelKey,
   ProviderMeterLabelKey,
-  HeadroomTone,
   ProviderAccountRowView,
   ProviderDirectoryRow,
-  QuotaBand,
 };
 
 export { buildProviderDirectory };

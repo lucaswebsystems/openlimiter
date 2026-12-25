@@ -5,9 +5,11 @@ export function reloadedRecently(): boolean {
   try {
     const last = Number(window.sessionStorage.getItem(RELOAD_MARK) ?? "0");
     if (Date.now() - last < RELOAD_GUARD_MS) return true;
-    window.sessionStorage.setItem(RELOAD_MARK, String(Date.now()));
+    const mark = String(Date.now());
+    window.sessionStorage.setItem(RELOAD_MARK, mark);
+    return window.sessionStorage.getItem(RELOAD_MARK) !== mark;
   } catch {
-    /* Storage can be unavailable; a missing guard is not worth a crash. */
+    // Without a saved mark the next page would reload again.
+    return true;
   }
-  return false;
 }

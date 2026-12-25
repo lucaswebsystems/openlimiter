@@ -178,7 +178,7 @@ describe("the wire shape", () => {
 function fakeClient(invokeHandler: (name: string, options: unknown) => Promise<unknown>): SupabaseClient {
   return {
     auth: {
-      getSession: vi.fn(async () => ({ data: { session: null }, error: null })),
+      getSession: vi.fn(async () => ({ data: { session: fakeSession() }, error: null })),
     },
     functions: { invoke: vi.fn(invokeHandler) },
   } as unknown as SupabaseClient;
@@ -286,8 +286,8 @@ describe("the OpenRouter PKCE math", () => {
   });
 
   it("stores the verifier under its nonce and removes it on the one read", () => {
-    storeOpenRouterVerifier("nonce-1", "verifier-1");
-    expect(takeOpenRouterVerifier("nonce-1")).toBe("verifier-1");
+    storeOpenRouterVerifier("nonce-1", "verifier-1", "first");
+    expect(takeOpenRouterVerifier("nonce-1")).toEqual({ verifier: "verifier-1", userId: "first" });
     expect(takeOpenRouterVerifier("nonce-1")).toBeNull();
   });
 
@@ -326,11 +326,28 @@ describe("the OpenRouter PKCE math", () => {
 /* ------------------------------------------------------------------ the panel */
 
 describe("the Configuration panel", () => {
-  it("shows the trial offer on needsPro, and asks for nothing else", async () => {
-    const client = fakeClient(async () => ({ data: null, error: { context: { status: 403 } } }));
+  it("offers a trial on needsPro only for an account without a plan", async () => {
+    const client = fakeClient(async fn => fn === "entitlement" ? { data: { entitlement: null }, error: null } : refusal(403));
     mounted = render(createElement(CloudMeterPanel, { client, onStartTrial: () => undefined }));
     await flush(3);
     expect(mounted.container.textContent).toContain("Start a free trial to meter spend from the cloud");
+  });
+
+  it.each(["expired", "canceled"])("offers the plan on needsPro after a plan is %s", async plan_state => {
+    const client = fakeClient(async fn => fn === "entitlement" ? { data: { entitlement: { plan_state } }, error: null } : refusal(403));
+    mounted = render(createElement(CloudMeterPanel, { client, onStartTrial: vi.fn() }));
+    await flush(3);
+    expect(mounted.container.textContent).not.toContain(messages.hub.trial.start);
+    expect(mounted.container.textContent).not.toContain(messages.hub.cloud.needsPro.body);
+    expect(mounted.container.querySelector("a")?.getAttribute("href")).toBe("/pro");
+  });
+
+  it("offers no trial if the plan read fails", async () => {
+    const client = fakeClient(async fn => refusal(fn === "entitlement" ? 500 : 403));
+    mounted = render(createElement(CloudMeterPanel, { client, onStartTrial: vi.fn() }));
+    await flush(3);
+    expect(mounted.container.textContent).not.toContain(messages.hub.trial.start);
+    expect(mounted.container.querySelector("a")?.getAttribute("href")).toBe("/pro");
   });
 
   it("shows switched off when the server says so", async () => {
@@ -465,6 +482,19 @@ describe("the Configuration panel", () => {
     let lost = false;
     const view = await added(() => lost ? { data: null, error: new Error("lost") } : rows(), () => { lost = true; return refusal(500); });
     expect(view.querySelector("form [role=alert]")?.textContent).toBe(messages.hub.cloud.unconfirmed);
+  });
+
+  it("saves the account that pressed Connect with the private verifier", async () => {
+    const assign = vi.fn();
+    vi.stubGlobal("location", { ...window.location, assign });
+    mounted = render(createElement(CloudMeterPanel, { client: fakeClient(async () => rows()), onStartTrial: vi.fn() }));
+    await flush(3);
+    press(byText(mounted.container, "button", messages.hub.cloud.openRouter.connect));
+    await flush(6);
+    const url = new URL(assign.mock.calls[0][0]);
+    const nonce = new URL(url.searchParams.get("callback_url")!).searchParams.get("n")!;
+    expect(url.href).not.toContain(fakeSession().user.id);
+    expect(takeOpenRouterVerifier(nonce)).toMatchObject({ userId: fakeSession().user.id });
   });
 
   it("23: stays here and says so when the browser will not keep the verifier", async () => {
@@ -608,8 +638,29 @@ function fakeSession(): Session {
 }
 
 describe("the OpenRouter callback page", () => {
+  it.each(["before the callback", "during exchange"])("never stores a key after a switch %s", async when => {
+    const first = fakeSession();
+    const next = fakeSession();
+    next.user.id = "next";
+    const session = when === "before the callback" ? next : first;
+    storeOpenRouterVerifier("attempt", "verifier", first.user.id);
+    const client = fakeClient(async () => ({ data: { rows: [] }, error: null }));
+    vi.mocked(client.auth.getSession).mockResolvedValue({ data: { session: next }, error: null });
+    const exchange = vi.fn(async () => Response.json({ key: "test" }));
+    vi.stubGlobal("fetch", exchange);
+    mounted = render(createElement(OpenRouterCallbackPage, { client, session, search: "?code=code&n=attempt" }));
+    await flush(6);
+    expect(client.functions.invoke).not.toHaveBeenCalledWith("cloud-meter", expect.objectContaining({
+      body: expect.objectContaining({ action: "store" }),
+    }));
+    expect(exchange).toHaveBeenCalledTimes(when === "during exchange" ? 1 : 0);
+    expect(mounted.container.textContent).toContain(messages.hub.cloud.callback.errorBody);
+    expect(takeOpenRouterVerifier("attempt")).toBeNull();
+  });
+
   it("18: creates one owned client and recovers from a missing session", async () => {
     const client = fakeClient(async () => ({ data: null, error: null }));
+    vi.mocked(client.auth.getSession).mockResolvedValue({ data: { session: null }, error: null });
     const make = vi.spyOn(accountClient, "createAccountClient").mockReturnValue(client);
     const stop = vi.spyOn(accountClient, "stopAccountClient").mockResolvedValue();
     mounted = render(createElement(OpenRouterCallbackPage));
@@ -624,7 +675,7 @@ describe("the OpenRouter callback page", () => {
   });
 
   it("scrubs the callback and consumes the verifier when the session is lost", async () => {
-    storeOpenRouterVerifier("lost-session", "verifier-lost");
+    storeOpenRouterVerifier("lost-session", "verifier-lost", fakeSession().user.id);
     window.history.replaceState(null, "", "/app/openrouter/callback?code=abc123&n=lost-session");
     const client = fakeClient(async () => ({ data: null, error: null }));
     mounted = render(createElement(OpenRouterCallbackPage, {
@@ -645,7 +696,7 @@ describe("the OpenRouter callback page", () => {
     expect(mounted.container.textContent).toContain("Sign in to continue");
   });
   it("exchanges the code, stores the key, and removes the verifier", async () => {
-    storeOpenRouterVerifier("nonce-1", "verifier-1");
+    storeOpenRouterVerifier("nonce-1", "verifier-1", fakeSession().user.id);
     vi.stubGlobal(
       "fetch",
       vi.fn(async () => new Response(JSON.stringify({ key: "sk-or-v1-xyz" }), { status: 200 })),
@@ -671,6 +722,9 @@ describe("the OpenRouter callback page", () => {
       label: "OpenRouter",
       key: "sk-or-v1-xyz",
     });
+    expect(client.functions.invoke).toHaveBeenCalledWith("cloud-meter", {
+      body: storedBody, headers: { Authorization: `Bearer ${fakeSession().access_token}` },
+    });
     expect(mounted.container.textContent).toContain("OpenRouter connected");
     expect(takeOpenRouterVerifier("nonce-1")).toBeNull();
   });
@@ -690,7 +744,7 @@ describe("the OpenRouter callback page", () => {
 
   /** The callback with a good exchange, against the lists and the store the test decides. */
   async function callback(before: unknown, store: unknown, after: unknown) {
-    storeOpenRouterVerifier("nonce-3", "verifier-3");
+    storeOpenRouterVerifier("nonce-3", "verifier-3", fakeSession().user.id);
     vi.stubGlobal("fetch", vi.fn(async () => new Response(JSON.stringify({ key: "sk-or-v1-xyz" }), { status: 200 })));
     let sent = false;
     const client = fakeClient(async (_fn, options) => {
@@ -737,7 +791,7 @@ describe("the OpenRouter callback page", () => {
   });
 
   it("shows the error card when the exchange itself fails", async () => {
-    storeOpenRouterVerifier("nonce-2", "verifier-2");
+    storeOpenRouterVerifier("nonce-2", "verifier-2", fakeSession().user.id);
     vi.stubGlobal("fetch", vi.fn(async () => new Response("no", { status: 400 })));
     const client = fakeClient(async () => ({ data: { ok: true }, error: null }));
     mounted = render(

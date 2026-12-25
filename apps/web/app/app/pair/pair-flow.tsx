@@ -266,9 +266,7 @@ export function PhoneBars({ body, stale, locale, staleLabel, now, freshLabel, st
             ))}
           </div>
         )}
-        {/* Only a finished read reaches here, so no rows means none were
-            synced yet: say so and say where they come from. */}
-        {snapshots.length === 0 && money.length === 0 && (
+        {shown.length === 0 && money.length === 0 && (
           <p className={`${CARD} text-sm text-muted`}>{emptyLabel}</p>
         )}
       </div>

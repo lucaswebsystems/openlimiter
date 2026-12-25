@@ -2,6 +2,7 @@
 
 import { formatAmount } from "@/lib/device-snapshots";
 import type { SupabaseClient } from "@/lib/account-sdk";
+import { currentProSession } from "@/lib/pro";
 import { useLocale, useTranslations } from "next-intl";
 import { useCallback, useEffect, useState } from "react";
 import {
@@ -20,7 +21,7 @@ import {
 } from "@/lib/cloud-meter";
 import { Button, DollarRow, Panel, observationAgeMinutes } from "./pieces";
 import { ProviderMark } from "./marks";
-import { StartTrialButton } from "./trial";
+import { StartTrialButton, TrialOffer } from "./trial";
 
 /**
  * "Meter from the cloud", the Pro surface that reads spend with no device
@@ -41,7 +42,7 @@ const CLOUD_KEY_PROVIDERS: readonly CloudMeterProvider[] = CLOUD_METER_PROVIDERS
 );
 
 const FAILURE_MESSAGE_KEY: Record<CloudMeterFailure, string> = {
-  needsPro: "cloud.needsPro.body",
+  needsPro: "cloud.needsPro.title",
   disabled: "cloud.disabled",
   providerUnavailable: "cloud.providerUnavailable",
   invalidKey: "cloud.form.error",
@@ -296,16 +297,21 @@ function CloudKeyForm({
 
 /* -------------------------------------------------------- Connect OpenRouter */
 
-function ConnectOpenRouter({ t }: { t: ReturnType<typeof useTranslations> }) {
+function ConnectOpenRouter({ client, t }: { client: SupabaseClient; t: ReturnType<typeof useTranslations> }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<"storage" | "error" | null>(null);
 
   const connect = useCallback(() => {
     setBusy(true);
     setError(null);
-    void buildOpenRouterAuthorization()
-      .then(({ url, nonce, verifier }) => {
-        if (storeOpenRouterVerifier(nonce, verifier)) {
+    void Promise.all([currentProSession(client), buildOpenRouterAuthorization()])
+      .then(async ([session, { url, nonce, verifier }]) => {
+        if (!session || (await currentProSession(client))?.user.id !== session.user.id) {
+          setBusy(false);
+          setError("error");
+          return;
+        }
+        if (storeOpenRouterVerifier(nonce, verifier, session.user.id)) {
           window.location.assign(url);
           return;
         }
@@ -316,7 +322,7 @@ function ConnectOpenRouter({ t }: { t: ReturnType<typeof useTranslations> }) {
         setBusy(false);
         setError("error");
       });
-  }, []);
+  }, [client]);
 
   return (
     <div className="mt-4 flex items-center justify-between gap-4 border-t border-hairline pt-4">
@@ -373,8 +379,10 @@ export function CloudMeterPanel({
 
       {state.kind === "failed" && state.reason === "needsPro" && (
         <div className="space-y-3">
-          <p className="text-sm text-muted">{t("cloud.needsPro.body")}</p>
-          <StartTrialButton onStart={onStartTrial} />
+          <TrialOffer client={client}>
+            <p className="text-sm text-muted">{t("cloud.needsPro.body")}</p>
+            <StartTrialButton onStart={onStartTrial} />
+          </TrialOffer>
         </div>
       )}
 
@@ -421,7 +429,7 @@ export function CloudMeterPanel({
             </ul>
           )}
           <CloudKeyForm client={client} known={state.rows} onAdded={refresh} t={t} />
-          <ConnectOpenRouter t={t} />
+          <ConnectOpenRouter client={client} t={t} />
         </>
       )}
     </Panel>

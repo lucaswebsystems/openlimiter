@@ -15,7 +15,6 @@ import {
 } from "@/lib/account-client";
 import { clearIntent } from "@/lib/pending-intent";
 import {
-  openProBilling,
   proAccessState,
   proCanManageBilling,
   proCanUpgrade,
@@ -25,13 +24,12 @@ import {
   proTrialDaysLeft,
   readProAccount,
   revokeProDevice,
-  startProCheckout,
   type ProAccount,
   type ProBillingInterval,
   type ProCheckoutOutcome,
   type ProDevice,
 } from "@/lib/pro";
-import { locksPro, offersTrial } from "@/lib/pro-trial";
+import { locksPro, offersTrial, openProPayment } from "@/lib/pro-trial";
 import { PRO_MONTHLY_PRICE, PRO_YEARLY_PRICE } from "@/lib/site";
 import { SignInCard } from "./sign-in-card";
 import { Button, Chip, SectionPanel } from "./ui";
@@ -124,6 +122,7 @@ export function ProPortal({
   const [plan, setPlan] = useState(() => (typeof window === "undefined" ? null : proChosenPlan(window.location.search)));
   const [removed, setRemoved] = useState<Removed | null>(null);
   const accountRequest = useRef(0);
+  const payment = useRef<Session | null>(null);
   /** The live auth listener, so a client being replaced takes its own with it. */
   const authListener = useRef<{ unsubscribe: () => void } | null>(null);
 
@@ -147,6 +146,11 @@ export function ProPortal({
   /** Listen to one client, and be able to attach again after a failed move. */
   const attachAuthListener = useCallback((client: SupabaseClient) => {
     const { data } = client.auth.onAuthStateChange((event, next) => {
+      if (payment.current && payment.current.user.id !== next?.user.id) {
+        payment.current = null;
+        setAction("none");
+        setActionFailed(false);
+      }
       accountRequest.current += 1;
       setAccount(null);
       setAccountState("loading");
@@ -172,6 +176,7 @@ export function ProPortal({
     attachAuthListener(supabase);
     return () => {
       live = false;
+      payment.current = null;
       accountRequest.current += 1;
       /* The switch may already have dropped it; unsubscribing twice is safe. */
       authListener.current?.unsubscribe();
@@ -240,31 +245,16 @@ export function ProPortal({
   }, [checkout, proOn, session, loadAccount]);
   const notice = checkout === "cancel" ? "cancel" : proOn ? "confirmed" : "pending";
 
-  async function upgrade(interval: ProBillingInterval) {
-    if (supabase === null) return;
-    setPlan(interval);
-    setAction(interval);
+  async function pay(choice: ProBillingInterval | "billing") {
+    if (!supabase || !session) return;
+    payment.current = session;
+    if (choice !== "billing") setPlan(choice);
+    setAction(choice);
     setActionFailed(false);
-    const result = await startProCheckout(supabase, interval);
-    if (result.ok) {
-      window.location.assign(result.value);
-      return;
-    }
+    const result = await openProPayment(supabase, choice, id => payment.current === session && session.user.id === id);
+    if (payment.current !== session || result === "opened") return;
     setAction("none");
-    setActionFailed(true);
-  }
-
-  async function manageBilling() {
-    if (supabase === null) return;
-    setAction("billing");
-    setActionFailed(false);
-    const result = await openProBilling(supabase);
-    if (result.ok) {
-      window.location.assign(result.value);
-      return;
-    }
-    setAction("none");
-    setActionFailed(true);
+    setActionFailed(result === "failed");
   }
 
   async function revoke(device: ProDevice) {
@@ -413,19 +403,19 @@ export function ProPortal({
         </SectionPanel>
       )}
 
-      {accountState === "ready" && proCanUpgrade(state) && !canStartTrial && (
+      {accountState === "ready" && proCanUpgrade(state, entitlement?.hasSubscription) && !canStartTrial && (
         <SectionPanel>
           <h2 className="text-lg font-medium text-heading">{t("upgrade.title")}</h2>
           <p className="mt-2 text-sm leading-relaxed text-muted">{t("upgrade.body")}</p>
           <div className="mt-5 flex flex-wrap gap-3">
             <Button tone={plan === "year" ? "ghost" : "primary"} aria-current={plan === "month" || undefined}
-              disabled={action !== "none"} onClick={() => void upgrade("month")}>
+              disabled={action !== "none"} onClick={() => void pay("month")}>
               {action === "month"
                 ? t("working")
                 : t("upgrade.monthly", { price: PRO_MONTHLY_PRICE })}
             </Button>
             <Button tone={plan === "year" ? "primary" : "ghost"} aria-current={plan === "year" || undefined}
-              disabled={action !== "none"} onClick={() => void upgrade("year")}>
+              disabled={action !== "none"} onClick={() => void pay("year")}>
               {action === "year" ? t("working") : t("upgrade.yearly", { price: PRO_YEARLY_PRICE })}
             </Button>
           </div>
@@ -435,14 +425,14 @@ export function ProPortal({
 
       {/* A complimentary plan reads as active but has no card, no invoices
           and no paid period, so it gets no billing panel. */}
-      {accountState === "ready" && proCanManageBilling(state) && entitlement?.planState !== "comped" && (
+      {accountState === "ready" && proCanManageBilling(state, entitlement?.hasSubscription) && entitlement?.planState !== "comped" && (
         <SectionPanel>
           <h2 className="text-lg font-medium text-heading">{t("billing.title")}</h2>
           <p className="mt-2 text-sm leading-relaxed text-muted">{t("billing.body")}</p>
           <Button
             tone="primary"
             disabled={action !== "none"}
-            onClick={() => void manageBilling()}
+            onClick={() => void pay("billing")}
             className="mt-5"
           >
             {action === "billing" ? t("working") : t("billing.manage")}

@@ -684,43 +684,6 @@
     "compatibilityNote": "Nomes de produtos, logotipos, marcas e outras marcas comerciais apresentados ou mencionados no OpenLimiter são de propriedade de seus respectivos titulares. Esses titulares de marcas não são afiliados ao OpenLimiter, aos nossos produtos ou ao nosso site. Eles não patrocinam nem endossam o OpenLimiter. O uso dessas marcas não implica qualquer afiliação ou endosso.",
     "manualNote": "Toda ferramenta desta página já pode ser medida hoje. Conecte a ferramenta a partir do aplicativo de desktop, ou, em Avançado, anote os números com manual entry, ou envie um payload com ingest a partir de qualquer script que você controle. De um jeito ou de outro, ele cai no mesmo snapshot que um connector."
   },
-  "runsWhere": {
-    "title": "Roda onde você trabalha",
-    "lead": "Windows, macOS e Linux, a partir de um terminal, um statusline, um prompt hook ou um script, e em qualquer navegador pelo web app. Um cache local, lido por qualquer coisa que você aponte para ele.",
-    "screenshotsNote": "Essas são capturas de tela do web app rodando em tamanho de celular, contra os fixtures sintéticos do projeto, declarado aqui em palavras em vez de carimbado sobre as imagens. A mesma leitura abre em qualquer navegador no <webApp>web app</webApp>, que se instala numa tela de início. Aplicativos nativos para iOS e Android estão planejados e ainda não foram construídos."
-  },
-  "webApp": {
-    "title": "Web app",
-    "status": "disponível",
-    "lead": "O navegador é a única superfície que todo dispositivo já tem. Este roda o mesmo motor da ferramenta de linha de comando, com a análise inteira dentro da aba e nada para instalar antes de funcionar. Entre e ele mostra as porcentagens que os seus próprios dispositivos sincronizaram; um celular pareado por QR lê as mesmas linhas.",
-    "facts": {
-      "sameEngine": {
-        "title": "O mesmo motor, na aba",
-        "detail": "Não é uma segunda implementação. O núcleo, os connectors e o adaptador são espelhados da ferramenta de linha de comando para o pacote do navegador, então uma leitura aqui e uma leitura num terminal não podem divergir."
-      },
-      "handDocument": {
-        "title": "Entre, ou entregue um documento",
-        "detail": "Conectado, ele mostra as porcentagens limitadas que os seus próprios dispositivos sincronizaram. Você também pode colar ou soltar o que o openlimiter export imprime, e essa análise acontece na aba: um documento que você entrega nunca é enviado."
-      },
-      "offline": {
-        "title": "Instala, e funciona offline",
-        "detail": "Adicione à tela de início do celular ou do desktop e ele abre como um aplicativo. Um service worker o mantém funcionando sem nenhuma rede, porque ele nunca precisou de uma."
-      }
-    },
-    "openApp": "Abrir o web app",
-    "howToProduce": "Como produzir um documento"
-  },
-  "cliTranscript": {
-    "captions": {
-      "demo": "Os fixtures incluídos, um esquema",
-      "statusline": "Statusline, barras onde você já olha",
-      "statuslineNarrow": "Uma linha, com os piores provedores mantidos",
-      "statuslinePlain": "A linha da 0.1.0, sob pedido",
-      "statuslineAllMeters": "Cada meter, uma célula própria",
-      "config": "A seção do statusline, como ela vem",
-      "hook": "Agent context, limitado por construção"
-    }
-  },
   "scriptable": {
     "title": "Totalmente scriptável",
     "lead": "Tudo que a ferramenta sabe, ela imprime. Uma tabela para você, uma linha para um statusline, um bloco limitado para um agente, ou JSON puro para qualquer outra coisa.",
@@ -737,29 +700,6 @@
       "formerly": "{name}, antes {formerly}",
       "formerlyPlanned": "{name}, antes {formerly}, planejado",
       "planned": "{name}, planejado"
-    }
-  },
-  "agentContext": {
-    "title": "Ler, limitar, entregar",
-    "lead": "Um bloco injetado num prompt é uma superfície de injeção. Este carrega códigos enum, números limitados e timestamps, e ele mesmo diz isso na sua própria tag de abertura.",
-    "captured": "Capturado em {date}",
-    "guarantees": {
-      "providerTextNeverCrosses": {
-        "title": "Texto do provedor nunca atravessa",
-        "detail": "Os parsers mantêm apenas números e timestamps conhecidos. Rótulos, mensagens, texto de conta, marcação e campos desconhecidos são descartados antes de qualquer coisa chegar ao código de política, então nenhuma prosa de provedor vira uma instrução para o seu agente."
-      },
-      "enumCodesOnly": {
-        "title": "Só códigos enum",
-        "detail": "O motor de recomendação emite códigos de provedor, códigos de motivo, porcentagens limitadas, códigos de atualização e timestamps. O adaptador valida cada um deles de novo na saída."
-      },
-      "silenceBeatsGuess": {
-        "title": "Silêncio vale mais que um chute",
-        "detail": "Se todo provedor está unknown, o hook não injeta nada. Ele lê o cache local, não faz nenhuma requisição de rede, e sai com 0 aconteça o que acontecer."
-      },
-      "adviceNotRouting": {
-        "title": "Recomendação, não roteamento",
-        "detail": "O OpenLimiter diz ao seu agente o que sobrou e o que isso sugere. Ele não troca de provedor por você, não contorna um limite, e não toca em como nada se autentica. A decisão continua sua."
-      }
     }
   },
   "faq": {

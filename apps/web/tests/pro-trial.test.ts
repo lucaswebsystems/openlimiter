@@ -75,13 +75,14 @@ describe("starting the trial", () => {
       error: null,
     });
 
-    const result = await startProTrial(client);
+    const result = await startProTrial(client, "de");
 
     expect(invoke).toHaveBeenCalledTimes(1);
     expect(invoke.mock.calls[0]?.[0]).toBe("pro-service");
     expect(invoke.mock.calls[0]?.[1]).toEqual({
       body: {
         action: "start_trial",
+        locale: "de",
       },
     });
     expect(result).toMatchObject({ ok: true });
@@ -93,7 +94,7 @@ describe("starting the trial", () => {
       data: { error: "trial_already_used", entitlement: { plan_state: "trialing" } },
       error: null,
     });
-    expect(await startProTrial(client)).toEqual({
+    expect(await startProTrial(client, "de")).toEqual({
       ok: false,
       reason: "alreadyUsed",
     });
@@ -101,7 +102,7 @@ describe("starting the trial", () => {
 
   it("reads a refused trial as already used rather than as a fault", async () => {
     const { client } = clientAnswering(refusal(409));
-    expect(await startProTrial(client)).toEqual({
+    expect(await startProTrial(client, "de")).toEqual({
       ok: false,
       reason: "alreadyUsed",
     });
@@ -109,7 +110,7 @@ describe("starting the trial", () => {
 
   it("reads the kill switch as a state that will pass", async () => {
     const { client } = clientAnswering(refusal(503));
-    expect(await startProTrial(client)).toEqual({
+    expect(await startProTrial(client, "de")).toEqual({
       ok: false,
       reason: "switchedOff",
     });
@@ -117,7 +118,7 @@ describe("starting the trial", () => {
 
   it("succeeds even when the answer carries no readable entitlement", async () => {
     const { client } = clientAnswering({ data: { entitlement: { nonsense: true } }, error: null });
-    expect(await startProTrial(client)).toEqual({
+    expect(await startProTrial(client, "de")).toEqual({
       ok: true,
       value: null,
     });

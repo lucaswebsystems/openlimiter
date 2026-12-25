@@ -7,7 +7,7 @@ import type { Session, SupabaseClient } from "@/lib/account-sdk";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createPhoneSessionRuntime, createSessionRuntime, observeAccountSession } from "@/lib/session-runtime";
 import { accountReturnDestination, authStorageKey, clearPrivateSessionState, createAccountClient } from "@/lib/account-client";
-import { endPhoneSession, establishPhoneSession, PHONE_LAST_BARS_KEY, PHONE_PAIRING_GENERATION_KEY, PHONE_PAIR_META_KEY, PHONE_REFRESH_COOKIE, PHONE_TOKEN_COOKIE, readCurrentPhoneBars, readPhonePairMeta, requestPhoneRead, requestPhoneRenewal, writePhonePairMeta } from "@/lib/phone-session";
+import { endPhoneSession, establishPhoneSession, PHONE_LAST_BARS_KEY, PHONE_PAIRING_GENERATION_KEY, PHONE_PAIR_META_KEY, PHONE_REFRESH_COOKIE, PHONE_TOKEN_COOKIE, readCurrentPhoneBars, readPhonePairMeta, requestPhoneRead, requestPhoneRenewal, unpairPhone, writePhonePairMeta } from "@/lib/phone-session";
 import { POST as renewPost } from "@/app/app/pair/api/renew/route";
 import { POST as readPost } from "@/app/app/pair/api/read/route";
 
@@ -81,19 +81,67 @@ describe("the shared visible session lifecycle", () => {
     expect(await pending).toEqual({ kind: "unpaired" });
   });
 
-  it("never restores metadata from a renewal completed after a new pairing", async () => {
+  it.each(["renew", "delete", "unpair", "renew then delete"])("keeps the replacement cookies and marker when %s answers late", async action => {
     writePhonePairMeta({ label: "Old", expiresAt: NOW / 1000 });
-    let finish!: (response: Response) => void;
-    vi.stubGlobal("fetch", vi.fn(async (input) => String(input).endsWith("renew")
-      ? new Promise<Response>((resolve) => { finish = resolve; }) : json({ ok: true })));
-    const pending = requestPhoneRenewal();
+    let finish!: () => void;
+    const jar = new Map([[PHONE_TOKEN_COOKIE, "old"], [PHONE_REFRESH_COOKIE, "old-refresh"]]);
+    vi.stubGlobal("fetch", vi.fn(async (input, init) => {
+      const renew = String(input).endsWith("renew");
+      if (renew || init?.method === "DELETE") {
+        if (renew || action !== "renew then delete") await new Promise<void>(resolve => { finish = resolve; });
+        // A browser applies Set Cookie before the caller sees the answer.
+        jar.set(PHONE_TOKEN_COOKIE, renew ? "rotated" : "");
+        jar.set(PHONE_REFRESH_COOKIE, renew ? "rotated-refresh" : "");
+        return json({ expires_at: NOW / 1000 + 100 });
+      }
+      const body = JSON.parse(init.body);
+      jar.set(PHONE_TOKEN_COOKIE, body.token);
+      jar.set(PHONE_REFRESH_COOKIE, body.refresh_credential);
+      return json({ ok: true });
+    }));
+    const pending = action === "delete" ? endPhoneSession() : action === "unpair" ? unpairPhone() : requestPhoneRenewal();
     await drain();
-    await endPhoneSession();
-    await establishPhoneSession({ token: "new", expiresAt: NOW / 1000 + 86_400,
+    const removal = action === "renew then delete" ? endPhoneSession() : null;
+    const replacement = establishPhoneSession({ token: "new", expiresAt: NOW / 1000 + 86_400,
       refreshCredential: "new-refresh", refreshExpiresAt: NOW / 1000 + 30 * 86_400 }, "Next");
-    finish(json({ expires_at: NOW / 1000 + 100 }));
-    expect(await pending).toEqual({ kind: "superseded" });
+    await drain();
+    finish();
+    await vi.advanceTimersByTimeAsync(100);
+    await removal;
+    if (action.startsWith("renew")) expect(await pending).toEqual({ kind: "superseded" });
+    else await pending;
+    expect(await replacement).toBe(true);
+    expect([...jar.values()]).toEqual(["new", "new-refresh"]);
     expect(JSON.parse(localStorage.getItem(PHONE_PAIR_META_KEY)!)).toEqual({ label: "Next", expiresAt: NOW / 1000 + 86_400 });
+  });
+
+  it("fails closed when the browser refuses the cookie lock", async () => {
+    const fetcher = vi.fn();
+    vi.stubGlobal("fetch", fetcher);
+    vi.stubGlobal("navigator", { locks: { request: vi.fn().mockRejectedValue(new Error("refused")) } });
+    await expect(requestPhoneRenewal(true)).resolves.toEqual({ kind: "unavailable" });
+    await expect(unpairPhone()).resolves.toBe(false);
+    expect(fetcher).not.toHaveBeenCalled();
+  });
+
+  it("names the paired device on each renewal even after the read cookie expires", async () => {
+    const request = vi.fn((_name: string, run: () => Promise<unknown>) => run());
+    vi.stubGlobal("navigator", { locks: { request } });
+    const token = "header." + Buffer.from(JSON.stringify({ device_id: "phone" })).toString("base64url") + ".signature";
+    const requests: unknown[] = [];
+    vi.stubGlobal("fetch", vi.fn(async (input, init) => {
+      if (String(input).endsWith("session")) return json({ ok: true });
+      requests.push(JSON.parse(init.body ?? "null"));
+      return json({ expires_at: NOW / 1000 + 86_400 });
+    }));
+    await establishPhoneSession({ token, expiresAt: NOW / 1000, refreshCredential: "refresh",
+      refreshExpiresAt: NOW / 1000 + 86_400 }, "Phone");
+    await requestPhoneRenewal();
+    await requestPhoneRenewal(true);
+    expect(requests).toEqual([{ device_id: "phone" }, { device_id: "phone" }]);
+    await unpairPhone();
+    await endPhoneSession();
+    expect(request.mock.calls.map(([name]) => name)).toEqual(Array(5).fill("openlimiter-phone-renew"));
   });
 
   it("discards an old no_pair read after replacement without deleting the new session", async () => {

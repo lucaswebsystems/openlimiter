@@ -36,6 +36,7 @@ import {
 import { errorCorrectionCodewords, encodeQr, qrSize, MAX_QR_VERSION } from "@/lib/qr";
 import { serialPoll } from "@/lib/serial-poll";
 import { meterRowOf } from "@/lib/device-snapshots";
+import { proChosenPlan } from "@/lib/pro";
 import { all, byText, findByText, flush, messages, render, type Mounted } from "./render";
 
 /**
@@ -664,20 +665,57 @@ describe("the session route: the only place a secret becomes a cookie", () => {
   });
 });
 
-describe("the renew route: reads the refresh cookie, never a body", () => {
+describe("the renew route: reads the credential only from the refresh cookie", () => {
+  const tokenFor = (device_id: string) =>
+    "header." + Buffer.from(JSON.stringify({ device_id })).toString("base64url") + ".signature";
+
+  it("leaves a different device's cookies alone before calling the service", async () => {
+    const service = vi.fn();
+    vi.stubGlobal("fetch", service);
+    const response = await renewPost(jsonRequest("https://openlimiter.com/app/pair/api/renew",
+      { device_id: "earlier" }, `${PHONE_REFRESH_COOKIE}=credential.one; ${PHONE_TOKEN_COOKIE}=${tokenFor("current")}`));
+    expect(response.status).toBe(409);
+    expect(response.headers.has("set-cookie")).toBe(false);
+    expect(service).not.toHaveBeenCalled();
+  });
+
+  it.each(["earlier", "unreadable"])("refuses a renewed token for an %s device and keeps its rotated pair", async id => {
+    const token = id === "unreadable" ? "invalid" : tokenFor(id);
+    vi.stubGlobal("fetch", vi.fn(async () => Response.json({
+      token, expires_at: NOW / 1_000 + 86_400, refresh_credential: "next", refresh_expires_at: NOW / 1_000 + 172_800,
+    })));
+    const response = await renewPost(jsonRequest("https://openlimiter.com/app/pair/api/renew",
+      { device_id: "current" }, `${PHONE_REFRESH_COOKIE}=credential.one`));
+    expect(response.status).toBe(409);
+    expect(response.cookies.get(PHONE_TOKEN_COOKIE)?.value).toBe(token);
+    expect(response.cookies.get(PHONE_REFRESH_COOKIE)?.value).toBe("next");
+  });
+
   it("answers no_pair with no refresh cookie", async () => {
     const response = await renewPost(jsonRequest("https://openlimiter.com/app/pair/api/renew"));
     expect(response.status).toBe(401);
     expect((await response.json()).error).toBe("no_pair");
   });
 
-  it("rotates both cookies and answers only the new expiry", async () => {
+  it("still accepts an older POST with an empty body stream", async () => {
+    vi.stubGlobal("fetch", vi.fn(async () => Response.json({
+      token: "read.two", expires_at: NOW / 1_000 + 86_400, refresh_credential: "next", refresh_expires_at: NOW / 1_000 + 172_800,
+    })));
+    const response = await renewPost(new NextRequest("https://openlimiter.com/app/pair/api/renew", {
+      method: "POST", headers: { cookie: `${PHONE_REFRESH_COOKIE}=credential.one` }, body: "",
+    }));
+    expect(response.status).toBe(200);
+    expect(response.cookies.get(PHONE_REFRESH_COOKIE)?.value).toBe("next");
+  });
+
+  it.each([undefined, { device_id: "current" }])("rotates both cookies and answers only the new expiry for %j", async bodyIn => {
+    const token = bodyIn ? tokenFor(bodyIn.device_id) : "read.two";
     vi.stubGlobal(
       "fetch",
       vi.fn(async () =>
         new Response(
           JSON.stringify({
-            token: "read.two",
+            token,
             expires_at: Math.floor(NOW / 1_000) + 86_400,
             refresh_credential: "credential.two",
             refresh_expires_at: Math.floor(NOW / 1_000) + 2_592_000,
@@ -689,7 +727,7 @@ describe("the renew route: reads the refresh cookie, never a body", () => {
     const response = await renewPost(
       jsonRequest(
         "https://openlimiter.com/app/pair/api/renew",
-        undefined,
+        bodyIn,
         `${PHONE_REFRESH_COOKIE}=credential.one`,
       ),
     );
@@ -697,7 +735,7 @@ describe("the renew route: reads the refresh cookie, never a body", () => {
     const body = await response.json();
     expect(body).toEqual({ expires_at: Math.floor(NOW / 1_000) + 86_400 });
     expect(JSON.stringify(body)).not.toContain("credential.two");
-    expect(response.cookies.get(PHONE_TOKEN_COOKIE)?.value).toBe("read.two");
+    expect(response.cookies.get(PHONE_TOKEN_COOKIE)?.value).toBe(token);
     expect(response.cookies.get(PHONE_REFRESH_COOKIE)?.value).toBe("credential.two");
   });
 
@@ -2164,6 +2202,7 @@ describe("the pair page", () => {
     // The phone clock reaches the reset itself: the reading leaves with no new read.
     await mounted.run(async () => { await vi.advanceTimersByTimeAsync(10_000); });
     expect(bars()).toBe(0);
+    expect(mounted.container.textContent).toContain(hub.pairPage.bars.empty);
     // The read after the reset fails; the old window's number never comes back.
     await mounted.run(async () => { await vi.advanceTimersByTimeAsync(60_000); });
     await flush(4);
@@ -2171,6 +2210,7 @@ describe("the pair page", () => {
     expect(mounted.container.querySelector("[data-stale-mark]")).not.toBeNull();
     expect(bars()).toBe(0);
     expect(mounted.container.textContent).not.toContain("75%");
+    expect(mounted.container.textContent).toContain(hub.pairPage.bars.empty);
     vi.useRealTimers();
   });
 
@@ -2317,9 +2357,13 @@ describe("the paired phone's Pro tab", () => {
         const panel = await proPanel();
         expect(panel.textContent, ended.plan_state).not.toContain(hub.trial.start);
         expect(panel.textContent).toContain(hub.pro.expired.title);
-        expect(byText(panel, "button", messages.proPortal.upgrade.yearly.replace("{price}", "$50"))).not.toBeNull();
-        press(byText(panel, "button", messages.proPortal.upgrade.monthly.replace("{price}", "$5")));
-        expect(assign).toHaveBeenLastCalledWith(locale === "en" ? "/pro" : "/de/pro");
+        for (const [plan, label] of [["year", messages.proPortal.upgrade.yearly.replace("{price}", "$50")],
+          ["month", messages.proPortal.upgrade.monthly.replace("{price}", "$5")]]) {
+          press(byText(panel, "button", label));
+          const target = new URL(assign.mock.lastCall![0], window.location.origin);
+          expect(target.pathname).toBe(locale === "en" ? "/pro" : "/de/pro");
+          expect(proChosenPlan(target.search)).toBe(plan);
+        }
         reset();
       }
     } finally {

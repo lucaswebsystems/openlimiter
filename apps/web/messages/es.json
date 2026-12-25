@@ -684,43 +684,6 @@
     "compatibilityNote": "Los nombres de productos, logotipos, marcas y otras marcas comerciales que aparecen o a las que se hace referencia en OpenLimiter son propiedad de sus respectivos titulares. Dichos titulares no están afiliados a OpenLimiter, nuestros productos o nuestro sitio web. No patrocinan ni respaldan OpenLimiter. Su uso no implica ninguna afiliación o respaldo.",
     "manualNote": "Cada herramienta de esta página se puede medir hoy mismo. Conéctala desde la aplicación de escritorio, o, bajo Avanzado, anota los números con manual entry, o pásale una carga con ingest desde cualquier script que controles. De cualquier forma, termina en la misma instantánea que un connector."
   },
-  "runsWhere": {
-    "title": "Corre donde trabajas",
-    "lead": "Windows, macOS y Linux, desde una terminal, un statusline, un prompt hook o un script, y en cualquier navegador a través de la aplicación web. Una sola caché local, leída por lo que sea que apuntes a ella.",
-    "screenshotsNote": "Esas son capturas de la aplicación web corriendo a tamaño de teléfono, contra los datos sintéticos del proyecto, declarado aquí en palabras en vez de estampado sobre las imágenes. La misma lectura se abre en cualquier navegador en la <webApp>aplicación web</webApp>, que se instala en una pantalla de inicio. Las aplicaciones nativas para iOS y Android están planeadas y no construidas."
-  },
-  "webApp": {
-    "title": "Aplicación web",
-    "status": "disponible",
-    "lead": "El navegador es la única superficie que todo dispositivo ya tiene. Este ejecuta el mismo motor que la herramienta de línea de comandos, con todo el análisis dentro de la pestaña y nada que instalar antes de funcionar. Inicia sesión y muestra los porcentajes que sincronizaron tus propios dispositivos; un teléfono emparejado por QR lee las mismas filas.",
-    "facts": {
-      "sameEngine": {
-        "title": "El mismo motor, en la pestaña",
-        "detail": "No es una segunda implementación. El núcleo, los connectors y el adaptador están replicados desde la herramienta de línea de comandos hasta el paquete del navegador, así que una lectura aquí y una lectura en una terminal no pueden contradecirse."
-      },
-      "handDocument": {
-        "title": "Inicia sesión, o entrégale un documento",
-        "detail": "Con la sesión iniciada, muestra los porcentajes acotados que sincronizaron tus propios dispositivos. También puedes pegar o soltar lo que imprime openlimiter export, y ese análisis ocurre en la pestaña: un documento que le entregas nunca se sube."
-      },
-      "offline": {
-        "title": "Se instala y funciona sin conexión",
-        "detail": "Agrégala a la pantalla de inicio de un teléfono o un escritorio y se abre como una aplicación. Un service worker la mantiene funcionando sin ninguna red, porque nunca necesitó una."
-      }
-    },
-    "openApp": "Abrir la aplicación web",
-    "howToProduce": "Cómo producir un documento"
-  },
-  "cliTranscript": {
-    "captions": {
-      "demo": "Los fixtures incluidos, un esquema",
-      "statusline": "Statusline, barras donde ya miras",
-      "statuslineNarrow": "Una fila, se conservan los peores proveedores",
-      "statuslinePlain": "La línea de 0.1.0, si la pides",
-      "statuslineAllMeters": "Cada meter, una celda cada uno",
-      "config": "La sección del statusline, tal como se distribuye",
-      "hook": "Agent context, acotado por construcción"
-    }
-  },
   "scriptable": {
     "title": "Totalmente scriptable",
     "lead": "Todo lo que la herramienta sabe, lo imprime. Una tabla para ti, una línea para un statusline, un bloque acotado para un agente, o JSON plano para cualquier otra cosa.",
@@ -737,29 +700,6 @@
       "formerly": "{name}, antes {formerly}",
       "formerlyPlanned": "{name}, antes {formerly}, planeado",
       "planned": "{name}, planeado"
-    }
-  },
-  "agentContext": {
-    "title": "Leer, acotar, entregar",
-    "lead": "Un bloque inyectado en un prompt es una superficie de inyección. Este lleva códigos enum, números acotados y marcas de tiempo, y lo dice de sí mismo en su propia etiqueta de apertura.",
-    "captured": "Capturado el {date}",
-    "guarantees": {
-      "providerTextNeverCrosses": {
-        "title": "El texto del proveedor nunca cruza",
-        "detail": "Los parsers conservan números conocidos y marcas de tiempo conocidas. Etiquetas, mensajes, texto de cuenta, marcado y campos desconocidos se descartan antes de que nada llegue al código de política, así que el texto de ningún proveedor puede convertirse en una instrucción para tu agente."
-      },
-      "enumCodesOnly": {
-        "title": "Solo códigos enum",
-        "detail": "El motor de consejos emite códigos de proveedor, códigos de motivo, porcentajes acotados, códigos de vigencia y marcas de tiempo. El adaptador vuelve a validar cada uno de ellos a la salida."
-      },
-      "silenceBeatsGuess": {
-        "title": "El silencio le gana a una suposición",
-        "detail": "Si todos los proveedores están unknown, el hook no inyecta nada. Lee la caché local, no hace ninguna solicitud de red y sale con 0 pase lo que pase."
-      },
-      "adviceNotRouting": {
-        "title": "Consejos, no enrutamiento",
-        "detail": "OpenLimiter le dice a tu agente qué queda y qué sugiere eso. No cambia de proveedor por ti, no evade un límite y no toca cómo se autentica nada. La decisión sigue siendo tuya."
-      }
     }
   },
   "faq": {

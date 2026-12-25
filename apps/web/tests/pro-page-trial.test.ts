@@ -88,12 +88,18 @@ let listLost = false;
 let revokeAnswer: () => unknown = () => ({ data: { revoked: true }, error: null });
 
 const SESSION = { user: { id: "user-1", email: "person@example.com" } };
+let current = SESSION;
+let authChanged: (event: string, session: typeof SESSION) => void;
+let payment: Promise<unknown> | null = null;
 
 function fakeClient(): unknown {
   return {
     auth: {
-      getSession: async () => ({ data: { session: SESSION } }),
-      onAuthStateChange: () => ({ data: { subscription: { unsubscribe: () => undefined } } }),
+      getSession: async () => ({ data: { session: { ...current, access_token: current.user.id } } }),
+      onAuthStateChange: (callback: typeof authChanged) => {
+        authChanged = callback;
+        return { data: { subscription: { unsubscribe: () => undefined } } };
+      },
       stopAutoRefresh: async () => undefined,
       startAutoRefresh: async () => undefined,
       signOut,
@@ -109,6 +115,7 @@ function fakeClient(): unknown {
         if ((options.body as Record<string, unknown>).action === "read_expired_pro_summary") {
           return expiredSummary;
         }
+        if (payment && (fn === "create-checkout" || fn === "customer-portal")) return payment;
         if (fn === "create-checkout") return { data: { url: checkoutUrl }, error: null };
         return { data: null, error: { context: { status: 500 } } };
       },
@@ -117,6 +124,8 @@ function fakeClient(): unknown {
 }
 
 beforeEach(() => {
+  current = SESSION;
+  payment = null;
   entitlementRow = null;
   expiredSummary = {
     data: {
@@ -135,6 +144,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  vi.unstubAllGlobals();
   mounted?.unmount();
   mounted = null;
 });
@@ -154,6 +164,29 @@ function press(node: Element | null): void {
     node?.dispatchEvent(new MouseEvent("click", { bubbles: true }));
   });
 }
+
+it.each(["customer-portal", "create-checkout"])("discards a late %s link after a switch", async fn => {
+  const billing = fn === "customer-portal";
+  entitlementRow = { plan_state: billing ? "active" : "expired" };
+  const label = billing ? portal.billing.manage : portal.upgrade.yearly.replace("{price}", "$50");
+  const assign = vi.fn();
+  vi.stubGlobal("location", { ...window.location, assign });
+  let finish!: (result: unknown) => void;
+  payment = new Promise(resolve => { finish = resolve; });
+  const view = await open();
+  const button = () => byText(view.container, "button", label) as HTMLButtonElement;
+  press(button());
+  await flush();
+  expect(invoked.some(call => call.fn === fn)).toBe(true);
+  current = { user: { ...SESSION.user, id: "next" } };
+  view.run(() => authChanged("SIGNED_IN", current));
+  await flush();
+  finish({ data: { url: billing ? "https://billing.stripe.com/session" : checkoutUrl }, error: null });
+  await flush();
+  expect(assign).not.toHaveBeenCalled();
+  expect(button()?.disabled).toBe(false);
+  expect(view.container.textContent).not.toContain(portal.actionError.title);
+});
 
 it("signs out only the current browser from the Pro page", async () => {
   const view = await open();
@@ -289,6 +322,7 @@ describe("an ended plan on the Pro page", () => {
     await flush(3);
     expect(invoked.find((call) => call.fn === "create-checkout")?.options).toEqual({
       body: { interval: "month" },
+      headers: { Authorization: `Bearer ${SESSION.user.id}` },
     });
     expect(assign).toHaveBeenCalledWith("https://checkout.stripe.com/offer");
   });

@@ -45,6 +45,7 @@ type Answer = () => Response | Promise<Response>;
 let requests: { path: string; body: Record<string, unknown> }[] = [];
 let sendAnswer: Answer;
 let codeAnswer: Answer;
+let entitlement: { plan_state: string } | null;
 let mounted: Mounted | undefined;
 let leave: ReturnType<typeof vi.fn<(url: string) => void>>;
 let said: unknown[] = [];
@@ -59,6 +60,7 @@ beforeEach(() => {
   said = [];
   sendAnswer = () => Response.json({});
   codeAnswer = () => Response.json(session("person"));
+  entitlement = { plan_state: "expired" };
   Element.prototype.scrollIntoView = vi.fn();
   vi.stubGlobal("crypto", webcrypto);
   vi.stubGlobal("BroadcastChannel", undefined);
@@ -71,7 +73,7 @@ beforeEach(() => {
     if (pathname === "/auth/v1/token") return Response.json(session("person"));
     if (pathname === "/auth/v1/logout") return new Response(null, { status: 204 });
     if (pathname === "/functions/v1/entitlement") {
-      return Response.json({ entitlement: { plan_state: "expired" }, devices: [] });
+      return Response.json({ entitlement, devices: [] });
     }
     return Response.json({ rows: [], keys: [] });
   });
@@ -320,6 +322,29 @@ describe("coming back to the page a sign in began on", () => {
   const started = () => new URL(to("authorize")[0].path, window.location.origin).searchParams.get("redirect_to")!;
   const pages = ["/pro", "/pro?plan=year", "/pt-BR/pro", "/pt-BR/pro?plan=month"];
 
+  it("keeps shared links working when only tab storage is refused", () => {
+    const storage = vi.spyOn(window, "sessionStorage", "get").mockImplementation(() => { throw new Error("refused"); });
+    try {
+      expect(rememberIntent({ kind: "trial" })).toBe(true);
+      expect(pendingIntent()).toEqual({ kind: "trial" });
+    } finally { storage.mockRestore(); }
+  });
+
+  it("keeps a provider return in its own tab when another tab opens the hub", async () => {
+    const page = "/pt-BR/pro?plan=year";
+    await open(page);
+    await press(copy.github);
+    const original = { ...sessionStorage };
+    leave.mockClear();
+    sessionStorage.clear();
+    await open("/app");
+    expect(leave).not.toHaveBeenCalled();
+    Object.assign(sessionStorage, original);
+    await open("/app?code=provider-return");
+    expect(leave).toHaveBeenLastCalledWith(page);
+    expect(pendingIntent()).toBeNull();
+  });
+
   it.each(pages)("returns to %s from a provider", async (page) => {
     await open(page);
     await press(copy.github);
@@ -344,6 +369,7 @@ describe("coming back to the page a sign in began on", () => {
   });
 
   it.each(["a code", "a provider"])("ends on the hub it began on, and on its trial, with %s", async (way) => {
+    entitlement = null;
     for (const page of ["/app", "/app?trial=1"]) {
       localStorage.clear();
       requests = [];
@@ -374,7 +400,7 @@ describe("coming back to the page a sign in began on", () => {
     { path: "https://evil.example", locale: "en" }, { path: "//evil.example", locale: "en" },
     { path: "/pro?plan=year&next=//evil.example", locale: "en" }, { path: "/pro", locale: "//evil.example" },
   ])("never follows $locale $path", async (place) => {
-    localStorage.setItem("openlimiter-pending-intent", JSON.stringify({
+    sessionStorage.setItem("openlimiter-pending-intent", JSON.stringify({
       kind: "return", ...place, userId: null, expiresAt: Date.now() + INTENT_TTL_MS,
     }));
     localStorage.setItem(verifierKey, JSON.stringify("verifier"));
