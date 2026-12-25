@@ -34,8 +34,6 @@ The terminal starts faster. The command is now one file instead of about eighty,
 
 The app checks what an update says it is. It installs a new version only when the signed file carries that version and is meant for your system, so an old installer can never pass as a new one.
 
-Removing the agent hooks leaves no empty lists behind in the settings of the tool.
-
 ## [2.1.15]
 
 Signing in from the terminal works. openlimiter login opens the approval page, says plainly that this terminal will upload its readings, and signs in once you approve it. A sign in that the server did not confirm is reported and leaves your earlier one in place.
@@ -49,6 +47,8 @@ Signing in to a Codex account from the desktop works. OpenLimiter now recognizes
 Sync off means off. The choice now holds on the desktop and in the terminal, down to a single tool you switched off. When the setting cannot be read, nothing is uploaded, and an upload that was still waiting is dropped. The terminal has its own switch: openlimiter sync off and openlimiter sync on. Turning sync off also signs out terminals from 2.1.14 or earlier, because they do not know this switch.
 
 On Windows the status line draws about three times faster, and it appears in Claude Code on computers without Git for Windows, where it never did. Run openlimiter once, or use Set up in the desktop app, and a line you already have switches over.
+
+On Windows OpenLimiter finds the tools you installed with npm. Before, the command listed them as not installed and could not add its hooks to them.
 
 The status line and the shell prompt install on a Mac that has Node from nodejs.org. OpenLimiter now keeps its own copy of Node instead of a link to the one the system owns.
 
