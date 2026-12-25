@@ -106,7 +106,8 @@ describe("P1 audit regressions", () => {
       codexDeviceLoginRunnerFactory: () => ({ start: async (home) => {
         managed = home;
         await writeFile(path.join(home, "auth.json"), JSON.stringify(credentialDocuments.codex));
-        return { nextLine: async () => "ABCD1234 https://auth.openai.com/device", finished: () => true, stop: () => undefined };
+        const lines = ["https://auth.openai.com/codex/device", "ABCD-1234"];
+        return { nextLine: async () => lines.shift() ?? null, finished: () => true, stop: () => undefined };
       } })
     });
     expect(emitted).toContain("Codex: signed in.");

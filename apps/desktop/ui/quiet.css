@@ -382,9 +382,12 @@ button.q-show {
     column-gap: 0.625rem;
   }
 
-  .q-limits:not(.q-compact) .q-row,
-  .q-limits:not(.q-compact) .q-runtime-notice {
+  .q-limits:not(.q-compact) .q-row {
     padding-left: 0;
+  }
+
+  .q-limits:not(.q-compact) .q-runtime-notice {
+    padding-left: calc(var(--ol-space-4) + 1rem);
   }
 }
 
@@ -1123,7 +1126,8 @@ button.q-flow-choice:focus-visible {
   display: grid;
   grid-column: 1 / -1;
   gap: var(--ol-space-2);
-  padding: var(--ol-space-2) 0 var(--ol-space-1) 1.75rem;
+  border-top: 1px solid var(--ol-hairline);
+  padding: var(--ol-space-3) var(--ol-space-4) var(--ol-space-3) calc(var(--ol-space-4) + 2.75rem);
 }
 
 /* -------------------------------------------------------------- API keys */

@@ -65,6 +65,7 @@ if (wrapped === null) {
     : [];
   const payload = await readStandardInputBuffer();
   const result = await wrapper.runStatuslineWrapper(payload, wrapped, {
+    host: hostArgs[1] ?? "claude",
     print,
     ingest: async (buffer) => {
       await runCli(["statusline", ...hostArgs], {

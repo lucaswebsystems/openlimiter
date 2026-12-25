@@ -3,7 +3,6 @@ import { readFile, mkdir, realpath } from "node:fs/promises";
 import path from "node:path";
 import { promisify } from "node:util";
 import { agentProfileRoot } from "@openlimiter/adapters";
-import { connectors } from "@openlimiter/connectors";
 import {
   type CredentialCommandRunner,
   trustedHelperWorkingDirectory,
@@ -23,7 +22,8 @@ import {
 } from "./config.js";
 import {
   decodeWrappedStatuslineCommand,
-  encodeWrappedStatuslineCommand
+  encodeWrappedStatuslineCommand,
+  windowsStatuslineCommand
 } from "./statusline-wrapper.js";
 
 import { PROVIDER_SHORT_TAGS, STATUSLINE_HOSTS } from "./statusline.js";
@@ -32,7 +32,7 @@ import { MONEY_TAGS } from "./api-spend.js";
 import { parseToml, editToml, restoreToml, tomlValue } from "./terminal-toml.js";
 import { installLauncher, launcherCommand, launcherDirectory } from "./terminal-launcher.js";
 import { fallbackLauncherCommand, type FallbackLauncherOptions } from "./terminal-fallback.js";
-import { classifyInstallOwnership, driftedOriginal, isOwned, originalConfiguration, readOptional, restoreOwned, writeDriftedOwned, writeOwned } from "./terminal-backup.js";
+import { backup, classifyInstallOwnership, driftedOriginal, readOptional, restoreOwned, writeOwned } from "./terminal-backup.js";
 
 export const TERMINAL_HOST_NAMES: readonly string[] = STATUSLINE_HOSTS;
 
@@ -53,14 +53,13 @@ export const STATUS_OWN_LINE_FOUND = "Your own status line found, install saves 
 export const STATUS_NOT_WIRED = "Not wired";
 export const ANTIGRAVITY_CANNOT_RUN =
   "Antigravity cannot run a status line from a path with spaces on this volume, so its settings were not changed.";
-export const CONNECT_FIRST_SENTENCE = "Connect it first";
 
 export interface TerminalHostContext {
   homeDirectory: string;
   environment?: Readonly<Record<string, string | undefined>>;
   stateDirectory?: string;
   platform: NodeJS.Platform;
-  detectedProviders?: readonly string[];
+  invocation?: string;
   launcherTimeoutMilliseconds?: number;
   /** Required to identify the Windows shell and resolve its active profile. */
   shellRunner?: CredentialCommandRunner;
@@ -208,6 +207,7 @@ function fallbackLauncherOptions(context: TerminalHostContext): FallbackLauncher
 
 /** From the start of a path through its last part holding a character cmd, PowerShell or Git Bash could read as its own. */
 const UNSAFE_PREFIX = /^.*[^\p{L}\p{M}\p{N}:\\/._~+-][^\\/]*/u;
+export const WINDOWS_PERCENT_PATH = "Windows could not find a short name for the folder with a percent sign.";
 
 /** cmd's own 8.3 name for a path. Verbatim arguments, because Node's default
  * quoting turns the quotes into \" and cmd cannot read that; delayed expansion
@@ -221,8 +221,9 @@ export async function windowsShortPath(
   try {
     const { stdout } = await run(
       windowsSystemTool("cmd.exe"),
-      ["/u", "/d", "/v:off", "/s", "/c", `"for %I in ("${longPath}") do @echo %~sI"`],
-      { cwd: trustedHelperWorkingDirectory(), encoding: "buffer", timeout: 5_000, windowsHide: true, windowsVerbatimArguments: true }
+      ["/u", "/d", "/v:off", "/s", "/c", '"for %I in ("%OPENLIMITER_LONG_PATH%") do @echo %~sI"'],
+      { cwd: trustedHelperWorkingDirectory(), env: { ...process.env, OPENLIMITER_LONG_PATH: longPath },
+        encoding: "buffer", timeout: 5_000, windowsHide: true, windowsVerbatimArguments: true }
     );
     return stdout.toString("utf16le").trim() || null;
   } catch { return null; }
@@ -268,11 +269,22 @@ async function bareCommand(
 async function drawCommand(host: ConfigHost, context: TerminalHostContext, saved: string | null): Promise<string | null> {
   // A table that names no command, as Grok's can, has no line to fall back to.
   const original = saved?.trim() ? saved : null;
-  const runtime = await installLauncher(launcherDirectory(context));
+  const directory = launcherDirectory(context);
+  const shortPath = context.windowsShortPath ?? windowsShortPath;
+  // cmd expands percent pairs even inside quotes. Check before creating any files.
+  const prefix = context.platform === "win32" && directory.includes("%") ? UNSAFE_PREFIX.exec(directory)?.[0] : undefined;
+  const short = prefix && await shortPath(prefix);
+  if (prefix && (!short || UNSAFE_PREFIX.test(short))) {
+    throw new Error(WINDOWS_PERCENT_PATH);
+  }
+  const runtime = await installLauncher(directory);
   const options = fallbackLauncherOptions(context);
   if (context.platform !== "win32") return await fallbackLauncherCommand(runtime, "posix", original, options);
-  const quick = original === null ? launcherCommand(runtime, "cmd") : await fallbackLauncherCommand(runtime, "batch", original, options);
-  const bare = await bareCommand(quick, context.windowsShortPath ?? windowsShortPath);
+  if (original !== null) options.windowsOriginal = await windowsStatuslineCommand(host, original, context.environment);
+  const quick = original === null ? launcherCommand(prefix && short ? {
+    ...runtime, node: short + runtime.node.slice(prefix.length), entry: short + runtime.entry.slice(prefix.length)
+  } : runtime, "cmd") : await fallbackLauncherCommand(runtime, "batch", original, options);
+  const bare = await bareCommand(quick, part => part === prefix && short ? Promise.resolve(short) : shortPath(part));
   if (bare !== null || host === "antigravity") return bare;
   return await fallbackLauncherCommand(runtime, "cmd", original, options);
 }
@@ -333,20 +345,25 @@ async function changeConfigHost(host: ConfigHost, context: TerminalHostContext, 
         if (!marker || !statusLineIsOurs(host, spec.json, original)) {
           return { ok: false, message: `The status line in ${file} was replaced by something that is not OpenLimiter` };
         }
-        // Host edited the file but kept our marker. Patch the current content
-        // instead of restoring exact bytes: restore the original statusLine
-        // value (or remove it), strip our marker, keep every other key.
+        // Only the command is ours. Keep the options as the person left them.
         let driftedContent: string;
         if (spec.json) {
           const data = JSON.parse(original) as Record<string, unknown>;
-          const restoredOriginalData = firstConfiguration !== null
-            ? JSON.parse(firstConfiguration) as Record<string, unknown>
-            : null;
-          if (restoredOriginalData !== null && "statusLine" in restoredOriginalData) {
-            data["statusLine"] = restoredOriginalData["statusLine"];
-          } else {
-            delete data["statusLine"];
-          }
+          const before = JSON.parse(firstConfiguration ?? "{}") as Record<string, unknown>;
+          const previous = before["statusLine"];
+          const line = data["statusLine"];
+          const options = typeof line === "object" && line !== null ? { ...line } as Record<string, unknown> : {};
+          delete options["command"];
+          const wasObject = typeof previous === "object" && previous !== null && !Array.isArray(previous);
+          if (options["type"] === "command" && !(wasObject && "type" in previous)) delete options["type"];
+          if (wasObject) {
+            if ("command" in previous) options["command"] = previous.command;
+            data["statusLine"] = options;
+          } else if (typeof previous === "string" && Object.keys(options).length) {
+            data["statusLine"] = { type: "command", command: previous, ...options };
+          } else if ("statusLine" in before) data["statusLine"] = previous;
+          // Options that name no command would make the agent refuse the whole file.
+          else delete data["statusLine"];
           delete data["openlimiter managed"];
           driftedContent = JSON.stringify(data, null, 2) + "\n";
         } else if (host === "grok") {
@@ -389,8 +406,6 @@ async function changeConfigHost(host: ConfigHost, context: TerminalHostContext, 
       return { ok: false, message: `The status line in ${file} was replaced by something that is not OpenLimiter` };
     }
 
-    const isDrifted = ownership.kind === "drifted";
-
     // Use backup.original (the pre-install snapshot) to recover the user's
     // original command so wrap logic works correctly on reinstall. In the
     // "unowned" case there is no backup yet, so current content is the original.
@@ -410,7 +425,7 @@ async function changeConfigHost(host: ConfigHost, context: TerminalHostContext, 
       (host === "codex" && tomlValue(firstConfigurationText, ["tui", "status_line"]) !== undefined)
     );
     const message = replaced
-      ? `Your previous ${spec.label} status line is stored, and openlimiter terminal uninstall ${host} restores it.`
+      ? `Your previous ${spec.label} status line is stored, and ${context.invocation ?? "openlimiter"} terminal uninstall ${host} restores it.`
       : spec.wired;
 
     // Build updated content from current text so the host's edits are preserved.
@@ -439,21 +454,11 @@ async function changeConfigHost(host: ConfigHost, context: TerminalHostContext, 
     }
 
     await mkdir(path.dirname(file), { recursive: true });
-    if (isDrifted) {
-      // Preserve backup.original; update backup.installed to the new content.
-      // writeDriftedOwned handles the case where updated === current gracefully
-      // (updates backup but skips the file write).
-      await writeDriftedOwned(file, original, updated);
-    } else {
-      // writeOwned re-reads the file under the lock. When updated === text it
-      // returns early (no write needed) but still validates the concurrency
-      // guard so a concurrent change is detected and refused.
-      await writeOwned(file, original, updated);
-    }
+    await writeOwned(file, original, updated, host === "codex" ? { verify: written => statusLineIsOurs(host, false, written) } : {});
     return { ok: true, message };
   } catch (error) {
     const msg = error instanceof Error ? error.message : String(error);
-    return { ok: false, message: `Could not ${install ? "write" : "update"} ${file}: ${msg}` };
+    return { ok: false, message: msg === WINDOWS_PERCENT_PATH ? msg : `Could not ${install ? "write" : "update"} ${file}: ${msg}` };
   }
 }
 
@@ -468,9 +473,8 @@ export const uninstallCodex = (context: TerminalHostContext): Promise<TerminalOp
 
 /**
  * Setup's repair for the Windows commands earlier releases wrote: quoted, which
- * neither Antigravity nor PowerShell could run, and through PowerShell, which
- * was slow. Installed again with the same wrap state. `null` when there is
- * nothing to repair.
+ * neither Antigravity nor PowerShell could run, or launchers that lost the
+ * input on failure. Reinstall with the same wrap state.
  */
 export async function repairWindowsCommand(
   host: "claude" | "antigravity" | "grok",
@@ -481,7 +485,7 @@ export async function repairWindowsCommand(
   const before = await readOptional(file);
   const command = host === "grok" ? grokStatusLineCommand(before)
     : claudeLikeStatusLineCommand((await readJsonFile(file))?.["statusLine"]);
-  if (command === null || !/"|\.ps1\b/i.test(command) || !isOpenLimiterStatuslineCommand(command)) return null;
+  if (command === null || !/"|\.(?:ps1|cmd)\b/i.test(command) || !isOpenLimiterStatuslineCommand(command)) return null;
   const result = await changeConfigHost(host, { ...context, wrap: TRAILING_WRAP.test(command) }, true);
   return result.ok && await readOptional(file) === before ? null : result;
 }
@@ -565,18 +569,32 @@ function uniqueShellName(text: string, base: string, powershell: boolean): strin
   }
 }
 
-const MANAGED_SHELL_BLOCK = /(^|\r?\n)# openlimiter managed\r?\n[\s\S]*?\r?\n# end openlimiter managed/g;
+/** Our separator and final newline belong to the block, including in older releases. */
+const SHELL_BLOCK = /(?:\r?\n\r?\n)?^# openlimiter managed\r?\n[\s\S]*?\r?\n# end openlimiter managed(?:\r?\n|$(?![\s\S]))/mu;
+class ShellBlockChangedError extends Error {}
 
-function hasManagedShellBlock(text: string): boolean {
-  return /(?:^|\r?\n)# openlimiter managed\r?\n[\s\S]*?\r?\n# end openlimiter managed/.test(text);
+/** Our block as it stands in the profile, "" without one. An editor may have changed its line ends, never its lines. */
+async function managedShellBlock(file: string, text: string): Promise<string> {
+  if (!ownedMarker(text, false)) return "";
+  const lines = (part: string | undefined): string | undefined => part && SHELL_BLOCK.exec(part)?.[0].replaceAll("\r\n", "\n").trim();
+  const block = SHELL_BLOCK.exec(text)?.[0];
+  if (!block || lines(block) !== lines((await backup(file))?.installed)) throw new ShellBlockChangedError();
+  return block;
 }
 
-function withoutManagedShellBlock(text: string): string {
-  return text.replace(MANAGED_SHELL_BLOCK, "$1");
+/** The profile without our block. A last line that had no end before us gets one when something follows it now. */
+function withoutShellBlock(text: string, block: string): string {
+  if (!block) return text;
+  const at = text.indexOf(block);
+  const before = text.slice(0, at);
+  const after = text.slice(at + block.length);
+  return before + (before && after && !before.endsWith("\n") ? "\n" : "") + after;
 }
 
-function replaceManagedShellBlock(text: string, snippet: string): string {
-  return text.replace(MANAGED_SHELL_BLOCK, `$1${snippet}`);
+function shellFailure(error: unknown, file: string | undefined): TerminalOperationResult {
+  return { ok: false, message: error instanceof ShellBlockChangedError
+    ? `Left ${file} unchanged, because the lines in it from "# openlimiter managed" to "# end openlimiter managed" were edited. Remove them there, then try again.`
+    : "Could not write configuration." };
 }
 
 function shellSnippet(kind: ShellKind, command: string, source = ""): string {
@@ -632,7 +650,7 @@ function shellSnippet(kind: ShellKind, command: string, source = ""): string {
 }
 
 async function manualShellSnippet(context: TerminalHostContext): Promise<string> {
-  const snippet = "openlimiter statusline --host shell";
+  const snippet = `${context.invocation ?? "openlimiter"} statusline --host shell`;
   const directory = context.stateDirectory ?? path.join(context.homeDirectory, ".openlimiter");
   const file = path.join(directory, "shell-snippet.txt");
   try {
@@ -645,11 +663,13 @@ async function manualShellSnippet(context: TerminalHostContext): Promise<string>
 }
 
 export async function installShell(context: TerminalHostContext): Promise<TerminalOperationResult> {
+  let file: string | undefined;
   try {
     const target = await shellTarget(context);
+    file = target.file;
     if (target.blocked) {
       await uninstallShell(context); // An earlier version may have written it there.
-      return { ok: true, message: "Skipped the shell prompt. PowerShell on this computer does not run profile files. To allow yours, run Set-ExecutionPolicy -Scope CurrentUser RemoteSigned, then openlimiter terminal install shell." };
+      return { ok: true, message: `Skipped the shell prompt. PowerShell on this computer does not run profile files. To allow yours, run Set-ExecutionPolicy -Scope CurrentUser RemoteSigned, then ${context.invocation ?? "openlimiter"} terminal install shell.` };
     }
     const original = await readOptional(target.file);
     const runtime = await installLauncher(launcherDirectory(context));
@@ -658,22 +678,13 @@ export async function installShell(context: TerminalHostContext): Promise<Termin
     const powerShellCommand = launcherCommand(runtime, "powershell");
     const command = target.kind === "powershell" ? powerShellCommand : posixCommand;
     const snippets = shellSnippets(posixCommand, powerShellCommand);
-    const alreadyOwned = original !== null && await isOwned(target.file, original, ownedMarker(original, false));
-    const source = withoutManagedShellBlock(original ?? "");
-    const snippet = shellSnippet(target.kind, command, source);
-    const marker = original !== null && ownedMarker(original, false);
-    if (alreadyOwned || (marker && hasManagedShellBlock(original ?? ""))) {
-      const updated = replaceManagedShellBlock(original!, snippet);
-      if (updated !== original) {
-        await writeOwned(target.file, original, updated);
-      }
-    } else if (marker) {
-      return { ok: false, message: `Could not write ${target.file}.` };
-    } else {
-      const updated = (original ?? "") + "\n\n" + snippet + "\n";
-      await mkdir(path.dirname(target.file), { recursive: true });
-      await writeOwned(target.file, original, updated);
-    }
+    const text = original ?? "";
+    const block = await managedShellBlock(target.file, text);
+    const snippet = shellSnippet(target.kind, command, withoutShellBlock(text, block));
+    const replacement = "\n\n" + snippet + "\n";
+    const updated = block ? text.replace(block, () => replacement) : text + replacement;
+    await mkdir(path.dirname(target.file), { recursive: true });
+    await writeOwned(target.file, original, updated, { patchOnly: true });
     const message = [
       "Wired shell prompt integration.", "",
       "Starship snippet (~/.config/starship.toml):", snippets.starship, "",
@@ -685,26 +696,26 @@ export async function installShell(context: TerminalHostContext): Promise<Termin
     if (error instanceof UnsupportedShellError) {
       return { ok: true, message: `Skipped ${error.shell} shell. ${await manualShellSnippet(context)}` };
     }
-    return { ok: false, message: "Could not write configuration." };
+    return shellFailure(error, file);
   }
 }
 
 export async function uninstallShell(context: TerminalHostContext): Promise<TerminalOperationResult> {
+  let file: string | undefined;
   try {
     const target = await shellTarget(context);
+    file = target.file;
     const original = await readOptional(target.file);
-    // originalConfiguration is used here only to validate that no unexpected
-    // state exists; the shell profile does not drift the same way config hosts do.
-    await originalConfiguration(target.file, original);
     if (original !== null) {
-      const marker = ownedMarker(original, false);
-      const result = await restoreOwned(target.file, original, marker);
+      const block = await managedShellBlock(target.file, original);
+      const marker = block !== "";
+      const result = await restoreOwned(target.file, original, marker, withoutShellBlock(original, block));
       if (result.kind === "concurrent_change") return { ok: false, message: `The file ${result.path} changed during the operation, try again` };
       if (marker && result.kind === "not_owned") return { ok: false, message: `Could not update ${target.file}.` };
     }
     return { ok: true, message: "Uninstalled shell prompt integration." };
-  } catch {
-    return { ok: false, message: "Could not write configuration." };
+  } catch (error) {
+    return shellFailure(error, file);
   }
 }
 
@@ -824,7 +835,7 @@ export async function hostStatus(
     try {
       const target = await shellTarget(context);
       const text = await readOptional(target.file);
-      return text !== null && await isOwned(target.file, text, ownedMarker(text, false)) ? STATUS_WIRED : STATUS_NOT_WIRED;
+      return text !== null && await managedShellBlock(target.file, text) ? STATUS_WIRED : STATUS_NOT_WIRED;
     } catch { return STATUS_NOT_WIRED; }
   }
 
@@ -928,9 +939,6 @@ export async function terminalStatusTable(
  * never run `init` or `config set`, not a failure: `terminal show` and
  * `terminal hide` have to work on it the same way every other command in
  * this file reads its configuration (config.ts, `readStatuslineConfig`).
- * `detectedProviders` on the context is what the CLI dispatcher always
- * supplies from a fresh environment scan, so an empty connector list here
- * costs nothing in the one path that matters.
  */
 async function loadTerminalConfig(
   context: TerminalHostContext

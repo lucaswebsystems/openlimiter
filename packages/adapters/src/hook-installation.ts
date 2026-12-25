@@ -154,7 +154,7 @@ async function earlierTarget(agent: AgentId, options: TargetOptions, active: Age
   const target = targetFor(agent, options.homeDirectory, options.projectDirectory);
   if (target === null || target.path === active.path ||
       await sameDirectory(path.dirname(target.path), path.dirname(active.path))) return null;
-  return (await hookStatusAt(agent, target, options.homeDirectory)).installed ? target : null;
+  return (await hookStatusAt(agent, target, options)).installed ? target : null;
 }
 
 function errorCode(error: unknown): string | undefined {
@@ -651,7 +651,7 @@ function jsonUninstall(
   let removed = false;
   for (const candidate of hooks[target.event] as unknown[]) {
     const group = record(candidate);
-    if (group === null || !Array.isArray(group["hooks"])) {
+    if (group === null || !Array.isArray(group["hooks"]) || !group["hooks"].length) {
       groups.push(candidate);
       continue;
     }
@@ -824,16 +824,8 @@ async function mutate(
       ? kimiInstall(original, command.command)
       : kimiUninstall(original);
   } else {
-    if (options.existingOnly && (original === null || !pluginArgv(original))) {
-      return { changed: false, backupPath: null };
-    }
-    if (
-      action === "install" &&
-      original !== null &&
-      !original.startsWith(OPENCODE_MARKER)
-    ) throw new Error("OpenCode plugin path is already in use");
-    next = action === "install" ? opencodePlugin(command) : original;
-    if (action === "uninstall" && original?.startsWith(OPENCODE_MARKER) === true) next = "";
+    if (original !== null && !pluginArgv(original)) throw new Error("OpenCode plugin path is already in use");
+    next = action === "install" ? opencodePlugin(command) : "";
   }
   if (next === original || (original === null && (next === null || next === ""))) {
     return { changed: false, backupPath: null };
@@ -844,11 +836,7 @@ async function mutate(
     if (attempt >= 3) throw new Error("Configuration is changing concurrently");
     return await mutate(agent, action, version, options, target, attempt + 1);
   }
-  if (
-    target.format === "opencode" &&
-    action === "uninstall" &&
-    original?.startsWith(OPENCODE_MARKER) === true
-  ) {
+  if (target.format === "opencode" && action === "uninstall") {
     await unlink(target.path);
     return { changed: true, backupPath };
   }
@@ -1309,7 +1297,9 @@ export async function changeAgentHook(
       message: changed.changed ? "Configuration changed atomically." : "Configuration already matched the requested state."
     };
   } catch {
-    return unsupported(agent, action, version, target, "Configuration was rejected as unreadable or unsafe.");
+    return unsupported(agent, action, version, target, target.format === "opencode"
+      ? `Left the OpenCode plugin unchanged at ${target.path}`
+      : "Configuration was rejected as unreadable or unsafe.");
   }
 }
 
@@ -1341,20 +1331,25 @@ export async function changeAgentHookFixture(
   }
 }
 
+type HookStatusOptions = TargetOptions & {
+  launcher?: { node: string; entry: string };
+  agentExecutable?: string | null;
+  platform?: NodeJS.Platform;
+};
+
 export async function readAgentHookStatus(
-  agent: AgentId,
-  options: TargetOptions & { launcher?: { node: string; entry: string } }
+  agent: AgentId, options: HookStatusOptions
 ): Promise<{ configPath: string | null; installed: boolean; needsRepair?: boolean; earlierPath?: string }> {
   // A folder that cannot be used holds no hooks; an install says why.
   const target = await activeTarget(agent, options).catch(() => null);
   if (target === null) return { configPath: null, installed: false };
-  const status = await hookStatusAt(agent, target, options.homeDirectory, options.launcher);
+  const status = await hookStatusAt(agent, target, options);
   const earlier = await earlierTarget(agent, options, target);
   return earlier === null ? status : { ...status, earlierPath: earlier.path };
 }
 
 async function hookStatusAt(
-  agent: AgentId, target: AgentTarget, homeDirectory: string, launcher?: { node: string; entry: string }
+  agent: AgentId, target: AgentTarget, options: HookStatusOptions
 ): Promise<{ configPath: string; installed: boolean; needsRepair?: boolean }> {
   try {
     await rejectReparsePath(target.path, target.scope);
@@ -1391,6 +1386,7 @@ async function hookStatusAt(
         }
       }
     }
+    const { launcher, homeDirectory } = options;
     if (commands.length && launcher) {
       // Compare untrusted settings as data. Only inspect our own expected files.
       let needsRepair = commands.some(argv => argv[0] !== launcher.node || argv[1] !== launcher.entry);
@@ -1398,6 +1394,15 @@ async function hookStatusAt(
         try {
           await rejectExecutable(launcher.node, [homeDirectory]);
           await rejectExecutable(launcher.entry, [homeDirectory]);
+          const pinned = commands.filter(argv => argv[2] === "hook");
+          if (pinned.length) {
+            const executable = options.agentExecutable !== undefined ? options.agentExecutable
+              : await resolvedAgentExecutable(agent, options.environment ?? process.env, options.platform ?? process.platform, "/");
+            for (const argv of pinned) {
+              if (!executable || argv[8] !== executable ||
+                !await validateAgentExecutableStamp(executable, Number(argv[10]), Number(argv[12]))) needsRepair = true;
+            }
+          }
         } catch {
           needsRepair = true;
         }

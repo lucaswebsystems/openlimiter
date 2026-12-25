@@ -4,11 +4,14 @@ import { lstat, mkdir, readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { promisify } from "node:util";
 import { windowsPathTool, windowsSystemTool } from "@openlimiter/core";
+import { quoteHookArgument } from "@openlimiter/adapters";
+import { windowsStatuslineCommand } from "./statusline-wrapper.js";
 import { STDIN_BYTE_LIMIT, STDIN_TIMEOUT_MILLISECONDS } from "./ingest.js";
 import { type Launcher } from "./terminal-launcher.js";
 
 export const LAUNCHER_TIMEOUT_MILLISECONDS = 5_000;
 export interface FallbackLauncherOptions {
+  windowsOriginal?: Awaited<ReturnType<typeof windowsStatuslineCommand>>;
   /** Each command gets this timeout; the stored original starts after the renderer attempt ends. */
   timeoutMilliseconds?: number;
   /** Omit to detect at build time; null selects the portable polling supervisor. */
@@ -108,7 +111,7 @@ exit 0
 `;
 }
 
-function powershellScript(runtime: Launcher, original: string | null, timeout: number): string {
+function powershellScript(runtime: Launcher, original: FallbackLauncherOptions["windowsOriginal"], timeout: number): string {
   // PS 5 requires a BOM for Unicode literals. All pipe transfers use raw streams,
   // not PowerShell's line oriented pipeline or its console encoding conversion.
   return `\uFEFF$ErrorActionPreference = 'Stop'
@@ -176,10 +179,13 @@ try {
     }
     return @{ ok = $ok; killed = $killed; bytes = $outputBytes.ToArray() }
   }
-  $result = Invoke-Bar ${psQuote(runtime.node)} (${psQuote('"' + runtime.entry + '" ')} + ($args -join ' '))
-  $fallback = !$result.ok
-  ${original === null ? "if ($fallback) { exit 0 }" : `if ($fallback) {
-    $result = Invoke-Bar "$env:SystemRoot\\System32\\cmd.exe" ${psQuote('/d /s /c "' + original + '"')}
+  $fallback = $args[0] -eq 'fallback'
+  if (!$fallback) {
+    $result = Invoke-Bar ${psQuote(runtime.node)} (${psQuote('"' + runtime.entry + '" ')} + ($args -join ' '))
+    $fallback = !$result.ok
+  }
+  ${!original ? "if ($fallback) { exit 0 }" : `if ($fallback) {
+    $result = Invoke-Bar ${psQuote(original.file)} ${psQuote(original.args.map(arg => original.verbatim ? arg : quoteHookArgument(arg, "win32")).join(" "))}
   }`}
   $offset = 0
   if ($result.bytes.Length -ge 3 -and $result.bytes[0] -eq 0xef -and $result.bytes[1] -eq 0xbb -and $result.bytes[2] -eq 0xbf) {
@@ -191,12 +197,36 @@ exit 0
 `;
 }
 
-/** Our renderer straight away, and PowerShell, half a second to start, only once it failed. Paths follow the file, so no code page touches them.
- * ponytail: a renderer that fails after reading the host's message leaves none for the saved line; keep a copy if that is ever seen. */
+/** Observe the renderer's bounded read. An earlier listener would start the
+ * stream before the renderer is ready. Only a failure needs a second program. */
+const REPLAY = `const input = process.stdin;
+const chunks = [];
+let size = 0;
+input.on("newListener", function watch(event) {
+  if (event !== "data") return;
+  input.off("newListener", watch);
+  input.on("data", chunk => {
+    size += chunk.length;
+    if (size <= ${STDIN_BYTE_LIMIT}) chunks.push(chunk);
+    else chunks.length = 0;
+  });
+});
+const [, powershell] = process.argv.splice(1, 2);
+process.once("exit", code => {
+  if (!code || !chunks.length) return;
+  const result = require("node:child_process").spawnSync(powershell, [
+    "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", __dirname + "/openlimiter.ps1", "fallback"
+  ], { input: Buffer.concat(chunks), stdio: ["pipe", "inherit", "ignore"], windowsHide: true, timeout: ${3 * LAUNCHER_TIMEOUT_MILLISECONDS} });
+  if (!result.error) process.exitCode = 0;
+});
+require(process.argv[1]);
+`;
+
+/** Paths follow the file, so no code page touches them. */
 function batchScript(directory: string, runtime: Launcher, powershell: string): string {
   const [node, entry] = [runtime.node, runtime.entry].map(file => `"%~dp0${path.relative(directory, file)}"`);
-  return ["@echo off", "setlocal DisableDelayedExpansion", `${node} ${entry} %* 2>nul && exit /b 0`,
-    `${powershell} "%~dp0openlimiter.ps1" %*`, "exit /b 0", ""].join("\r\n");
+  return ["@echo off", "setlocal DisableDelayedExpansion", `${node} "%~dp0replay.cjs" ${powershell} ${entry} %* 2>nul && exit /b 0`,
+    `${powershell} -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "%~dp0openlimiter.ps1" fallback`, "exit /b 0", ""].join("\r\n");
 }
 
 /** `cmd` is the PowerShell launcher itself; `batch` is the quick file in front of it. */
@@ -210,8 +240,10 @@ export async function fallbackLauncherCommand(
   const timeoutCommand = shell === "posix"
     ? options.posixTimeoutCommand === undefined ? await detectPosixTimeout() : options.posixTimeoutCommand
     : null;
-  const script = shell === "posix" ? posixScript(runtime, original, timeout, timeoutCommand) : powershellScript(runtime, original, timeout);
-  const id = createHash("sha256").update(script).digest("hex");
+  const saved = shell === "posix" || original === null ? undefined
+    : options.windowsOriginal ?? await windowsStatuslineCommand("cmd", original);
+  const script = shell === "posix" ? posixScript(runtime, original, timeout, timeoutCommand) : powershellScript(runtime, saved, timeout);
+  const id = createHash("sha256").update(script).update(shell === "posix" ? "" : REPLAY).digest("hex");
   const directory = path.join(path.dirname(path.dirname(runtime.entry)), "terminal-launchers", id);
   await mkdir(directory, { recursive: true, mode: 0o700 });
   const write = async (name: string, content: string): Promise<string> => {
@@ -230,7 +262,10 @@ export async function fallbackLauncherCommand(
   const executable = windowsSystemTool("WindowsPowerShell", "v1.0", "powershell.exe");
   if (/[\s"%]/.test(executable)) throw new Error("Invalid launcher");
   const powershell = `${executable} -NoProfile -NonInteractive -ExecutionPolicy Bypass -File`;
-  if (shell === "batch") return `"${await write("openlimiter.cmd", batchScript(directory, runtime, powershell))}"`;
+  if (shell === "batch") {
+    await write("replay.cjs", REPLAY);
+    return `"${await write("openlimiter.cmd", batchScript(directory, runtime, executable))}"`;
+  }
   if (/["%\r\n]/.test(file)) throw new Error("Invalid launcher");
   // The program bare: PowerShell, which Claude Code uses without Git Bash, reads a leading quoted path as text.
   return `${powershell} "${file}"`.replaceAll("\\", "/");
