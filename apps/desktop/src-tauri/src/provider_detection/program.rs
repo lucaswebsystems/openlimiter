@@ -37,6 +37,22 @@ pub(crate) fn executable(candidate: &Path) -> Option<PathBuf> {
     .then_some(target)
 }
 
+/// On macOS the login shell's PATH, filled in the background from the first
+/// moment (`host::import_login_path`), because an app started from the Dock
+/// is given almost none of it.
+#[cfg(all(target_os = "macos", not(test)))]
+pub(crate) static LOGIN_PATH: std::sync::OnceLock<Option<OsString>> = std::sync::OnceLock::new();
+
+/// The PATH the person's own shell would search. On macOS it can wait for
+/// that shell to start, so only a worker thread may ask, never the window's.
+pub(crate) fn person_path() -> Option<OsString> {
+    #[cfg(all(target_os = "macos", not(test)))]
+    if let Some(path) = LOGIN_PATH.wait() {
+        return Some(path.clone());
+    }
+    env::var_os("PATH")
+}
+
 /// The PATH a child gets: a script can still start node through its shebang
 /// or a Windows shim.
 pub(crate) fn search_path(path: Option<OsString>) -> OsString {

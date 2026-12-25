@@ -214,7 +214,7 @@ impl CliRuntime for SystemCliRuntime {
             }
         }
         let started_in = std::env::current_dir().and_then(std::fs::canonicalize).ok();
-        let mut folders: Vec<_> = std::env::var_os("PATH")
+        let mut folders: Vec<_> = program::person_path()
             .iter()
             .flat_map(std::env::split_paths)
             .filter(|folder| std::fs::canonicalize(folder).ok() != started_in)
@@ -265,7 +265,7 @@ impl CliRuntime for SystemCliRuntime {
             command
         };
         command
-            .env("PATH", program::search_path(std::env::var_os("PATH")))
+            .env("PATH", program::search_path(program::person_path()))
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null());

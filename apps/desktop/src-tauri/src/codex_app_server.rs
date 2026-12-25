@@ -103,7 +103,7 @@ fn read_rate_limits_with(
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
         .envs(environment.iter().copied())
-        .env("PATH", program::search_path(std::env::var_os("PATH")))
+        .env("PATH", program::search_path(program::person_path()))
         .env("CODEX_HOME", codex_home);
     suppress_window(&mut command);
     let mut child = OwnedChild(command.spawn().map_err(|error| {

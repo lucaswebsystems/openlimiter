@@ -2,7 +2,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::env;
 use std::fs;
 use std::path::{Component, Path, PathBuf};
-use std::sync::{Mutex, RwLock};
+use std::sync::{LazyLock, Mutex, RwLock};
 use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
@@ -551,7 +551,7 @@ impl DiscoveryContext {
             path_entries: Vec::new(),
             system_root: cfg!(unix).then(|| PathBuf::from("/")),
         };
-        context.path_entries = search_directories(&context, env::var_os("PATH"));
+        context.path_entries = search_directories(&context, program::person_path());
         context
     }
 }
@@ -2740,7 +2740,8 @@ impl ProvisionalPolicy {
 
 pub struct DetectionStore {
     pub switches: crate::provider_switches::ProviderSwitches,
-    context: DiscoveryContext,
+    /// Made by the first scan, off the window's thread: it needs the PATH.
+    context: LazyLock<DiscoveryContext, Box<dyn FnOnce() -> DiscoveryContext + Send>>,
     inventory: RwLock<Inventory>,
     scan_gate: Mutex<Option<Instant>>,
     /// The previous run's saved policy, consulted only until this run scans.
@@ -2786,7 +2787,7 @@ pub fn request_focus_scan(app: tauri::AppHandle) {
 
 impl DetectionStore {
     pub fn scan() -> Self {
-        let context = DiscoveryContext::current();
+        let context = LazyLock::new(Box::new(DiscoveryContext::current) as Box<_>);
         let switches =
             crate::provider_switches::ProviderSwitches::at(crate::state::state_directory());
         let inventory = Inventory {
@@ -3208,7 +3209,7 @@ impl DetectionStore {
         let inventory = scan_inventory(&context, now_ms);
         Self {
             switches: crate::provider_switches::ProviderSwitches::at(Some(home.to_path_buf())),
-            context,
+            context: context.into(),
             inventory: RwLock::new(inventory),
             scan_gate: Mutex::new(None),
             provisional_policy: None,
@@ -3597,7 +3598,7 @@ pub(crate) mod tests {
                 .clone();
             let detection = DetectionStore {
                 scan_gate: Mutex::new(None),
-                context,
+                context: context.into(),
                 switches: crate::provider_switches::ProviderSwitches::at(None),
                 inventory: RwLock::new(inventory),
                 provisional_policy: None,
@@ -5204,7 +5205,7 @@ pub(crate) mod tests {
             .clone();
         let store = DetectionStore {
             switches: crate::provider_switches::ProviderSwitches::at(None),
-            context,
+            context: context.into(),
             inventory: RwLock::new(inventory),
             scan_gate: Mutex::new(None),
             provisional_policy: None,

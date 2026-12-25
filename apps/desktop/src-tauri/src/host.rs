@@ -140,14 +140,15 @@ fn first_line<T: Send + 'static>(
 /// dotfiles print around it is skipped.
 const MARK: &str = "__OPENLIMITER_LOGIN_PATH__";
 
-/// Import the login shell's PATH into this process, first thing in `run`.
-#[cfg(target_os = "macos")]
+/// Ask the login shell for its PATH, first thing in `run`. It answers in the
+/// background: a full shell profile takes a second or more, and the window
+/// shows its last bars without it.
+#[cfg(all(target_os = "macos", not(test)))]
 pub fn import_login_path() {
-    static ONCE: std::sync::Once = std::sync::Once::new();
-    ONCE.call_once(|| {
-        if let Some(path) = login_path() {
-            std::env::set_var("PATH", path);
-        }
+    std::thread::spawn(|| {
+        // Always set, or whoever waits for it would wait for ever.
+        let path = std::panic::catch_unwind(login_path).ok().flatten();
+        let _ = program::LOGIN_PATH.set(path);
     });
 }
 

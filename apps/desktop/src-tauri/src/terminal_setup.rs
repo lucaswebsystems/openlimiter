@@ -92,7 +92,7 @@ fn run_step(step: &[&str]) -> Result<(), String> {
     #[cfg(target_os = "linux")]
     let path = crate::host::login_path().or_else(|| std::env::var_os("PATH"));
     #[cfg(not(target_os = "linux"))]
-    let path = std::env::var_os("PATH");
+    let path = program::person_path();
     let path = program::search_path(path);
     let names: &[&str] = if cfg!(windows) { &["npx.cmd", "npx.exe"] } else { &["npx"] };
     let launcher = program::find(&path, names).ok_or_else(|| "setup_unavailable".to_string())?;

@@ -689,7 +689,7 @@ impl DeviceLoginRunner for SystemDeviceLoginRunner {
         let mut command = Command::new(executable);
         command
             .args(["login", "--device-auth"])
-            .env("PATH", crate::provider_detection::program::search_path(std::env::var_os("PATH")))
+            .env("PATH", crate::provider_detection::program::search_path(crate::provider_detection::program::person_path()))
             /* The client's own configuration variable, pointed at a folder
             this product owns. The person's own Codex home is never named and
             never touched. */
