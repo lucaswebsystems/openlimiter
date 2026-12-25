@@ -380,6 +380,14 @@ describe("openlimiter setup", () => {
     expect(bare.stdout).toMatch(/^Looking for your AI tools/);
     expect(bare.stdout).toContain("Install or sign in");
     expect(bare.stdout).toContain("run openlimiter");
+    const once = await runCli([], {
+      stateDirectory: await temporaryDirectory("openlimiter-hub-"),
+      homeDirectory,
+      environment: { ...noAgentsInstalled(), npm_command: "exec" },
+      platform: "linux",
+      now: () => NOW
+    });
+    expect(once.stdout).toContain("then run npx openlimiter@latest again.");
   });
 
   /* 2.1.7, plan item 7: the direct Claude request is off unless it was turned

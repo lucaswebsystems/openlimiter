@@ -14,6 +14,8 @@ npm install --global openlimiter
 npx openlimiter@latest
 ```
 
+If PowerShell says that running scripts is disabled, type `npx.cmd openlimiter@latest` instead, or allow scripts for your account with `Set-ExecutionPolicy -Scope CurrentUser RemoteSigned`.
+
 After installation, `openlimiter` and `openlimiter setup` do the same thing. They show saved readings first, then each tool's bars as they arrive. You see usage and reset times before any questions. If Codex needs a login, you can sign in and see its bars right away.
 
 Choose where to show bars. Press Enter for the recommended status lines, type numbers such as `1 3` to pick specific ones, or type `n` for none. A new status line saves and replaces your previous one. For example, `openlimiter terminal uninstall claude` restores your Claude Code line. The shell prompt changes every terminal you open, so you must select its number to add it.

@@ -2676,6 +2676,7 @@ async function setupLines(
       dependencies.emit(result.message === ANTIGRAVITY_CANNOT_RUN ? result.message
         : `Could not update ${hostName(host)}. Run openlimiter terminal install ${host} for details.`);
     } else if (result.message.startsWith("Skipped ")) {
+      active.delete(host);
       dependencies.emit(result.message);
     } else {
       active.add(host);
@@ -2688,6 +2689,10 @@ async function setupCommand(dependencies: CliDependencies): Promise<CliResult> {
   const { emit, interruptSignal } = dependencies;
   const done = succeed("");
   if (interruptSignal?.aborted) return done;
+  // npx leaves no openlimiter command behind, and PowerShell may refuse npx and npm by their bare names.
+  const viaNpx = dependencies.environment["npm_command"] === "exec";
+  const script = dependencies.platform === "win32" ? ".cmd" : "";
+  const again = viaNpx ? `npx${script} openlimiter@latest` : "openlimiter";
   const installations: Partial<Record<AgentId, AgentInstallation | null>> = {};
   const probes = new Map<AgentId, Promise<void>>();
   for (const { id } of SETUP_TOOLS) {
@@ -2797,7 +2802,7 @@ async function setupCommand(dependencies: CliDependencies): Promise<CliResult> {
   if (!present.length && !credentials.get("OPENROUTER")?.ok && !printed.size) {
     await setupLines(local, context, active, [], foreign);
     emit("No AI tools found on this computer (" + list.format(SETUP_TOOLS.map(tool => tool.name)) + ").");
-    emit("Install or sign in to one, then run openlimiter again.");
+    emit(`Install or sign in to one, then run ${again} again.`);
     emit("You can also add a key for API balances in the desktop app.");
     return done;
   }
@@ -2857,7 +2862,8 @@ async function setupCommand(dependencies: CliDependencies): Promise<CliResult> {
   const locations = [...active].map(host => host === "shell" ? "your shell prompt" : hostName(host));
   const summary = locations.length ? "Bars are set up in " + list.format(locations) + "."
     : printed.size ? "Your bars are shown above." : "No bars yet.";
-  emit(summary + " Run openlimiter to check again.");
+  emit(`${summary} Run ${again} to check again.` +
+    (viaNpx ? ` To use openlimiter as a command, run npm${script} install -g openlimiter.` : ""));
   return done;
 }
 

@@ -568,6 +568,21 @@ describe("P2 shell profiles", () => {
     await uninstallHost("shell", ctx);
     expect(await readFile(file, "utf8")).toBe(original);
   }, 20_000);
+  it("11 leaves a PowerShell that blocks profile files alone, and takes back what an earlier version wrote there", async () => {
+    const home = await scratch(), file = path.join(home, "profile.ps1");
+    await writeFile(file, "# mine\n");
+    let policy = "RemoteSigned";
+    const ctx = { ...context(home, { SHELL: "powershell.exe" }), platform: "win32" as const, shellRunner: async () => ({ ok: true as const, stdout: `${file}\r\n${policy}\r\n` }) };
+    expect((await installHost("shell", ctx)).message).toContain("Wired");
+    expect(await hostStatus("shell", ctx)).toBe(STATUS_WIRED);
+    for (policy of ["Restricted", "AllSigned"]) {
+      const skipped = await installHost("shell", ctx);
+      expect(skipped.ok).toBe(true);
+      expect(skipped.message).toMatch(/^Skipped .*Set-ExecutionPolicy -Scope CurrentUser RemoteSigned/);
+      expect(await readFile(file, "utf8")).toBe("# mine\n");
+      expect(await hostStatus("shell", ctx)).toBe(STATUS_NOT_WIRED);
+    }
+  });
   it.runIf(process.platform === "win32")("11 reads the bar as UTF-8 under a legacy code page and keeps every line", async () => {
     const home = await scratch(), file = path.join(home, "profile.ps1");
     await writeFile(file, "");
@@ -619,7 +634,7 @@ describe("P2 shell profiles", () => {
       ...context(home, { COMSPEC: "cmd.exe" }), platform: "win32",
       shellRunner: async (executable, args) => {
         calls.push(executable);
-        return { ok: true, stdout: args.at(-1) === "$PROFILE" ? file : "pwsh.exe" };
+        return { ok: true, stdout: args.at(-1)!.startsWith("$PROFILE;") ? file : "pwsh.exe" };
       }
     };
     expect((await installHost("shell", ctx)).ok).toBe(true);

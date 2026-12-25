@@ -89,6 +89,15 @@ it.each(["n", "no", "q", "s", "skip", "unknown", "closed", "failed", "missing"])
   }
 );
 
+it.each([[undefined, "linux", "Run openlimiter to check again."],
+  ["exec", "linux", "Run npx openlimiter@latest to check again. To use openlimiter as a command, run npm install -g openlimiter."],
+  ["exec", "win32", "Run npx.cmd openlimiter@latest to check again. To use openlimiter as a command, run npm.cmd install -g openlimiter."]
+] as const)("ends with a command this person has (npm_command %s on %s)", async (npm_command, platform, last) => {
+  const m = machine(["claude"]);
+  await runCli([], { ...m.options, platform, environment: { ...m.options.environment, npm_command } });
+  expect(m.events.at(-1)).toContain(last);
+});
+
 it("looks first, reports progress during acquisition and prints bars before any question", async () => {
   await put(".codex/auth.json", credentialDocuments.codex);
   const m = machine(["codex", "claude"], "n", "n");

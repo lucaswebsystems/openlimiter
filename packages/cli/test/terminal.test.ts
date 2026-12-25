@@ -179,7 +179,7 @@ describe("terminal host installers", () => {
     const wrapped = JSON.parse(await readFile(settingsFile, "utf8")) as {
       statusLine: { command: string };
     };
-    expect(wrapped.statusLine.command).toContain("openlimiter.ps1 statusline --host claude --wrap ");
+    expect(wrapped.statusLine.command).toContain("/openlimiter.cmd statusline --host claude --wrap ");
     expect(wrapped.statusLine.command).not.toContain("my-own-statusline");
 
     /* Installing again must not wrap the already wrapped command a second
@@ -213,7 +213,7 @@ describe("terminal host installers", () => {
       statusLine: { type: string; command: string };
     };
     expect(wrapped.statusLine.type).toBe("command");
-    expect(wrapped.statusLine.command).toContain("openlimiter.ps1 statusline --host antigravity --wrap ");
+    expect(wrapped.statusLine.command).toContain("/openlimiter.cmd statusline --host antigravity --wrap ");
 
     await installHost("antigravity", ctx);
     const wrappedAgain = JSON.parse(await readFile(settingsFile, "utf8")) as {
@@ -475,8 +475,8 @@ describe("terminal host installers", () => {
 
     const setup = await runCli(["setup"], dependencies);
     expect(setup.stdout).toContain("Updated the Antigravity status line.");
-    // The same launcher and wrap state, with no quote left for Go's escaping to break.
-    expect(await antigravityCommand(home)).toBe(quoted.replaceAll('"', ""));
+    // The same wrap state, with no quote left for Go's escaping to break.
+    expect(await antigravityCommand(home)).toBe(quoted.replace(/^.*openlimiter\.ps1"/, base.match(/"(.*)\.ps1"$/)![1]! + ".cmd"));
     expect((await runCli(["terminal", "uninstall", "antigravity"], dependencies)).exitCode).toBe(0);
     expect(await readFile(settingsFile, "utf8")).toBe(original);
   });
@@ -534,9 +534,9 @@ describe("terminal host installers", () => {
       expect(await line()).toBe(quoted);
       expect((await repairWindowsCommand(host, ctx))?.ok).toBe(true);
       expect(await line()).toBe(now);
-      // A saved line keeps the launcher that falls back to it; nothing else goes through PowerShell.
-      expect(now.includes("powershell.exe")).toBe(saved !== null);
-      expect(now).not.toMatch(/["\\]/);
+      // Only a person who had a line of their own gets the launcher that falls back to it.
+      const launcher = old.match(/"(.*)\.ps1"$/)![1]! + ".cmd";
+      expect(now).toBe(`${saved === null ? await directCommand(path.join(home, ".openlimiter")) : launcher} statusline --host ${host}`);
       expect(await repairWindowsCommand(host, ctx)).toBeNull();
     }
   });
@@ -556,7 +556,7 @@ describe("terminal host installers", () => {
 
     await installHost("grok", ctx);
     const wrapped = await readFile(configFile, "utf8");
-    expect(tomlValue(wrapped, ["ui", "status_line", "command"])).toContain("openlimiter.ps1 statusline --host grok --wrap ");
+    expect(tomlValue(wrapped, ["ui", "status_line", "command"])).toContain("/openlimiter.cmd statusline --host grok --wrap ");
     expect(wrapped).toContain("[some.other.table]");
 
     await installHost("grok", ctx);

@@ -46,6 +46,10 @@ Signing in to a Codex account from the desktop works. OpenLimiter now recognizes
 
 Sync off means off. The choice now holds on the desktop and in the terminal, down to a single tool you switched off. When the setting cannot be read, nothing is uploaded, and an upload that was still waiting is dropped. The terminal has its own switch: openlimiter sync off and openlimiter sync on. Turning sync off also signs out terminals from 2.1.14 or earlier, because they do not know this switch.
 
+The bar above your PowerShell prompt is no longer added when Windows blocks PowerShell profile files, which is how a new computer comes. It could not run there, and every new window opened with a red error. OpenLimiter now says how to allow it, and takes the lines back out when you run openlimiter again.
+
+On Windows the app copies npx.cmd openlimiter@latest, because PowerShell on a new computer refuses plain npx. If you start OpenLimiter through npx, it now ends with a command that works for you, instead of one you have not installed.
+
 On Windows the status line draws about three times faster, and it appears in Claude Code on computers without Git for Windows, where it never did. Run openlimiter once, or use Set up in the desktop app, and a line you already have switches over.
 
 On Windows OpenLimiter finds the tools you installed with npm. Before, the command listed them as not installed and could not add its hooks to them.

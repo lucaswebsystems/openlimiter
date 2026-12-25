@@ -39,11 +39,16 @@ async function promptChoice(question: string, controller: AbortController | null
  */
 const runtime = runtimeDependencies();
 
+let printed = false;
 function print(bytes: Buffer): Promise<void> {
+  printed = true;
   return new Promise((resolve) => process.stdout.write(bytes, () => resolve()));
 }
 
 const argumentsList = process.argv.slice(2);
+// A host runs this on every redraw, with no limit of its own: a missing line beats a stuck process.
+// Ending with an error lets the launcher draw the line a person had before.
+if (argumentsList[0] === "statusline") setTimeout(() => process.exit(printed ? 0 : 1), 5_000).unref();
 const wrapIndex = argumentsList.indexOf("--wrap");
 const wrapper = argumentsList[0] === "statusline" && wrapIndex !== -1
   ? await import("./statusline-wrapper.js") : null;
@@ -70,10 +75,9 @@ if (wrapped === null) {
     }
   });
   if (result.stderr.length > 0) process.stderr.write(result.stderr);
-  process.exitCode = result.exitCode;
+  // The person's own command ran, however it ended: an error here would make the launcher run it once more.
+  process.exitCode = 0;
 } else {
-  // A host runs this on every redraw, with no limit of its own: a missing line beats a stuck process.
-  if (argumentsList[0] === "statusline") setTimeout(() => process.exit(0), 5_000).unref();
   /*
    * Ctrl C is wired to an abort signal only for the commands that poll for
    * somebody else's action: signing in, and the first run wizard's sign in
