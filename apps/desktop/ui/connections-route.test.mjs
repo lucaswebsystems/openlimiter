@@ -15,10 +15,10 @@ const copied = [];
 const { version: BUILD } = await import("./dist/whats-new-data.js");
 const OLDER = "1.0.0";
 const NEWER = "99.0.0";
-const CLAUDE_COMMANDS = [`npx -y openlimiter@${BUILD} terminal install claude`, `npx -y openlimiter@${BUILD} hooks install claude`];
+const CLAUDE_COMMANDS = [`npx.cmd -y openlimiter@${BUILD} terminal install claude`, `npx.cmd -y openlimiter@${BUILD} hooks install claude`];
 const storage = new Map();
 globalThis.window = {
-  navigator: { clipboard: { writeText: async (value) => { copied.push(value); } } },
+  navigator: { platform: "Win32", clipboard: { writeText: async (value) => { copied.push(value); } } },
   __TAURI__: { core: { invoke: async (command, args) => {
     calls.push([command, args]);
     if (command === "refresh_provider") return { kind: "cache_committed", connection_id: args.input.connection_id };
@@ -666,7 +666,7 @@ test("a closed installer reports failure on its row and retry opens the commands
   assert.doesNotMatch(row.note, /private/u);
   const reopened = await h.open("ANTIGRAVITY");
   assert.equal(reopened.querySelector("details").open, true);
-  assert.deepEqual(await copiedCommands(reopened), ["npx -y openlimiter@" + BUILD + " terminal install antigravity"]);
+  assert.deepEqual(await copiedCommands(reopened), ["npx.cmd -y openlimiter@" + BUILD + " terminal install antigravity"]);
 });
 
 test("returning to a waiting setup still finishes without a press", async (t) => {
