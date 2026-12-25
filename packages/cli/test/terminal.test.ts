@@ -6,7 +6,7 @@ import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { CACHE_FILE_NAME, resolveStateDirectory, windowsSystemTool } from "@openlimiter/core";
 import { tomlValue } from "../src/terminal-toml.js";
 import { fallbackLauncherCommand } from "../src/terminal-fallback.js";
-import { installLauncher } from "../src/terminal-launcher.js";
+import { installLauncher, launcherCommand } from "../src/terminal-launcher.js";
 import { encodeWrappedStatuslineCommand } from "../src/statusline-wrapper.js";
 
 vi.mock("../src/terminal-launcher.js", async (importOriginal) => {
@@ -40,7 +40,7 @@ import {
   UNSUPPORTED_HOST_ALTERNATIVE,
   hostStatus,
   installHost,
-  repairAntigravityCommand,
+  repairWindowsCommand,
   terminalHide,
   terminalShow,
   terminalStatusTable,
@@ -87,15 +87,24 @@ async function context(homeDirectory: string): Promise<TerminalHostContext> {
   };
 }
 
+/** Our Node and program in this state folder, the way every Windows shell can run them. */
+async function directCommand(stateDirectory: string): Promise<string> {
+  const runtime = path.join(stateDirectory, "terminal-runtime");
+  const names = await readdir(runtime);
+  return ["node.exe", "node", "openlimiter.cjs"].filter(name => names.includes(name))
+    .map(name => path.join(runtime, name).replaceAll("\\", "/")).join(" ");
+}
+
 /* Antigravity's Go runner hands the saved command to cmd /c as one argument,
    escaped the way Node escapes it: the whole string quoted, inner quotes as \". */
 async function invokeThroughCmd(
   command: string,
   input: string,
-  environment: NodeJS.ProcessEnv
+  environment: NodeJS.ProcessEnv,
+  [executable, ...args]: readonly [string, ...string[]] = [windowsSystemTool("cmd.exe"), "/c"]
 ): Promise<{ code: number | null; stdout: string; stderr: string }> {
   return await new Promise((resolve, reject) => {
-    const child = spawn(windowsSystemTool("cmd.exe"), ["/c", command], {
+    const child = spawn(executable, [...args, command], {
       env: environment,
       windowsHide: true,
       stdio: ["pipe", "pipe", "pipe"]
@@ -135,7 +144,7 @@ describe("terminal host installers", () => {
     const afterInstall = JSON.parse(await readFile(settingsFile, "utf8")) as {
       statusLine: { command: string };
     };
-    expect(afterInstall.statusLine.command).toContain('openlimiter.ps1" statusline --host claude');
+    expect(afterInstall.statusLine.command).toBe(`${await directCommand(path.join(home, ".openlimiter"))} statusline --host claude`);
 
     /* Installing a second time must not wrap its own command around itself. */
     const installedAgain = await installHost("claude", ctx);
@@ -168,7 +177,7 @@ describe("terminal host installers", () => {
     const wrapped = JSON.parse(await readFile(settingsFile, "utf8")) as {
       statusLine: { command: string };
     };
-    expect(wrapped.statusLine.command).toContain('openlimiter.ps1" statusline --host claude --wrap ');
+    expect(wrapped.statusLine.command).toContain("openlimiter.ps1 statusline --host claude --wrap ");
     expect(wrapped.statusLine.command).not.toContain("my-own-statusline");
 
     /* Installing again must not wrap the already wrapped command a second
@@ -229,9 +238,9 @@ describe("terminal host installers", () => {
       entry: path.join(stateDirectory, "terminal-runtime", "openlimiter.cjs"),
       version: "test"
     };
-    // What 2.1.2 saved. This temporary home needs no short name, so the fix only drops its quotes.
-    const quoted = `${await fallbackLauncherCommand(runtime, "cmd", null)} statusline --host antigravity`;
-    expect(settings.statusLine.command).toBe(quoted.replaceAll('"', ""));
+    expect(settings.statusLine.command).toBe(`${await directCommand(stateDirectory)} statusline --host antigravity`);
+    // What 2.1.2 saved: the program itself in quotes.
+    const quoted = `${launcherCommand(runtime, "cmd")} statusline --host antigravity`;
     const local = path.join(home, "local");
     const roaming = path.join(home, "roaming");
     const temp = path.join(home, "temp");
@@ -286,6 +295,17 @@ describe("terminal host installers", () => {
     expect(cache.snapshots.every((row) => row.provenance?.observedVia === "antigravity_cli_statusline")).toBe(true);
     // cmd reads 2.1.2's escaped quotes as part of the program name.
     expect((await invokeThroughCmd(quoted, input, environment)).code).toBe(1);
+
+    // Claude Code runs its line through Git Bash, or through PowerShell where Git Bash is missing.
+    const powershell = [windowsSystemTool("WindowsPowerShell", "v1.0", "powershell.exe"), "-NoProfile", "-NonInteractive", "-Command"] as const;
+    const gitBash = path.join(process.env["ProgramFiles"] ?? "C:\\Program Files", "Git", "bin", "bash.exe");
+    const shells: (readonly [string, ...string[]])[] = [powershell];
+    if (await stat(gitBash).then(() => true, () => false)) shells.push([gitBash, "-c"]);
+    for (const shell of shells) {
+      const drawn = await invokeThroughCmd(settings.statusLine.command, input, environment, shell);
+      expect(drawn.code, drawn.stderr).toBe(0);
+      expect(drawn.stdout, shell[0]).toContain("5h");
+    }
   });
 
   it("migrates Antigravity's legacy string to the documented command object", async () => {
@@ -345,12 +365,7 @@ describe("terminal host installers", () => {
     const asked: string[] = [];
     const ctx = { ...await context(home), windowsShortPath: async (longPath: string) => { asked.push(longPath); return null; } };
     expect(await installHost("antigravity", ctx)).toEqual({ ok: true, message: "Wired Antigravity CLI status line." });
-    const launchers = path.join(home, ".openlimiter", "terminal-launchers");
-    const launcher = path.join(launchers, (await readdir(launchers))[0]!, "openlimiter.ps1");
-    expect((await stat(launcher)).isFile()).toBe(true);
-    expect(await antigravityCommand(home)).toBe(
-      `${windowsSystemTool("WindowsPowerShell", "v1.0", "powershell.exe")} -NoProfile -NonInteractive -ExecutionPolicy Bypass -File ${launcher} statusline --host antigravity`
-    );
+    expect(await antigravityCommand(home)).toBe(`${await directCommand(path.join(home, ".openlimiter"))} statusline --host antigravity`);
     expect(asked).toEqual([]);
     expect(await hostStatus("antigravity", ctx)).toBe(STATUS_WIRED);
   });
@@ -364,11 +379,10 @@ describe("terminal host installers", () => {
       windowsShortPath: async (longPath: string) => { asked.push(longPath); return longPath.replace("John Smith", "JOHNSM~1"); }
     };
     expect(await installHost("antigravity", ctx)).toEqual({ ok: true, message: "Wired Antigravity CLI status line." });
-    expect(asked).toEqual([home]);
-    const command = await antigravityCommand(home);
-    expect(command).not.toContain('"');
-    expect(command).toContain(` -File ${path.join(path.dirname(home), "JOHNSM~1", ".openlimiter", "terminal-launchers")}`);
-    expect(command).toMatch(/openlimiter\.ps1 statusline --host antigravity$/);
+    expect(asked).toEqual([home, home]);
+    expect(await antigravityCommand(home)).toBe(
+      `${(await directCommand(path.join(home, ".openlimiter"))).replaceAll("John Smith", "JOHNSM~1")} statusline --host antigravity`
+    );
     expect(await hostStatus("antigravity", ctx)).toBe(STATUS_WIRED);
   });
 
@@ -383,7 +397,7 @@ describe("terminal host installers", () => {
         message: "Wired Antigravity CLI status line.\nAntigravity cannot run a status line from a path with spaces on this volume."
       });
       const command = await antigravityCommand(home);
-      expect(command).toContain(` -File "${path.join(home, ".openlimiter", "terminal-launchers")}`);
+      expect(command).toContain(` -File "${path.join(home, ".openlimiter", "terminal-launchers").replaceAll("\\", "/")}`);
       expect(command).toMatch(/openlimiter\.ps1" statusline --host antigravity$/);
     }
   });
@@ -421,10 +435,10 @@ describe("terminal host installers", () => {
     const run = async (_file: string, args: string[]) => { asked.push(args); return { stdout: Buffer.from(`${short}\r\n`, "utf16le") }; };
     const ctx = { ...await context(home), windowsShortPath: (longPath: string) => windowsShortPath(longPath, run) };
     expect(await installHost("antigravity", ctx)).toEqual({ ok: true, message: "Wired Antigravity CLI status line." });
-    expect(asked.map(args => args[0])).toEqual(["/u"]);
-    const command = await antigravityCommand(home);
-    expect(command).toContain(` -File ${path.join(short, ".openlimiter", "terminal-launchers")}`);
-    expect(command).not.toContain('"');
+    expect(asked.map(args => args[0])).toEqual(["/u", "/u"]);
+    expect(await antigravityCommand(home)).toBe(
+      `${(await directCommand(path.join(home, ".openlimiter"))).replaceAll("John Smith", "JOHNSM~1")} statusline --host antigravity`
+    );
   });
 
   it.runIf(process.platform === "win32")("asks cmd itself for a Windows path's 8.3 name", async () => {
@@ -478,11 +492,44 @@ describe("terminal host installers", () => {
     if (saved) await writeFile(`${settingsFile}.openlimiter-backup.json`, JSON.stringify({ version: 1, original, installed }));
     const ctx = { ...await context(home), stateDirectory, windowsShortPath: async (longPath: string) => longPath.replace(folder, "ALICEW~1") };
 
-    expect(await repairAntigravityCommand(ctx)).toEqual({ ok: true, message: "Wired Antigravity CLI status line." });
+    expect(await repairWindowsCommand("antigravity", ctx)).toEqual({ ok: true, message: "Wired Antigravity CLI status line." });
     const command = await antigravityCommand(home);
     expect(command).not.toContain('"');
     expect(command.endsWith(wrap ? ` statusline --host antigravity --wrap ${encoded}` : " statusline --host antigravity"), command).toBe(true);
     expect(command.split("--wrap")).toHaveLength(wrap ? 2 : 1);
+  });
+
+  it.each(["claude", "grok"] as const)("setup takes PowerShell out of the %s line an earlier release wrote", async (host) => {
+    for (const saved of [null, "their-own-line"]) {
+      const home = await temporaryDirectory("openlimiter-terminal-");
+      const ctx = await context(home);
+      const file = path.join(home, ...(host === "claude" ? [".claude", "settings.json"] : [".grok", "config.toml"]));
+      const line = async (): Promise<string> => {
+        const text = await readFile(file, "utf8");
+        return host === "grok" ? tomlValue(text, ["ui", "status_line", "command"]) as string
+          : (JSON.parse(text) as { statusLine: { command: string } }).statusLine.command;
+      };
+      const write = async (command: string): Promise<void> => writeFile(file, host === "claude"
+        ? JSON.stringify({ statusLine: { type: "command", command } }, null, 2) + "\n"
+        : `[ui.status_line]\ntype = "command"\ncommand = '${command}'\n`);
+      await mkdir(path.dirname(file), { recursive: true });
+      if (saved !== null) await write(saved);
+      expect((await installHost(host, ctx)).ok).toBe(true);
+      const now = await line();
+      expect(await repairWindowsCommand(host, ctx)).toBeNull();
+
+      const old = await fallbackLauncherCommand(await installLauncher(path.join(home, ".openlimiter")), "cmd", saved);
+      const before = await readFile(file, "utf8");
+      const quoted = `${old.replace(/^\S+/, program => `"${program}"`)} statusline --host ${host}`;
+      await writeFile(file, before.replace(host === "claude" ? JSON.stringify(now) : /command = .*/, host === "claude" ? JSON.stringify(quoted) : `command = '${quoted}'`));
+      expect(await line()).toBe(quoted);
+      expect((await repairWindowsCommand(host, ctx))?.ok).toBe(true);
+      expect(await line()).toBe(now);
+      // A saved line keeps the launcher that falls back to it; nothing else goes through PowerShell.
+      expect(now.includes("powershell.exe")).toBe(saved !== null);
+      expect(now).not.toMatch(/["\\]/);
+      expect(await repairWindowsCommand(host, ctx)).toBeNull();
+    }
   });
 
   it("round trips Grok's [ui.status_line] table, including wrap and restore", async () => {
@@ -500,7 +547,7 @@ describe("terminal host installers", () => {
 
     await installHost("grok", ctx);
     const wrapped = await readFile(configFile, "utf8");
-    expect(tomlValue(wrapped, ["ui", "status_line", "command"])).toContain('openlimiter.ps1" statusline --host grok --wrap ');
+    expect(tomlValue(wrapped, ["ui", "status_line", "command"])).toContain("openlimiter.ps1 statusline --host grok --wrap ");
     expect(wrapped).toContain("[some.other.table]");
 
     await installHost("grok", ctx);
@@ -956,7 +1003,7 @@ describe("terminal fail safely on malformed JSON/TOML and preserve user keys", (
     expect(afterGrokInstall).toContain("refresh_rate = 10");
     expect(afterGrokInstall).toContain("show_icons = true");
     expect(afterGrokInstall).toContain("# openlimiter managed");
-    expect(tomlValue(afterGrokInstall, ["ui", "status_line", "command"])).toContain('openlimiter.ps1" statusline --host grok');
+    expect(tomlValue(afterGrokInstall, ["ui", "status_line", "command"])).toContain("/openlimiter.cjs statusline --host grok");
 
     await uninstallHost("grok", ctx);
     const afterGrokUninstall = await readFile(grokFile, "utf8");

@@ -29,7 +29,7 @@ import { PROVIDER_SHORT_TAGS } from "./statusline.js";
 import { MONEY_TAGS } from "./api-spend.js";
 
 import { parseToml, editToml, restoreToml, tomlValue } from "./terminal-toml.js";
-import { installLauncher } from "./terminal-launcher.js";
+import { installLauncher, launcherCommand } from "./terminal-launcher.js";
 import { fallbackLauncherCommand, type FallbackLauncherOptions } from "./terminal-fallback.js";
 import { classifyInstallOwnership, driftedOriginal, isOwned, originalConfiguration, readOptional, restoreOwned, writeDriftedOwned, writeOwned } from "./terminal-backup.js";
 
@@ -240,13 +240,8 @@ function fallbackLauncherOptions(context: TerminalHostContext): FallbackLauncher
     : { timeoutMilliseconds: context.launcherTimeoutMilliseconds };
 }
 
-async function durableCommand(context: TerminalHostContext, shell: "posix" | "cmd" | "powershell", original: string | null): Promise<string> {
-  const runtime = await installLauncher(context.stateDirectory ?? path.join(context.homeDirectory, ".openlimiter"));
-  return await fallbackLauncherCommand(runtime, shell, original, fallbackLauncherOptions(context));
-}
-
-/** From the start of a path through its last part holding a character cmd splits on or interprets. */
-const CMD_UNSAFE_PREFIX = /^.*[\s&|<>^()%!"][^\\/]*/;
+/** From the start of a path through its last part holding a character cmd, PowerShell or Git Bash could read as its own. */
+const UNSAFE_PREFIX = /^.*[^\p{L}\p{M}\p{N}:\\/._~+-][^\\/]*/u;
 
 /** cmd's own 8.3 name for a path. Verbatim arguments, because Node's default
  * quoting turns the quotes into \" and cmd cannot read that; delayed expansion
@@ -268,28 +263,51 @@ export async function windowsShortPath(
 }
 
 /**
- * Antigravity runs its status line through cmd /c with Go's argument
- * escaping, which turns every quote into \" so cmd cannot find the program.
- * Its Windows command therefore carries no quotes. The launcher command quotes
- * exactly its two paths, which never hold a quote; each is written bare, the
- * part cmd would misread replaced by its 8.3 short name and the rest, ending
- * in openlimiter.ps1, kept so every reader still knows the line as ours.
+ * The same command without quotes, which every Windows shell runs as written.
+ * Antigravity goes through cmd /c with Go's argument escaping, which turns
+ * every quote into \" so cmd cannot find the program. Claude Code goes through
+ * Git Bash, which eats bare backslashes, or without it through PowerShell,
+ * which reads a leading quoted path as text. So each path the launcher quoted
+ * is written bare with forward slashes, the part a shell would misread
+ * replaced by its 8.3 short name and the rest, ending in openlimiter.cjs or
+ * openlimiter.ps1, kept so every reader still knows the line as ours.
  * `null` when no short name makes a path safe.
  */
-async function quoteFreeCommand(
+async function bareCommand(
   command: string,
   shortPath: (longPath: string) => Promise<string | null>
 ): Promise<string | null> {
   const parts = command.split('"');
   for (let index = 1; index < parts.length; index += 2) {
     const part = parts[index]!;
-    const unsafe = CMD_UNSAFE_PREFIX.exec(part)?.[0];
+    // cmd takes the leading slashes of a network path for a switch.
+    if (/^[\\/]{2}/.test(part)) return null;
+    const unsafe = UNSAFE_PREFIX.exec(part)?.[0];
     if (unsafe === undefined) continue;
     const short = (await shortPath(unsafe)) || unsafe;
-    if (CMD_UNSAFE_PREFIX.test(short)) return null;
+    if (UNSAFE_PREFIX.test(short)) return null;
     parts[index] = short + part.slice(unsafe.length);
   }
-  return parts.join("");
+  return parts.join("").replaceAll("\\", "/");
+}
+
+/**
+ * The command that draws the line, without its arguments. On Windows it runs
+ * our Node directly: PowerShell alone takes half a second to start, and the
+ * host waits for it on every redraw. A person's own saved line still goes
+ * through the PowerShell launcher, which draws that line when ours fails.
+ */
+async function drawCommand(context: TerminalHostContext, saved: string | null): Promise<string> {
+  // A table that names no command, as Grok's can, has no line to fall back to.
+  const original = saved?.trim() ? saved : null;
+  const runtime = await installLauncher(context.stateDirectory ?? path.join(context.homeDirectory, ".openlimiter"));
+  const options = fallbackLauncherOptions(context);
+  if (context.platform !== "win32") return await fallbackLauncherCommand(runtime, "posix", original, options);
+  const shortPath = context.windowsShortPath ?? windowsShortPath;
+  const direct = original === null ? await bareCommand(launcherCommand(runtime, "cmd"), shortPath) : null;
+  if (direct !== null) return direct;
+  const guarded = await fallbackLauncherCommand(runtime, "cmd", original, options);
+  return await bareCommand(guarded, shortPath) ?? guarded;
 }
 
 function ownedMarker(text: string, json: boolean): boolean {
@@ -433,12 +451,8 @@ async function changeConfigHost(host: ConfigHost, context: TerminalHostContext, 
     let warning = "";
     if (spec.json) {
       const data = JSON.parse(text) as Record<string, unknown>;
-      let base = await durableCommand(context, context.platform === "win32" ? "cmd" : "posix", userCommand);
-      if (host === "antigravity" && context.platform === "win32") {
-        const bare = await quoteFreeCommand(base, context.windowsShortPath ?? windowsShortPath);
-        if (bare === null) warning = "\nAntigravity cannot run a status line from a path with spaces on this volume.";
-        else base = bare;
-      }
+      const base = await drawCommand(context, userCommand);
+      if (host === "antigravity" && base.includes('"')) warning = "\nAntigravity cannot run a status line from a path with spaces on this volume.";
       const command = `${base} statusline --host ${host}` +
         (!context.wrap || userCommand === null ? "" : ` --wrap ${encodeWrappedStatuslineCommand(userCommand)}`);
       data["openlimiter managed"] = true;
@@ -452,7 +466,7 @@ async function changeConfigHost(host: ConfigHost, context: TerminalHostContext, 
     } else if (host === "codex") {
       updated = editToml(text, ["tui"], { status_line: CODEX_ITEMS, status_line_use_colors: true });
     } else {
-      const base = await durableCommand(context, context.platform === "win32" ? "cmd" : "posix", userCommand);
+      const base = await drawCommand(context, userCommand);
       const command = `${base} statusline --host grok` +
         (context.wrap && typeof userCommand === "string" ? ` --wrap ${encodeWrappedStatuslineCommand(userCommand)}` : "");
       updated = editToml(text, ["ui", "status_line"], { type: "command", command });
@@ -487,16 +501,24 @@ export const installCodex = (context: TerminalHostContext): Promise<TerminalOper
 export const uninstallCodex = (context: TerminalHostContext): Promise<TerminalOperationResult> => changeConfigHost("codex", context, false);
 
 /**
- * Setup's repair for the quoted command 2.1.2 wrote for Antigravity on
- * Windows, which Antigravity never could run: installed again with the same
- * wrap state, which writes it quote free wherever a short name allows.
- * `null` when there is nothing to repair.
+ * Setup's repair for the Windows commands earlier releases wrote: quoted, which
+ * neither Antigravity nor PowerShell could run, and through PowerShell, which
+ * was slow. Installed again with the same wrap state. `null` when there is
+ * nothing to repair.
  */
-export async function repairAntigravityCommand(context: TerminalHostContext): Promise<TerminalOperationResult | null> {
-  const settings = context.platform === "win32" ? await readJsonFile(antigravitySettingsPath(context)) : null;
-  const command = settings === null ? null : claudeLikeStatusLineCommand(settings["statusLine"]);
-  if (command === null || !command.includes('"') || !isOpenLimiterStatuslineCommand(command)) return null;
-  return await installAntigravity({ ...context, wrap: TRAILING_WRAP.test(command) });
+export async function repairWindowsCommand(
+  host: "claude" | "antigravity" | "grok",
+  context: TerminalHostContext
+): Promise<TerminalOperationResult | null> {
+  if (context.platform !== "win32") return null;
+  const file = await HOST_CONFIG[host].path(context);
+  const before = await readOptional(file);
+  const command = host === "grok" ? grokStatusLineCommand(before)
+    : claudeLikeStatusLineCommand((await readJsonFile(file))?.["statusLine"]);
+  if (command === null || !/"|\.ps1\b/i.test(command) || !isOpenLimiterStatuslineCommand(command)) return null;
+  const result = await changeConfigHost(host, { ...context, wrap: TRAILING_WRAP.test(command) }, true);
+  // The warning that Antigravity cannot run this path is said every time.
+  return result.ok && !result.message.includes("\n") && await readOptional(file) === before ? null : result;
 }
 
 function shellSnippets(posixCommand: string, powerShellCommand: string): { starship: string; tmux: string; ohMyPosh: string } {
@@ -628,7 +650,7 @@ function shellSnippet(kind: ShellKind, command: string, source = ""): string {
     // (850, 437...), which turns the UTF-8 bars into mojibake; read it as UTF-8.
     "    $encoding = [Console]::OutputEncoding",
     "    try { [Console]::OutputEncoding = New-Object Text.UTF8Encoding $false } catch { }",
-    `    try { $bar = ${command} statusline --host shell }`,
+    `    try { $bar = ${command} statusline --host shell } catch { }`,
     "    finally { try { [Console]::OutputEncoding = $encoding } catch { } }",
     "    if ($bar) { $bar | ForEach-Object { Write-Host $_ } }",
     `    & $function:global:${originalPrompt}`,
@@ -659,7 +681,7 @@ export async function installShell(context: TerminalHostContext): Promise<Termin
     const runtime = await installLauncher(context.stateDirectory ?? path.join(context.homeDirectory, ".openlimiter"));
     const options = fallbackLauncherOptions(context);
     const posixCommand = await fallbackLauncherCommand(runtime, "posix", null, options);
-    const powerShellCommand = await fallbackLauncherCommand(runtime, "powershell", null, options);
+    const powerShellCommand = launcherCommand(runtime, "powershell");
     const command = target.kind === "powershell" ? powerShellCommand : posixCommand;
     const snippets = shellSnippets(posixCommand, powerShellCommand);
     const alreadyOwned = original !== null && await isOwned(target.file, original, ownedMarker(original, false));

@@ -62,6 +62,8 @@ if (wrapperRequested && wrapped === null) {
   if (result.stderr.length > 0) process.stderr.write(result.stderr);
   process.exitCode = result.exitCode;
 } else {
+  // A host runs this on every redraw, with no limit of its own: a missing line beats a stuck process.
+  if (argumentsList[0] === "statusline") setTimeout(() => process.exit(0), 5_000).unref();
   /*
    * Ctrl C is wired to an abort signal only for the commands that poll for
    * somebody else's action: signing in, and the first run wizard's sign in

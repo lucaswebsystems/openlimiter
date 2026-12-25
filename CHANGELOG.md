@@ -14,6 +14,8 @@ Signing in to a Codex account from the desktop works. OpenLimiter now recognizes
 
 Sync off means off. The choice now holds on the desktop and in the terminal, down to a single tool you switched off. When the setting cannot be read, nothing is uploaded, and an upload that was still waiting is dropped. The terminal has its own switch: openlimiter sync off and openlimiter sync on. Turning sync off also signs out terminals from 2.1.14 or earlier, because they do not know this switch.
 
+On Windows the status line draws about three times faster, and it appears in Claude Code on computers without Git for Windows, where it never did. Run openlimiter once, or use Set up in the desktop app, and a line you already have switches over.
+
 The status line and the shell prompt install on a Mac that has Node from nodejs.org. OpenLimiter now keeps its own copy of Node instead of a link to the one the system owns.
 
 A reading you typed by hand keeps the date you typed it, so an old number no longer looks new or steers advice.

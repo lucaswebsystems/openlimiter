@@ -380,8 +380,8 @@ describe("P2 launcher trust and migration", () => {
 
   it("writes the current runtime path after the state directory moves", async () => {
     const home = await scratch();
-    const firstState = path.join(home, "first state");
-    const secondState = path.join(home, "second state");
+    const firstState = path.join(home, "first-state");
+    const secondState = path.join(home, "second-state");
     const ctx = { ...context(home), stateDirectory: firstState };
     await expect(installHost("claude", ctx)).resolves.toMatchObject({ ok: true });
     const file = path.join(home, ".claude", "settings.json");
@@ -389,7 +389,7 @@ describe("P2 launcher trust and migration", () => {
     await expect(installHost("claude", { ...ctx, stateDirectory: secondState })).resolves.toMatchObject({ ok: true });
     const second = JSON.parse(await readFile(file, "utf8")) as { statusLine: { command: string } };
     expect(second.statusLine.command).not.toBe(first.statusLine.command);
-    expect(second.statusLine.command).toContain(path.join(secondState, "terminal-launchers"));
+    expect(second.statusLine.command).toContain(path.join(secondState, "terminal-").replaceAll("\\", "/"));
   }, 30_000);
 
   it("migrates a legacy OpenLimiter command without wrapping it", async () => {

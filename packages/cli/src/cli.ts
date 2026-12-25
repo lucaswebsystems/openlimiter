@@ -171,7 +171,7 @@ import { readApiSpend } from "./api-spend.js";
 import {
   TERMINAL_HOST_NAMES,
   installHost,
-  repairAntigravityCommand,
+  repairWindowsCommand,
   terminalHide,
   terminalShow,
   terminalStatusTable,
@@ -2536,7 +2536,7 @@ async function setupShowBarsStep(dependencies: CliDependencies): Promise<string[
       await installLauncher(context.stateDirectory ?? path.join(context.homeDirectory, ".openlimiter"));
       // Rewrite the managed prompt block so an old hook picks up hook fixes.
       const shell = host === "shell" ? await installHost("shell", context) : null;
-      const repaired = host === "antigravity" ? await repairAntigravityCommand(context)
+      const repaired = host !== "shell" ? await repairWindowsCommand(host as "claude" | "antigravity" | "grok", context)
         : shell?.ok === false ? shell : null;
       const line = host + ": " + (repaired?.message ?? "already wired, status line runtime updated.");
       lines.push(line);

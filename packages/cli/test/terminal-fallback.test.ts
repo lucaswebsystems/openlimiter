@@ -41,13 +41,12 @@ async function fixture() {
   return { root, runtime, original, originalRan };
 }
 
-async function execute(command: string, shell: "posix" | "cmd" | "powershell" | "powershell-direct", input: Buffer, timeout?: number) {
+async function execute(command: string, shell: "posix" | "cmd" | "powershell-direct", input: Buffer, timeout?: number) {
   const executable = shell === "posix"
     ? process.platform === "win32" ? "bash" : "/bin/sh"
-    : shell.startsWith("powershell") ? "powershell.exe" : "cmd.exe";
+    : shell === "powershell-direct" ? "powershell.exe" : "cmd.exe";
   const args = shell === "posix" ? ["-c", command.replaceAll("\\", "/")]
     : shell === "powershell-direct" ? ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", command]
-    : shell === "powershell" ? ["-NoProfile", "-NonInteractive", "-Command", command]
     : ["/d", "/s", "/c", `"${command}"`];
   const root = await mkdtemp(path.join(tmpdir(), "openlimiter output "));
   roots.push(root);
@@ -87,8 +86,8 @@ describe("D18 native launcher fallback", () => {
     const root = await mkdtemp(path.join(tmpdir(), "openlimiter missing renderer "));
     roots.push(root);
     const runtime = { node: path.join(root, "missing.exe"), entry: path.join(root, "terminal-runtime", "openlimiter.cjs"), version: "test" };
-    const command = await fallbackLauncherCommand(runtime, "powershell", "echo x", { timeoutMilliseconds: LAUNCHER_TIMEOUT_MILLISECONDS });
-    const script = command.match(/-File '(.*)'$/)![1]!.replaceAll("''", "'");
+    const command = await fallbackLauncherCommand(runtime, "cmd", "echo x", { timeoutMilliseconds: LAUNCHER_TIMEOUT_MILLISECONDS });
+    const script = command.match(/-File "(.*)"$/)![1]!;
     const results: { code: number | null; stdout: Buffer; stderr: Buffer }[] = [];
     let next = 0;
     await Promise.all(Array.from({ length: 8 }, async () => {
@@ -129,8 +128,8 @@ describe("D18 native launcher fallback", () => {
     expect(pollingScript).toContain('read -r result < "$run_work/status"');
     expect(pollingScript).not.toContain('/usr/bin/timeout');
   });
-  const cases: { shell: "posix" | "cmd" | "powershell"; supervisor?: "timeout" | "polling" }[] = [
-    ...(process.platform === "win32" ? [{ shell: "cmd" as const }, { shell: "powershell" as const }] : []),
+  const cases: { shell: "posix" | "cmd"; supervisor?: "timeout" | "polling" }[] = [
+    ...(process.platform === "win32" ? [{ shell: "cmd" as const }] : []),
     { shell: "posix", supervisor: "timeout" },
     { shell: "posix", supervisor: "polling" }
   ];
@@ -152,8 +151,7 @@ describe("D18 native launcher fallback", () => {
         const command = await fallbackLauncherCommand(normalizedRuntime, shell, normalizedOriginal, { ...options, timeoutMilliseconds: launcherTimeout });
         const killDiagnostics = path.join(root, "killed.jsonl");
         if (failure === "timeout" && shell !== "posix") {
-          const file = shell === "cmd" ? command.match(/-File "(.*)"$/)![1]!
-            : command.match(/-File '(.*)'$/)![1]!.replaceAll("''", "'");
+          const file = command.match(/-File "(.*)"$/)![1]!;
           const script = await readFile(file, "utf8");
           // Assert the supervisor's actual deadline, independently of shell
           // startup and runner scheduling. Doubling the renderer budget must fail.
