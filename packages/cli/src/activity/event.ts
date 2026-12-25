@@ -1,14 +1,7 @@
 import { randomUUID } from "node:crypto";
-import { createRequire } from "node:module";
-import { pathToFileURL } from "node:url";
 import type { Readable } from "node:stream";
-import { resolveStateDirectory } from "@openlimiter/core";
-import type { ActivityEvent, ActivityAgent } from "../../../core/dist/activity/contract.js";
-// Resolve beside the installed core entry, including when tests relocate the CLI.
-// The package export map is frozen outside this unit's write scope.
-const coreEntry = pathToFileURL(createRequire(import.meta.url).resolve("@openlimiter/core"));
-const { isActivityEvent, isContractObject } = await import(new URL("./activity/contract.js", coreEntry).href) as typeof import("../../../core/dist/activity/contract.js");
-const { writeActivityEvent } = await import(new URL("./activity/spool.js", coreEntry).href) as typeof import("../../../core/dist/activity/spool.js");
+import { isActivityEvent, isContractObject, resolveStateDirectory, writeActivityEvent } from "@openlimiter/core";
+import type { ActivityAgent, ActivityEvent } from "@openlimiter/core";
 
 export const EVENT_INPUT_MAX_BYTES = 65_536;
 export const EVENT_DEADLINE_MS = 100;

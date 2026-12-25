@@ -356,7 +356,7 @@ function providerIdentity(snapshot: Snapshot): string {
 }
 
 /** Display familiar windows and preserve provider supplied names. */
-function windowName(meter: string, provider: string): string {
+export function windowName(meter: string, provider: string): string {
   const shared = provider === "ANTIGRAVITY" ? null : providerMeterLabel(provider, meter);
   if (shared !== null) return shared;
   const names: Readonly<Record<string, string>> = {
@@ -417,9 +417,10 @@ function buildRow(
   const presentation = providerMeterPresentation(snapshot.provider, snapshot.meter);
   const balance = presentation?.valueSemantics === "balance";
   const availability = snapshot.availability;
-  const balanceAmount = snapshot.currency === "USD" &&
-    snapshot.usedAmount !== undefined && snapshot.limitAmount !== undefined
-    ? "$" + floorFixed(Math.max(0, snapshot.limitAmount - snapshot.usedAmount), 2)
+  const amount = snapshot.usedAmount !== undefined && snapshot.limitAmount !== undefined
+    ? Math.max(0, snapshot.limitAmount - snapshot.usedAmount) : snapshot.value;
+  const balanceAmount = snapshot.currency === "USD" ? "$" + floorFixed(amount, 2)
+    : snapshot.currency === "CNY" ? "CNY " + floorFixed(amount, 2)
     : floorFixed(snapshot.value, 2) + " credits";
   return {
     provider: truncateIdentity(providerIdentity(snapshot), MAX_PROVIDER_WIDTH),
@@ -493,7 +494,7 @@ function providerRank(group: readonly FreshSnapshot[]): {
   };
 }
 
-function orderSnapshots(
+export function orderSnapshots(
   snapshots: readonly Snapshot[],
   now: string
 ): FreshSnapshot[] {

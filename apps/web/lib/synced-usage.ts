@@ -1,5 +1,7 @@
-import { createClient, type SupabaseClient } from "@supabase/supabase-js";
-import { callProFunction, SUPABASE_ANON_KEY, SUPABASE_URL } from "@/lib/pro";
+import { LOGIN_TOOL_NAMES, isLoginMoneyBalance, loginMeterUnit } from "@/app/app/engine/generated/core";
+import { heldReading } from "@/app/app/live-usage";
+import type { SupabaseClient } from "@/lib/account-sdk";
+import { callProFunction } from "@/lib/pro";
 
 const PROVIDER_PATTERN = /^[A-Z0-9_]{2,32}$/u;
 const ACCOUNT_PATTERN = /^[a-z0-9][a-z0-9-]{0,79}$/u;
@@ -48,13 +50,15 @@ export interface SyncedApiSpend {
 
 export type SyncedUsageResult =
   | { ok: true; providers: SyncedProviderUsage[] }
-  | { ok: false; reason: "unconfigured" | "signed_out" | "unavailable" };
+  | { ok: false; reason: "unconfigured" | "signed_out" | "unauthorized" | "unavailable" };
 
 export type SyncedApiSpendResult =
   | { ok: true; sources: SyncedApiSpend[] }
-  | { ok: false; reason: "unconfigured" | "signed_out" | "unavailable" };
+  | { ok: false; reason: "unconfigured" | "signed_out" | "unauthorized" | "unavailable" };
 
 interface UsageRow {
+  device_id: string | null;
+  client_version: string | null;
   provider: string;
   account_id: string;
   window_id: string;
@@ -66,13 +70,6 @@ interface UsageRow {
   observed_at: string;
   stale: boolean;
   account_label: string | null;
-}
-
-export function createSyncClient(): SupabaseClient | null {
-  if (SUPABASE_URL === "" || SUPABASE_ANON_KEY === "") return null;
-  return createClient(SUPABASE_URL, SUPABASE_ANON_KEY, {
-    auth: { persistSession: true, autoRefreshToken: true, detectSessionInUrl: true },
-  });
 }
 
 function instantOf(value: unknown): string | null {
@@ -133,10 +130,13 @@ function rowOf(value: unknown): UsageRow | null {
   const accountId = typeof row.account_id === "string" ? row.account_id : "";
   const windowId = typeof row.window_id === "string" ? row.window_id : "";
   if (provider === "OPENROUTER" && windowId === "CREDITS") return null;
-  const balance = provider === "OPENROUTER" && windowId === "ACCOUNT_BALANCE";
   const percentage = row.used_percent === null || row.used_percent === undefined
     ? null
     : Number(row.used_percent);
+  const balance = (provider === "OPENROUTER" && windowId === "ACCOUNT_BALANCE") ||
+    isLoginMoneyBalance(provider, windowId);
+  if (Object.hasOwn(LOGIN_TOOL_NAMES, provider) && !balance &&
+      loginMeterUnit(provider, windowId) !== "percent_used") return null;
   const amount = typeof row.amount === "number" ? row.amount : Number.NaN;
   const currency = row.currency === "USD" || row.currency === "CNY" ? row.currency : null;
   const resetsAt = row.resets_at === null || row.resets_at === undefined
@@ -157,6 +157,8 @@ function rowOf(value: unknown): UsageRow | null {
     return null;
   }
   return {
+    device_id: typeof row.device_id === "string" && ACCOUNT_PATTERN.test(row.device_id) ? row.device_id : null,
+    client_version: typeof row.client_version === "string" ? row.client_version : null,
     provider,
     account_id: accountId,
     window_id: windowId,
@@ -171,9 +173,28 @@ function rowOf(value: unknown): UsageRow | null {
 
 export function groupLatestSyncedUsage(values: unknown[]): SyncedProviderUsage[] {
   const latest = new Map<string, UsageRow>();
+  const resolved = new Map<string, string>();
+  const now = new Date().toISOString();
+  const meter = (row: UsageRow) => `${row.device_id}/${row.provider}/${row.window_id}`;
+  const rows: UsageRow[] = [];
   for (const value of values) {
     const row = rowOf(value);
     if (row === null) continue;
+    rows.push(row);
+    // A 2.x device can still report both saved and detected accounts. Only
+    // a usable 3.x reading replaces its own earlier meter.
+    if (row.device_id && Number(row.client_version?.split(".")[0]) >= 3 &&
+        /^(CODEX|OPENCODE|GROK|KIMI|CURSOR)$/u.test(row.provider) &&
+        row.account_id.startsWith(row.provider.toLowerCase() + "-") &&
+        /-[a-f0-9]{24}$/u.test(row.account_id) &&
+        heldReading({ observedAt: row.observed_at, resetAt: row.resets_at }, now)) {
+      const key = meter(row);
+      if ((resolved.get(key) ?? "") < row.observed_at) resolved.set(key, row.observed_at);
+    }
+  }
+  for (const row of rows) {
+    if (row.device_id && /^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/u.test(row.account_id) &&
+        (resolved.get(meter(row)) ?? "") > row.observed_at) continue;
     const key = `${row.provider}${row.account_id}${row.window_id}`;
     const previous = latest.get(key);
     if (previous === undefined || Date.parse(row.observed_at) > Date.parse(previous.observed_at)) {
@@ -283,7 +304,7 @@ export async function readSyncedUsage(
     action: "read_usage",
   });
   if (!result.ok) {
-    return { ok: false, reason: result.status === 401 ? "signed_out" : "unavailable" };
+    return { ok: false, reason: result.status === 401 ? "unauthorized" : "unavailable" };
   }
   if (!Array.isArray(result.value.rows)) {
     return { ok: false, reason: "unavailable" };
@@ -303,7 +324,7 @@ export async function readSyncedApiSpend(
     action: "read_api_spend",
   });
   if (!result.ok) {
-    return { ok: false, reason: result.status === 401 ? "signed_out" : "unavailable" };
+    return { ok: false, reason: result.status === 401 ? "unauthorized" : "unavailable" };
   }
   if (!Array.isArray(result.value.rows)) {
     return { ok: false, reason: "unavailable" };

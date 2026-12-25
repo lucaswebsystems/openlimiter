@@ -45,7 +45,7 @@ export default async function LocaleNotFound() {
 
   return (
     <PageShell title={t("title")} lead={t("lead")}>
-      <p className="flex flex-wrap items-center gap-x-4 gap-y-2 text-sm" {...reveal}>
+      <p className="flex flex-wrap items-center justify-center gap-x-4 gap-y-2 text-sm" {...reveal}>
         <Link href="/" className={linkClass}>
           {t("home")}
         </Link>

@@ -8,10 +8,10 @@ vi.mock("../../src/terminal-launcher.js", async (original) => {
   return {
     ...actual,
     installLauncher: async (directory: string) => {
-      const [node, entry] = [path.join(directory, "node.exe"), path.join(directory, "openlimiter.mjs")];
-      await mkdir(directory, { recursive: true });
-      for (const file of [node, entry]) await writeFile(file, "fixture");
-      return { node, entry, version: "1.0.0" };
+      const paths = actual.launcherPaths(directory);
+      await mkdir(path.dirname(paths.entry), { recursive: true });
+      for (const file of [paths.node, paths.entry]) await writeFile(file, "fixture");
+      return { ...paths, version: "1.0.0" };
     }
   };
 });

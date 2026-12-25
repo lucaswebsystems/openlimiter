@@ -8,6 +8,7 @@ import {
   currentManualWindow,
   floorFixed,
   freshness,
+  LOGIN_TOOL_NAMES,
   providerMeterPresentation,
   providerMeterRank,
   providerMeterVisible,
@@ -57,6 +58,12 @@ const PROVIDER_CLASS: Record<ProviderCode, "subscription" | "api"> = {
   GROK: "subscription",
   KIMI: "subscription",
   CURSOR: "subscription",
+  HERMES: "subscription",
+  COMMANDCODE: "subscription",
+  COPILOT: "subscription",
+  AMP: "subscription",
+  KIRO: "subscription",
+  CRUSH: "api",
   MANUAL: "subscription",
   OPENROUTER: "api"
 };
@@ -139,12 +146,12 @@ function isOpenRouterAccountBalance(snapshot: Snapshot): boolean {
     (snapshot.meter === "ACCOUNT_BALANCE" || snapshot.meter === "CREDITS");
 }
 
-function isBalanceSnapshot(snapshot: Snapshot): boolean {
+export function isBalanceSnapshot(snapshot: Snapshot): boolean {
   return isOpenRouterAccountBalance(snapshot) ||
     providerMeterPresentation(snapshot.provider, snapshot.meter)?.valueSemantics === "balance";
 }
 
-function availabilityText(snapshot: Snapshot, now: string): string {
+export function availabilityText(snapshot: Snapshot, now: string): string {
   if (snapshot.availability === undefined) return "not measured";
   if (snapshot.provider === "OPENROUTER" && snapshot.meter === "KEY_LIMIT" &&
       snapshot.availability === "unlimited") return "No key cap";
@@ -332,6 +339,11 @@ function balanceCell(label: string, snapshot: Snapshot, mark: string, stale: boo
     snapshot.limitAmount !== undefined
   ) {
     value = "$" + Math.max(0, snapshot.limitAmount - snapshot.usedAmount).toFixed(2);
+  } else if (
+    snapshot.kind === "money_balance" && snapshot.unit === "CREDITS" && snapshot.currency !== undefined
+  ) {
+    // A balance a tool states with no total: the value is the amount.
+    value = (snapshot.currency === "CNY" ? "CN¥" : "$") + floorFixed(snapshot.value, 2);
   } else if (isOpenRouterAccountBalance(snapshot) && snapshot.unit === "CREDITS") {
     // The current balance identity can carry a direct credit amount, as the
     // capture fixture does. Version 3 also retires the ambiguous legacy name,
@@ -756,6 +768,12 @@ export const PROVIDER_SHORT_TAGS: Readonly<Record<ProviderCode, string>> = {
   GROK: "gk",
   KIMI: "km",
   CURSOR: "cu",
+  HERMES: "hm",
+  COMMANDCODE: "cm",
+  COPILOT: "cp",
+  AMP: "am",
+  KIRO: "kr",
+  CRUSH: "cr",
   OPENCODE: "oc",
   OPENROUTER: "or",
   MANUAL: "mn"
@@ -776,7 +794,7 @@ export const TEN_BLOCK_EMPTY = "░";
 export function windowCode(snapshot: Snapshot): string {
   const presentation = providerMeterPresentation(snapshot.provider, snapshot.meter);
   const claude = snapshot.provider === "CLAUDE" ? claudeMeterPresentation(snapshot.meter) : null;
-  if (claude !== null && (claude.model !== null || claude.labelKey === "claudeExtraUsage")) {
+  if (claude !== null && (claude.model !== null || claude.labelKey === "claudeExtraUsage" || claude.labelKey === "claudeWeeklyOAuthApps")) {
     return claude.compactLabel.toLowerCase();
   }
   if (snapshot.unit === "CREDITS" || snapshot.window.kind === "lifetime") {
@@ -785,6 +803,7 @@ export function windowCode(snapshot: Snapshot): string {
   const duration = snapshot.window.durationSeconds;
   const meterName = snapshot.meter.toUpperCase();
   if (meterName.includes("MONTH") || meterName === "ON_DEMAND_MONTHLY") return "mo";
+  if (Object.hasOwn(LOGIN_TOOL_NAMES, snapshot.provider) && presentation) return presentation.compactLabel.toLowerCase();
   if (duration !== undefined && Number.isFinite(duration) && duration > 0) {
     if (duration % ONE_DAY === 0) return String(duration / ONE_DAY) + "d";
     if (duration % 3600 === 0) return String(duration / 3600) + "h";
@@ -877,6 +896,7 @@ function visibilityKey(snapshot: Snapshot): string {
   if (snapshot.provider === "CLAUDE") {
     const presentation = claudeMeterPresentation(snapshot.meter);
     if (presentation?.labelKey === "claudeWeeklyFable") return "fable";
+    if (presentation?.labelKey === "claudeWeeklyOAuthApps") return "oauth-apps";
     if (presentation?.model !== null && presentation?.model !== undefined) {
       return presentation.model.split(/[\s-]+/u)[0]!.toLowerCase();
     }
@@ -885,7 +905,7 @@ function visibilityKey(snapshot: Snapshot): string {
   return windowCode(snapshot).toLowerCase();
 }
 
-function windowVisible(snapshot: Snapshot, visibility: Readonly<Record<string, boolean>>): boolean {
+export function windowVisible(snapshot: Snapshot, visibility: Readonly<Record<string, boolean>>): boolean {
   const specific = visibility[visibilityKey(snapshot)];
   if (specific !== undefined) return specific;
   if (snapshot.provider === "CLAUDE" && claudeMeterPresentation(snapshot.meter)?.modelScoped) {
@@ -901,7 +921,7 @@ export function tenBlockBar(value: number, unicode = true): string {
   return "[" + (unicode ? TEN_BLOCK_FULL : "#").repeat(filled) + (unicode ? TEN_BLOCK_EMPTY : ".").repeat(empty) + "]";
 }
 
-function compactResetDuration(diffSec: number): string {
+export function compactResetDuration(diffSec: number): string {
   if (diffSec >= 86_400) {
     const days = Math.floor(diffSec / 86_400);
     const hours = Math.floor((diffSec % 86_400) / 3600);
@@ -941,6 +961,21 @@ export function paintBand(
   return "\x1b[" + bandCode(pressureOf(value), wide) + "m" + text + "\x1b[0m";
 }
 
+// Undefined means automatic. Only an explicit choice asks for an unavailable meter.
+function providerSelection(
+  provider: ProviderCode, show: readonly string[], explicit: boolean,
+  visibility: Readonly<Record<string, boolean>> = {}
+): boolean | undefined {
+  const id = provider.toLowerCase();
+  return visibility[id] ?? (show.length === 0 && !explicit ? undefined :
+    show.some(key => key.toLowerCase() === id || key.toLowerCase() === PROVIDER_SHORT_TAGS[provider]));
+}
+
+export function statuslineProviders(config: StatuslineConfig): readonly ProviderCode[] {
+  return resolveProviderOrder(config.order).filter(provider =>
+    providerSelection(provider, config.show, config.showMode === "explicit", config.visibility) !== false);
+}
+
 export function barStyleCells(
   snapshots: readonly Snapshot[],
   now: string,
@@ -957,17 +992,9 @@ export function barStyleCells(
 ): readonly StatuslineCell[] {
   const cells: StatuslineCell[] = [];
   const hostProvider = HOST_PROVIDER[host];
-  const allowedProviders = show.length === 0 && !explicitSelection
-    ? null
-    : new Set(show.map((s) => s.toLowerCase()));
-
   for (const provider of order) {
-    const shortTag = PROVIDER_SHORT_TAGS[provider];
-    const isAllowed = visibility[provider.toLowerCase()] ?? (allowedProviders === null ||
-      allowedProviders.has(provider.toLowerCase()) ||
-      allowedProviders.has(shortTag));
-
-    if (!isAllowed) continue;
+    const chosen = providerSelection(provider, show, explicitSelection, visibility);
+    if (chosen === false) continue;
 
     const readings = readingsFor(snapshots, provider, now).filter(({ snapshot }) =>
       windowVisible(snapshot, visibility));
@@ -995,8 +1022,6 @@ export function barStyleCells(
         if (provider === "OPENROUTER" && snapshot.availability === "unlimited") continue;
         const tag = captionFor(snapshot, hostProvider, inputCaptions, claudeFamilyCodesFor(snapshot, snapshots));
         const plain = tag + " " + availabilityText(snapshot, now);
-        const chosen = visibility[provider.toLowerCase()] === true ||
-          allowedProviders?.has(provider.toLowerCase()) || allowedProviders?.has(shortTag);
         const unknown = chosen && snapshot.availability !== "unlimited";
         cells.push({ plain: plain + (unknown ? " [?]" : ""), painted: plain +
           (unknown ? (color ? " \x1b[31m[?]\x1b[0m" : " [?]") : ""), percent: Number.NEGATIVE_INFINITY });
@@ -1264,10 +1289,7 @@ export function renderStatuslineLayout(input: StatuslineLayoutInput): string {
     const cells = statuslineCells(
       input.snapshots.filter((snapshot) => windowVisible(snapshot, config.visibility ?? {})),
       input.now,
-      resolveProviderOrder(config.order).filter((provider) =>
-        config.visibility?.[provider.toLowerCase()] ??
-        (config.show.length === 0 && config.showMode !== "explicit" ||
-        config.show.includes(provider.toLowerCase()) || config.show.includes(PROVIDER_SHORT_TAGS[provider]))),
+      statuslineProviders(config),
       config.meters,
       input.color,
       input.wide,

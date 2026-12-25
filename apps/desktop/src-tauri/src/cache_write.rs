@@ -1,3 +1,4 @@
+use std::collections::BTreeMap;
 use std::fmt;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -31,6 +32,45 @@ use crate::native_snapshot::{opaque_entry, valid_suppression, MAX_CACHE_ENTRIES,
 pub const CACHE_FILE_NAME: &str = "openlimiter-cache.json";
 pub const PROVIDER_CACHE_FILE_NAME: &str = "openlimiter-providers.json";
 pub const AUTHORITATIVE_CACHE_FILE_NAME: &str = "openlimiter-authoritative.json";
+pub(crate) const REMOVED_ACCOUNTS_FILE_NAME: &str = "removed-accounts.json";
+
+// Detection may observe the same login again after the saved record is gone.
+pub(crate) type Removals = BTreeMap<String, BTreeMap<String, u64>>;
+
+pub(crate) fn removed_accounts(directory: &Path) -> Result<Removals, CacheWriteError> {
+    let file = directory.join(REMOVED_ACCOUNTS_FILE_NAME);
+    let text = match fsx::bounded_read_result(&file, MAX_JSON_FILE_BYTES) {
+        Ok(text) => text,
+        Err(fsx::ReadFailure::Missing | fsx::ReadFailure::InvalidText | fsx::ReadFailure::TooLarge) =>
+            return Ok(Removals::new()),
+        Err(_) => return Err(CacheWriteError::Io),
+    };
+    // One damaged entry must not bring back every account a person removed.
+    let saved: BTreeMap<String, Value> = serde_json::from_str(&text).unwrap_or_default();
+    Ok(saved.into_iter().filter_map(|(provider, ids)| {
+        if !provider.as_bytes().first().is_some_and(u8::is_ascii_uppercase) || provider.len() > 32
+            || !provider.bytes().all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || c == b'_')
+        {
+            return None;
+        }
+        let ids = ids.as_object()?.iter().filter_map(|(id, at)| {
+            let at = at.as_u64().filter(|&at| at <= 253_402_300_799_999)?;
+            crate::connections::valid_id(id).then(|| (id.clone(), at))
+        }).collect();
+        Some((provider, ids))
+    }).collect())
+}
+
+pub(crate) fn removed(removed: &Removals, provider: &str, account: Option<&str>, observed: Option<&str>) -> bool {
+    account.and_then(|id| removed.get(provider)?.get(id)).is_some_and(|&at| {
+        observed.and_then(crate::native_time::epoch_ms_from_rfc3339).is_none_or(|time| time <= at)
+    })
+}
+
+pub(crate) fn keep_row(removed_ids: &Removals, row: &Value) -> bool {
+    !removed(removed_ids, row["provider"].as_str().unwrap_or_default(),
+        row["accountId"].as_str(), row["observedAt"].as_str())
+}
 
 // Frozen at 2.1.14. Only these codes can survive a merge by that release.
 pub(crate) const LEGACY_PROVIDER_CODES: &[&str] = &[
@@ -216,13 +256,26 @@ impl CacheFiles {
             for (rows, copies) in [(main, moved), (moved, None)] {
                 let Some(entries) = rows else { continue };
                 for entry in entries {
-                    // A stop between renames can leave a migrated entry in both files.
-                    if !entry["provider"].as_str().is_some_and(legacy)
-                        && copies.is_some_and(|other| other.contains(entry))
-                    {
+                    // The first rename can already have applied the spec expiry.
+                    // Compare unknown rows and suppressions verbatim.
+                    let code = entry["provider"].as_str().unwrap_or("");
+                    let known = PROVIDER_CODES.contains(&code);
+                    if !legacy(code) && copies.is_some_and(|other| other.iter().any(|copy| {
+                        if copy == entry {
+                            return true;
+                        }
+                        if !known || key != "snapshots" || copy["provider"] != code
+                            || !copy["expiresAt"].is_string() || !entry["expiresAt"].is_string()
+                        {
+                            return false;
+                        }
+                        let mut migrated = entry.clone();
+                        migrated["expiresAt"] = copy["expiresAt"].clone();
+                        &migrated == copy
+                    })) {
                         continue;
                     }
-                    if entry["provider"].as_str().is_some_and(|code| PROVIDER_CODES.contains(&code)) {
+                    if known {
                         visible.push(entry.clone());
                     } else if opaque_entry(entry, key == "suppressions") {
                         opaque.push(entry.clone());
@@ -242,8 +295,23 @@ impl CacheFiles {
     }
 }
 
-pub(crate) fn read_shared_cache(directory: &Path) -> Option<String> {
-    CacheFiles::default().read(directory)
+pub(crate) struct SharedCache {
+    pub main: Option<String>,
+    pub authoritative: Option<Value>,
+    pub failure: Option<&'static str>,
+}
+
+pub(crate) fn read_shared_cache(directory: &Path) -> SharedCache {
+    let mut files = CacheFiles::default();
+    let main = files.read(directory);
+    let mut poll = CacheFile::default();
+    poll.read(&directory.join(AUTHORITATIVE_CACHE_FILE_NAME), false);
+    let failure = [files.main.error, files.extra.error, poll.error]
+        .into_iter().flatten().next().map(|error| match error {
+            CacheWriteError::NotJson => "cache_invalid",
+            _ => "cache_unreadable",
+        });
+    SharedCache { main, authoritative: poll.original, failure }
 }
 
 /// One account's weekly set a successful poll read in full: the provider,
@@ -252,7 +320,6 @@ pub(crate) type WeeklySet<'a> = (&'a str, Option<&'a str>, u64);
 
 enum AuthoritativeMutation<'a> {
     Rows(&'a [crate::native_snapshot::Snapshot]),
-    Replacement(&'a Value),
     WeeklySet(&'a [crate::native_snapshot::Snapshot], WeeklySet<'a>),
 }
 
@@ -397,6 +464,58 @@ fn release_session(lock_path: &Path, session: PendingWrite) {
 }
 
 impl CacheWriter {
+    pub(crate) fn record_removal(&self, provider: &str, ids: &[&str]) -> Result<(), CacheWriteError> {
+        let directory = self.directory()?;
+        crate::cli_config::with_lock(directory, |lock| {
+            let mut accounts = removed_accounts(directory)?;
+            let now = crate::connections::now_epoch_ms();
+            let oldest = now.saturating_sub(crate::data_rules::RETENTION_MS);
+            accounts.retain(|_, entries| {
+                entries.retain(|_, at| *at >= oldest);
+                !entries.is_empty()
+            });
+            let saved = accounts.entry(provider.into()).or_default();
+            for id in ids {
+                saved.entry(id.to_string()).and_modify(|at| *at = (*at).max(now)).or_insert(now);
+            }
+            let text = serde_json::to_string(&accounts).map_err(|_| CacheWriteError::Io)?;
+            if text.len() as u64 > MAX_JSON_FILE_BYTES {
+                return Err(CacheWriteError::TooLarge);
+            }
+            fsx::atomic_write_guarded(&directory.join(REMOVED_ACCOUNTS_FILE_NAME), &text, &|| lock.owned())?;
+            Ok(())
+        }).map_err(|_| CacheWriteError::Io)?
+    }
+
+    // Purge the original documents under one lock. Missing is empty, an
+    // unreadable part is an error. Leave unknown rows and suppressions intact.
+    fn purge_files(directory: &Path, remove: &impl Fn(&Value) -> bool, owned: &dyn Fn() -> bool) -> Result<usize, CacheWriteError> {
+        let mut removed = 0;
+        for name in [CACHE_FILE_NAME, PROVIDER_CACHE_FILE_NAME, AUTHORITATIVE_CACHE_FILE_NAME] {
+            let file = directory.join(name);
+            let extra = name == PROVIDER_CACHE_FILE_NAME;
+            let mut before = CacheFile::default();
+            before.read(&file, extra);
+            if let Some(error) = before.error {
+                return Err(error);
+            }
+            let Some(mut document) = before.original.clone() else { continue };
+            let rows = document["snapshots"].as_array_mut().ok_or(CacheWriteError::NotJson)?;
+            let count = rows.len();
+            rows.retain(|row| !remove(row));
+            removed += count - rows.len();
+            before.replace(&file, &document, extra, owned)?;
+        }
+        Ok(removed)
+    }
+
+    pub(crate) fn purge(&self, remove: impl Fn(&Value) -> bool) -> Result<usize, CacheWriteError> {
+        let directory = self.directory()?;
+        Self::retry_stale(|| crate::cli_config::with_lock(directory, |lock| {
+            Self::purge_files(directory, &remove, &|| lock.owned())
+        }).map_err(|_| CacheWriteError::Io)?)
+    }
+
     /// Upsert `incoming`, newer or equal observation wins. With a weekly
     /// set, the account's weeklies the poll did not report and observed no
     /// later than it are removed first, so a bucket the endpoint stops
@@ -406,14 +525,19 @@ impl CacheWriter {
         directory: &Path,
         incoming: &[crate::native_snapshot::Snapshot],
         set: Option<WeeklySet<'_>>,
+        removed: &Removals,
         owned: &dyn Fn() -> bool,
     ) -> Result<(), CacheWriteError> {
-        if incoming.is_empty() && set.is_none() {
+        let purge_only = incoming.is_empty() && set.is_none();
+        if purge_only && removed.is_empty() {
             return Ok(());
         }
         let file = directory.join(AUTHORITATIVE_CACHE_FILE_NAME);
         let mut before = CacheFile::default();
         before.read(&file, false);
+        if purge_only && before.original.is_none() {
+            return Ok(());
+        }
         let mut document = before.original.clone()
             .unwrap_or_else(|| json!({"version": 3, "snapshots": []}));
         let rows = document
@@ -459,7 +583,10 @@ impl CacheWriter {
                 rows.push(value);
             }
         }
-        document["version"] = serde_json::json!(3);
+        rows.retain(|row| keep_row(removed, row));
+        if !purge_only {
+            document["version"] = serde_json::json!(3);
+        }
         before.replace(&file, &document, false, owned)
     }
 
@@ -650,20 +777,6 @@ impl CacheWriter {
         )
     }
 
-    pub(crate) fn commit_with_authoritative_replacement(
-        &self,
-        text: &str,
-        authoritative: &Value,
-        generation: u64,
-    ) -> Result<(), CacheWriteError> {
-        self.commit_parts(
-            text,
-            generation,
-            Some(AuthoritativeMutation::Replacement(authoritative)),
-            || {},
-        )
-    }
-
     /// End one native mutation without writing, but only when it still owns
     /// the named generation. This keeps a refused cache fold from holding the
     /// shared lock until another writer happens to arrive.
@@ -733,28 +846,20 @@ impl CacheWriter {
             }
             still_possessed(&session, &lock_path)
         };
-        let outcome = Self::replace_cache(directory, text, &session.files, &owned).and_then(|()| {
-            if let Some(mutation) = authoritative {
-                match mutation {
-                    AuthoritativeMutation::Rows(rows) => {
-                        Self::replace_authoritative_rows(directory, rows, None, &owned)?;
-                    }
-                    AuthoritativeMutation::Replacement(document) => {
-                        let file = directory.join(AUTHORITATIVE_CACHE_FILE_NAME);
-                        fsx::atomic_write_guarded(&file, &document.to_string(), &owned)?;
-                    }
-                    AuthoritativeMutation::WeeklySet(rows, set) => {
-                        Self::replace_authoritative_rows(directory, rows, Some(set), &owned)?;
-                    }
-                }
-            }
-            Ok(())
+        let outcome = removed_accounts(directory).and_then(|removed| {
+            Self::replace_cache(directory, text, &session.files, &removed, &owned)?;
+            let (rows, set) = match authoritative {
+                Some(AuthoritativeMutation::Rows(rows)) => (rows, None),
+                Some(AuthoritativeMutation::WeeklySet(rows, set)) => (rows, Some(set)),
+                None => (&[][..], None),
+            };
+            Self::replace_authoritative_rows(directory, rows, set, &removed, &owned)
         });
         release_session(&lock_path, session);
         outcome
     }
 
-    fn replace_cache(directory: &Path, text: &str, files: &CacheFiles, owned: &dyn Fn() -> bool) -> Result<(), CacheWriteError> {
+    fn replace_cache(directory: &Path, text: &str, files: &CacheFiles, removed: &Removals, owned: &dyn Fn() -> bool) -> Result<(), CacheWriteError> {
         if text.len() as u64 > MAX_JSON_FILE_BYTES {
             return Err(CacheWriteError::TooLarge);
         }
@@ -789,6 +894,11 @@ impl CacheWriter {
             }
         }
         for (part, before) in [(&mut document, &files.main), (&mut extra, &files.extra)] {
+            if !removed.is_empty() {
+                if let Some(rows) = part.get_mut("snapshots").and_then(Value::as_array_mut) {
+                    rows.retain(|row| keep_row(removed, row));
+                }
+            }
             if before.original.as_ref() == Some(part) {
                 continue;
             }
@@ -813,6 +923,7 @@ impl CacheWriter {
                 {
                     let (_, expires, _) = crate::data_rules::freshness_for(
                         row.get("provider").and_then(|v| v.as_str()).unwrap_or(""),
+                        row.get("meter").and_then(|v| v.as_str()).unwrap_or(""),
                         row.get("writer").and_then(|v| v.as_str()).unwrap_or(""),
                         source,
                         observed.timestamp_millis(),
@@ -854,6 +965,42 @@ mod tests {
 
     fn lock_path(dir: &TempDir) -> PathBuf {
         dir.path().join(CACHE_LOCK_NAME)
+    }
+
+    #[test]
+    fn removal_filters_through_the_cutoff_on_reads_and_writes() {
+        let dir = TempDir::new();
+        let at = crate::connections::now_epoch_ms();
+        fs::write(dir.path().join(REMOVED_ACCOUNTS_FILE_NAME), json!({
+            "CODEX": {"login": at, "other": "yesterday", "No id!": at}, "codex": {"login": at}, "KIMI": 7,
+        }).to_string()).unwrap();
+        let rows = ["bad".into(), policy_iso(at - 1), policy_iso(at), policy_iso(at + 1)]
+            .map(|stamp| json!({"provider":"CODEX", "accountId":"login", "observedAt":stamp}));
+        let text = json!({"version":3, "snapshots":rows}).to_string();
+        fs::write(cache_path(&dir), &text).unwrap();
+        let visible = crate::state::read_cache_at(dir.path()).unwrap().unwrap();
+        let expected = json!([rows[3]]);
+        assert_eq!(serde_json::from_str::<Value>(&visible).unwrap()["snapshots"], expected);
+        let writer = writer(&dir);
+        writer.commit(&text, writer.begin().unwrap().generation).unwrap();
+        let saved: Value = serde_json::from_str(&fs::read_to_string(cache_path(&dir)).unwrap()).unwrap();
+        assert_eq!(saved["snapshots"], expected);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_locked_removal_file_refuses_writes_until_released() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let dir = TempDir::new();
+        let file = dir.path().join(REMOVED_ACCOUNTS_FILE_NAME);
+        fs::write(&file, "{}").unwrap();
+        let held = fs::OpenOptions::new().read(true).share_mode(0).open(&file).unwrap();
+        let writer = writer(&dir);
+        let write = || writer.commit(r#"{"version":3,"snapshots":[]}"#, writer.begin().unwrap().generation);
+        assert_eq!(write(), Err(CacheWriteError::Io));
+        assert!(!cache_path(&dir).exists());
+        drop(held);
+        write().unwrap();
     }
 
     #[test]

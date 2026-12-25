@@ -59,7 +59,11 @@ vi.mock("@/lib/account-client", async (importOriginal) => {
   return { ...actual, createAccountClient: () => fakeClient() };
 });
 
+/* The last section of the page has its own file, tests/account-data.test.ts. */
+vi.mock("@/components/account-data", () => ({ AccountData: () => null, AccountRemoved: () => null }));
+
 const portal = messages.proPortal;
+const signOut = vi.fn(async () => ({ error: null }));
 
 const NOW = Date.now();
 const IN_TEN_DAYS = new Date(NOW + 10 * 86_400_000).toISOString();
@@ -79,27 +83,39 @@ let expiredSummary: unknown = {
 let checkoutUrl = "https://checkout.stripe.com/offer";
 let invoked: { fn: string; options: { body: unknown } }[] = [];
 let mounted: Mounted | null = null;
+let deviceRows: { device_id: string; label: string }[] = [];
+let listLost = false;
+let revokeAnswer: () => unknown = () => ({ data: { revoked: true }, error: null });
 
 const SESSION = { user: { id: "user-1", email: "person@example.com" } };
+let current = SESSION;
+let authChanged: (event: string, session: typeof SESSION) => void;
+let payment: Promise<unknown> | null = null;
 
 function fakeClient(): unknown {
   return {
     auth: {
-      getSession: async () => ({ data: { session: SESSION } }),
-      onAuthStateChange: () => ({ data: { subscription: { unsubscribe: () => undefined } } }),
+      getSession: async () => ({ data: { session: { ...current, access_token: current.user.id } } }),
+      onAuthStateChange: (callback: typeof authChanged) => {
+        authChanged = callback;
+        return { data: { subscription: { unsubscribe: () => undefined } } };
+      },
       stopAutoRefresh: async () => undefined,
       startAutoRefresh: async () => undefined,
-      signOut: async () => ({ error: null }),
+      signOut,
     },
     functions: {
       invoke: async (fn: string, options: { body: unknown }) => {
         invoked.push({ fn, options });
+        if ((options.body as { action?: string }).action === "revoke") return revokeAnswer();
+        if (fn === "entitlement" && listLost) return { data: null, error: new Error("lost") };
         if (fn === "entitlement") {
-          return { data: { entitlement: entitlementRow, devices: [] }, error: null };
+          return { data: { entitlement: entitlementRow, devices: deviceRows }, error: null };
         }
         if ((options.body as Record<string, unknown>).action === "read_expired_pro_summary") {
           return expiredSummary;
         }
+        if (payment && (fn === "create-checkout" || fn === "customer-portal")) return payment;
         if (fn === "create-checkout") return { data: { url: checkoutUrl }, error: null };
         return { data: null, error: { context: { status: 500 } } };
       },
@@ -108,6 +124,8 @@ function fakeClient(): unknown {
 }
 
 beforeEach(() => {
+  current = SESSION;
+  payment = null;
   entitlementRow = null;
   expiredSummary = {
     data: {
@@ -119,11 +137,14 @@ beforeEach(() => {
     error: null,
   };
   invoked = [];
+  deviceRows = [];
+  listLost = false;
   checkoutUrl = "https://checkout.stripe.com/offer";
   window.localStorage.clear();
 });
 
 afterEach(() => {
+  vi.unstubAllGlobals();
   mounted?.unmount();
   mounted = null;
 });
@@ -143,6 +164,75 @@ function press(node: Element | null): void {
     node?.dispatchEvent(new MouseEvent("click", { bubbles: true }));
   });
 }
+
+it("does not read the account again because its token was renewed", async () => {
+  await open();
+  const reads = () => invoked.filter((call) => call.fn === "entitlement").length;
+  const before = reads();
+  mounted?.run(() => authChanged("TOKEN_REFRESHED", { ...SESSION }));
+  await flush(4);
+  expect(reads()).toBe(before);
+});
+
+it.each(["customer-portal", "create-checkout"])("discards a late %s link after a switch", async fn => {
+  const billing = fn === "customer-portal";
+  entitlementRow = { plan_state: billing ? "active" : "expired" };
+  const label = billing ? portal.billing.manage : portal.upgrade.yearly.replace("{price}", "$50");
+  const assign = vi.fn();
+  vi.stubGlobal("location", { ...window.location, assign });
+  let finish!: (result: unknown) => void;
+  payment = new Promise(resolve => { finish = resolve; });
+  const view = await open();
+  const button = () => byText(view.container, "button", label) as HTMLButtonElement;
+  press(button());
+  await flush();
+  expect(invoked.some(call => call.fn === fn)).toBe(true);
+  current = { user: { ...SESSION.user, id: "next" } };
+  view.run(() => authChanged("SIGNED_IN", current));
+  await flush();
+  finish({ data: { url: billing ? "https://billing.stripe.com/session" : checkoutUrl }, error: null });
+  await flush();
+  expect(assign).not.toHaveBeenCalled();
+  expect(button()?.disabled).toBe(false);
+  expect(view.container.textContent).not.toContain(portal.actionError.title);
+});
+
+it("signs out only the current browser from the Pro page", async () => {
+  const view = await open();
+  press(byText(view.container, "button", portal.signOut));
+  expect(signOut).toHaveBeenCalledWith({ scope: "local" });
+});
+
+describe("9: disconnecting a device whose answer was lost", () => {
+  const laptop = { device_id: "d1", label: "Laptop" };
+  const lost = { data: null, error: new Error("lost") };
+  async function revoke(effect: () => void, answer: unknown = lost) {
+    deviceRows = [laptop, { device_id: "d2", label: "Phone" }];
+    revokeAnswer = () => { effect(); return answer; };
+    const view = await open();
+    press(byText(view.container, "button", portal.devices.revoke));
+    await flush(6);
+    return view.container;
+  }
+
+  it("shows it gone when the server's list no longer has it", async () => {
+    const page = await revoke(() => { deviceRows = deviceRows.slice(1); });
+    expect(page.textContent).not.toContain("Laptop");
+    expect(page.querySelector("[role=alert]")).toBeNull();
+  });
+
+  it.each([["lost", lost], ["a refusal in a 200", { data: { revoked: false }, error: null }]])(
+    "says it is still connected when the list still has it, after %s", async (_case, answer) => {
+      const page = await revoke(() => undefined, answer);
+      expect(page.querySelector("[role=alert]")?.textContent).toBe(portal.devices.revokeKept.replace("{device}", "Laptop"));
+      expect(byText(page, "button", portal.devices.revoke)).not.toBeNull();
+    });
+
+  it("says it cannot confirm when the list does not answer either", async () => {
+    const page = await revoke(() => { listLost = true; });
+    expect(page.querySelector("[role=alert]")?.textContent).toBe(portal.devices.revokeUnknown.replace("{device}", "Laptop"));
+  });
+});
 
 describe("the trial on the Pro page", () => {
   it("offers it to an account with no plan, with the promise written out", async () => {
@@ -241,6 +331,7 @@ describe("an ended plan on the Pro page", () => {
     await flush(3);
     expect(invoked.find((call) => call.fn === "create-checkout")?.options).toEqual({
       body: { interval: "month" },
+      headers: { Authorization: `Bearer ${SESSION.user.id}` },
     });
     expect(assign).toHaveBeenCalledWith("https://checkout.stripe.com/offer");
   });

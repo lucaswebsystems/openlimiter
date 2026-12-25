@@ -257,64 +257,6 @@
   color: var(--ol-band-stale-label) !important;
 }
 
-/* Signature Live Meter Styling */
-.ol-live-meter-card {
-  transition: border-color var(--ol-motion-fast) var(--ol-ease-out),
-    box-shadow var(--ol-motion-fast) var(--ol-ease-out);
-}
-
-.ol-live-pulse-dot {
-  display: inline-block;
-  width: 0.5rem; /* 8px */
-  height: 0.5rem; /* 8px */
-  border-radius: var(--ol-radius-pill);
-  background-color: var(--ol-live);
-  box-shadow: 0 0 0 2px color-mix(in srgb, var(--ol-live) 25%, transparent),
-    0 0 8px var(--ol-live);
-  animation: olLivePulse 2000ms ease-in-out infinite;
-}
-
-@keyframes olLivePulse {
-  0%, 100% {
-    transform: scale(1);
-    opacity: 0.85;
-  }
-  50% {
-    transform: scale(1.18);
-    opacity: 1;
-    box-shadow: 0 0 0 4px color-mix(in srgb, var(--ol-live) 35%, transparent),
-      0 0 12px var(--ol-live);
-  }
-}
-
-.ol-band-badge {
-  transition: background-color var(--ol-motion-fast) var(--ol-ease-out),
-    color var(--ol-motion-fast) var(--ol-ease-out),
-    border-color var(--ol-motion-fast) var(--ol-ease-out);
-}
-
-.ol-ring-progress {
-  transition: stroke-dashoffset var(--ol-motion-base) var(--ol-ease-out),
-    stroke var(--ol-motion-fast) var(--ol-ease-out);
-}
-
-.ol-live-meter-bar-fill {
-  transition: width var(--ol-motion-base) var(--ol-ease-out),
-    background-color var(--ol-motion-fast) var(--ol-ease-out);
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .ol-live-pulse-dot {
-    animation: none !important;
-    transform: none !important;
-  }
-  .ol-ring-progress,
-  .ol-live-meter-bar-fill,
-  .ol-band-badge {
-    transition: none !important;
-  }
-}
-
 /*
   Freshness, which is a different question from pressure and is never painted
   in a pressure colour. Solid means read just now, a hollow ring means the
@@ -504,7 +446,8 @@
   border-radius: var(--ol-radius-sm);
   background-color: var(--ol-surface);
   box-shadow: var(--ol-elev-2);
-  max-height: min(42rem, calc(100svh - 5rem));
+  /* What the header, its gap and the edges of an iPhone leave. */
+  max-height: calc(100svh - 5rem - max(var(--ol-space-6), env(safe-area-inset-top)) - env(safe-area-inset-bottom));
   overflow-y: auto;
   /* The toolbar never wraps; its menu must, or a long note widens every button. */
   overflow-x: hidden;
@@ -534,7 +477,7 @@
     position: fixed;
     left: 1rem;
     right: 1rem;
-    top: 4.5rem;
+    top: auto;
     width: auto;
     margin-top: var(--ol-space-2);
   }
@@ -622,6 +565,29 @@
   padding: var(--ol-space-4);
 }
 
+.ol-phone-shell:has(.ol-phone-refresh) .ol-phone-content {
+  padding-bottom: calc(7rem + env(safe-area-inset-bottom));
+}
+
+.ol-phone-refresh {
+  position: fixed;
+  z-index: 20;
+  right: 0;
+  bottom: calc(3.5rem + max(0.5rem, env(safe-area-inset-bottom)));
+  left: 0;
+  display: flex;
+  width: min(100%, 28rem);
+  margin: 0 auto;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--ol-space-2);
+  padding: var(--ol-space-3) var(--ol-space-4);
+  border-top: 1px solid var(--ol-hairline);
+  background: var(--ol-canvas);
+  color: var(--ol-muted);
+  font-size: var(--ol-text-caption);
+}
+
 .ol-phone-tabs {
   position: fixed;
   z-index: 30;
@@ -636,13 +602,6 @@
   background: var(--ol-canvas);
   padding: 0 var(--ol-space-4) max(0.5rem, env(safe-area-inset-bottom));
   backdrop-filter: blur(20px);
-}
-
-.ol-phone-tabs .ol-product-tab {
-  display: grid;
-  min-height: 3.5rem;
-  place-items: center;
-  text-decoration: none;
 }
 
 .ol-install-button,
@@ -790,6 +749,7 @@
   border-radius: var(--ol-radius-sm);
   background: var(--ol-surface);
   color: var(--ol-heading);
+  font-size: var(--ol-text-body);
   font-weight: var(--ol-weight-semibold);
 }
 
@@ -802,20 +762,6 @@
   color: var(--ol-muted);
   font-size: var(--ol-text-micro);
   line-height: 1.4;
-}
-
-.ol-phone-pair-hint {
-  margin: var(--ol-space-3) var(--ol-space-5) calc(4rem + env(safe-area-inset-bottom));
-  text-align: center;
-}
-
-.ol-phone-pair-hint a {
-  color: var(--ol-heading);
-  font-size: var(--ol-text-caption);
-  font-weight: var(--ol-weight-semibold);
-  text-decoration: underline;
-  text-decoration-color: var(--ol-hairline-strong);
-  text-underline-offset: 0.25rem;
 }
 
 /*
@@ -1339,6 +1285,7 @@ body:has(.ol-product-shell) {
 
 .ol-menu-toggle {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
   gap: var(--ol-space-3);
@@ -1424,8 +1371,6 @@ body:has(.ol-product-shell) {
   position: relative;
   z-index: 10;
   border-bottom: 1px solid var(--ol-hairline);
-  background: color-mix(in srgb, var(--ol-canvas) 92%, transparent);
-  backdrop-filter: blur(1rem);
 }
 
 .ol-commandbar-main {
@@ -1490,7 +1435,6 @@ body:has(.ol-product-shell) {
 
 .ol-notification-popover {
   display: grid;
-  max-height: calc(100vh - var(--ol-space-7));
   max-width: calc(100vw - 2rem);
   overflow-y: auto;
   overflow-x: hidden;
@@ -1505,7 +1449,6 @@ body:has(.ol-product-shell) {
 }
 
 .ol-notification-heading,
-.ol-notification-toggle,
 .ol-notification-rule {
   display: flex;
   align-items: center;
@@ -1519,7 +1462,6 @@ body:has(.ol-product-shell) {
   font-size: var(--ol-text-label);
 }
 
-.ol-notification-heading span,
 .ol-notification-popover p {
   color: var(--ol-muted);
   font-size: var(--ol-text-caption);
@@ -1551,10 +1493,23 @@ body:has(.ol-product-shell) {
   gap: var(--ol-space-3);
 }
 
+.ol-notification-settings .ol-switch {
+  min-height: var(--ol-control-height);
+}
+
+.ol-notification-settings .ol-switch:disabled {
+  cursor: default;
+  opacity: 0.7;
+}
+
 .ol-notification-times {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: var(--ol-space-2);
+}
+
+.ol-notification-times p {
+  grid-column: 1 / -1;
 }
 
 .ol-notification-times label,
@@ -1876,6 +1831,8 @@ body:has(.ol-product-shell) {
 }
 
 .ol-control {
+  max-width: 100%;
+  white-space: normal;
   min-height: var(--ol-control-height);
   padding: var(--ol-space-2) var(--ol-space-3);
   border-radius: var(--ol-radius-sm);
@@ -1909,6 +1866,7 @@ body:has(.ol-product-shell) {
   gap: var(--ol-space-3);
 }
 
+.ol-phone-refresh .ol-control-primary,
 body:has(.ol-phone-shell) .ol-sheet .ol-install-done.ol-control-primary,
 body:has(.ol-phone-shell) .ol-phone-pro .ol-control-primary {
   border-color: var(--ol-primary-fill);
@@ -1916,6 +1874,7 @@ body:has(.ol-phone-shell) .ol-phone-pro .ol-control-primary {
   color: var(--ol-on-primary-fill);
 }
 
+.ol-phone-refresh .ol-control-primary:hover,
 body:has(.ol-phone-shell) .ol-sheet .ol-install-done.ol-control-primary:hover,
 body:has(.ol-phone-shell) .ol-phone-pro .ol-control-primary:hover {
   border-color: color-mix(in srgb, var(--ol-primary-fill) 88%, black);
@@ -1994,9 +1953,6 @@ body:has(.ol-phone-shell) .ol-phone-pro .ol-control-primary:hover {
 .ol-provider-mark[data-provider="GROK"] {
   color: var(--ol-provider-grok);
 }
-.ol-provider-mark[data-provider="KIMI"] {
-  color: var(--ol-provider-kimi);
-}
 .ol-provider-mark[data-provider="DEEPSEEK"] {
   color: var(--ol-provider-deepseek);
 }
@@ -2005,6 +1961,224 @@ body:has(.ol-phone-shell) .ol-phone-pro .ol-control-primary:hover {
 }
 .ol-provider-mark[data-provider="DEMO"] {
   color: var(--ol-accent);
+}
+
+/*
+  The ninety day history. One small drawing for each meter, with the same
+  numbers in words around it. The columns wear the bars' own band colours; the
+  text never does.
+*/
+.ol-history-range {
+  max-width: 24rem;
+  margin-bottom: var(--ol-space-4);
+}
+
+.ol-theme-choice.ol-history-range button {
+  min-height: var(--ol-control-height-touch);
+  font-size: var(--ol-text-body);
+}
+
+.ol-theme-choice.ol-history-range button:not([data-selected]) {
+  color: var(--ol-body);
+}
+
+.ol-history,
+.ol-history section,
+.ol-history-note {
+  display: grid;
+  align-content: start;
+  gap: var(--ol-space-3);
+}
+
+.ol-history,
+.ol-history-grid {
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 18rem), 1fr));
+  gap: var(--ol-space-4) var(--ol-space-5);
+}
+
+/* An account with one meter shares its row. Everything else has the full width. */
+.ol-history > :is(p, section:has(figure + figure)) {
+  grid-column: 1 / -1;
+}
+
+.ol-history,
+.ol-history-note {
+  color: var(--ol-body);
+  font-size: var(--ol-text-body);
+  line-height: var(--ol-leading-body);
+}
+
+.ol-history-note {
+  justify-items: start;
+}
+
+.ol-history-note .ol-menu-link {
+  min-height: var(--ol-control-height-touch);
+}
+
+.ol-history section {
+  padding-top: var(--ol-space-4);
+  border-top: 1px solid var(--ol-hairline);
+}
+
+.ol-history h3 {
+  display: flex;
+  align-items: center;
+  gap: var(--ol-space-3);
+  color: var(--ol-heading);
+  font-size: var(--ol-text-title);
+}
+
+.ol-history-account {
+  min-width: 0;
+  overflow-wrap: anywhere;
+  color: var(--ol-muted);
+  font-size: var(--ol-text-body);
+}
+
+.ol-history-grid {
+  display: grid;
+}
+
+.ol-history figure {
+  min-width: 0;
+  margin: 0;
+}
+
+.ol-history-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 0 var(--ol-space-3);
+}
+
+.ol-history-head h4 {
+  color: var(--ol-heading);
+  font-size: var(--ol-text-label);
+}
+
+.ol-history-head p {
+  color: var(--ol-muted);
+  font-size: var(--ol-text-caption);
+  font-variant-numeric: tabular-nums;
+}
+
+.ol-history-head strong {
+  color: var(--ol-heading);
+  font-size: var(--ol-text-label);
+}
+
+.ol-history-plot {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: var(--ol-space-1) var(--ol-space-2);
+  margin-block: var(--ol-space-2);
+}
+
+.ol-history-scale,
+.ol-history-ends {
+  display: flex;
+  justify-content: space-between;
+  color: var(--ol-muted);
+  font-size: var(--ol-text-micro);
+  line-height: 1;
+  font-variant-numeric: tabular-nums;
+}
+
+.ol-history-scale {
+  flex-direction: column;
+  text-align: right;
+}
+
+.ol-history-ends {
+  grid-column: 2;
+}
+
+.ol-history svg[role="img"] {
+  display: block;
+  width: 100%;
+  height: 6rem;
+  overflow: hidden;
+  border-block: 1px solid var(--ol-hairline-strong);
+  /* A finger can walk along the days and still scroll the page. */
+  touch-action: pan-y;
+}
+
+.ol-history svg line {
+  stroke: var(--ol-hairline);
+}
+
+.ol-history rect[data-band="green"] {
+  fill: var(--ol-band-green-fill);
+}
+.ol-history rect[data-band="yellow"] {
+  fill: var(--ol-band-yellow-fill);
+}
+.ol-history rect[data-band="orange"] {
+  fill: var(--ol-band-orange-fill);
+}
+.ol-history rect[data-band="red"] {
+  fill: var(--ol-band-red-fill);
+}
+
+.ol-history-slot {
+  fill: var(--ol-hairline);
+}
+
+.ol-history-forecast {
+  color: var(--ol-heading);
+}
+
+.ol-history summary {
+  display: flex;
+  margin-top: var(--ol-space-1);
+  width: fit-content;
+  min-height: var(--ol-control-height-touch);
+  cursor: pointer;
+  align-items: center;
+  color: var(--ol-heading);
+  text-decoration: underline;
+  text-underline-offset: 0.2em;
+}
+
+.ol-history details > div {
+  max-height: 16rem;
+  overflow: auto;
+  border: 1px solid var(--ol-hairline);
+  border-radius: var(--ol-radius-sm);
+}
+
+.ol-history table {
+  width: 100%;
+  border-collapse: collapse;
+  font-variant-numeric: tabular-nums;
+}
+
+.ol-history :is(th, td) {
+  padding: var(--ol-space-2) var(--ol-space-3);
+  text-align: left;
+  font-weight: var(--ol-weight-regular);
+}
+
+.ol-history :is(td, th[scope="col"]:last-child) {
+  text-align: right;
+}
+
+.ol-history td {
+  color: var(--ol-heading);
+}
+
+.ol-history thead th {
+  position: sticky;
+  top: 0;
+  background: var(--ol-raised);
+  color: var(--ol-heading);
+  font-weight: var(--ol-weight-semibold);
+}
+
+.ol-history tbody tr {
+  border-top: 1px solid var(--ol-hairline);
 }
 
 .ol-account-name {
@@ -2159,7 +2333,7 @@ body:has(.ol-phone-shell) .ol-phone-pro .ol-control-primary:hover {
 .ol-directory-row {
   display: grid;
   min-height: 4.25rem;
-  grid-template-columns: minmax(13rem, 1fr) 6.5rem 8.5rem auto;
+  grid-template-columns: minmax(0, 1fr) 6.5rem 8.5rem minmax(5.75rem, auto);
   align-items: center;
   gap: var(--ol-space-3);
   padding: var(--ol-space-3) var(--ol-space-4);
@@ -2213,10 +2387,8 @@ body:has(.ol-phone-shell) .ol-phone-pro .ol-control-primary:hover {
 
 .ol-directory-name strong,
 .ol-directory-name span {
-  overflow: hidden;
-  line-height: 1.1;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  line-height: 1.3;
+  overflow-wrap: anywhere;
 }
 
 .ol-directory-name strong {
@@ -2242,12 +2414,12 @@ body:has(.ol-phone-shell) .ol-phone-pro .ol-control-primary:hover {
 .ol-directory-access,
 .ol-directory-state {
   display: inline-flex;
-  width: max-content;
+  width: fit-content;
   align-items: center;
   gap: var(--ol-space-1);
   color: var(--ol-muted);
   font-size: var(--ol-text-micro);
-  white-space: nowrap;
+  white-space: normal;
 }
 
 .ol-directory-access {
@@ -2295,6 +2467,7 @@ body:has(.ol-phone-shell) .ol-phone-pro .ol-control-primary:hover {
 
 .ol-directory-demo {
   display: flex;
+  flex-wrap: wrap;
   min-height: 3rem;
   align-items: center;
   justify-content: space-between;
@@ -2402,9 +2575,13 @@ body:has(.ol-phone-shell) .ol-phone-pro .ol-control-primary:hover {
     display: none;
   }
 
+  .ol-commandbar-main {
+    grid-template-columns: auto minmax(0, 1fr);
+  }
+
   .ol-commandbar-actions {
     gap: var(--ol-space-1);
-    flex-wrap: nowrap;
+    flex-wrap: wrap;
   }
 
   .ol-commandbar-actions .ol-control {
@@ -2454,8 +2631,16 @@ body:has(.ol-phone-shell) .ol-phone-pro .ol-control-primary:hover {
   }
 
   .ol-directory-row {
-    grid-template-columns: minmax(0, 1fr) auto;
+    grid-template-columns: minmax(0, 1fr) minmax(5.75rem, 40%);
     gap: var(--ol-space-2) var(--ol-space-3);
+  }
+
+  .ol-directory-row:not([data-availability]) {
+    grid-template-columns: 1fr;
+  }
+
+  .ol-directory-row > div:empty {
+    display: none;
   }
 
   .ol-directory-access {
@@ -2471,6 +2656,7 @@ body:has(.ol-phone-shell) .ol-phone-pro .ol-control-primary:hover {
   }
 
   .ol-directory-action {
+    padding-inline: var(--ol-space-1);
     grid-column: 2;
     grid-row: 1 / span 3;
   }
@@ -2487,6 +2673,47 @@ body:has(.ol-phone-shell) .ol-phone-pro .ol-control-primary:hover {
 }
 
 /* ---------------------------------------------------------- paired phone */
+
+.ol-phone-shell :is(button, a, input),
+body:has(.ol-phone-shell) .ol-sheet button {
+  min-width: var(--ol-control-height-touch);
+  min-height: var(--ol-control-height-touch);
+}
+
+/* A finger gets a full target everywhere. A link inside a sentence keeps the
+   height of its line. */
+@media (pointer: coarse) {
+  .ol-shell :is(button, a:not(p a), input:not([type="checkbox"]), select, textarea, .ol-control, .ol-switch),
+  .ol-shell label.ol-menu-toggle,
+  body:has(.ol-shell) .ol-sheet :is(button, a:not(p a), input) {
+    min-width: var(--ol-control-height-touch);
+    min-height: var(--ol-control-height-touch);
+  }
+
+  .ol-shell a:not(p a, [class*="flex"], [class*="grid"], .ol-product-tab, .ol-menu-link) {
+    display: inline-flex;
+    align-items: center;
+  }
+
+  .ol-header-trial .ol-control,
+  .ol-trial-chip {
+    min-height: var(--ol-control-height-touch);
+  }
+}
+
+.ol-shell :is(button, a):active:not(:disabled) {
+  opacity: 0.75;
+  transition: none;
+}
+
+/* Named twice to outrank the finger rule above: .ol-phone-refresh rests on
+   this height, and a shorter tab lets the cards show through between them. */
+.ol-phone-tabs.ol-phone-tabs .ol-product-tab {
+  display: grid;
+  min-height: 3.5rem;
+  place-items: center;
+  text-decoration: none;
+}
 
 /*
   The two things a paired phone shows that a signed in browser does not: a
@@ -2516,11 +2743,9 @@ body:has(.ol-phone-shell) .ol-phone-pro .ol-control-primary:hover {
 
 .ol-device-money-name {
   min-width: 0;
-  overflow: hidden;
+  overflow-wrap: anywhere;
   color: var(--ol-soft);
   font-size: var(--ol-text-caption);
-  text-overflow: ellipsis;
-  white-space: nowrap;
 }
 
 .ol-device-money-value {
@@ -3127,7 +3352,8 @@ body:has(.ol-phone-shell) .ol-phone-pro .ol-control-primary:hover {
 .ol-header-trial .ol-control,
 .ol-trial-chip {
   min-height: 24px;
-  white-space: nowrap;
+  white-space: normal;
+  text-align: center;
 }
 
 .ol-header-trial-feedback {
@@ -3165,21 +3391,33 @@ body:has(.ol-phone-shell) .ol-phone-pro .ol-control-primary:hover {
 
 @media (max-width: 479px) {
   .ol-product-wordmark { display: none; }
-  .ol-commandbar-actions { gap: 0.125rem; }
-  .ol-header-trial .ol-control { padding-right: var(--ol-space-2); padding-left: var(--ol-space-2); }
+  .ol-commandbar-main { align-content: center; align-items: start; padding-block: var(--ol-space-2); }
+  .ol-commandbar-brand-row { min-height: var(--ol-control-height-touch); }
+  /* Laid out from the right edge, so when a language needs more room the offer
+     takes a line of its own and the icons stay where they are. */
+  .ol-commandbar-actions { --ol-control-height: var(--ol-control-height-touch); gap: var(--ol-space-2) 0.125rem; flex-direction: row-reverse; justify-content: flex-start; }
+  .ol-commandbar-actions > * { order: 3; }
+  .ol-commandbar-actions > :nth-last-child(2) { order: 2; }
+  .ol-commandbar-actions > :last-child { order: 1; }
+  .ol-commandbar-actions > .ol-header-trial { order: 4; flex: 1 0 auto; justify-content: flex-end; }
+  .ol-header-trial .ol-control { flex: 1; padding-right: var(--ol-space-2); padding-left: var(--ol-space-2); white-space: nowrap; }
 }
 
 /* The brand rule keeps the full lockup on every product surface (see page.tsx),
-   so a narrow phone scales it and tightens the controls rather than cropping
-   it to a partial mark. */
+   so a narrow phone scales it rather than cropping it to a partial mark. */
 @media (max-width: 409px) {
   .ol-commandbar-brand .brand-lockup { height: 1.375rem; }
-  .ol-commandbar-actions { --ol-control-height: 2.125rem; }
+}
+
+@media (max-width: 379px) {
+  .ol-dashboard {
+    padding-left: max(var(--ol-space-4), env(safe-area-inset-left));
+    padding-right: max(var(--ol-space-4), env(safe-area-inset-right));
+  }
 }
 
 @media (max-width: 359px) {
   .ol-commandbar-brand .brand-lockup { height: 1.25rem; }
-  .ol-commandbar-actions { --ol-control-height: 2rem; }
 }
 
 .ol-trial-profile {
@@ -3191,13 +3429,6 @@ body:has(.ol-phone-shell) .ol-phone-pro .ol-control-primary:hover {
   color: var(--ol-heading);
   font-weight: var(--ol-weight-semibold);
   text-align: left;
-}
-
-.ol-trial-success {
-  color: var(--ol-body);
-  font-size: var(--ol-text-label);
-  font-weight: var(--ol-weight-medium);
-  line-height: var(--ol-leading-body);
 }
 
 .ol-ladder {
@@ -3308,12 +3539,6 @@ body:has(.ol-phone-shell) .ol-phone-pro .ol-control-primary:hover {
 
 .ol-trial-note[data-state="granted"] {
   color: var(--ol-band-green-label);
-}
-
-/* The last screen has no control above it to sit under, so its line reads with
-   the heading rather than floating in the middle of the card. */
-.ol-trial-note[data-state="done"] {
-  text-align: left;
 }
 
 .ol-trial-error {

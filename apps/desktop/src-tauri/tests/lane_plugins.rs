@@ -3,8 +3,6 @@ mod data_rules;
 // Exercise production permissions through IPC, without starting shell services.
 #[path = "../src/activity.rs"]
 mod activity;
-#[path = "../src/providers_plugin.rs"]
-mod providers_plugin;
 #[path = "../src/rail.rs"]
 mod rail;
 // The Rail reads the production cache boundary even in the mock IPC runtime.
@@ -20,6 +18,10 @@ mod credentials;
 mod fsx;
 #[path = "../src/opencode_login.rs"]
 mod opencode_login;
+#[path = "../src/strict_json.rs"]
+mod strict_json;
+#[path = "../src/tool_logins.rs"]
+mod tool_logins;
 #[path = "../src/native_readers.rs"]
 mod native_readers;
 #[path = "../src/native_snapshot.rs"]
@@ -28,6 +30,8 @@ mod native_snapshot;
 mod native_time;
 #[path = "../src/net.rs"]
 mod net;
+#[path = "../src/notice.rs"]
+mod notice;
 #[path = "../src/poll_identity.rs"]
 mod poll_identity;
 #[path = "../src/provider_detection.rs"]
@@ -58,7 +62,6 @@ fn app() -> tauri::App<MockRuntime> {
     mock_builder()
         .plugin(activity::init())
         .plugin(rail::init())
-        .plugin(providers_plugin::init())
         .build(tauri::generate_context!())
         .expect("production capability context builds")
 }
@@ -120,20 +123,6 @@ fn assert_denied(label: &str, command: &str) {
         message.contains(command.split('|').nth(1).unwrap()),
         "{message}"
     );
-}
-
-#[test]
-fn activity_main_allowed() {
-    assert_allowed(
-        "main",
-        "plugin:activity|activity_snapshot",
-        json!({"sessions": [], "skippedFiles": 0, "inspectedEntriesLastTick": 0}),
-    );
-}
-
-#[test]
-fn activity_ungranted_window_denied() {
-    assert_denied("ungranted", "plugin:activity|activity_snapshot");
 }
 
 #[test]
@@ -301,8 +290,6 @@ fn rail_controls_allowed_through_production_acl() {
             .build()
             .unwrap();
         for (command, args) in [
-            ("rail_set_keep_open", json!({"keepOpen": false})),
-            ("rail_card_open", json!({"anchor": 24})),
             ("rail_card_close", json!({})),
             ("rail_set_visible", json!({"visible": false})),
         ] {
@@ -319,24 +306,6 @@ fn rail_controls_allowed_through_production_acl() {
         assert_eq!(snapshot["window"]["visible"], false);
         assert_eq!(snapshot["window"]["keepOpen"], false);
         assert_eq!(snapshot["window"]["cardOpen"], false);
-        // This reaches validation, proving the ACL granted it; no real monitor
-        // is queried or window shown by the mock application.
-        assert_eq!(
-            invoke_body(
-                &window,
-                "plugin:rail|rail_move_offset",
-                InvokeBody::Json(json!({"offset": -1}))
-            ),
-            Err(json!("The edge tab is fixed to the primary display"))
-        );
-        assert_eq!(
-            invoke_body(
-                &window,
-                "plugin:rail|rail_set_keep_open",
-                InvokeBody::Json(json!({"keepOpen": true}))
-            ),
-            Err(json!("The edge panel closes when the pointer leaves"))
-        );
     }
 }
 
@@ -345,9 +314,6 @@ fn rail_controls_denied_to_ungranted_and_tray_windows() {
     for label in ["ungranted", "tray"] {
         for command in [
             "rail_set_visible",
-            "rail_set_keep_open",
-            "rail_move_offset",
-            "rail_card_open",
             "rail_card_close",
         ] {
             assert_denied(label, &format!("plugin:rail|{command}"));
@@ -381,31 +347,20 @@ fn rail_ungranted_window_denied() {
 }
 
 #[test]
-fn providers_main_allowed() {
-    assert_allowed(
-        "main",
-        "plugin:providers|providers_catalog",
-        json!({"providers": []}),
-    );
-}
-
-#[test]
-fn providers_ungranted_window_denied() {
-    assert_denied("ungranted", "plugin:providers|providers_catalog");
-}
-
-#[test]
 fn rail_window_cannot_read_activity() {
     for label in ["rail", "rail-card"] {
-        for command in ["activity_snapshot", "activity_sessions"] {
-            assert_denied(label, &format!("plugin:activity|{command}"));
-        }
+        assert_denied(label, "plugin:activity|activity_sessions");
     }
 }
 
 #[test]
-fn rail_window_cannot_read_providers() {
-    assert_denied("rail", "plugin:providers|providers_catalog");
+fn retired_commands_have_no_grants() {
+    for command in ["activity|activity_snapshot", "rail|rail_set_keep_open",
+        "rail|rail_move_offset", "rail|rail_card_open", "providers|providers_catalog"] {
+        for label in ["main", "ungranted", "tray", "rail", "rail-card"] {
+            assert_denied(label, &format!("plugin:{command}"));
+        }
+    }
 }
 
 #[test]

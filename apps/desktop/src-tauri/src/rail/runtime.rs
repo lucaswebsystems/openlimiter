@@ -21,6 +21,12 @@ pub const PANEL_SHOWN_EVENT: &str = "edge-panel-shown";
 /// panel cancels its drag or closes its menu.
 pub const PANEL_RELEASE_EVENT: &str = "edge-panel-release";
 
+enum Tab {
+    Off,
+    Hidden,
+    Shown,
+}
+
 #[derive(Default)]
 struct Applied {
     rail: Option<(Rect, bool)>,
@@ -85,20 +91,20 @@ pub fn start<R: Runtime>(app: &AppHandle<R>) -> Result<(), String> {
             let (sender, receiver) = std::sync::mpsc::sync_channel(1);
             handle
                 .run_on_main_thread(move || {
-                    let mut is_visible = false;
+                    let mut tab = Tab::Hidden;
                     if let Ok(mut applied) = previous.lock() {
                         match tick(&app, &mut applied, refresh, reassert) {
-                            Ok(v) => is_visible = v,
+                            Ok(v) => tab = v,
                             Err(error) => eprintln!("Rail update: {error}"),
                         }
                     }
-                    let _ = sender.send(is_visible);
+                    let _ = sender.send(tab);
                 })
                 .ok()?;
             // Do not abandon the worker during sleep; timeouts just check exit.
             loop {
                 match receiver.recv_timeout(Duration::from_secs(1)) {
-                    Ok(shown) => return Some(shown),
+                    Ok(tab) => return Some(tab),
                     Err(RecvTimeoutError::Disconnected) => return None,
                     Err(_) if !running() => return None,
                     Err(_) => {}
@@ -110,15 +116,11 @@ pub fn start<R: Runtime>(app: &AppHandle<R>) -> Result<(), String> {
     Ok(())
 }
 
-/// The worker's loop, apart from the windows it drives: `tick(refresh,
-/// reassert)` runs one tick and says whether the tab is shown, or `None` once
-/// the runtime stopped. Shown, the tab ticks every 100 ms for the pointer.
-/// Hidden, it ticks once a second, and in between only a wake brings the next
-/// tick forward: the tab switched on, or a change the worker observes (a
-/// fullscreen window gone, the monitors changed). Any early tick enumerates
-/// the monitors again, so it never places the tab with the old layout.
+/// Shown, the tab tracks the pointer every 100 ms. Hidden by another window,
+/// it checks once a second or sooner when the desktop changes. Switched off,
+/// it waits for the switch alone. Every early tick refreshes the layout.
 fn run(
-    mut tick: impl FnMut(bool, bool) -> Option<bool>,
+    mut tick: impl FnMut(bool, bool) -> Option<Tab>,
     wake: &Receiver<()>,
     mut look: impl FnMut() -> Option<Look>,
 ) {
@@ -138,14 +140,19 @@ fn run(
         if reassert {
             last_topmost = Some(now);
         }
-        let Some(shown) = tick(refresh, reassert) else {
-            return;
-        };
-        changed = if shown {
-            woken(wake, Duration::from_millis(100));
-            false
-        } else {
-            wait_hidden(wake, &mut look)
+        changed = match tick(refresh, reassert) {
+            None => return,
+            Some(Tab::Off) => {
+                if wake.recv().is_err() {
+                    return;
+                }
+                true
+            }
+            Some(Tab::Shown) => {
+                woken(wake, Duration::from_millis(100));
+                false
+            }
+            Some(Tab::Hidden) => wait_hidden(wake, &mut look),
         };
     }
 }
@@ -322,7 +329,7 @@ fn tick<R: Runtime>(
     applied: &mut Applied,
     refresh: bool,
     reassert: bool,
-) -> Result<bool, String> {
+) -> Result<Tab, String> {
     let rail = app
         .get_webview_window("rail")
         .ok_or("Rail window missing")?;
@@ -331,7 +338,8 @@ fn tick<R: Runtime>(
         .ok_or("Rail card window missing")?;
     let state = app.state::<RailState>();
     let mut inner = state.inner.lock().map_err(|_| "Rail state unavailable")?;
-    if refresh {
+    let enabled = inner.preferences.visible;
+    if enabled && refresh {
         #[cfg(windows)]
         {
             inner.monitors = super::windows::monitors();
@@ -345,14 +353,16 @@ fn tick<R: Runtime>(
             inner.monitors = linux::monitors();
         }
     }
-    let Some(monitor) = placement::select(&inner.monitors, &inner.preferences.monitor_id).cloned()
+    let Some(monitor) = placement::select(&inner.monitors, &inner.preferences.monitor_id)
+        .filter(|_| enabled)
+        .cloned()
     else {
         drop(inner);
         apply(&rail, Rect::default(), false)?;
         apply(&card, Rect::default(), false)?;
         applied.rail = None;
         announce(app, applied.card.take().map(|(_, shown)| shown), false);
-        return Ok(false);
+        return Ok(if enabled { Tab::Hidden } else { Tab::Off });
     };
     // Top/bottom geometry is tested but secondary edges remain disabled in this unit.
     let edge = Edge::Left;
@@ -396,7 +406,7 @@ fn tick<R: Runtime>(
         p.offset(&monitor.id),
         inner.behavior.unfolded,
     );
-    let visible = p.visible && !fullscreen;
+    let visible = !fullscreen;
     let card_bounds = placement::card(
         &monitor,
         edge,
@@ -419,14 +429,16 @@ fn tick<R: Runtime>(
     if escape_to_panel || menu_let_go {
         let _ = app.emit_to(EventTarget::webview_window("rail-card"), PANEL_RELEASE_EVENT, ());
     }
-    Ok(visible)
+    Ok(if visible { Tab::Shown } else { Tab::Hidden })
 }
 
-/// Tell the panel it was shown or hidden, only when that changed. Called on
+/// Tell the panel and its tab it was shown or hidden, only when that changed. Called on
 /// the main thread after the lock is released; it creates nothing.
 fn announce<R: Runtime>(app: &AppHandle<R>, before: Option<bool>, shown: bool) {
     if before.unwrap_or(false) != shown {
-        let _ = app.emit_to(EventTarget::webview_window("rail-card"), PANEL_SHOWN_EVENT, shown);
+        for window in ["rail", "rail-card"] {
+            let _ = app.emit_to(EventTarget::webview_window(window), PANEL_SHOWN_EVENT, shown);
+        }
     }
 }
 
@@ -919,7 +931,7 @@ mod wake_tests {
         run(
             |refresh, _reassert| {
                 recorded.push((started.elapsed(), refresh));
-                (recorded.len() < ticks).then_some(false)
+                (recorded.len() < ticks).then_some(Tab::Hidden)
             },
             wake,
             || {
@@ -958,6 +970,23 @@ mod wake_tests {
     }
 
     #[test]
+    fn a_disabled_tab_waits_for_the_wake_without_looking() {
+        let (wake, woken) = std::sync::mpsc::sync_channel(1);
+        wake.send(()).unwrap();
+        let mut ticks = 0;
+        run(
+            |refresh, _| {
+                assert!(refresh);
+                ticks += 1;
+                (ticks == 1).then_some(Tab::Off)
+            },
+            &woken,
+            || panic!("disabled tab looked at the desktop"),
+        );
+        assert_eq!(ticks, 2);
+    }
+
+    #[test]
     fn a_quiet_hidden_tab_ticks_once_a_second() {
         let (_wake, woken) = std::sync::mpsc::sync_channel(1);
         let ticks = hidden_ticks(&woken, |_| seen(false, 1920), 2);
@@ -972,7 +1001,7 @@ mod wake_tests {
         run(
             |refresh, _reassert| {
                 ticks.push(refresh);
-                (ticks.len() < 3).then_some(true)
+                (ticks.len() < 3).then_some(Tab::Shown)
             },
             &woken,
             || -> Option<Look> { panic!("a shown tab is observed by its own ticks") },

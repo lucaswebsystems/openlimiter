@@ -195,6 +195,7 @@ pub fn set_claude_poll_enabled(
     setting: tauri::State<'_, ClaudePollSetting>,
     app: tauri::AppHandle,
 ) -> Result<bool, String> {
+    let wake = app.clone();
     setting.set_and_poll(enabled, || {
         tauri::async_runtime::spawn(async move {
             let multi_account = crate::pro::multi_account_enabled(
@@ -205,6 +206,7 @@ pub fn set_claude_poll_enabled(
             let _ = app.emit(crate::collector_runtime::COLLECTOR_UPDATED_EVENT, ());
         });
     })?;
+    crate::desktop_view::wake(&wake);
     Ok(setting.enabled())
 }
 

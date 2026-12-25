@@ -1,6 +1,6 @@
 "use client";
 
-import type { SupabaseClient } from "@supabase/supabase-js";
+import type { SupabaseClient } from "@/lib/account-sdk";
 import { useTranslations } from "next-intl";
 import { useEffect, useState } from "react";
 import { readExpiredProSummary, type ProExpiredSummary } from "@/lib/pro";

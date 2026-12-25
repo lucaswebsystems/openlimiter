@@ -98,10 +98,10 @@ describe("statusline ingestion by host", () => {
       await select("fixture-b");
       return JSON.stringify(claudeFixture(FIXTURE_NOW));
     } });
-    let cache = await readSnapshotCache(directory);
+    let cache = await readSnapshotCache(directory, undefined, [], Date.parse(FIXTURE_NOW));
     expect(cache.ok && cache.snapshots.every(row => row.accountId === opaqueAccountId("CLAUDE", "fixture-a"))).toBe(true);
     await runCli(["statusline", "--host", "claude"], { ...options, readStandardInput: async () => JSON.stringify(claudeFixture(FIXTURE_NOW)) });
-    cache = await readSnapshotCache(directory);
+    cache = await readSnapshotCache(directory, undefined, [], Date.parse(FIXTURE_NOW));
     expect(cache.ok && new Set(cache.snapshots.map(row => row.accountId))).toEqual(new Set([opaqueAccountId("CLAUDE", "fixture-a"), opaqueAccountId("CLAUDE", "fixture-b")]));
   });
   /*
@@ -128,7 +128,7 @@ describe("statusline ingestion by host", () => {
       stateDirectory: directory, homeDirectory: home, environment, platform: "linux", now: () => FIXTURE_NOW,
       readStandardInput: async () => JSON.stringify(claudeFixture(FIXTURE_NOW))
     });
-    const cache = await readSnapshotCache(directory);
+    const cache = await readSnapshotCache(directory, undefined, [], Date.parse(FIXTURE_NOW));
     return cache.ok ? cache.snapshots.filter(row => row.provider === "CLAUDE").map(row => row.accountId) : [];
   }
 

@@ -104,6 +104,7 @@
      success is green, in the same pair the meters use. */
   --color-band-red-subtle: var(--ol-band-red-subtle);
   --color-band-red-label: var(--ol-band-red-label);
+  --color-band-red-fill: var(--ol-band-red-fill);
   --color-band-green-subtle: var(--ol-band-green-subtle);
   --color-band-green-label: var(--ol-band-green-label);
 }
@@ -151,7 +152,7 @@
   --ol-provider-microsoft-green: #7fba00;
   --ol-provider-microsoft-blue: #00a4ef;
   --ol-provider-microsoft-yellow: #ffb900;
-  --ol-font-heading: var(--ol-font-baloo, "Baloo 2"), ui-sans-serif, system-ui, -apple-system, sans-serif;
+  --ol-font-heading: ui-sans-serif, system-ui, -apple-system, sans-serif;
   --ol-font-sans: var(--ol-font-inter, "Inter"), ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;
   --ol-font-mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
 
@@ -283,42 +284,6 @@ body {
 .ol-provider-glyph[data-provider="GROK"] {
   color: var(--ol-provider-grok);
 }
-.ol-provider-glyph[data-provider="KIMI"] {
-  color: var(--ol-provider-kimi);
-}
-.ol-provider-glyph[data-provider="DEEPSEEK"] {
-  color: var(--ol-provider-deepseek);
-}
-
-/* Live Pulse Dot and Ring Animation */
-.ol-live-pulse-dot {
-  display: inline-block;
-  width: 0.5rem; /* 8px */
-  height: 0.5rem; /* 8px */
-  border-radius: var(--ol-radius-pill);
-  background-color: var(--ol-live);
-  box-shadow: 0 0 0 2px color-mix(in srgb, var(--ol-live) 25%, transparent),
-    0 0 8px var(--ol-live);
-  animation: olLivePulse 2000ms ease-in-out infinite;
-}
-
-@keyframes olLivePulse {
-  0%, 100% {
-    transform: scale(1);
-    opacity: 0.85;
-  }
-  50% {
-    transform: scale(1.18);
-    opacity: 1;
-    box-shadow: 0 0 0 4px color-mix(in srgb, var(--ol-live) 35%, transparent),
-      0 0 12px var(--ol-live);
-  }
-}
-
-.ol-ring-progress {
-  transition: stroke-dashoffset var(--ol-motion-base) var(--ol-ease-out),
-    stroke var(--ol-motion-fast) var(--ol-ease-out);
-}
 
 /* Keyboard focus. Interactive elements never drop the indicator, they replace
    it with an accent outline that reads clearly on either theme. Use the inset
@@ -385,6 +350,36 @@ body:has(main[data-quiet-chrome]) {
 
 body:has(main[data-quiet-chrome]) .announce-bar,
 body:has(main[data-quiet-chrome]) .locale-offer {
+  display: none;
+}
+
+/* The browser's own progress element on the meters' track. The page reset touches its border, which ends the native look. */
+.ol-progress {
+  appearance: none;
+  display: block;
+  width: 100%;
+  height: 0.5rem;
+  overflow: hidden;
+  border-radius: 9999px;
+  background: var(--ol-track);
+}
+
+.ol-progress::-webkit-progress-bar {
+  background: transparent;
+}
+
+.ol-progress::-webkit-progress-value {
+  border-radius: 9999px;
+  background: var(--ol-primary);
+}
+
+.ol-progress::-moz-progress-bar {
+  border-radius: 9999px;
+  background: var(--ol-primary);
+}
+
+/* The confirmation of a deleted account stands alone, without the head that sells the plan. */
+main:has([data-account-removed]) > header {
   display: none;
 }
 
@@ -481,6 +476,12 @@ body:has(main[data-quiet-chrome]) .locale-offer {
 
 .ol-switch:hover {
   color: var(--ol-heading);
+}
+
+@media (pointer: coarse) {
+  .ol-switch {
+    min-height: var(--ol-control-height-touch);
+  }
 }
 
 .ol-switch-track {

@@ -7,9 +7,9 @@ use std::{
 };
 use tauri::Manager;
 
-use crate::provider_detection::MAX_DIRECTORY_ENTRIES;
+use crate::provider_detection::{MAX_DIRECTORY_ENTRIES, PENDING_LOGIN_MARKER};
 
-pub(crate) const LOGIN_MARKER: &str = ".openlimiter-login";
+const LOGIN_MARKER: &str = ".openlimiter-login";
 const STUB: &[u8] = b"{\"stub\":true}";
 
 fn real(root: &Path, path: &Path) -> bool {
@@ -74,7 +74,10 @@ pub(crate) fn remove_login_home(home: &Path, startup: Option<SystemTime>) -> boo
     {
         return false;
     }
-    let marker = home.join(LOGIN_MARKER);
+    let mut marker = home.join(PENDING_LOGIN_MARKER);
+    if startup.is_some() && !marker.exists() {
+        marker = home.join(LOGIN_MARKER);
+    }
     if !real(root, &marker) { return false; }
     let Ok(meta) = fs::symlink_metadata(&marker) else { return false };
     if !meta.is_file() || meta.len() != 0 { return false; }
@@ -97,6 +100,17 @@ pub(crate) fn remove_login_home(home: &Path, startup: Option<SystemTime>) -> boo
 pub struct Counts {
     pub folders: usize,
     pub temporary_files: usize,
+}
+
+/// The name every atomic write here and in the terminal gives its temporary
+/// file: `<target>.json.<process>.<fresh id>.tmp`. A writer that was stopped
+/// halfway leaves one behind, whatever its target was.
+fn is_temporary_name(name: &str) -> bool {
+    let mut parts = name.rsplitn(4, '.');
+    parts.next() == Some("tmp")
+        && parts.next().is_some_and(|id| uuid::Uuid::try_parse(id).is_ok())
+        && parts.next().is_some_and(|process| process.parse::<u32>().is_ok())
+        && parts.next().is_some_and(|target| target.ends_with(".json"))
 }
 
 pub fn cleanup(root: &Path, references: &[PathBuf], now: SystemTime) -> Counts {
@@ -139,6 +153,16 @@ pub fn cleanup(root: &Path, references: &[PathBuf], now: SystemTime) -> Counts {
                 {
                     continue;
                 }
+                // Signed in, then closed before the app took the login over: finish it now.
+                // A cancelled login has no credential left.
+                let (pending, credential) = (path.join(PENDING_LOGIN_MARKER), path.join("auth.json"));
+                if real(&root, &pending)
+                    && real(&root, &credential)
+                    && fs::symlink_metadata(&credential).is_ok_and(|meta| meta.is_file() && meta.len() > 0)
+                {
+                    let _ = fs::remove_file(pending);
+                    continue;
+                }
                 let Ok(children) = fs::read_dir(&path)
                     .and_then(|entries| entries.take(2).collect::<Result<Vec<_>, _>>())
                 else {
@@ -150,7 +174,7 @@ pub fn cleanup(root: &Path, references: &[PathBuf], now: SystemTime) -> Counts {
                     }
                 } else if children.len() == 1 {
                     let file = children[0].path();
-                    if children[0].file_name() == LOGIN_MARKER {
+                    if children[0].file_name() == LOGIN_MARKER || children[0].file_name() == PENDING_LOGIN_MARKER {
                         if remove_login_home(&path, Some(now)) { counts.folders += 1; }
                         continue;
                     }
@@ -187,14 +211,7 @@ pub fn cleanup(root: &Path, references: &[PathBuf], now: SystemTime) -> Counts {
         for entry in entries.take(MAX_DIRECTORY_ENTRIES).flatten() {
             let name = entry.file_name();
             let name = name.to_string_lossy();
-            if !["openlimiter-cache.json.", "openlimiter-providers.json.", "openlimiter-agent-context.json."]
-                .iter()
-                .any(|prefix| {
-                    name.starts_with(prefix)
-                        && name.len() > prefix.len() + 4
-                        && name.ends_with(".tmp")
-                })
-            {
+            if !is_temporary_name(&name) {
                 continue;
             }
             let path = entry.path();
@@ -256,9 +273,13 @@ pub fn run(app: &tauri::AppHandle) {
         references.push(home);
     }
     // Connection records contain no filesystem roots. Retain any named managed folder as a conservative exclusion.
-    let Ok(connections) = app.state::<crate::connections::ConnectionsStore>().list() else {
+    let secrets = app.state::<crate::credentials::KeyringStore>();
+    let Ok(connections) = app.state::<crate::connections::ConnectionsStore>().list_resolved(secrets.inner()) else {
         return;
     };
+    let aliases = crate::data_rules::saved_policy(
+        &connections, secrets.inner(), &mut Default::default(),
+    );
     for connection in connections {
         for id in [
             Some(connection.id),
@@ -275,7 +296,7 @@ pub fn run(app: &tauri::AppHandle) {
     }
     let counts = cleanup(&root, &references, SystemTime::now());
     let writer = app.state::<std::sync::Arc<crate::cache_write::CacheWriter>>();
-    let pruned = crate::native_snapshot::prune_cache(&writer, crate::connections::now_epoch_ms())
+    let pruned = crate::native_snapshot::prune_cache(&writer, crate::connections::now_epoch_ms(), &aliases)
         .unwrap_or(0);
     eprintln!(
         "OpenLimiter startup cleanup: folders={}, temporary_files={}, cache_rows={}",
@@ -286,6 +307,20 @@ pub fn run(app: &tauri::AppHandle) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_login_finished_as_the_app_closed_is_taken_over_at_the_next_start() {
+        let dir = crate::test_support::TempDir::new();
+        let home = dir.path().join("accounts/codex").join("a".repeat(32));
+        fs::create_dir_all(&home).unwrap();
+        fs::write(home.join(PENDING_LOGIN_MARKER), "").unwrap();
+        fs::write(home.join("auth.json"), r#"{"tokens":{}}"#).unwrap();
+        cleanup(dir.path(), &[home.join("auth.json")], SystemTime::now());
+        assert!(home.join(PENDING_LOGIN_MARKER).exists(), "an open login was touched");
+        cleanup(dir.path(), &[], SystemTime::now());
+        assert!(!home.join(PENDING_LOGIN_MARKER).exists());
+        assert!(home.join("auth.json").exists());
+    }
 
     #[test]
     fn a_missing_credential_reference_still_protects_its_home() {
@@ -394,12 +429,15 @@ mod tests {
         let root = crate::test_support::TempDir::new();
         let now = SystemTime::now();
         let cases = [
-            ("openlimiter-cache.json.old.tmp", 3601, true),
-            ("openlimiter-providers.json.old.tmp", 3601, true),
-            ("openlimiter-agent-context.json.old.tmp", 3601, true),
-            ("openlimiter-cache.json.equal.tmp", 3600, false),
-            ("openlimiter-cache.json.new.tmp", 59, false),
-            ("other.json.old.tmp", 7200, false),
+            ("openlimiter-agent-context.json.11540.0b0e6a6e-4a54-4c0e-9d0f-2f6f3a1f7c01.tmp", 3601, true),
+            ("openlimiter-statusline-failure.json.28.0b0e6a6e-4a54-4c0e-9d0f-2f6f3a1f7c02.tmp", 3601, true),
+            ("request-policy.json.9.0b0e6a6e-4a54-4c0e-9d0f-2f6f3a1f7c03.tmp", 3601, true),
+            ("openlimiter-cache.json.9.0b0e6a6e-4a54-4c0e-9d0f-2f6f3a1f7c04.tmp", 3600, false),
+            ("openlimiter-cache.json.9.0b0e6a6e-4a54-4c0e-9d0f-2f6f3a1f7c05.tmp", 59, false),
+            ("openlimiter-cache.json", 7200, false),
+            ("notes.tmp", 7200, false),
+            ("notes.json.old.tmp", 7200, false),
+            ("notes.0b0e6a6e-4a54-4c0e-9d0f-2f6f3a1f7c06.tmp", 7200, false),
         ];
         for (name, age, _) in cases {
             let file = fs::File::create(root.path().join(name)).unwrap();

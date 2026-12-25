@@ -7,6 +7,7 @@ import {
   mergeAuthoritativeSnapshotCache,
   readSnapshotCache,
   recordAcquisitionAvailability,
+  runCommandWithWindowsShim,
   writeSnapshotCache,
   type Snapshot
 } from "@openlimiter/core";
@@ -94,7 +95,7 @@ describe("agent context snapshot policy", () => {
     created.push(directory);
     const now = "2026-09-01T12:00:00.000Z";
     await recordAcquisitionAvailability("CODEX", availability, now, retryAt, directory);
-    const cached = await readSnapshotCache(directory);
+    const cached = await readSnapshotCache(directory, undefined, [], Date.parse(now));
     expect(cached.ok).toBe(true);
     if (!cached.ok) return;
     await writeAgentContextSnapshot(cached.snapshots, directory, now, ["CODEX"]);
@@ -152,7 +153,8 @@ function configPath(agent: Exclude<AgentId, "grok">, home: string): string {
   return path.join(home, ".config", "opencode", "plugins", "openlimiter.js");
 }
 
-async function seed(agent: Exclude<AgentId, "grok">, home: string): Promise<string> {
+async function seed(agent: Exclude<AgentId, "grok">, options: HookInstallOptions): Promise<string> {
+  const home = options.homeDirectory;
   const file = configPath(agent, home);
   await mkdir(path.dirname(file), { recursive: true });
   let contents: string;
@@ -164,8 +166,9 @@ async function seed(agent: Exclude<AgentId, "grok">, home: string): Promise<stri
       ""
     ].join("\n");
   } else if (agent === "opencode") {
-    contents = "// openlimiter experimental hook v1\n// prior managed plugin\n";
+    await changeAgentHookFixture(agent, "install", { ...options, detectedVersion: "1.18.11" });
     await writeFile(path.join(path.dirname(file), "unrelated.js"), "export const keep = true;\n");
+    return readFile(file, "utf8");
   } else if (agent === "antigravity") {
     contents = JSON.stringify({
       "existing-antigravity-hook": {
@@ -203,6 +206,20 @@ describe("hook configuration mutation", () => {
     expect(JSON.parse(await readFile(file, "utf8"))).toEqual(original);
   });
 
+  it.each(["install", "uninstall"] as const)("leaves an edited OpenCode plugin and its old backup intact on %s", async action => {
+    const options = { ...await fixtureOptions(), environment: { OPENLIMITER_EXPERIMENTAL_OPENCODE: "1" }, detectedVersion: "1.18.11" };
+    const file = configPath("opencode", options.homeDirectory);
+    expect((await changeAgentHook("opencode", "install", options)).changed).toBe(true);
+    const edited = await readFile(file, "utf8") + "export const mine = true;\n";
+    await writeFile(file + ".openlimiter.bak", "older");
+    await writeFile(file, edited);
+    const result = await changeAgentHook("opencode", action, options);
+    expect(result.changed).toBe(false);
+    expect(result.message).toContain(file);
+    expect(await readFile(file, "utf8")).toBe(edited);
+    expect(await readFile(file + ".openlimiter.bak", "utf8")).toBe("older");
+  });
+
   it("quotes Windows arguments with spaces, quotes, Unicode, and trailing slashes", () => {
     expect(quoteHookArgument("plain", "win32")).toBe("plain");
     expect(quoteHookArgument("C:\\Program Files\\OpenLimiter\\node.exe", "win32"))
@@ -218,7 +235,7 @@ describe("hook configuration mutation", () => {
   ] as const) {
     it(agent + " installs and uninstalls idempotently while preserving unrelated config", async () => {
       const options = await fixtureOptions();
-      const original = await seed(agent, options.homeDirectory);
+      const original = await seed(agent, options);
       const first = await changeAgentHookFixture(agent, "install", options);
       const second = await changeAgentHookFixture(agent, "install", options);
       expect(first).toMatchObject({ supported: true, changed: true });
@@ -381,6 +398,77 @@ describe("hook configuration mutation", () => {
     const result = await changeAgentHookFixture("codex", "install", options);
     expect(result).toMatchObject({ supported: false, changed: false });
     expect(await readFile(path.join(outside, "hooks.json"), "utf8")).toBe("{}");
+  });
+
+  it.skipIf(process.platform !== "win32")("reads the version of an agent installed as a .cmd program", async () => {
+    const root = await mkdtemp(path.join(await scratchRoot(), "openlimiter-shim-"));
+    created.push(root);
+    const directory = path.join(root, "npm & tools");
+    await mkdir(directory);
+    const executable = path.join(directory, "gemini.cmd");
+    await writeFile(executable, "@echo 1.2.3 %1\r\n");
+    const environment = { ...process.env, PATH: directory, Path: directory, PATHEXT: ".EXE;.CMD" };
+    expect(await detectAgentInstallation("gemini", {
+      environment,
+      // The product allows one second, which a loaded test machine can miss.
+      runCommand: (command, argumentsList) => runCommandWithWindowsShim(
+        command, argumentsList, { windowsHide: true, timeout: 15_000, shell: false }, "win32", environment
+      )
+    })).toMatchObject({ version: "1.2.3", executable });
+  });
+
+  it.each([
+    ["claude", "CLAUDE_CONFIG_DIR", "2.1.258"],
+    ["codex", "CODEX_HOME", "0.152.0"]
+  ] as const)("%s installs, reads, repairs and uninstalls in the profile %s names", async (agent, variable, detectedVersion) => {
+    const base = { ...await fixtureOptions(), detectedVersion };
+    const outside = await mkdtemp(path.join(await scratchRoot(), "openlimiter-profile-"));
+    created.push(outside);
+    // Not created yet, like the first run of a new profile.
+    const profile = path.join(outside, "work profile");
+    const options = { ...base, environment: { [variable]: profile } };
+    const file = path.join(profile, path.basename(configPath(agent, base.homeDirectory)));
+    expect(await changeAgentHook(agent, "uninstall", options)).toMatchObject({ supported: true, changed: false });
+    expect(await readAgentHookStatus(agent, options)).toEqual({ configPath: file, installed: false });
+    expect(await changeAgentHook(agent, "install", options)).toMatchObject({ supported: true, changed: true, configPath: file });
+    expect(await readAgentHookStatus(agent, options)).toEqual({ configPath: file, installed: true });
+    expect(await readAgentHookStatus(agent, { homeDirectory: base.homeDirectory })).toMatchObject({ installed: false });
+    expect(await changeAgentHook(agent, "install", { ...options, existingOnly: true })).toMatchObject({ supported: true, changed: false });
+    expect(await changeAgentHook(agent, "uninstall", options)).toMatchObject({ supported: true, changed: true, configPath: file });
+    expect(await readFile(file, "utf8")).not.toContain("openlimiter-v1");
+    // The default folder was never the profile in use.
+    await expect(stat(path.dirname(configPath(agent, base.homeDirectory)))).rejects.toMatchObject({ code: "ENOENT" });
+  });
+
+  it("finds and removes an install an earlier release left in the default folder", async () => {
+    const base = { ...await fixtureOptions(), detectedVersion: "2.1.258" };
+    const earlier = configPath("claude", base.homeDirectory);
+    expect(await changeAgentHook("claude", "install", base)).toMatchObject({ changed: true, configPath: earlier });
+    const before = await readFile(earlier, "utf8");
+    const profile = path.join(base.homeDirectory, "work");
+    const options = { ...base, environment: { CLAUDE_CONFIG_DIR: profile } };
+    const file = path.join(profile, "settings.json");
+    expect(await readAgentHookStatus("claude", options)).toEqual({ configPath: file, installed: false, earlierPath: earlier });
+    // Another profile may still use the default folder: only an uninstall touches it.
+    expect(await changeAgentHook("claude", "install", options)).toMatchObject({ changed: true, configPath: file });
+    expect(await readFile(earlier, "utf8")).toBe(before);
+    expect(await changeAgentHook("claude", "uninstall", options)).toMatchObject({ changed: true, configPath: file, earlierPath: earlier });
+    for (const cleaned of [file, earlier]) expect(await readFile(cleaned, "utf8")).not.toContain("openlimiter-v1");
+    expect(await changeAgentHook("claude", "uninstall", options)).toMatchObject({ supported: true, changed: false });
+    // The variable may simply name the default folder: then there is no earlier install to speak of.
+    const same = { ...base, environment: { CLAUDE_CONFIG_DIR: path.dirname(earlier) } };
+    expect(await changeAgentHook("claude", "install", same)).toMatchObject({ changed: true, configPath: earlier });
+    expect(await readAgentHookStatus("claude", same)).toEqual({ configPath: earlier, installed: true });
+  });
+
+  it("refuses a profile folder that is not an absolute path", async () => {
+    const options = { ...await fixtureOptions(), detectedVersion: "2.1.258", environment: { CLAUDE_CONFIG_DIR: "work" } };
+    for (const action of ["install", "uninstall"] as const) {
+      expect(await changeAgentHook("claude", action, options)).toMatchObject({
+        supported: false, changed: false, configPath: null, message: "CLAUDE_CONFIG_DIR must be an absolute path."
+      });
+    }
+    await expect(stat(path.join(options.homeDirectory, ".claude"))).rejects.toMatchObject({ code: "ENOENT" });
   });
 
   it("does not create a provider directory when an absent hook is uninstalled", async () => {

@@ -14,6 +14,7 @@ import {
   PHONE_LAST_BARS_KEY,
   PHONE_PAIRING_GENERATION_KEY,
   endPhoneSession,
+  establishPhoneSession,
   readPhonePairMeta,
   readPhoneLastBars,
   requestPhoneRead,
@@ -113,10 +114,48 @@ describe("the paired phone display cache", () => {
 
   it("clears the pairing and cached bars when a read is revoked", async () => {
     writePhoneLastBars(body);
-    vi.stubGlobal("fetch", vi.fn(async () => new Response(null, { status: 403 })));
+    vi.stubGlobal("fetch", vi.fn(async () => Response.json({ error: "revoked" }, { status: 403 })));
     await expect(requestPhoneRead()).resolves.toEqual({ kind: "revoked" });
     expect(readPhonePairMeta()).toBeNull();
     expect(localStorage.getItem(PHONE_LAST_BARS_KEY)).toBeNull();
+  });
+
+  it("a missed replacement cannot turn a late read into an unpair", async () => {
+    let finish!: (response: Response) => void;
+    vi.stubGlobal("fetch", vi.fn(async (input) => String(input).endsWith("session")
+      ? new Response(null, { status: 503 })
+      : new Promise<Response>((resolve) => { finish = resolve; })));
+    const late = requestPhoneRead();
+    const replacement = await establishPhoneSession({
+      token: "new", expiresAt: Date.now() / 1000 + 86_400,
+      refreshCredential: "new-refresh", refreshExpiresAt: Date.now() / 1000 + 30 * 86_400,
+    }, "Next");
+    expect(replacement).toBe(false);
+    finish(Response.json({ body }));
+    await expect(late).resolves.toEqual({ kind: "superseded" });
+    expect(readPhonePairMeta()?.label).toBe("Test phone");
+    expect(readPhoneLastBars()).toBeNull();
+  });
+
+  it("clears the pair even if taking the replacement lease throws", async () => {
+    const pair = { token: "delivered", expiresAt: Date.now() / 1000 + 60,
+      refreshCredential: "refresh", refreshExpiresAt: Date.now() / 1000 + 3600 };
+    const id = vi.spyOn(crypto, "randomUUID").mockImplementation(() => { throw new Error("offline"); });
+    try {
+      await expect(establishPhoneSession(pair, "Phone")).rejects.toThrow("offline");
+      expect(pair).toMatchObject({ token: "", refreshCredential: "" });
+    } finally { id.mockRestore(); }
+  });
+
+  it.each(["lost", "refused", "accepted"])("clears both credentials when a handoff is %s", async result => {
+    const pair = { token: "delivered", expiresAt: Date.now() / 1000 + 60,
+      refreshCredential: "refresh", refreshExpiresAt: Date.now() / 1000 + 3600 };
+    vi.stubGlobal("fetch", vi.fn(async () => {
+      if (result === "lost") throw new Error("offline");
+      return Response.json({ ok: result === "accepted" }, { status: result === "refused" ? 403 : 200 });
+    }));
+    expect(await establishPhoneSession(pair, "Phone")).toBe(result === "accepted");
+    expect(pair).toMatchObject({ token: "", refreshCredential: "" });
   });
 
   it("reads normally after a reload abandoned a replacement in this tab", async () => {
@@ -198,7 +237,10 @@ describe("the paired phone shell", () => {
 
   it("traps focus in the gear sheet and unpairs from its action", async () => {
     writePhonePairMeta({ label: "Test phone", expiresAt: Date.now() / 1000 + 3600 });
-    vi.stubGlobal("fetch", vi.fn(async () => new Response(null, { status: 204 })));
+    let answer!: () => void;
+    vi.stubGlobal("fetch", vi.fn(() => new Promise<Response>((resolve) => {
+      answer = () => resolve(Response.json({ ok: true, freed: true }));
+    })));
     const unpaired = vi.fn();
     render(createElement("header", null, createElement(PhoneSettings, { label: "Test phone", onUnpaired: unpaired })));
     const gear = container.querySelector<HTMLButtonElement>(".ol-phone-gear")!;
@@ -206,6 +248,7 @@ describe("the paired phone shell", () => {
     const dialog = document.querySelector<HTMLElement>('[role="dialog"]')!;
     expect(container.querySelector('[role="dialog"]')).toBeNull();
     expect(dialog.parentElement).toBe(document.body.querySelector(".ol-sheet-backdrop"));
+    expect(dialog.querySelector("select")?.options).toHaveLength(5);
     const buttons = dialog.querySelectorAll<HTMLButtonElement>("button:not(:disabled)");
     const first = buttons[0]!;
     const last = buttons[buttons.length - 1]!;
@@ -214,7 +257,12 @@ describe("the paired phone shell", () => {
     expect(document.activeElement).toBe(first);
     const unpair = [...buttons].find((button) => button.textContent === messages.hub.phoneSettings.unpair)!;
     await act(async () => { unpair.click(); await Promise.resolve(); });
-    expect(unpaired).toHaveBeenCalledOnce();
+    // Nothing is forgotten before the server answered.
+    expect(unpaired).not.toHaveBeenCalled();
+    expect(readPhonePairMeta()).not.toBeNull();
+    expect(unpair.textContent).toBe(messages.hub.phoneSettings.unpairing);
+    await act(async () => { answer(); await new Promise((resolve) => setTimeout(resolve)); });
+    expect(unpaired).toHaveBeenCalledExactlyOnceWith(true);
     expect(readPhonePairMeta()).toBeNull();
   });
 

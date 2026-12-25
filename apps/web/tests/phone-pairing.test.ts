@@ -1,15 +1,20 @@
-import { createElement } from "react";
+import { createElement, Profiler } from "react";
 import { readFileSync } from "node:fs";
 import { NextRequest } from "next/server";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import PhoneButton from "@/app/app/phone-button";
-import PairPage from "@/app/app/pair/page";
+import PairPage from "@/app/app/[locale]/pair/page";
 import { PairFlow } from "@/app/app/pair/pair-flow";
+import { RegisterServiceWorker } from "@/app/app/register-service-worker";
+import { DeviceView } from "@/app/app/device-view";
+import { readDeviceSession, writeDeviceSession } from "@/lib/device-session";
 import { detectInstallPath, InstallControl } from "@/app/app/install";
 import { DELETE as sessionDelete, POST as sessionPost } from "@/app/app/pair/api/session/route";
 import { POST as renewPost } from "@/app/app/pair/api/renew/route";
 import { POST as readPost } from "@/app/app/pair/api/read/route";
 import {
+  PHONE_LAST_BARS_KEY,
+  PHONE_PAIRING_GENERATION_KEY,
   PHONE_PAIR_META_KEY,
   PHONE_REFRESH_COOKIE,
   PHONE_RENEW_GRACE_SECONDS,
@@ -22,12 +27,16 @@ import {
   readPhoneBars,
   readPhonePairMeta,
   readCurrentPhoneBars,
+  readPhoneLastBars,
   renewPhonePair,
+  writePhoneLastBars,
+  writePhonePairMeta,
   type PhonePair,
 } from "@/lib/phone-session";
 import { errorCorrectionCodewords, encodeQr, qrSize, MAX_QR_VERSION } from "@/lib/qr";
 import { serialPoll } from "@/lib/serial-poll";
 import { meterRowOf } from "@/lib/device-snapshots";
+import { proChosenPlan } from "@/lib/pro";
 import { all, byText, findByText, flush, messages, render, type Mounted } from "./render";
 
 /**
@@ -41,6 +50,8 @@ import { all, byText, findByText, flush, messages, render, type Mounted } from "
  * scripted answers, so a state asserted on screen is a state the server
  * could have produced and nothing else.
  */
+
+vi.mock("@/app/app/app-messages", () => ({ AppMessages: ({ children }: { children: React.ReactNode }) => children }));
 
 vi.mock("@/i18n/navigation", async () => {
   const { createElement: element } = await import("react");
@@ -57,7 +68,7 @@ vi.mock("@/i18n/navigation", async () => {
 vi.mock("next-intl", async () => {
   const catalog = (await import("../messages/en.json")).default as Record<string, unknown>;
   return {
-    useLocale: () => "en",
+    useLocale: vi.fn(() => "en"),
     useTranslations: (namespace: string) => (key: string, values?: Record<string, unknown>) => {
       const path = `${namespace}.${key}`.split(".");
       let node: unknown = catalog;
@@ -621,26 +632,90 @@ describe("the session route: the only place a secret becomes a cookie", () => {
   });
 
   it("clears both cookies on DELETE", async () => {
-    const response = await sessionDelete();
+    const fetched = vi.fn();
+    vi.stubGlobal("fetch", fetched);
+    const response = await sessionDelete(jsonRequest("https://openlimiter.com/app/pair/api/session"));
+    expect(response.cookies.get(PHONE_TOKEN_COOKIE)?.value).toBe("");
+    expect(response.cookies.get(PHONE_REFRESH_COOKIE)?.value).toBe("");
+    expect(fetched).not.toHaveBeenCalled();
+  });
+
+  /* The last three are the server before this release, a credential it no longer
+     knows, and no server at all: the phone forgets in every one of them, and
+     only the first answer may say that the account has its place back. */
+  it.each([
+    ["the server freed the place", () => Response.json({ unpaired: true }), true],
+    ["the server does not know the action", () => Response.json({ error: "unknown action" }, { status: 400 }), false],
+    ["the credential is spent", () => Response.json({ error: "refresh credential invalid" }, { status: 401 }), false],
+    ["the server cannot be reached", () => { throw new TypeError("offline"); }, false],
+  ] as const)("tells the server before it forgets: %s", async (_case, answer, freed) => {
+    const sent: Record<string, unknown>[] = [];
+    vi.stubGlobal("fetch", vi.fn(async (_url: string, init: RequestInit) => {
+      sent.push(JSON.parse(String(init.body)));
+      return answer();
+    }));
+    const response = await sessionDelete(jsonRequest(
+      "https://openlimiter.com/app/pair/api/session", undefined, `${PHONE_REFRESH_COOKIE}=credential.one`,
+    ));
+    expect(sent).toEqual([{ action: "phone_unpair", refresh_credential: "credential.one" }]);
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual({ ok: true, freed });
     expect(response.cookies.get(PHONE_TOKEN_COOKIE)?.value).toBe("");
     expect(response.cookies.get(PHONE_REFRESH_COOKIE)?.value).toBe("");
   });
 });
 
-describe("the renew route: reads the refresh cookie, never a body", () => {
+describe("the renew route: reads the credential only from the refresh cookie", () => {
+  const tokenFor = (device_id: string) =>
+    "header." + Buffer.from(JSON.stringify({ device_id })).toString("base64url") + ".signature";
+
+  it("leaves a different device's cookies alone before calling the service", async () => {
+    const service = vi.fn();
+    vi.stubGlobal("fetch", service);
+    const response = await renewPost(jsonRequest("https://openlimiter.com/app/pair/api/renew",
+      { device_id: "earlier" }, `${PHONE_REFRESH_COOKIE}=credential.one; ${PHONE_TOKEN_COOKIE}=${tokenFor("current")}`));
+    expect(response.status).toBe(409);
+    expect(response.headers.has("set-cookie")).toBe(false);
+    expect(service).not.toHaveBeenCalled();
+  });
+
+  it.each(["earlier", "unreadable"])("refuses a renewed token for an %s device and keeps its rotated pair", async id => {
+    const token = id === "unreadable" ? "invalid" : tokenFor(id);
+    vi.stubGlobal("fetch", vi.fn(async () => Response.json({
+      token, expires_at: NOW / 1_000 + 86_400, refresh_credential: "next", refresh_expires_at: NOW / 1_000 + 172_800,
+    })));
+    const response = await renewPost(jsonRequest("https://openlimiter.com/app/pair/api/renew",
+      { device_id: "current" }, `${PHONE_REFRESH_COOKIE}=credential.one`));
+    expect(response.status).toBe(409);
+    expect(response.cookies.get(PHONE_TOKEN_COOKIE)?.value).toBe(token);
+    expect(response.cookies.get(PHONE_REFRESH_COOKIE)?.value).toBe("next");
+  });
+
   it("answers no_pair with no refresh cookie", async () => {
     const response = await renewPost(jsonRequest("https://openlimiter.com/app/pair/api/renew"));
     expect(response.status).toBe(401);
     expect((await response.json()).error).toBe("no_pair");
   });
 
-  it("rotates both cookies and answers only the new expiry", async () => {
+  it("still accepts an older POST with an empty body stream", async () => {
+    vi.stubGlobal("fetch", vi.fn(async () => Response.json({
+      token: "read.two", expires_at: NOW / 1_000 + 86_400, refresh_credential: "next", refresh_expires_at: NOW / 1_000 + 172_800,
+    })));
+    const response = await renewPost(new NextRequest("https://openlimiter.com/app/pair/api/renew", {
+      method: "POST", headers: { cookie: `${PHONE_REFRESH_COOKIE}=credential.one` }, body: "",
+    }));
+    expect(response.status).toBe(200);
+    expect(response.cookies.get(PHONE_REFRESH_COOKIE)?.value).toBe("next");
+  });
+
+  it.each([undefined, { device_id: "current" }])("rotates both cookies and answers only the new expiry for %j", async bodyIn => {
+    const token = bodyIn ? tokenFor(bodyIn.device_id) : "read.two";
     vi.stubGlobal(
       "fetch",
       vi.fn(async () =>
         new Response(
           JSON.stringify({
-            token: "read.two",
+            token,
             expires_at: Math.floor(NOW / 1_000) + 86_400,
             refresh_credential: "credential.two",
             refresh_expires_at: Math.floor(NOW / 1_000) + 2_592_000,
@@ -652,7 +727,7 @@ describe("the renew route: reads the refresh cookie, never a body", () => {
     const response = await renewPost(
       jsonRequest(
         "https://openlimiter.com/app/pair/api/renew",
-        undefined,
+        bodyIn,
         `${PHONE_REFRESH_COOKIE}=credential.one`,
       ),
     );
@@ -660,7 +735,7 @@ describe("the renew route: reads the refresh cookie, never a body", () => {
     const body = await response.json();
     expect(body).toEqual({ expires_at: Math.floor(NOW / 1_000) + 86_400 });
     expect(JSON.stringify(body)).not.toContain("credential.two");
-    expect(response.cookies.get(PHONE_TOKEN_COOKIE)?.value).toBe("read.two");
+    expect(response.cookies.get(PHONE_TOKEN_COOKIE)?.value).toBe(token);
     expect(response.cookies.get(PHONE_REFRESH_COOKIE)?.value).toBe("credential.two");
   });
 
@@ -864,6 +939,7 @@ describe("the phone button panel", () => {
     expect(source).not.toContain("/app/pair");
     expect(hub.phone.qrAlt).not.toMatch(/pairing/iu);
     expect(hub.phone.line).toMatch(/sign in/iu);
+    expect(hub.phone.line).toMatch(/free.*Pro/u);
     expect(hub.phone.line).toContain("Pair your phone");
     expect(hub.pairPage.revoked.body).toContain("Pair your phone");
     expect(hub.pairPage.revoked.body).not.toMatch(/hub/iu);
@@ -1014,6 +1090,260 @@ function typeCode(value: string): void {
 }
 
 describe("the pair page", () => {
+  const oldBars = { rows: [{
+    account_id: "first", provider: "CLAUDE", code: "SEVEN_DAY", percent: 41,
+    observed_at: new Date(NOW - 60_000).toISOString(), resets_at: null, stale: false,
+  }] };
+
+  function previousPhone() {
+    vi.useFakeTimers({ now: NOW });
+    writePhonePairMeta({ label: "First", expiresAt: NOW / 1000 + 86_400 });
+    writePhoneLastBars(oldBars);
+  }
+
+  it("draws the last phone bar with its age in the first commit before the read", () => {
+    previousPhone();
+    const frames: string[] = [];
+    const read = vi.fn(() => new Promise<Response>(() => undefined));
+    vi.stubGlobal("fetch", read);
+    mounted = render(createElement(Profiler, {
+      id: "opening",
+      onRender: () => {
+        const root = document.querySelector("openlimiter-provider-row")?.shadowRoot;
+        frames.push([root?.querySelector('[role="progressbar"]')?.getAttribute("aria-valuenow"),
+          root?.querySelector(".window-updated")?.textContent, read.mock.calls.length].join("/"));
+      },
+    }, createElement(PairFlow)));
+    expect(frames[0]).toBe(`41/${hub.pairPage.oneMinute}/0`);
+  });
+
+  it("never commits cached bars while another tab replaces the pairing, even on first paint", async () => {
+    previousPhone();
+    localStorage.setItem("openlimiter-phone-pairing-pending", JSON.stringify({
+      owner: "other", replacement: "next", expiresAt: NOW + 60_000,
+    }));
+    const frames: boolean[] = [];
+    const read = vi.fn(() => Response.json({ body: { rows: [{ ...oldBars.rows[0], account_id: "second" }] } }));
+    vi.stubGlobal("fetch", fetchRoutedTo({ "/app/pair/api/read": read }));
+    mounted = render(createElement(Profiler, {
+      id: "phone",
+      onRender: () => { frames.push(!!document.querySelector("openlimiter-provider-row")); },
+    }, createElement(PairFlow)));
+    await flush();
+    expect(frames).not.toContain(true);
+    expect(readPhoneLastBars()).toBeNull();
+    expect(read).not.toHaveBeenCalled();
+    await mounted.run(async () => {
+      writePhonePairMeta({ label: "Second", expiresAt: NOW / 1000 + 86_400 });
+      localStorage.setItem(PHONE_PAIRING_GENERATION_KEY, "next");
+      localStorage.removeItem("openlimiter-phone-pairing-pending");
+      window.dispatchEvent(new StorageEvent("storage", { key: PHONE_PAIRING_GENERATION_KEY }));
+    });
+    await flush();
+    expect(read).toHaveBeenCalled();
+    expect(mounted.container.querySelector("openlimiter-provider-row")?.getAttribute("data-account")).toBe("second");
+  });
+
+  it.each(["cached", "recovered"])("withdraws %s bars at replacement and rejects a late read from the first account", async (source) => {
+    previousPhone();
+    if (source === "recovered") localStorage.clear();
+    let finish!: (answer: Response) => void;
+    const read = vi.fn();
+    if (source === "recovered") read.mockImplementationOnce(() => Response.json({ body: oldBars }));
+    read.mockImplementationOnce(() => new Promise<Response>((resolve) => { finish = resolve; }))
+      .mockImplementation(() => new Response(null, { status: 503 }));
+    vi.stubGlobal("fetch", fetchRoutedTo({ "/app/pair/api/read": read }));
+    mounted = render(createElement(PairFlow));
+    await flush();
+    if (source === "recovered") await mounted.run(async () => { window.dispatchEvent(new Event("focus")); });
+    const bars = () => mounted?.container.querySelector("openlimiter-provider-row");
+    expect(bars()).toBeTruthy();
+    await mounted.run(async () => {
+      localStorage.removeItem(PHONE_LAST_BARS_KEY);
+      localStorage.setItem("openlimiter-phone-pairing-pending", JSON.stringify({
+        owner: "other", replacement: "next", expiresAt: NOW + 60_000,
+      }));
+      window.dispatchEvent(new StorageEvent("storage", { key: "openlimiter-phone-pairing-pending" }));
+    });
+    expect(bars()).toBeNull();
+    await mounted.run(async () => {
+      localStorage.setItem(PHONE_PAIRING_GENERATION_KEY, "next");
+      localStorage.removeItem("openlimiter-phone-pairing-pending");
+      window.dispatchEvent(new StorageEvent("storage", { key: PHONE_PAIRING_GENERATION_KEY }));
+      finish(Response.json({ body: oldBars }));
+    });
+    await flush();
+    expect(bars()).toBeNull();
+    expect(readPhoneLastBars()).toBeNull();
+    expect(mounted.container.textContent).toContain(hub.pairPage.offline.title);
+  });
+
+  it("a new scan in the open page immediately replaces the old phone", async () => {
+    previousPhone();
+    vi.stubGlobal("fetch", fetchRoutedTo({
+      "/app/pair/api/read": () => Response.json({ body: oldBars }),
+      "/functions/v1/pair-device": () => new Promise<Response>(() => undefined),
+    }));
+    mounted = render(createElement(PairFlow));
+    await flush();
+    expect(mounted.container.querySelector("openlimiter-provider-row")).toBeTruthy();
+    mounted.run(() => {
+      window.history.replaceState(null, "", "/app/pair#code=ABCD2345");
+      window.dispatchEvent(new HashChangeEvent("hashchange"));
+    });
+    expect(mounted.container.querySelector("openlimiter-provider-row")).toBeNull();
+    expect(window.location.hash).toBe("");
+    expect(mounted.container.textContent).toContain(hub.pairPage.setup.reading.title);
+  });
+
+  it.each(["offline", "timeout", "server", "renewal", "invalid JSON"])("shows a retry, never a lost pairing, on %s without a marker", async (failure) => {
+    vi.stubGlobal("fetch", fetchRoutedTo({
+      "/app/pair/api/read": () => {
+        if (failure === "renewal") return Response.json({ error: "no_pair" }, { status: 401 });
+        if (failure === "server") return new Response(null, { status: 503 });
+        if (failure === "invalid JSON") return new Response("unreadable");
+        throw new DOMException("Unavailable", failure === "timeout" ? "TimeoutError" : "NetworkError");
+      },
+      "/app/pair/api/renew": () => new Response(null, { status: 502 }),
+    }));
+    expect((await readCurrentPhoneBars()).kind).toBe("empty");
+    mounted = render(createElement(PairFlow));
+    await flush(6);
+    expect(mounted.container.textContent).toContain(hub.pairPage.offline.title);
+    expect(mounted.container.textContent).not.toContain(hub.pairPage.setup.noCode.title);
+    expect(byText(mounted.container, "button", hub.pairPage.retry)).toBeTruthy();
+    expect(localStorage.getItem("openlimiter-phone-disabled")).toBeNull();
+  });
+
+  it.each(["read", "renew"])("an unrelated 403 on %s cannot revoke a pairing", async (path) => {
+    previousPhone();
+    if (path === "renew") writePhonePairMeta({ label: "First", expiresAt: NOW / 1000 });
+    vi.stubGlobal("fetch", fetchRoutedTo({
+      [`/app/pair/api/${path}`]: () => new Response("Forbidden", { status: 403 }),
+    }));
+    expect(await readCurrentPhoneBars()).toEqual({ kind: "empty" });
+    expect(readPhonePairMeta()?.label).toBe("First");
+    expect(readPhoneLastBars()).not.toBeNull();
+  });
+
+  it("labels the first minute on a percentage provider and advances its age", async () => {
+    previousPhone();
+    vi.stubGlobal("fetch", fetchRoutedTo({
+      "/app/pair/api/read": () => Response.json({ body: oldBars }),
+    }));
+    mounted = render(createElement(PairFlow));
+    await flush();
+    const age = () => mounted?.container.querySelector("openlimiter-provider-row")
+      ?.shadowRoot?.querySelector(".window-updated")?.textContent;
+    expect(age()).toMatch(/1 min/u);
+    await mounted.run(async () => { await vi.advanceTimersByTimeAsync(60_000); });
+    expect(age()).toMatch(/2 min/u);
+  });
+
+  it("one refresh shows the request time and keeps the bars on failure", async () => {
+    previousPhone();
+    let finish!: (response: Response) => void;
+    const read = vi.fn().mockImplementationOnce(() => Response.json({ body: oldBars }))
+      .mockImplementationOnce(() => new Promise<Response>((resolve) => { finish = resolve; }))
+      .mockImplementation(() => Response.json({ body: oldBars }));
+    vi.stubGlobal("fetch", fetchRoutedTo({ "/app/pair/api/read": read }));
+    mounted = render(createElement(PairFlow));
+    await flush();
+    const view = mounted.container;
+    const button = byText(view, "button", hub.pairPage.retry) as HTMLButtonElement;
+    expect(button).toBeTruthy();
+    expect(view.querySelector("time")?.dateTime).toBe(new Date(NOW).toISOString());
+    await mounted.run(async () => { await vi.advanceTimersByTimeAsync(25_000); });
+    press(button);
+    expect(button.disabled).toBe(true);
+    press(button);
+    await flush();
+    expect(read).toHaveBeenCalledTimes(2);
+    expect(button.disabled).toBe(true);
+    expect(button.textContent).toMatch(/refreshing/iu);
+    expect(view.querySelector("time")?.dateTime).toBe(new Date(NOW + 25_000).toISOString());
+    await mounted.run(async () => { finish(new Response(null, { status: 503 })); });
+    expect(button.disabled).toBe(false);
+    expect(view.textContent).toContain(hub.pairPage.offline.title);
+    expect(view.querySelector("openlimiter-provider-row")).toBeTruthy();
+    press(button);
+    await flush();
+    expect(view.textContent).not.toContain(hub.pairPage.offline.title);
+    expect(read).toHaveBeenCalledTimes(3);
+  });
+
+  it("reopens the legacy device view with its own bars and forgets them on refusal", async () => {
+    vi.useFakeTimers({ now: NOW });
+    writeDeviceSession({ token: "legacy", planState: "active", features: [], interval: null,
+      refreshAfter: NOW / 1000 + 60, expiresAt: NOW / 1000 + 120, graceUntil: NOW / 1000 + 240 });
+    const read = vi.fn().mockResolvedValueOnce(Response.json(oldBars))
+      .mockResolvedValueOnce(new Response(null, { status: 401 }));
+    vi.stubGlobal("fetch", read);
+    mounted = render(createElement(DeviceView, { lockup: null }));
+    await flush();
+    expect(mounted.container.querySelector("openlimiter-provider-row")).not.toBeNull();
+    mounted.unmount();
+    mounted = render(createElement(DeviceView, { lockup: null }));
+    const row = mounted.container.querySelector("openlimiter-provider-row")?.shadowRoot;
+    expect(row?.querySelector('[role="progressbar"]')?.getAttribute("aria-valuenow")).toBe("41");
+    expect(row?.querySelector(".window-updated")?.textContent).toBe(hub.pairPage.oneMinute);
+    expect(readPhoneLastBars()).toBeNull();
+    await flush();
+    expect(readDeviceSession()).toBeNull();
+    expect(localStorage.getItem("openlimiter-phone-last-bars")).toBeNull();
+    expect(mounted.container.querySelector("openlimiter-provider-row")).toBeNull();
+  });
+
+  it("gives the mounted phone controls and sheet a full touch target", async () => {
+    previousPhone();
+    stubUserAgent(IOS_SAFARI);
+    vi.stubGlobal("fetch", fetchRoutedTo({ "/app/pair/api/read": () => Response.json({ body: oldBars }) }));
+    const style = document.createElement("style");
+    style.textContent = readFileSync("app/app/theme.css", "utf8");
+    document.head.append(style);
+    try {
+      mounted = render(PairPage({ params: Promise.resolve({ locale: "en" }) }));
+      await flush();
+      press(mounted.container.querySelector(".ol-phone-gear"));
+      expect(document.querySelector('[role="dialog"]')).not.toBeNull();
+      await flush();
+      for (const selector of [".ol-phone-gear", ".ol-product-tab", ".ol-install-row", ".ol-card-grip",
+        ".ol-sheet-close", ".ol-theme-choice button", ".ol-settings-action", ".ol-settings-unpair"]) {
+        const control = document.querySelector(selector);
+        expect(control, selector).toBeTruthy();
+        const css = getComputedStyle(control!);
+        for (const size of [css.minHeight, css.minWidth]) {
+          expect(["var(--ol-control-height-touch)", "44px", "2.75rem", "3.5rem"], selector).toContain(size);
+        }
+      }
+    } finally { style.remove(); }
+  });
+
+  it("offers the desktop steps, code shape and free sign in together", async () => {
+    vi.stubGlobal("fetch", vi.fn(async () => Response.json({ error: "no_pair" }, { status: 401 })));
+    mounted = render(createElement(PairFlow));
+    await flush(6);
+    expect(mounted.container.textContent).toContain("Pair your phone");
+    expect(mounted.container.textContent).toContain("Show a code");
+    expect(mounted.container.querySelector("input")?.placeholder).toMatch(/^[A-HJ-NP-Z2-9]{8}$/u);
+    expect(mounted.container.querySelector('a[href="/app"]')?.textContent).toMatch(/sign in/iu);
+  });
+
+  it.each(["denied", "expired", "error"] as const)("explains %s above a fresh code field", async (phase) => {
+    window.history.replaceState(null, "", "/app/pair#code=ABCD2345");
+    vi.stubGlobal("fetch", fetchRoutedTo({
+      "/functions/v1/pair-device": (init) => JSON.parse(String(init.body)).action === "claim"
+        ? Response.json({ claim_id: "8f1c2d3e-4a5b-4c6d-8e9f-0a1b2c3d4e5f" })
+        : Response.json({ status: phase }),
+    }));
+    mounted = render(createElement(PairFlow));
+    const copy = hub.pairPage.setup[phase];
+    await vi.waitFor(async () => { await flush(); expect(mounted?.container.textContent).toContain(copy.title); });
+    expect(mounted.container.textContent).toContain(copy.body);
+    expect(mounted.container.querySelector("input")?.value).toBe("");
+    expect(mounted.container.querySelector('a[href="/app"]')).toBeTruthy();
+  });
+
   it("serialises approval polling, pauses while hidden, and polls immediately on return", async () => {
     vi.useFakeTimers({ now: NOW });
     Object.defineProperty(document, "visibilityState", { configurable: true, value: "visible" });
@@ -1172,7 +1502,8 @@ describe("the pair page", () => {
     vi.stubGlobal(
       "fetch",
       fetchRoutedTo({
-        "/app/pair/api/read": () => new Response(JSON.stringify({ error: "no_pair" }), { status: 401 }),
+        "/app/pair/api/read": () => Response.json({ error: "no_pair" }, { status: 401 }),
+        "/app/pair/api/renew": () => Response.json({ error: "no_pair" }, { status: 401 }),
       }),
     );
     mounted = render(createElement(PairFlow));
@@ -1197,15 +1528,16 @@ describe("the pair page", () => {
     vi.stubGlobal(
       "fetch",
       fetchRoutedTo({
-        "/app/pair/api/read": () => new Response(JSON.stringify({ error: "no_pair" }), { status: 401 }),
+        "/app/pair/api/read": () => Response.json({ error: "no_pair" }, { status: 401 }),
+        "/app/pair/api/renew": () => Response.json({ error: "no_pair" }, { status: 401 }),
       }),
     );
-    mounted = render(PairPage());
+    mounted = render(PairPage({ params: Promise.resolve({ locale: "en" }) }));
     await flush();
     /* One logo: the page's own lockup is the only one left once the header is gone. */
     expect(mounted.container.querySelector("main")?.classList.contains("ol-product-shell")).toBe(true);
     /* The product document omits the site chrome even before CSS arrives. */
-    const layout = readFileSync("app/app/layout.tsx", "utf8");
+    const layout = readFileSync("app/app/[locale]/layout.tsx", "utf8");
     expect(layout).toContain("<SiteDocument");
     expect(layout).not.toMatch(/<(?:AnnouncementBar|Nav|Footer|SiteHtml)\b/u);
   });
@@ -1214,7 +1546,8 @@ describe("the pair page", () => {
     vi.stubGlobal(
       "fetch",
       fetchRoutedTo({
-        "/app/pair/api/read": () => new Response(JSON.stringify({ error: "no_pair" }), { status: 401 }),
+        "/app/pair/api/read": () => Response.json({ error: "no_pair" }, { status: 401 }),
+        "/app/pair/api/renew": () => Response.json({ error: "no_pair" }, { status: 401 }),
       }),
     );
     mounted = render(createElement(PairFlow));
@@ -1232,7 +1565,8 @@ describe("the pair page", () => {
     vi.stubGlobal(
       "fetch",
       fetchRoutedTo({
-        "/app/pair/api/read": () => new Response(JSON.stringify({ error: "no_pair" }), { status: 401 }),
+        "/app/pair/api/read": () => Response.json({ error: "no_pair" }, { status: 401 }),
+        "/app/pair/api/renew": () => Response.json({ error: "no_pair" }, { status: 401 }),
         "/functions/v1/pair-device": (init) => {
           const body = JSON.parse(String(init.body)) as { action: string; code?: string; claim_proof: string };
           if (body.action !== "claim") return new Response(JSON.stringify({ status: "pending" }), { status: 200 });
@@ -1289,6 +1623,7 @@ describe("the pair page", () => {
       }),
     );
     mounted = render(createElement(PairFlow));
+    await flush();
     await findByText(mounted.container, hub.phoneTabs.usage);
     expect(mounted.container.querySelector("input")).toBeNull();
     expect(mounted.container.textContent).not.toContain(codeEntry.label);
@@ -1452,6 +1787,179 @@ describe("the pair page", () => {
     expect(times).toHaveLength(count);
   });
 
+  async function delivered(save: (init: RequestInit) => Response | Promise<Response>, seconds = 120, confirm = true) {
+    vi.useFakeTimers({ now: NOW });
+    history.replaceState(null, "", "/app/pair#code=ABCD2345");
+    const calls: Record<string, string>[] = [];
+    const posts: string[] = [];
+    vi.stubGlobal("fetch", fetchRoutedTo({
+      "/functions/v1/pair-device": (init) => {
+        const body = JSON.parse(String(init.body));
+        calls.push(body);
+        if (body.action === "claim") {
+          if (calls.length === 1) throw new TypeError("lost claim");
+          return Response.json({ status: "approved", claim_id: "8f1c2d3e-4a5b-4c6d-8e9f-0a1b2c3d4e5f", expires_at: NOW / 1000 + seconds });
+        }
+        if (body.delivery_receipt) return Response.json({ status: "delivered" });
+        return Response.json({ status: "approved", confirmation_required: confirm,
+          token: "read.token", expires_at: NOW / 1000 + 86400,
+          refresh_credential: "credential.one", refresh_expires_at: NOW / 1000 + 2592000 });
+      },
+      "/app/pair/api/session": (init) => {
+        posts.push(String(init.body));
+        return save(init);
+      },
+      "/app/pair/api/read": () => Response.json({ body: oldBars }),
+    }));
+    mounted = render(createElement(PairFlow));
+    const advance = async (ms: number) => {
+      await mounted!.run(async () => { await vi.advanceTimersByTimeAsync(ms); });
+      await flush();
+    };
+    await vi.waitFor(async () => { await flush(); expect(calls).toHaveLength(1); });
+    await advance(4_000);
+    expect(calls[1]).toEqual(calls[0]);
+    expect(calls[2]).toMatchObject({ action: "poll", claim_proof: calls[0].claim_proof });
+    expect(posts).toHaveLength(1);
+    return { calls, posts, advance };
+  }
+
+  it.each([200, 400])("defers one controller reload through pairing until session status %s", async (status) => {
+    vi.stubEnv("NODE_ENV", "production");
+    vi.spyOn(document, "readyState", "get").mockReturnValue("complete");
+    Object.defineProperty(window, "isSecureContext", { configurable: true, value: true });
+    const worker = Object.assign(new EventTarget(), {
+      controller: {}, register: async () => ({ update: vi.fn() }),
+    });
+    Object.defineProperty(navigator, "serviceWorker", { configurable: true, value: worker });
+    const registration = render(createElement(RegisterServiceWorker, { locale: "en" }));
+    const reload = vi.fn();
+    sessionStorage.removeItem("ol-sw-reload-at");
+    try {
+      let finish!: (value: Response) => void;
+      const { advance } = await delivered(() => new Promise<Response>((resolve) => { finish = resolve; }), 120, false);
+      vi.stubGlobal("location", { reload });
+      worker.dispatchEvent(new Event("controllerchange"));
+      worker.dispatchEvent(new Event("controllerchange"));
+      expect(sessionStorage.getItem("ol-sw-reload-at")).toBeNull();
+      expect(reload).not.toHaveBeenCalled();
+      finish(Response.json({ ok: status === 200 }, { status }));
+      await advance(100);
+      expect(mounted!.container.textContent).toContain(status === 200 ? hub.phoneTabs.usage : hub.pairPage.setup.error.title);
+      expect(reload).toHaveBeenCalledOnce();
+    } finally {
+      registration.unmount();
+      vi.unstubAllEnvs();
+      Reflect.deleteProperty(navigator, "serviceWorker");
+    }
+  });
+
+  it("polls a recovered approved claim and retries only the cookie handoff before one receipt", async () => {
+    const save = vi.fn().mockRejectedValueOnce(new TypeError("lost answer"))
+      .mockResolvedValueOnce(new Response(null, { status: 503 }))
+      .mockResolvedValueOnce(Response.json({ ok: true }));
+    const { posts, calls, advance } = await delivered(save);
+    await advance(3_800);
+    expect(posts).toHaveLength(1);
+    await advance(200);
+    expect(posts).toHaveLength(2);
+    expect(calls).toHaveLength(3);
+    expect(readPhonePairMeta()).toBeNull();
+    expect(JSON.stringify([localStorage, sessionStorage])).not.toMatch(/read\.token|credential\.one/u);
+    await advance(8_000);
+    await vi.waitFor(async () => { await flush(); expect(readPhonePairMeta()).not.toBeNull(); });
+    expect(posts).toEqual([posts[0], posts[0], posts[0]]);
+    expect(calls).toHaveLength(4);
+    expect(calls[3]).toEqual({ ...calls[2], delivery_receipt: expect.stringMatching(/^[a-f0-9]{64}$/u) });
+    expect(localStorage.getItem("openlimiter-phone-pairing-pending")).toBeNull();
+  });
+
+  it("still saves cookies on phones without AbortSignal.any", async () => {
+    const descriptor = Object.getOwnPropertyDescriptor(AbortSignal, "any");
+    try {
+      Reflect.deleteProperty(AbortSignal, "any");
+      const { posts } = await delivered(() => Response.json({ ok: true }), 120, false);
+      expect(posts).toHaveLength(1);
+      expect(readPhonePairMeta()).not.toBeNull();
+    } finally {
+      if (descriptor) Object.defineProperty(AbortSignal, "any", descriptor);
+    }
+  });
+
+  it("drops an approval if another tab paired while the poll was in flight", async () => {
+    vi.useFakeTimers({ now: NOW });
+    history.replaceState(null, "", "/app/pair#code=ABCD2345");
+    let finish!: (answer: Response) => void;
+    const save = vi.fn(() => Response.json({ ok: true }));
+    vi.stubGlobal("fetch", fetchRoutedTo({
+      "/functions/v1/pair-device": init => JSON.parse(String(init.body)).action === "claim"
+        ? Response.json({ claim_id: "8f1c2d3e-4a5b-4c6d-8e9f-0a1b2c3d4e5f", expires_at: NOW / 1000 + 120 })
+        : new Promise<Response>(resolve => { finish = resolve; }),
+      "/app/pair/api/session": save,
+    }));
+    mounted = render(createElement(PairFlow));
+    await vi.waitFor(async () => { await flush(); expect(finish).toBeTypeOf("function"); });
+    const key = "openlimiter-phone-session-revision";
+    localStorage.setItem(key, "replaced");
+    window.dispatchEvent(new StorageEvent("storage", { key }));
+    finish(Response.json({ status: "approved", token: "read.token", expires_at: NOW / 1000 + 86400,
+      refresh_credential: "credential.one", refresh_expires_at: NOW / 1000 + 2592000 }));
+    await flush();
+    expect(save).not.toHaveBeenCalled();
+  });
+
+  it("waits offline and resumes the same delivery immediately without a legacy receipt", async () => {
+    const online = vi.spyOn(navigator, "onLine", "get").mockReturnValue(true);
+    const save = vi.fn().mockImplementationOnce(() => {
+      online.mockReturnValue(false);
+      throw new TypeError("offline");
+    }).mockResolvedValueOnce(Response.json({ ok: true }));
+    const { calls, posts, advance } = await delivered(save, 120, false);
+    await advance(20_000);
+    expect(posts).toHaveLength(1);
+    online.mockReturnValue(true);
+    await mounted!.run(async () => { window.dispatchEvent(new Event("online")); });
+    expect(posts).toEqual([posts[0], posts[0]]);
+    expect(calls).toHaveLength(3);
+    expect(readPhonePairMeta()).not.toBeNull();
+  });
+
+  it("expires cookie retries at the original claim deadline", async () => {
+    const { calls, posts, advance } = await delivered(() => new Response(null, { status: 503 }), 7);
+    await advance(30_000);
+    expect(mounted!.container.textContent).toContain(hub.pairPage.setup.expired.title);
+    expect(posts).toHaveLength(1);
+    expect(calls).toHaveLength(3);
+    expect(localStorage.getItem("openlimiter-phone-pairing-pending")).toBeNull();
+  });
+
+  it.each(["scan", "tab"])("abandons a pending handoff on a replacement %s", async (source) => {
+    let finish!: (value: Response) => void;
+    let signal: AbortSignal | null | undefined;
+    const { calls, posts, advance } = await delivered((init) => new Promise<Response>((resolve) => {
+      signal = init.signal;
+      finish = resolve;
+    }));
+    mounted!.run(() => {
+      if (source === "scan") {
+        history.replaceState(null, "", "/app/pair#code=BCDE3456");
+        window.dispatchEvent(new HashChangeEvent("hashchange"));
+      } else {
+        const key = "openlimiter-phone-session-revision";
+        localStorage.setItem(key, "replacement");
+        window.dispatchEvent(new StorageEvent("storage", { key }));
+      }
+    });
+    expect(signal?.aborted).toBe(true);
+    vi.stubGlobal("fetch", vi.fn(() => new Promise<Response>(() => undefined)));
+    finish(Response.json({ ok: true }));
+    await advance(15_000);
+    expect(posts).toHaveLength(1);
+    expect(calls).toHaveLength(3);
+    expect(localStorage.getItem("openlimiter-phone-pairing-pending")).toBeNull();
+    expect(readPhonePairMeta()).toBeNull();
+  });
+
   it("retries a lost poll and confirmation with the same proof and stores the pair once", async () => {
     vi.useFakeTimers({ now: NOW });
     window.history.replaceState(null, "", "/app/pair#code=ABCD2345");
@@ -1511,7 +2019,7 @@ describe("the pair page", () => {
     expect(mounted.container.textContent).toContain(hub.phoneTabs.usage);
   });
 
-  it("claims, receives approval, and establishes cookies without retaining credentials", async () => {
+  it.each([true, false])("claims, receives approval, and establishes cookies without retaining credentials, then unpairs (place freed: %s)", async (freed) => {
     vi.spyOn(Date, "now").mockReturnValue(NOW);
     window.history.replaceState(null, "", "/app/pair#code=ABCD2345");
     const seen: unknown[] = [];
@@ -1545,7 +2053,7 @@ describe("the pair page", () => {
             seen.push(JSON.parse(String(init.body)));
             sessionEstablished = true;
           }
-          return new Response(JSON.stringify({ ok: true }), { status: 200 });
+          return Response.json(init.method === "DELETE" ? { ok: true, freed } : { ok: true });
         },
         "/app/pair/api/read": () => sessionEstablished
           ? new Response(JSON.stringify({ body: { rows: [] } }), { status: 200 })
@@ -1580,9 +2088,10 @@ describe("the pair page", () => {
     await mounted.run(async () => { unpair.click(); await Promise.resolve(); });
     await findByText(mounted.container, hub.pairPage.setup.noCode.title);
     expect(readPhonePairMeta()).toBeNull();
+    expect(mounted.container.textContent?.includes(hub.phoneSettings.slotKept)).toBe(!freed);
   });
 
-  it("clears the delivered credentials when cookie establishment fails", async () => {
+  it("clears the delivered credentials immediately on a definite cookie refusal", async () => {
     vi.spyOn(Date, "now").mockReturnValue(NOW);
     const digest = crypto.subtle.digest.bind(crypto.subtle);
     let releaseDigest!: () => void;
@@ -1620,9 +2129,10 @@ describe("the pair page", () => {
         },
         "/app/pair/api/session": (init) => {
           if (init.method === "POST") seen.push(JSON.parse(String(init.body)));
-          return new Response(JSON.stringify({ error: "unavailable" }), { status: 503 });
+          return new Response(JSON.stringify({ error: "invalid_body" }), { status: 400 });
         },
-        "/app/pair/api/read": () => new Response(JSON.stringify({ error: "no_pair" }), { status: 401 }),
+        "/app/pair/api/read": () => Response.json({ error: "no_pair" }, { status: 401 }),
+        "/app/pair/api/renew": () => Response.json({ error: "no_pair" }, { status: 401 }),
       }),
     );
     mounted = render(createElement(PairFlow));
@@ -1692,6 +2202,7 @@ describe("the pair page", () => {
     // The phone clock reaches the reset itself: the reading leaves with no new read.
     await mounted.run(async () => { await vi.advanceTimersByTimeAsync(10_000); });
     expect(bars()).toBe(0);
+    expect(mounted.container.textContent).toContain(hub.pairPage.bars.empty);
     // The read after the reset fails; the old window's number never comes back.
     await mounted.run(async () => { await vi.advanceTimersByTimeAsync(60_000); });
     await flush(4);
@@ -1699,6 +2210,7 @@ describe("the pair page", () => {
     expect(mounted.container.querySelector("[data-stale-mark]")).not.toBeNull();
     expect(bars()).toBe(0);
     expect(mounted.container.textContent).not.toContain("75%");
+    expect(mounted.container.textContent).toContain(hub.pairPage.bars.empty);
     vi.useRealTimers();
   });
 
@@ -1750,7 +2262,8 @@ describe("the pair page", () => {
     vi.stubGlobal(
       "fetch",
       fetchRoutedTo({
-        "/app/pair/api/read": () => new Response(JSON.stringify({ error: "no_pair" }), { status: 401 }),
+        "/app/pair/api/read": () => Response.json({ error: "no_pair" }, { status: 401 }),
+        "/app/pair/api/renew": () => Response.json({ error: "no_pair" }, { status: 401 }),
       }),
     );
     mounted = render(createElement(PairFlow));
@@ -1825,7 +2338,9 @@ describe("the paired phone's Pro tab", () => {
     expect(panel.textContent).toContain(hub.pro.phonePush);
   });
 
-  it("offers an ended plan the two subscriptions, never a second trial", async () => {
+  it.each(["en", "de"])("offers an ended plan the two subscriptions in %s, never a second trial", async (locale) => {
+    const useLocale = vi.mocked((await import("next-intl")).useLocale);
+    useLocale.mockReturnValue(locale);
     const assign = vi.fn();
     const real = window.location;
     Object.defineProperty(window, "location", {
@@ -1842,12 +2357,17 @@ describe("the paired phone's Pro tab", () => {
         const panel = await proPanel();
         expect(panel.textContent, ended.plan_state).not.toContain(hub.trial.start);
         expect(panel.textContent).toContain(hub.pro.expired.title);
-        expect(byText(panel, "button", messages.proPortal.upgrade.yearly.replace("{price}", "$50"))).not.toBeNull();
-        press(byText(panel, "button", messages.proPortal.upgrade.monthly.replace("{price}", "$5")));
-        expect(assign).toHaveBeenLastCalledWith("/pro");
+        for (const [plan, label] of [["year", messages.proPortal.upgrade.yearly.replace("{price}", "$50")],
+          ["month", messages.proPortal.upgrade.monthly.replace("{price}", "$5")]]) {
+          press(byText(panel, "button", label));
+          const target = new URL(assign.mock.lastCall![0], window.location.origin);
+          expect(target.pathname).toBe(locale === "en" ? "/pro" : "/de/pro");
+          expect(proChosenPlan(target.search)).toBe(plan);
+        }
         reset();
       }
     } finally {
+      useLocale.mockRestore();
       Object.defineProperty(window, "location", { configurable: true, value: real });
     }
   });

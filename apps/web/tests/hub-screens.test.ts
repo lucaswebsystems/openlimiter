@@ -1,4 +1,4 @@
-import type { SupabaseClient } from "@supabase/supabase-js";
+import type { SupabaseClient } from "@/lib/account-sdk";
 import { createElement } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { BarsEmpty } from "@/app/app/connect";
@@ -293,14 +293,15 @@ describe("the sign in card", () => {
       });
     }
 
-    it("says the same when the request itself throws, and never hangs on Sending", async () => {
+    it("names the connection when the request itself throws, and never hangs on Sending", async () => {
       await sendWith(async () => {
         throw new TypeError("Failed to fetch");
       });
       const status = mounted?.container.querySelector('[role="status"]:not(.sr-only) > span:last-child');
-      expect(status?.textContent?.trim()).toBe(signIn.emailFailed);
+      expect(status?.textContent?.trim()).toBe(signIn.failed);
       expect(mounted?.container.textContent).not.toContain(signIn.sending);
-      expect(offered(signIn.github)).toHaveLength(2);
+      /* Another provider needs the same connection, so it is not offered as the way out. */
+      expect(offered(signIn.github)).toHaveLength(1);
     });
 
     it("keeps the switched off sentence for a service that has email turned off", async () => {
@@ -313,11 +314,12 @@ describe("the sign in card", () => {
 
 describe("the first visit", () => {
   function mountFlow(overrides: { onSaveName?: (name: string) => void; onFinish?: () => void }) {
+    const save = overrides.onSaveName;
     return render(
       createElement(Onboarding, {
         profile: PROFILE,
         bars: createElement("p", { "data-testid": "bars" }, "bars go here"),
-        onSaveName: overrides.onSaveName ?? (() => undefined),
+        onSaveName: async (name: string) => { save?.(name); return true; },
         onFinish: overrides.onFinish ?? (() => undefined),
       }),
     );
@@ -351,7 +353,7 @@ describe("the first visit", () => {
     expect(finish).toHaveBeenCalledTimes(1);
   });
 
-  it("saves the name on the way to the connect screen", () => {
+  it("saves the name on the way to the connect screen", async () => {
     const saved: string[] = [];
     mounted = mountFlow({ onSaveName: (name) => saved.push(name) });
 
@@ -367,12 +369,14 @@ describe("the first visit", () => {
     });
 
     press(byText(mounted.container, "button", hub.onboarding.profile.continue));
+    await flush();
     expect(saved).toEqual(["Grace Hopper"]);
   });
 
-  it("shows every provider on the connect screen with the one command that connects them", () => {
+  it("shows every provider on the connect screen with the one command that connects them", async () => {
     mounted = mountFlow({});
     press(byText(mounted.container, "button", hub.onboarding.profile.continue));
+    await flush();
 
     expect(mounted.container.querySelector("h2")?.textContent).toBe(hub.connect.title);
     expect(mounted.container.querySelector(".ol-command code")?.textContent).toBe(CONNECT_COMMAND);
@@ -402,27 +406,30 @@ describe("the first visit", () => {
     expect(rail.map((node) => node.getAttribute("data-state"))).toEqual(["done", "here", null]);
   });
 
-  it("moves focus to the new screen rather than leaving it on a removed button", () => {
+  it("moves focus to the new screen rather than leaving it on a removed button", async () => {
     mounted = mountFlow({});
     press(byText(mounted.container, "button", hub.onboarding.profile.continue));
+    await flush();
 
     const head = mounted.container.querySelector("h2");
     expect(head?.textContent).toBe(hub.connect.title);
     expect(document.activeElement).toBe(head);
   });
 
-  it("lets somebody skip the connect screen out of the flow entirely", () => {
+  it("lets somebody skip the connect screen out of the flow entirely", async () => {
     const finish = vi.fn();
     mounted = mountFlow({ onFinish: finish });
     press(byText(mounted.container, "button", hub.onboarding.profile.continue));
+    await flush();
     press(byText(mounted.container, "button", hub.onboarding.connect.skip));
     expect(finish).toHaveBeenCalledTimes(1);
   });
 
-  it("ends on the hub's own bars, and finishes from there", () => {
+  it("ends on the hub's own bars, and finishes from there", async () => {
     const finish = vi.fn();
     mounted = mountFlow({ onFinish: finish });
     press(byText(mounted.container, "button", hub.onboarding.profile.continue));
+    await flush();
     press(byText(mounted.container, "button", hub.onboarding.connect.continue));
 
     expect(mounted.container.querySelector("h2")?.textContent).toBe(hub.onboarding.bars.title);

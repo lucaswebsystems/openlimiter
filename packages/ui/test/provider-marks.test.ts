@@ -16,10 +16,7 @@ import type { ProviderCode } from "@openlimiter/core";
 
 const MARKS_DIRECTORY = path.join(process.cwd(), "packages", "ui", "src", "marks");
 
-// Cursor uses a text fallback until the UI owner supplies its mark.
-type MarkProvider = Exclude<ProviderCode, "CURSOR"> | "DEEPSEEK";
-
-const FILE_BY_PROVIDER: Readonly<Record<MarkProvider, string>> = {
+const FILE_BY_PROVIDER: Readonly<Record<ProviderCode | "DEEPSEEK", string>> = {
   CLAUDE: "claude.svg",
   OPENROUTER: "openrouter.svg",
   CODEX: "codex.svg",
@@ -30,6 +27,13 @@ const FILE_BY_PROVIDER: Readonly<Record<MarkProvider, string>> = {
   KIMI: "kimi.svg",
   DEEPSEEK: "deepseek.svg",
   MANUAL: "manual.svg",
+  CURSOR: "cursor.svg",
+  HERMES: "hermes.svg",
+  COMMANDCODE: "commandcode.svg",
+  COPILOT: "copilot.svg",
+  AMP: "amp.svg",
+  KIRO: "kiro.svg",
+  CRUSH: "crush.svg",
 };
 
 /** Everything inside the root element: the drawing, without its frame. */

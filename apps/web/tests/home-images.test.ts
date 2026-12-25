@@ -43,12 +43,13 @@ describe("home product image delivery", () => {
     expect(picture.querySelector("img")!.getAttribute("fetchpriority")).toBeNull();
   });
 
-  it("provides three phone densities and reserves the original aspect ratio", () => {
+  it("offers every phone picture by its width and reserves the original aspect ratio", () => {
     mounted = render(createElement(ProductShot, { name: "phone-1", alt: "Phone meters" }));
     const picture = mounted.container.querySelector("picture")!;
     for (const source of picture.querySelectorAll("source")) {
       expect(source.type).toBe("image/webp");
-      expect(source.srcset).toMatch(/@1x\.webp 1x, .*@2x\.webp 2x, .*@3x\.webp 3x/);
+      expect(source.srcset).toMatch(/@1x\.webp 390w, .*@2x\.webp 780w, .*@3x\.webp 1170w/);
+      expect(source.sizes).toBe("min(390px, calc(100vw - 7rem))");
     }
     const img = picture.querySelector("img")!;
     expect([img.width, img.height]).toEqual([1170, 2532]);
@@ -92,7 +93,7 @@ describe("home product image delivery", () => {
     }
   });
 
-  it("keeps every display cap at or below half the real capture width", () => {
+  it("has every capture at the exact widths the page offers", () => {
     for (const [name, shot] of Object.entries(PRODUCT_SHOTS)) {
       for (const theme of ["", "-light"]) {
         // Real file paths: under jsdom, import.meta.url is not a file URL.
@@ -100,8 +101,9 @@ describe("home product image delivery", () => {
         const png = readFileSync(`${base}.png`);
         expect(png.readUInt32BE(16)).toBe(shot.width);
         expect(png.readUInt32BE(20)).toBe(shot.height);
-        expect(shot.maxWidth * 2).toBeLessThanOrEqual(shot.width);
-        for (const density of name.startsWith("phone-") ? [1, 2, 3] : [1, 2]) {
+        const densities = name.startsWith("phone-") ? [1, 2, 3] : [1, 2];
+        expect(shot.maxWidth * densities.length).toBe(shot.width);
+        for (const density of densities) {
           expect(existsSync(`${base}@${density}x.webp`)).toBe(true);
         }
       }

@@ -7,7 +7,8 @@ import { opaqueAccountId, credentialIdentityMaterial, acquisitionAccountId } fro
 import { readCredentialDocument, type AcquisitionProvider } from "../src/acquire/credentials.js";
 import { applyCollectionReport } from "../src/collection.js";
 import { CLAUDE_FRESHNESS_SECONDS, freshnessPolicy, projectSnapshots, resetPassed, retainSnapshots, RETENTION_MILLISECONDS } from "../src/data-rules.js";
-import { CLAUDE_ACQUISITION_INTERVAL_SECONDS } from "../src/acquire/cadence.js";
+import schedules from "../src/contracts/meter-schedules.json" with { type: "json" };
+import { CLAUDE_ACQUISITION_INTERVAL_SECONDS, nextSuccessInstant } from "../src/acquire/cadence.js";
 import { ACQUISITION_TIMEOUT_MILLISECONDS } from "../src/acquire/transport.js";
 import { mergeAuthoritativeSnapshotCache, mergeSnapshotCache, mergeAcquiredSnapshots, readSnapshotCache } from "../src/cache.js";
 import { buildAdvice } from "../src/policy.js";
@@ -35,13 +36,62 @@ it("hides the unverified legacy Cursor bars from every projected surface", () =>
   expect(projectSnapshots(rows, now)).toEqual({ snapshots: [], flags: [] });
 });
 
-it("desktop freshness mirrors every provider cadence and CLI keeps its longer cadence", () => {
-  for (const provider of ["CLAUDE", "CODEX", "GEMINI_CLI", "ANTIGRAVITY", "GROK", "KIMI", "CURSOR", "OPENROUTER", "OPENCODE"]) {
-    /* Claude, from either writer, follows its own five minute cadence (fix 2). */
-    const ttlSeconds = provider === "CLAUDE" ? 465 : provider === "GEMINI_CLI" ? 1140 : provider === "ANTIGRAVITY" ? 780 : 420;
-    expect(freshnessPolicy({ provider, writer: "desktop", sourceClass: "internal_payload", observedAt: now, now }).ttlSeconds).toBe(ttlSeconds);
-    expect(freshnessPolicy({ provider, writer: "cli", sourceClass: "internal_payload", observedAt: now, now }).ttlSeconds).toBe(provider === "CLAUDE" ? 465 : 1140);
+it("shows the fixture verified Cursor reading from the current reader", () => {
+  const row = measured("cursor-account");
+  const cursor: Snapshot = { ...row, provider: "CURSOR", meter: "AUTO", source: "internal_payload",
+    labels: { credentialOrigin: "official-local-tool", dataInterfaceStatus: "internal-endpoint",
+      automationRisk: "high", verification: "VERIFIED_FIXTURES" } };
+  expect(projectSnapshots([cursor], now).snapshots).toHaveLength(1);
+});
+
+it("keeps an OpenRouter balance fresh until the next credits request can finish", () => {
+  const input = { provider: "OPENROUTER", meter: "ACCOUNT_BALANCE", writer: "desktop", sourceClass: "documented_api", observedAt: now };
+  const elapsed = (900 + 900 / 5 + 60) * 1000 + 2 * ACQUISITION_TIMEOUT_MILLISECONDS;
+  expect(freshnessPolicy({ ...input, now: new Date(at + elapsed).toISOString() }).availability).toBe("fresh");
+});
+
+it("covers a jittered poll, a late tick and both requests for every meter and writer", () => {
+  const registry = JSON.parse(readFileSync("provider_specs/provider-specs.json", "utf8")) as {
+    providers: { honesty: { connectorId: string } | null; meters: { meterCode: string | null }[] }[];
+  };
+  for (const entry of registry.providers) {
+    const code = entry.honesty?.connectorId.toUpperCase();
+    if (!code || code === "MANUAL") continue;
+    const schedule = Object.entries(schedules.providers).find(([provider]) => provider === code)?.[1];
+    expect(schedule, code).toBeDefined();
+    for (const { meterCode } of entry.meters) {
+      if (meterCode) expect(schedule?.meters, code).toHaveProperty(meterCode);
+    }
   }
+  for (const [provider, schedule] of Object.entries(schedules.providers)) {
+    expect(schedule.cli).toBe(provider === "CLAUDE" ? 300 : 900);
+    expect(nextSuccessInstant(provider as ProviderCode, now, [])).toBe(new Date(at + schedule.cli * 1000).toISOString());
+    for (const [meter, desktop] of Object.entries(schedule.meters)) {
+      for (const [writer, seconds] of [["desktop", desktop], ["cli", schedule.cli]] as const) {
+        const written = (seconds + Math.floor(seconds / 5) + 60) * 1000 + 2 * ACQUISITION_TIMEOUT_MILLISECONDS;
+        const policy = (ms: number) => freshnessPolicy({ provider, meter, writer, sourceClass: "internal_payload",
+          observedAt: now, now: new Date(at + ms).toISOString() });
+        expect(policy(written).availability).toBe("fresh");
+        expect(policy(written).ttlSeconds).toBe(written / 1000 + 15);
+        expect(policy(written + 14999).availability).toBe("fresh");
+        expect(policy(written + 15000).availability).toBe("stale");
+        const expiry = policy(written).expiresAt;
+        expect(freshness(now, expiry, expiry)).toBe("stale");
+      }
+    }
+  }
+});
+
+it("keeps public names and profile ids out of tool identities and distinguishes colleagues", () => {
+  const secret = "h." + Buffer.from(JSON.stringify({ sub: "person", organization_id: "shared" })).toString("base64url") + ".s";
+  for (const provider of ["HERMES", "COMMANDCODE", "AMP", "CRUSH"] as const) {
+    expect(acquisitionAccountId(provider, { secret, accountId: null })).toBe(opaqueAccountId(provider, "person"));
+  }
+  for (const provider of ["COPILOT", "KIRO"] as const) {
+    expect(acquisitionAccountId(provider, { secret, accountId: "public", identityMaterial: "public" }))
+      .toBe(opaqueAccountId(provider, "one-active-account-without-stable-identity"));
+  }
+  expect(acquisitionAccountId("CODEX", { secret, accountId: null })).toBe(opaqueAccountId("CODEX", "shared"));
 });
 
 it("explicit identity wins over hint, access claims, then ID claims", () => {
@@ -111,6 +161,15 @@ it("measured zero survives while placeholders, stale rows and availability becom
   expect(projected.flags.map(flag => flag.fixKind)).toEqual(["open_app", "unsupported", "open_app"]);
 });
 
+it("keeps measured Amp paid use in projection and advice without a reset", () => {
+  const tier: Snapshot = { ...measured("amp"), provider: "AMP", meter: "TIER", unit: "PERCENT",
+    value: 7.15, window: { kind: "unknown" } };
+  expect(projectSnapshots([tier], now)).toMatchObject({
+    snapshots: [{ meter: "TIER", value: 7.15, resetAt: null, window: { kind: "unknown" } }], flags: []
+  });
+  expect(buildAdvice([tier], now, ["AMP"]).providers).toMatchObject([{ usagePercent: 7.15, resetAt: null }]);
+});
+
 it("a quiet Antigravity card stays, stale with its age, for seven days instead of vanishing", () => {
   // The founder's case: the status line wrote yesterday and Antigravity CLI is closed.
   const row = snapshot({
@@ -162,7 +221,7 @@ it("all cache writers prune old accounts at seven days and preserve the boundary
     const report = { provider: "CLAUDE" as const, accountId: "current", observedAt: now, ok: true as const, snapshots: [measured("current")] };
     expect(applyCollectionReport({ snapshots: [old, boundary], suppressions: [] }, report).snapshots).toHaveLength(2);
     await mergeAcquiredSnapshots(report, root);
-    const read = await readSnapshotCache(root);
+    const read = await readSnapshotCache(root, undefined, [], at);
     expect(read.ok && read.snapshots.some(row => row.accountId === "old")).toBe(false);
     const final = await mergeSnapshotCache([], root, at + RETENTION_MILLISECONDS + 1);
     expect(final.merged).toEqual([]);
@@ -287,7 +346,7 @@ describe("a reading from before its reset is never shown", () => {
       await writeFile(path.join(root, "claude-poll.json"), JSON.stringify({ version: 1, enabled: true }));
       await mergeAuthoritativeSnapshotCache([weekly()], root, "2026-09-29T13:59:00.000Z");
       const after = "2026-09-29T14:05:00.000Z";
-      const stored = await readSnapshotCache(root);
+      const stored = await readSnapshotCache(root, undefined, [], Date.parse(after));
       expect(stored.ok && stored.snapshots.map((row) => row.value)).toEqual([75]);
       expect(retainSnapshots(stored.ok ? stored.snapshots : [], Date.parse(after))).toHaveLength(1);
       expect(projectSnapshots(stored.ok ? stored.snapshots : [], after).snapshots).toEqual([]);

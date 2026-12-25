@@ -1,5 +1,5 @@
-import type { SupabaseClient } from "@supabase/supabase-js";
-import { callProFunction, entitlementOf, type ProEntitlement } from "./pro";
+import type { SupabaseClient } from "@/lib/account-sdk";
+import { callProFunction, currentProSession, entitlementOf, proAccessState, readProAccount, type ProBillingInterval, type ProEntitlement } from "./pro";
 
 /**
  * The trial, and the checkout address it may lead to.
@@ -15,11 +15,6 @@ import { callProFunction, entitlementOf, type ProEntitlement } from "./pro";
  * exists rather than a second trial, and an account that has ever had a trial
  * or a paid plan is refused.
  *
- * WHAT THE WIZARD SENDS
- * ----------------------
- * The server applies the complete recommended profile. The only optional value
- * this client can add is a push subscription when the browser grants it.
- *
  * THERE IS NO DISCOUNTED FIRST YEAR
  * ---------------------------------
  * A plan that ends is offered the two locked prices, a month and a year, the
@@ -27,24 +22,21 @@ import { callProFunction, entitlementOf, type ProEntitlement } from "./pro";
  * never drawn and never asked for.
  */
 
-export interface TrialPreferences {
-  /** Only present when this browser granted the permission and subscribed. */
-  push?: PushSubscriptionJSON;
-}
-
 /**
  * Why a trial or a checkout did not happen.
  *
- * Five reasons rather than one, because each is a different sentence to a
+ * Six reasons rather than one, because each is a different sentence to a
  * reader: sign in again, you have already had this, slow down, the feature is
- * switched off right now, and something else went wrong.
+ * switched off right now, it did not start, and nobody could say whether it
+ * did.
  */
 export type TrialFailure =
   | "unauthenticated"
   | "alreadyUsed"
   | "rateLimited"
   | "switchedOff"
-  | "unavailable";
+  | "unavailable"
+  | "unconfirmed";
 
 export type TrialResult<T> = { ok: true; value: T } | { ok: false; reason: TrialFailure };
 
@@ -54,72 +46,41 @@ export type TrialResult<T> = { ok: true; value: T } | { ok: false; reason: Trial
  * 409 is the refusal that matters: this account has had its trial, or is
  * paying, and either way the answer is not "try again". 503 is the kill
  * switch the server puts in front of the trial and checkout, which is a
- * temporary state and says so rather than reading as a fault.
+ * temporary state and says so rather than reading as a fault, unless its body
+ * names the server's own fault.
  */
-export function trialFailureForStatus(status: number | null): TrialFailure {
+export function trialFailureForStatus(status: number | null, code: string | null = null): TrialFailure {
   if (status === 401) return "unauthenticated";
   if (status === 409) return "alreadyUsed";
   if (status === 429) return "rateLimited";
-  if (status === 503) return "switchedOff";
+  if (status === 503 && code !== "hosted service unavailable") return "switchedOff";
   return "unavailable";
 }
 
-/** The one local storage key this browser's own hub device id lives under. */
-export const HUB_DEVICE_ID_KEY = "openlimiter-hub-device-id";
-
-function randomDeviceId(): string {
-  if (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function") {
-    return crypto.randomUUID();
-  }
-  return `device-${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`;
-}
-
 /**
- * A stable id for this browser, sent alongside a push subscription so the
- * server can tell one browser's registration from another's.
- *
- * A browser tab starting a trial holds no device grant yet, so there is no
- * registered device id to reuse the way `registerProPush` reuses one. What
- * this reads back instead is whatever this same browser already generated for
- * an earlier push or pairing attempt, kept under its own hub key; a browser
- * with none gets one made once, stored under that key, and read back
- * unchanged on every later call.
- */
-export function browserDeviceId(): string {
-  if (typeof window === "undefined") return randomDeviceId();
-  try {
-    const existing = window.localStorage.getItem(HUB_DEVICE_ID_KEY);
-    if (existing !== null && existing !== "") return existing;
-    const generated = randomDeviceId();
-    window.localStorage.setItem(HUB_DEVICE_ID_KEY, generated);
-    return generated;
-  } catch {
-    return randomDeviceId();
-  }
-}
-
-function preferenceBody(preferences: TrialPreferences): Record<string, unknown> {
-  return preferences.push === undefined
-    ? {}
-    : { push: { ...preferences.push, device_id: browserDeviceId() } };
-}
-
-/**
- * Start the thirty day trial, once, with everything the wizard staged.
+ * Start the trial before registering this phone. The server supplies the defaults.
  *
  * The entitlement that comes back is the refreshed one, so the surface that
  * called this can draw the new state without asking again and without a
  * reload. A call that succeeds but carries no readable entitlement is still a
- * success: the trial exists, and the next read will find it.
+ * success: the trial exists, and the next read will find it. A lost answer is
+ * not a refusal, so the plan itself is read before anything is said about it.
  */
 export async function startProTrial(
   client: SupabaseClient,
-  preferences: TrialPreferences = {},
+  /** The language on screen, for the mail about this trial. */
+  locale: string,
 ): Promise<TrialResult<ProEntitlement | null>> {
-  const body: Record<string, unknown> = { action: "start_trial" };
-  if (preferences.push !== undefined) body.preferences = preferenceBody(preferences);
+  const body: Record<string, unknown> = { action: "start_trial", locale };
   const result = await callProFunction<Record<string, unknown>>(client, "pro-service", body);
-  if (!result.ok) return { ok: false, reason: trialFailureForStatus(result.status) };
+  if (!result.ok) {
+    const reason = trialFailureForStatus(result.status, result.code);
+    if (reason !== "unavailable") return { ok: false, reason };
+    const account = await readProAccount(client);
+    if (!account.ok) return { ok: false, reason: "unconfirmed" };
+    const { entitlement } = account.value;
+    return proAccessState(entitlement) === "trial" ? { ok: true, value: entitlement } : { ok: false, reason };
+  }
   /* A 409 is the ordinary path (`result.ok` is false, above), but this guards
      the same refusal delivered as a 200 body: `{ error: "trial_already_used",
      entitlement }`. Either way this is never a success, and the wizard is
@@ -141,6 +102,25 @@ export function isAllowedCheckoutUrl(url: unknown): boolean {
   } catch {
     return false;
   }
+}
+
+/** Only the account that asked Stripe for a link may follow it. */
+export async function openProPayment(
+  client: SupabaseClient, action: ProBillingInterval | "billing", current: (id: string) => boolean,
+): Promise<"opened" | "changed" | "failed"> {
+  const owner = await currentProSession(client);
+  if (!owner) return "changed";
+  const userId = owner.user.id;
+  if (!current(userId)) return "changed";
+  const billing = action === "billing";
+  const result = await callProFunction<{ url?: unknown }>(client, billing ? "customer-portal" : "create-checkout",
+    billing ? { action: "manage" } : { interval: action }, { headers: { Authorization: `Bearer ${owner.access_token}` } });
+  const session = await currentProSession(client);
+  if (session?.user.id !== userId || !current(userId)) return "changed";
+  const url = result.ok && result.value.url;
+  if (typeof url !== "string" || !url || (!billing && !isAllowedCheckoutUrl(url))) return "failed";
+  window.location.assign(url);
+  return "opened";
 }
 
 /* ------------------------------------------------------------ pure decisions */

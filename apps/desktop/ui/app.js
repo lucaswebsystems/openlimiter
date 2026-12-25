@@ -4,75 +4,63 @@
  * It reads the same snapshot cache the command line tool writes, runs it
  * through the same engine the command line tool runs, and renders the result.
  * Every rule applied here, what a valid meter is, when a reading goes stale,
- * which provider is under the most pressure, comes out of packages/core,
- * packages/connectors and packages/adapters as compiled. Nothing about quota
- * is decided in this file.
- *
- * The screen is one list of tools, built from the provider inventory (every
- * tool detected, connected, keyed or flagged, plus Claude Code, Antigravity
- * and OpenRouter always), each with its bars or one step; then one row per
- * API key; then the agents while any run. Settings, the plan, the account and
- * the links live in the menu. There are no tabs: everything is mounted when
- * the window starts (Lucas, 2026-10-01).
+ * which provider is under the most pressure, comes out of packages/core
+ * as compiled. Nothing about quota is decided in this file.
  *
  * Rust sits behind ./backend.js for everything this file cannot do itself.
  * Network traffic is limited to provider reads a person explicitly connected
  * and optional Pro sync after sign in.
  */
 import {
-  buildAdvice,
   dedupeFailures,
   failureSentence,
-  freshness,
 } from "./engine/core/index.js";
 /* The one projection, names and drawing Home shares with the edge panel. */
 import {
-  alertBatchNote,
-  alertSamples,
   fixWords,
   holdReadings,
   inventoryModel,
   limitsKey,
+  limitsModel,
+  limitRow,
   officialMark,
   patchLimits,
   projectReadings,
   renderLimits,
   splitInventory,
+  switchedOff,
 } from "./readings.js";
 import { providerCode, providerName, say } from "./names.js";
 import { createOrderStore, ORDER_CHANGED_EVENT, reorderList } from "./reorder.js";
 import { renderPlanCap } from "./plan-cap.js";
-import { paintSyncChoice, refreshDesktopTrial, renderSettings, tickDesktopTrial, useOrderStore, wireUpdates } from "./settings.js";
+import { paintSyncChoice, refreshDesktopTrial, renderSettings, tickDesktopTrial, TRIAL_URL, useOrderStore, wireUpdates } from "./settings.js";
 import { mountAgents } from "./agents.js";
-import { keyRepaintGate, keyRows, proEntitled, refreshEntitlement, renderKeys, renderPro, saveOpenrouterConnection } from "./pro.js";
+import { checkPlanEnd, KEYS_EN, keyRows, refreshEntitlement, renderKeys, renderPro, resetProAccount } from "./pro.js";
 /* The phone panel and the device list it produces. Both live behind an
    account, and both are drawn by their own module rather than here. */
 import {
   initPairing,
   pairingPanelClosed,
   pairingPanelOpened,
-  renderDevices,
   setPairingAccountState,
 } from "./pairing.js";
 /* Every sentence the sign in can say, in a module that imports nothing. */
 import {
-  CREATING_ACCOUNT,
   REOPEN_AFTER_MILLISECONDS,
   REOPEN_FAILED,
   SIGNED_IN_DWELL_MILLISECONDS,
-  SIGNING_IN,
   openingSentence,
   signInFailureSentence,
-  signInFailureTone,
   signedInSentence,
 } from "./sign-in-states.js";
+import { initEmailCode } from "./email-code.js";
 /* Every word the Rust process hears from this file goes through the backend
    adapter, so a build without a given command degrades to an honest absence
    instead of a module level crash, and a static serve of these files renders
    the screen with every tool's step rather than nothing at all. */
 import {
   BACKEND_ABSENT,
-  accountEmail,
+  accountCancelLogin,
   accountLogout,
   accountOauth,
   accountOauthReopen,
@@ -81,59 +69,38 @@ import {
   accountSyncConfiguredSnapshot,
   apiSpendRefresh,
   apiSpendRemoveSource,
-  apiSpendSaveSource,
+  disconnectProvider,
   apiSpendStatus,
   autostartFirstRunComplete,
   claudePollEnabled,
-  codexDeviceLoginCancel,
-  codexDeviceLoginStart,
-  codexDeviceLoginStatus,
-  evaluateNotifications,
+  checkForUpdate,
+  followView,
+  installUpdate,
   listConnections,
   listDetectedProviders,
   listen,
   normalizeConnectionList,
-  notificationGate,
   proDisconnect,
-  proStatus,
+  openDownloadPage,
+  openLink,
   providerOrder,
   readCache,
-  readManual,
   refreshHome,
   setClaudePollEnabled,
   setProviderEnabled,
   setProviderOrder,
-  setTrayStatus,
 } from "./backend.js";
-import { readConfiguredProviders, readRemovedProviders, adoptDetectedProviders, homeSelectionControl } from "./configured-providers.js";
+import { readConfiguredProviders, readRemovedProviders, homeSelectionControl } from "./configured-providers.js";
 import { bindHomeRefresh } from "./home-refresh.js";
 import { headerPopovers } from "./header-popovers.js";
 import { accountOfferShown, homeProviders } from "./home-state.js";
 /* Every value on a failure card came off a file this window did not write, so
    the card is built out of nodes and text rather than out of a markup string. */
 import { buildFailureRow } from "./failure-rows.js";
-import {
-  catalogueModel,
-  checkTool,
-  chooseTool,
-  claudeRuntimeNotice,
-  claudeState,
-  connectTool,
-  initConnections,
-  noteMetersRefreshed,
-  placeSetupPanels,
-  recordsFor,
-  refreshConnection,
-  removeConnection,
-  replaceOpenrouterKey,
-  saveOpenrouterKey,
-} from "./connections.js";
+import { claudeRuntimeNotice, initConnections, refreshConnection } from "./connections.js";
 import { ACCOUNT_OFFER_STORAGE_KEY, initFirstRun } from "./first-run.js";
 import { initWhatsNew, openWhatsNew } from "./whats-new.js";
 import { tabSwitcher } from "./tabs.js";
-
-/** How often the window re reads the cache, in milliseconds. */
-const REFRESH_INTERVAL = 30_000;
 
 /** Where the theme choice is kept, matching the key the site's toggle uses. */
 const THEME_KEY = "openlimiter-theme";
@@ -145,8 +112,6 @@ const elements = {
   spendSection: document.getElementById("spend-section"),
   spendRows: document.getElementById("spend-rows"),
   toolRows: document.getElementById("tool-rows"),
-  addTool: document.getElementById("add-tool"),
-  catalogue: document.getElementById("tool-catalogue"),
   keyRows: document.getElementById("key-rows"),
   agentsSection: document.getElementById("agents-section"),
   agentsMount: document.getElementById("agents-mount"),
@@ -174,12 +139,6 @@ const elements = {
   signInReopen: document.getElementById("account-oauth-reopen"),
   signInSuccess: document.querySelector("#sign-in-body .sign-in-success"),
   signInSuccessText: document.getElementById("sign-in-success-text"),
-  signInToggle: document.getElementById("account-email-toggle"),
-  signInEmail: document.getElementById("account-email"),
-  signInPassword: document.getElementById("account-password"),
-  signInForm: document.getElementById("account-email-form"),
-  signInSubmit: document.getElementById("account-email-sign-in"),
-  signInCreate: document.getElementById("account-email-create"),
   signInGoogle: document.getElementById("account-google"),
   signInGithub: document.getElementById("account-github"),
   signInMicrosoft: document.getElementById("account-microsoft"),
@@ -196,33 +155,26 @@ const elements = {
   settingsMount: document.getElementById("settings-appearance"),
 };
 
-/*
- * Whether the tray should still be offering a trial.
- *
- * Held here because the entitlement is read here, and the tray menu is drawn
- * by Rust from what this window tells it. It starts as offered, which is the
- * honest answer before anything has been read, and the first plan read past
- * this point settles it.
- */
-let trialOffered = true;
-
-async function readPlan() {
-  const result = await proStatus();
-  const pro = result.ok ? result.value : null;
-  const entitled = proEntitled(pro);
-  trialOffered = !entitled;
-  return result;
-}
-
 /* ------------------------------------------------ account, menu and alerts */
 
 function closeHeaderPopovers() {
   popovers.close();
 }
 
+// Handle external links before the shell's document listener sees the same click.
+document.documentElement.addEventListener("click", (event) => {
+  const link = event.target.closest("a");
+  if (event.defaultPrevented || link?.getAttribute("target") !== "_blank") return;
+  event.preventDefault();
+  event.stopPropagation();
+  void openLink(link.href);
+});
+
 /** Whether a session exists right now. The menu and the phone panel both
     branch on it, so it has one owner and is read rather than guessed. */
 let signedIn = false;
+let accountEmail = null;
+let accountRead = 0;
 /* False until the account answers, so the offer never flashes for a person
    who turns out to be signed in. */
 let accountKnown = false;
@@ -259,6 +211,15 @@ elements.accountOfferDismiss?.addEventListener("click", () => {
 
 function applyAccountState(status) {
   if (status === null || typeof status !== "object") return;
+  accountRead += 1;
+  const email = status.signedIn === true ? status.email ?? null : null;
+  const changed = accountKnown && (signedIn !== (status.signedIn === true) || accountEmail !== email);
+  accountEmail = email;
+  if (changed) {
+    spendGeneration += 1;
+    spendStatus = null;
+    paintKeys(new Date().toISOString());
+  }
   signedIn = status.signedIn === true;
   accountKnown = true;
   /* A person with an account has nothing left to be offered. */
@@ -275,9 +236,9 @@ function applyAccountState(status) {
   if (elements.menuSignIn !== null) elements.menuSignIn.hidden = signedIn;
   if (elements.menuSignedIn !== null) elements.menuSignedIn.hidden = !signedIn && !status.syncUnreadable;
   if (elements.menuLogout !== null) elements.menuLogout.hidden = !signedIn;
-  if (signedIn) void renderDevices();
-  setPairingAccountState(signedIn);
-  void refreshDesktopTrial();
+  setPairingAccountState(signedIn, changed);
+  if (changed) resetProAccount();
+  else void refreshDesktopTrial(status);
 }
 
 /* ------------------------------------------------------------- signing in */
@@ -286,31 +247,36 @@ function applyAccountState(status) {
  * One sign in body, in the sheet.
  *
  * The body, the three provider buttons with their marks, the rule, the email
- * form behind its quiet link and the status line, is one set of nodes, and
- * the sheet owns it: the account menu, the phone popover and the offer under
- * the first bar all open the sheet, so there is exactly one password field in
- * the document and one place for a sign in bug to live.
+ * steps behind their quiet link (email-code.js) and the status line, is one
+ * set of nodes, and the sheet owns it: the account menu, the phone popover
+ * and the offer under the first bar all open the sheet, so there is exactly
+ * one code field in the document and one place for a sign in bug to live.
  *
  * Every state the body can be in is drawn rather than printed: a browser tab
- * opening, the service refusing a provider it has not switched on, a session
- * arriving, an account waiting on its confirmation email. The sentences come
- * from sign-in-states.js; this file only decides when each one is shown.
+ * opening, the service refusing a provider it has not switched on, a code on
+ * its way, a session arriving. The sentences come from sign-in-states.js;
+ * this file only decides when each one is shown.
  */
 function signInControls() {
   return [
     elements.signInGithub,
     elements.signInGoogle,
     elements.signInMicrosoft,
-    elements.signInToggle,
-    elements.signInEmail,
-    elements.signInPassword,
-    elements.signInSubmit,
-    elements.signInCreate,
   ].filter((control) => control !== null);
 }
 
+const emailCode = initEmailCode({
+  run: runSignIn,
+  say: (tone, text) => setSignInStatus(tone, text, "email"),
+});
+
 /** Whether a sign in is in flight. One at a time, whichever button started it. */
 let signInBusy = false;
+
+/** Counts the attempts, so a late answer never ends a later one. */
+let signInAttempt = 0;
+let signInCloseTimer = null;
+let cancellingLogin = null;
 
 /** The control that started the attempt in flight. It carries the spinner. */
 let signInPressed = null;
@@ -319,8 +285,8 @@ let signInPressed = null;
 let signInReopenTimer = null;
 
 /* Two status rows, one under the provider buttons and one under the email
-   form, so an answer lands right under the control that asked for it. A
-   provider's refusal never opens the form and never lands inside it. */
+   steps, so an answer lands right under the control that asked for it. A
+   provider's refusal never opens the form and never lands under it. */
 function statusRegion(slot) {
   return slot === "email"
     ? { row: elements.signInEmailStatus, text: elements.signInEmailStatusText }
@@ -344,6 +310,8 @@ function setSignInStatus(tone, text, slot = "provider") {
   if (region.row === null) return;
   region.row.dataset.tone = tone;
   if (region.text !== null) region.text.textContent = text;
+  /* In the smallest window the row can be under the fold of the sheet. */
+  region.row.scrollIntoView?.({ block: "nearest" });
 }
 
 /* While an attempt is in flight the pressed control keeps its fill and shows
@@ -356,6 +324,7 @@ function setSignInBusy(busy, pressed = null) {
   signInPressed?.setAttribute("data-working", "true");
   elements.signInBody?.setAttribute("aria-busy", busy ? "true" : "false");
   for (const control of signInControls()) control.disabled = busy;
+  emailCode.busy(busy);
 }
 
 function offerReopen(show) {
@@ -366,19 +335,6 @@ function stopReopenTimer() {
   if (signInReopenTimer !== null) window.clearTimeout(signInReopenTimer);
   signInReopenTimer = null;
   offerReopen(false);
-}
-
-/* The email form is the quieter path. It waits behind its link and takes the
-   link's place when asked for, so the two never sit on screen together. It
-   opens from that link and from nowhere else: a failure elsewhere in the
-   body says its sentence where it is and leaves the form alone. */
-function showEmailForm(open) {
-  if (elements.signInForm !== null) elements.signInForm.hidden = !open;
-  if (elements.signInToggle !== null) {
-    elements.signInToggle.hidden = open;
-    elements.signInToggle.setAttribute("aria-expanded", open ? "true" : "false");
-  }
-  if (open) elements.signInEmail?.focus();
 }
 
 /* The arrival. The body gives way to one check and the address, with nothing
@@ -394,17 +350,16 @@ function showSignedIn(sentence) {
   if (elements.signInStatusText !== null) elements.signInStatusText.textContent = sentence;
 }
 
-/** The body at rest: nothing said, the form put away, every control live. */
+/** The body at rest: nothing said, nothing typed, every control live. */
 function resetSignInBody() {
+  if (signInCloseTimer !== null) window.clearTimeout(signInCloseTimer);
+  signInCloseTimer = null;
   stopReopenTimer();
   setSignInBusy(false);
   setSignInStatus(null, "");
-  showEmailForm(false);
+  emailCode.rest();
   if (elements.signInBody !== null) delete elements.signInBody.dataset.state;
   if (elements.signInSuccess !== null) elements.signInSuccess.hidden = true;
-  if (elements.signInPassword instanceof HTMLInputElement) {
-    elements.signInPassword.value = "";
-  }
 }
 
 /** Where focus was when the sheet opened, so closing can put it back. */
@@ -421,7 +376,7 @@ function openSignIn() {
   signInOpener = document.activeElement;
   resetSignInBody();
   if (!elements.signIn.open) elements.signIn.showModal();
-  elements.signInGithub?.focus();
+  if (!emailCode.focus()) elements.signInGithub?.focus();
 }
 
 function closeSignIn() {
@@ -459,6 +414,8 @@ elements.signIn?.addEventListener("keydown", (event) => {
 /* Every way out ends here: Not now, the backdrop, Escape and a finished
    sign in all close the dialog. */
 elements.signIn?.addEventListener("close", () => {
+  signInAttempt += 1;
+  if (signInBusy) cancellingLogin = accountCancelLogin();
   resetSignInBody();
   restoreFocus(signInOpener);
   signInOpener = null;
@@ -468,7 +425,7 @@ elements.signIn?.addEventListener("close", () => {
  * Run one sign in to its drawn end.
  *
  * `provider` is the OAuth provider the attempt is about, or null for the
- * email form, and it is what lets a refusal be worded for the button that
+ * email steps, and it is what lets a refusal be worded for the button that
  * was pressed. A success has its moment on screen before the body is put
  * away, and only then is the arrival announced to the window, so first run
  * finishes on a drawn state rather than on a dialog that vanished mid
@@ -477,8 +434,15 @@ elements.signIn?.addEventListener("close", () => {
 async function runSignIn(action, provider, working, pressed) {
   if (signInBusy) return { ok: false, kind: "oauth_busy", displayed: false };
   const slot = provider === null ? "email" : "provider";
+  const attempt = ++signInAttempt;
   setSignInBusy(true, pressed);
   setSignInStatus("working", working, slot);
+  // A late close command must not cancel the next attempt.
+  if (cancellingLogin) {
+    await cancellingLogin;
+    if (attempt !== signInAttempt) return { ok: false, displayed: false };
+    cancellingLogin = null;
+  }
   if (provider !== null) {
     /* A browser tab gets its time. After that the link is offered again, for
        a tab that was closed or lost, and only while the attempt still waits. */
@@ -488,21 +452,36 @@ async function runSignIn(action, provider, working, pressed) {
     }, REOPEN_AFTER_MILLISECONDS);
   }
   const result = await action();
+  if (attempt !== signInAttempt) {
+    /* Closed in the very moment it was saved: the broker knows who is signed in. */
+    if (result.ok && result.value?.signedIn === true) {
+      const read = ++accountRead;
+      void accountStatus().then((status) => { if (read === accountRead && status.ok) applyAccountState(status.value); });
+    }
+    return { ...result, displayed: false };
+  }
   stopReopenTimer();
+  /* The email went out: a step done, and nobody signed in yet. */
+  const emailed = result.ok && result.value === null;
   if (!result.ok || result.value?.signedIn !== true) {
     setSignInBusy(false);
-    setSignInStatus(signInFailureTone(result), signInFailureSentence(result, provider), slot);
+    if (emailed) {
+      setSignInStatus(null, "");
+      return result;
+    }
+    setSignInStatus("error", signInFailureSentence(result, provider), slot);
     /* `displayed` tells a caller that drew its own button that the refusal is
        already on screen, so the same sentence does not land twice. */
     return { ...result, ok: false, displayed: true };
   }
+  emailCode.forget();
   applyAccountState(result.value);
   void refreshEntitlement();
   syncConfigured();
   setSignInBusy(false);
   showSignedIn(signedInSentence(result.value.email));
   void refresh();
-  window.setTimeout(closeSignIn, SIGNED_IN_DWELL_MILLISECONDS);
+  signInCloseTimer = window.setTimeout(closeSignIn, SIGNED_IN_DWELL_MILLISECONDS);
   return { ok: true, displayed: true };
 }
 
@@ -520,13 +499,6 @@ function continueWith(provider) {
   return runSignIn(() => accountOauth(provider), provider, openingSentence(provider), control);
 }
 
-function emailInput() {
-  return {
-    email: elements.signInEmail?.value ?? "",
-    password: elements.signInPassword?.value ?? "",
-  };
-}
-
 elements.signInClose?.addEventListener("click", closeSignIn);
 elements.menuSignInButton?.addEventListener("click", openSignIn);
 /* The plan card repaints, so the button is reached by delegation. */
@@ -539,48 +511,18 @@ document.addEventListener("click", (event) => {
   }
 });
 
-/* Not now, the backdrop and Escape all put the sheet away, mid flight too: a
-   provider sign in can sit for minutes on a browser tab and nobody is held
-   in a dialog for it. An attempt already talking to the service still lands;
-   a session that arrives late is applied to the window all the same, and a
-   second attempt started meanwhile is answered by the broker as busy. */
+/* The backdrop ends the attempt just like Escape and Not now. */
 elements.signIn?.addEventListener("click", (event) => {
   if (event.target === elements.signIn) closeSignIn();
 });
 
-elements.signInToggle?.addEventListener("click", () => showEmailForm(true));
-
 /* The link again, for a tab that was closed or lost. The attempt in flight
    keeps waiting either way; only the browser is asked to open once more. */
 elements.signInReopen?.addEventListener("click", () => {
+  const attempt = signInAttempt;
   void accountOauthReopen().then((result) => {
-    if (!result.ok) setSignInStatus("error", REOPEN_FAILED);
+    if (!result.ok && attempt === signInAttempt) setSignInStatus("error", REOPEN_FAILED);
   });
-});
-
-elements.signInForm?.addEventListener("submit", (event) => {
-  event.preventDefault();
-  void runSignIn(
-    () => accountEmail({ ...emailInput(), create: false }),
-    null,
-    SIGNING_IN,
-    elements.signInSubmit,
-  );
-});
-
-elements.signInCreate?.addEventListener("click", () => {
-  /* Create account is not the form's submit, so the form's own checks are
-     asked for by hand: the same address and password rules, the same
-     browser messages, before anything is sent. */
-  if (elements.signInForm instanceof HTMLFormElement && !elements.signInForm.reportValidity()) {
-    return;
-  }
-  void runSignIn(
-    () => accountEmail({ ...emailInput(), create: true }),
-    null,
-    CREATING_ACCOUNT,
-    elements.signInCreate,
-  );
 });
 
 elements.signInGithub?.addEventListener("click", () => void continueWith("github"));
@@ -588,31 +530,18 @@ elements.signInGoogle?.addEventListener("click", () => void continueWith("google
 elements.signInMicrosoft?.addEventListener("click", () => void continueWith("azure"));
 
 /* Settings' "Check for updates" and the banner: one wiring (settings.js). */
-const runUpdateCheck = wireUpdates({ menu: elements.menuUpdate, banner: elements.updateBanner });
+let announcedUpdate = null;
+const runUpdateCheck = wireUpdates({ menu: elements.menuUpdate, banner: elements.updateBanner }, {
+  // Feed a native announcement through the same controls without a network check.
+  checkForUpdate: async () => announcedUpdate ?? await checkForUpdate(),
+  openDownloadPage,
+  installUpdate,
+});
 
-/* Ask once per window, when the menu that holds the Alerts switch opens.
-   Local desktop alerts are free, with or without an account. */
-let permissionAsked = false;
-
-async function requestAlertPermission(notification = globalThis.Notification) {
-  if (notification === undefined || typeof notification.requestPermission !== "function") {
-    return "unsupported";
-  }
-  if (notification.permission === "granted") return "granted";
-  if (notification.permission === "denied") return "denied";
-  try {
-    return await notification.requestPermission();
-  } catch (error) {
-    return "unsupported";
-  }
-}
-
-async function askAlertPermission() {
-  const result = await notificationGate();
-  const entitled = result.ok && result.value?.entitled === true;
-  if (!entitled || permissionAsked) return;
-  permissionAsked = true;
-  await requestAlertPermission();
+function showUpdate(update) {
+  announcedUpdate = { ok: true, value: update };
+  void runUpdateCheck(true);
+  announcedUpdate = null;
 }
 
 const popovers = headerPopovers([
@@ -620,12 +549,9 @@ const popovers = headerPopovers([
     onOpen: pairingPanelOpened, onClose: pairingPanelClosed },
 ]);
 
-const tabs = tabSwitcher({
+tabSwitcher({
   tabs: document.querySelectorAll('[role="tab"]'),
   panels: document.querySelectorAll('[role="tabpanel"]'),
-  onSelect: (id) => {
-    if (id === "tab-settings") void askAlertPermission();
-  },
 });
 
 for (const node of document.querySelectorAll("[data-copy]")) {
@@ -639,21 +565,22 @@ for (const node of document.querySelectorAll("[data-copy-aria]")) {
     node.setAttribute("title", value);
   }
 }
-elements.usageConnect?.addEventListener("click", () => tabs.select(document.getElementById("tab-tools")));
+elements.usageConnect?.addEventListener("click", (event) => flow.open({ trigger: event.currentTarget }));
 document.getElementById("pair-phone")?.addEventListener("click", (event) => {
   event.stopPropagation();
   elements.phoneButton?.click();
 });
 
 async function chooseSync(enabled) {
+  accountRead += 1;
   elements.menuSync.disabled = elements.menuSyncOff.disabled = true;
   const result = await accountSetSync(enabled);
   if (result.ok) applyAccountState(result.value);
   else {
     // A refused write can leave sync on. Show what is actually saved.
     const saved = await accountStatus();
-    paintSyncChoice(elements.menuSync, elements.menuSyncLabel, elements.menuSyncOff,
-      saved.ok ? saved.value : { syncUnreadable: true });
+    if (saved.ok) applyAccountState(saved.value);
+    else paintSyncChoice(elements.menuSync, elements.menuSyncLabel, elements.menuSyncOff, { syncUnreadable: true });
   }
   elements.menuSync.disabled = elements.menuSyncOff.disabled = false;
 }
@@ -664,11 +591,13 @@ elements.menuWhatsNew = document.getElementById("menu-whats-new");
 elements.menuWhatsNew?.addEventListener("click", () => { void openWhatsNew(); });
 
 elements.menuLogout?.addEventListener("click", () => {
-  void (async () => {
-    await proDisconnect();
-    const result = await accountLogout();
+  signInAttempt += 1;
+  /* The native command owns the whole sign out: it still needs the device id
+     here to give this device's place back. */
+  void accountLogout().then((result) => {
     if (result.ok) window.location.reload();
-  })();
+    else elements.menuBackend.textContent = "Could not sign out. Try again.";
+  });
 });
 
 
@@ -677,92 +606,67 @@ elements.menuLogout?.addEventListener("click", () => {
    back into focus. Refreshing then is the difference between "it worked" and
    "restart the app". */
 window.addEventListener("focus", () => {
-  if (!signedIn) return;
-  void refreshDesktopTrial();
-  void refreshEntitlement();
-  // The terminal may have changed the choice while this window was away.
+  void refresh();
+  if (signInBusy || elements.menuSync.disabled) return;
+  const attempt = signInAttempt;
+  const read = ++accountRead;
+  // Another window can change both the session and its sync choice.
   void accountStatus().then((result) => {
-    if (result.ok && !elements.menuSync.disabled) {
-      paintSyncChoice(elements.menuSync, elements.menuSyncLabel, elements.menuSyncOff, result.value);
-    }
+    if (read !== accountRead || attempt !== signInAttempt) return;
+    if (result.ok) applyAccountState(result.value);
+    if (signedIn) void refreshEntitlement();
   });
 });
 
 /* The three Settings blocks, mounted once the plan is read. */
 const mountPlanCap = () => renderPlanCap(elements.planCapMount, { onChange: () => void refresh() });
 void (async () => {
-  await readPlan();
   await renderPro(elements.proMount);
   await renderSettings(elements.settingsMount);
   await mountPlanCap();
 })();
 
-/* One refresh repaints every control gated on the entitlement: the tray
-   offer, the account cap, the plan card and the preset. */
+/* One refresh repaints every control gated on the entitlement: the
+   account cap, the plan card and the preset. */
 window.addEventListener("openlimiter:pro-changed", () => {
-  void (async () => {
-    await readPlan();
-    await mountPlanCap();
-    await renderPro(elements.proMount);
-    await renderSettings(elements.settingsMount);
-  })();
+  void mountPlanCap();
+  void renderPro(elements.proMount);
+  void renderSettings(elements.settingsMount);
+  void refreshDesktopTrial({ signedIn, email: accountEmail });
 });
-
-window.setInterval(tickDesktopTrial, 60_000);
 
 /* ------------------------------------------------------------------ reading */
 
-/**
- * Everything displayable on this machine right now, what cannot be shown, and
- * what was lost getting it.
- *
- * read_cache hands over rows the native data rules already projected, with the
- * flags for everything they held back; the manual document never passed through
- * native code. Both go through projectReadings, the one projection Home shares
- * with the edge panel, so a hidden row has no side door back onto this screen.
- * A file that is simply absent is not a failure.
- */
-async function collect(now) {
-  const cacheRead = await readCache();
+function collect(cacheRead, now) {
   if (!cacheRead.ok && cacheRead.reason !== BACKEND_ABSENT) {
-    throw new Error("The cached readings could not be read.");
+    /* The scan and billing have their own results even when Usage cannot read. */
+    return {
+      snapshots: holdReadings(heldSnapshots, now, claudePoll === true),
+      flags: inventory.flags, failures: [],
+      cacheError: cacheRead.message === "cache_invalid" ? "cache_invalid" : "cache_unreadable",
+    };
   }
-  const manualRead = await readManual();
-  return projectReadings(cacheRead.ok ? cacheRead.value : null, manualRead.ok ? manualRead.value : null, now);
-}
-
-/** One bounded percentage per provider for the native tray menu. */
-function trayProviders(advice, configuredProviders) {
-  const byProvider = new Map(
-    advice.providers.map((entry) => [entry.provider, entry.usagePercent])
-  );
-  return configuredProviders.map((provider) => ({
-    provider,
-    usage_percent: byProvider.get(provider) ?? null,
-  }));
+  return projectReadings(cacheRead.ok ? cacheRead.value : null, now);
 }
 
 let refreshing = null;
+let repaintAgain = false;
 let selectedHomeProviders = [];
 /* The rows on screen, held so a failed read can age them out by the one
    freshness policy rather than leave them frozen. */
 let heldSnapshots = [];
+let cacheError = null;
 /* Everything else the list was last drawn from, so a failed read redraws the
    same tools with only the readings aged. */
 let inventory = { flags: [], detections: null, connections: [], removed: [] };
 let spendStatus = null;
+let spendGeneration = 0, spendUnavailable = false;
+let firstRun, homeRead = false, viewRevision = 0;
 /* The direct Claude check setting: null until read, so no button flashes. */
 let claudePoll = null;
 /* The last change from this window stands, and the copy an older terminal
    runtime reads could not be written. */
 let claudePollMirrorFailed = false;
-
-/**
- * Whether a fresh Claude reading that arrived through the local statusline is
- * in the cache right now: the difference between Claude Code being set up
- * and collecting, and set up and waiting.
- */
-let freshLocalClaude = false;
 
 /** One alert per failed provider, in the core's own sentence. */
 function paintFailures(failures) {
@@ -780,8 +684,22 @@ function paintFailures(failures) {
 }
 
 function refresh() {
-  if (refreshing) return refreshing;
-  refreshing = repaintHome().finally(() => { refreshing = null; });
+  if (refreshing) {
+    repaintAgain = true;
+    return refreshing;
+  }
+  refreshing = (async () => {
+    try {
+      do {
+        repaintAgain = false;
+        await repaintHome();
+      } while (repaintAgain);
+      return !cacheError;
+    } finally {
+      // Let go in the same step as the last look, so no request in between is lost.
+      refreshing = null;
+    }
+  })();
   return refreshing;
 }
 
@@ -790,71 +708,78 @@ async function repaintHome() {
      a repaint of numbers already on screen and must not blank them. */
   if (elements.loading !== null && heldSnapshots.length === 0 && drawnTools === "") elements.loading.hidden = false;
   try {
-    const now = new Date().toISOString();
-    /* The Claude request switch first, so every row this pass draws, held
-       ones included, is validated against it as it stands now. */
-    const pollResult = await claudePollEnabled();
+    const generation = spendGeneration;
+    const cache = readCache();
+    const rest = Promise.all([claudePollEnabled(), listDetectedProviders(), listConnections(), apiSpendStatus()]);
+    const cacheRead = await cache;
+    /* The published rows already passed the native Claude switch. Only a
+       failed read needs the switch answer before we can reuse held rows. */
+    const published = cacheRead.ok ? collect(cacheRead, new Date().toISOString()) : null;
+    if (published?.revision < viewRevision) return;
+    if (Number.isSafeInteger(published?.revision)) viewRevision = published.revision;
+    if (published?.order || firstRun === undefined) await order.load(published?.order);
+    if (firstRun === undefined && published?.snapshots.length) {
+      const off = switchedOff(published.flags, readRemovedProviders());
+      const rows = limitsModel(published.snapshots.filter((row) => !off.has(row.provider)), new Date().toISOString(), order.state);
+      if (rows.length) {
+        /* A signed out tool can precede a measured one in a custom order.
+           Keep its slot until detection tells us which step to offer. */
+        if (order.state.mode === "custom") {
+          const codes = order.state.providers;
+          const end = codes.indexOf(rows.at(-1).code);
+          for (const code of codes.slice(0, end < 0 ? codes.length : end)) {
+            if (!off.has(code) && !rows.some((row) => row.code === code)) rows.push({ code, name: providerName(code), windows: [] });
+          }
+        }
+        elements.usageRows.dataset.pending = "";
+        usageList.draw(rows, false);
+        elements.loading.hidden = true;
+      }
+    }
+    const [pollResult, detectionResult, connectionResult, spendResult] = await rest;
     claudePoll = pollResult.ok && typeof pollResult.value?.enabled === "boolean"
       ? pollResult.value.enabled
       : null;
     claudePollMirrorFailed = pollResult.ok && pollResult.value?.mirrorFailed === true;
-    const [collected, detectionResult, connectionResult, spendResult] = await Promise.all([
-      collect(now), listDetectedProviders(), listConnections(), apiSpendStatus(),
-    ]);
+    const now = new Date().toISOString();
+    const collected = published ?? collect(cacheRead, now);
     const detections = detectionResult.ok ? detectionResult.value : null;
-    const connections = connectionResult.ok ? normalizeConnectionList(connectionResult.value) : [];
-    adoptDetectedProviders(detections);
+    const connections = connectionResult.ok ? normalizeConnectionList(connectionResult.value) : inventory.connections;
     const removed = readRemovedProviders();
     /* Displayable rows only: the active account, measured, fresh or held stale
        by the data rules. A provider a person removed stays off Home even if a
        writer still reports it. */
-    const visible = collected.snapshots.filter((snapshot) => !removed.includes(snapshot.provider));
+    const off = switchedOff(collected.flags, removed);
+    const visible = collected.snapshots.filter((snapshot) => !off.has(snapshot.provider));
     const configuredProviders = homeProviders(readConfiguredProviders(), detections, connections, visible, removed);
     selectedHomeProviders = configuredProviders;
     const visibleFailures = collected.failures.filter((failure) =>
       configuredProviders.includes(failure.provider)
     );
-    const advice = buildAdvice(visible, now, configuredProviders);
-    freshLocalClaude = visible.some(
-      (snapshot) =>
-        snapshot.provider === "CLAUDE" &&
-        (snapshot.provenance?.sourceKind === "statusline_payload" ||
-          ((snapshot.provenance === undefined ||
-            snapshot.provenance === null) &&
-            snapshot.source === "native_payload")) &&
-        freshness(snapshot.observedAt, snapshot.expiresAt, now) === "fresh"
-    );
-
     heldSnapshots = visible;
+    cacheError = collected.cacheError;
     inventory = { flags: collected.flags, detections, connections, removed };
-    spendStatus = spendResult.ok ? spendResult.value : null;
-    paintTools(visible, now);
-    paintKeys(now);
-    if (elements.refreshStatus?.textContent === say("cacheUnreadable")) elements.refreshStatus.textContent = "";
-    paintFailures(visibleFailures);
-
-    const notificationSamples = alertSamples(visible, now);
-    if (notificationSamples.length > 0) {
-      const alertNote = alertBatchNote(await evaluateNotifications(notificationSamples));
-      if (alertNote !== null) console.warn(alertNote);
+    if (generation === spendGeneration) {
+      if (spendResult.ok) spendStatus = spendResult.value;
+      spendUnavailable = !spendResult.ok;
     }
-
-    await setTrayStatus({
-      providers: trayProviders(advice, configuredProviders),
-      trialOffered,
-    });
-    /* Claude Code's setup panel reads the cache through the flag set above. */
-    noteMetersRefreshed();
-    return true;
+    homeRead = true;
+    if (firstRun === undefined) firstRun = initFirstRun({ ...firstRunOptions, status: spendStatus }) ?? null;
+    if (accountKnown && !configuredSynced) syncConfigured();
+    flow.update({ ...inventory, snapshots: visible, status: spendStatus });
+    paintKeys(now);
+    paintTools(visible, now);
+    if (cacheError && elements.refreshStatus) elements.refreshStatus.textContent = say("cacheUnreadable");
+    else if (elements.refreshStatus?.textContent === say("cacheUnreadable")) elements.refreshStatus.textContent = "";
+    paintFailures(visibleFailures);
   } catch (error) {
     /* A failed read keeps what the data rules still draw of the rows already
        on screen (fresh, or stale with its age), and says why in one sentence. */
     const now = new Date().toISOString();
     heldSnapshots = holdReadings(heldSnapshots, now, claudePoll === true);
+    cacheError = error?.message === "cache_invalid" ? "cache_invalid" : "cache_unreadable";
     paintTools(heldSnapshots, now);
     if (elements.refreshStatus) elements.refreshStatus.textContent = say("cacheUnreadable");
-    await setTrayStatus({ providers: [], trialOffered });
-    return false;
   }
 }
 
@@ -862,14 +787,11 @@ async function repaintHome() {
 
 let drawnUsage = "";
 let drawnTools = "";
-let drawnCatalogue = "";
 /* Which rows have their small menu open, kept across redraws. */
 const openMenus = new Set();
-let catalogueOpen = false;
 
 /* The provider order the Usage list, the edge panel and the tray menu share,
-   and the Usage list's grips (reorder.js). Claude's runtime notice rides in
-   its block, so every draw puts it back. */
+   and the Usage list's grips (reorder.js). */
 const order = createOrderStore({
   read: providerOrder,
   write: setProviderOrder,
@@ -881,40 +803,26 @@ const usageList = reorderList(document, elements.usageRows, {
   store: order,
   render: (model) => {
     renderLimits(document, elements.usageRows, model, { grips: true, handlers: toolHandlers });
-    if (usageNotice !== null) {
-      elements.usageRows.querySelector('[data-provider-card][data-provider="CLAUDE"]')?.append(usageNotice);
-    }
+    elements.usageRows.querySelector(".q-runtime-notice")?.remove();
+    if (usageNotice !== null && model.some((row) => row.code === "CLAUDE")) elements.usageRows.append(usageNotice);
   },
 });
-/* An order written here, in the edge panel or in Settings: the lists follow,
-   and the repaint tells the tray menu, which reads the order from disk. */
+/* Follow an order written here, in the edge panel or in Settings. */
 order.subscribe(() => {
-  void (async () => {
-    if (refreshing) await refreshing;
-    await refresh();
-  })();
+  if (firstRun !== undefined) void refresh();
 });
-void order.load();
 document.addEventListener("keydown", (event) => {
   if (event.key === "Escape") usageList.escape();
 });
 
-const toolHandlers = {
-  /* OpenRouter connects through its key row, so its Connect goes there. */
-  connect: (code) => {
-    document.getElementById("tab-tools")?.click();
-    return code === "OPENROUTER" ? focusKey("openrouter") : connectTool(code);
-  },
-  check: (code) => checkTool(code),
-};
+function openTool(code, trigger) {
+  flow.open({ code, trigger });
+}
 
-const catalogueHandlers = {
-  connect: (code) => chooseTool(code, "connect"),
-  check: (code) => chooseTool(code, "check"),
-};
+const toolHandlers = { connect: openTool, check: openTool };
 
-/** Draw the list from the inventory, and the catalogue of what is not in it. */
 function paintTools(snapshots, now) {
+  if (firstRun === undefined) return;
   const model = inventoryModel({
     snapshots,
     flags: inventory.flags,
@@ -922,60 +830,43 @@ function paintTools(snapshots, now) {
     connections: inventory.connections,
     configured: readConfiguredProviders(),
     removed: inventory.removed,
-    claude: claudeState(),
+    claude: flow.claude,
+    progress: flow.progress,
     order: order.state,
   }, now);
   /* Redrawn only when something on it changed, so a step in flight keeps
      its button and its line. */
   const { usage, tools } = splitInventory(model);
+  firstRun?.update({ detections: inventory.detections, model });
   hasBars = usage.some((tool) => tool.windows.length > 0);
   paintAccountOffer();
-  /* Under Claude's bars while the terminal runtime is older than this app. */
-  const runtimeNotice = claudeRuntimeNotice();
+  /* A late runtime notice belongs below all the bars. */
+  const runtimeNotice = claudeRuntimeNotice(flow.runtime);
   /* The order's generation too: a save that did not land redraws from the
      order on disk even where the model reads the same as the last drawn. */
   const usageKey = limitsKey(usage) + (runtimeNotice === null ? "" : "runtime notice") + "@" + order.generation;
   if (usageKey !== drawnUsage) {
     drawnUsage = usageKey;
     usageNotice = runtimeNotice;
+    delete elements.usageRows.dataset.pending;
     usageList.draw(usage);
   } else {
     patchLimits(elements.usageRows, usage);
   }
-  if (elements.usageEmpty !== null) elements.usageEmpty.hidden = usage.length !== 0;
-  const key = limitsKey(tools);
+  if (elements.usageEmpty !== null) elements.usageEmpty.hidden = cacheError !== null || usage.length !== 0 || !elements.spendSection.hidden;
+  const key = limitsKey(tools) + JSON.stringify(inventory.connections.map(({ provider, id, accountAlias }) =>
+    [provider, id, accountAlias]));
   if (key !== drawnTools) {
     drawnTools = key;
     renderLimits(document, elements.toolRows, tools, { handlers: toolHandlers, more: fillMore, opened: openMenus });
   } else {
     patchLimits(elements.toolRows, tools);
   }
-  placeSetupPanels();
   if (elements.loading !== null) elements.loading.hidden = true;
-  const catalogue = catalogueModel(tools.map((tool) => tool.code));
-  const catalogueKey = limitsKey(catalogue);
-  if (catalogueKey !== drawnCatalogue) {
-    drawnCatalogue = catalogueKey;
-    renderLimits(document, elements.catalogue, catalogue, { handlers: catalogueHandlers });
-  } else {
-    patchLimits(elements.catalogue, catalogue);
-  }
-  elements.addTool.hidden = catalogue.length === 0;
-  paintCatalogue();
 }
 
-function paintCatalogue() {
-  const open = catalogueOpen && !elements.addTool.hidden;
-  elements.catalogue.hidden = !open;
-  elements.addTool.setAttribute("aria-expanded", String(open));
-}
-
-elements.addTool?.addEventListener("click", () => {
-  catalogueOpen = !catalogueOpen;
-  paintCatalogue();
-});
-
-/* A press of Remove that waits four seconds for its second press. */
+/* A press of Remove that waits four seconds for its second press. A refusal
+   takes the label's place until the next press. */
 function confirmButton(label, onConfirm) {
   const button = document.createElement("button");
   button.type = "button";
@@ -994,8 +885,9 @@ function confirmButton(label, onConfirm) {
     window.clearTimeout(armed);
     armed = null;
     button.disabled = true;
-    await onConfirm();
+    const result = await onConfirm();
     button.disabled = false;
+    button.textContent = result.ok ? label : "Could not remove it. Try again.";
   });
   return button;
 }
@@ -1016,8 +908,7 @@ function text(className, value) {
 
 /**
  * A row's small menu: its switch, a fix for another account that needs one,
- * and Remove for a stored connection. A switched off tool that always has a
- * row is switched back on from here.
+ * and Remove for a stored connection.
  */
 function fillMore(tool, panel) {
   if (tool.code !== "MANUAL") {
@@ -1059,15 +950,16 @@ function fillMore(tool, panel) {
     fix.className = "q-btn q-btn-ghost";
     fix.textContent = say(words.action);
     fix.setAttribute("title", say(words.detail, { name: tool.name }));
-    fix.addEventListener("click", () => void (route === "connect" ? connectTool(tool.code) : checkTool(tool.code)));
+    fix.addEventListener("click", () => openTool(tool.code, fix));
     panel.append(moreLine(text("q-morelabel", say(words.issue, { name: tool.name })), fix));
   }
   if (tool.code !== "OPENROUTER") {
-    for (const record of recordsFor(tool.code)) {
-      panel.append(moreLine(text("q-morelabel", String(record.accountAlias ?? record.maskedLabel ?? tool.name)),
+    for (const record of inventory.connections.filter((item) => providerCode(item.provider) === tool.code)) {
+      panel.append(moreLine(text("q-morelabel", String(record.accountAlias ?? tool.name)),
         confirmButton(say("removeTool"), async () => {
-          await removeConnection(record.id);
-          await refresh();
+          const result = await disconnectProvider(record.id);
+          if (result.ok) await refresh();
+          return result;
         })));
     }
   }
@@ -1076,67 +968,36 @@ function fillMore(tool, panel) {
 /* ------------------------------------------------------------ the key rows */
 
 let drawnKeys = "";
-const requestKeyRepaint = keyRepaintGate(document, elements.keyRows);
-
-/** Move to a key row's field, for a tool row whose Connect is its key. */
-function focusKey(provider) {
-  const field = elements.keyRows.querySelector(`[data-key-row="${provider}"] input`);
-  field?.scrollIntoView({ behavior: "smooth", block: "center" });
-  field?.focus({ preventScroll: true });
-  return say("pasteOpenRouterKey");
-}
-
 const keyHandlers = {
   markFor: officialMark,
-  /* A refused row replaces only its connection. An empty row adds one. */
-  saveOpenrouter: async (secret, recordId, credentialKind) => {
-    return saveOpenrouterConnection(secret, recordId, credentialKind, {
-      replace: replaceOpenrouterKey,
-      save: saveOpenrouterKey,
-    });
-  },
-  /* A saved source reads once right away, so the row goes from Checking key
-     to its amount without waiting for the next native poll. */
-  save: async (input) => {
-    const known = new Set((spendStatus?.sources ?? []).map((source) => source.id));
-    const result = await apiSpendSaveSource(input);
-    if (result.ok) {
-      const saved = input.sourceId ?? result.value?.sources?.find((source) => !known.has(source.id))?.id;
-      if (saved) await apiSpendRefresh(saved, false);
-    }
-    return result;
-  },
-  saved: async () => {
-    drawnKeys = "";
-    await refresh();
-  },
+  replace: (key, trigger) => flow.open({ key, trigger }),
   refresh: async (row) => {
     const result = row.kind === "quota" ? await refreshConnection(row.recordId) : await apiSpendRefresh(row.sourceId, true);
     await refresh();
     return result;
   },
-  remove: async (row) => {
-    const result = row.kind === "quota" ? await removeConnection(row.recordId) : await apiSpendRemoveSource(row.sourceId, false);
+  remove: async (row, deleteReadings) => {
+    const result = row.kind === "quota" ? await disconnectProvider(row.recordId) : await apiSpendRemoveSource(row.sourceId, deleteReadings);
     await refresh();
     return result;
   },
 };
 
-/** Draw every current key row once no key field owns focus. */
 function paintKeys(now) {
-  requestKeyRepaint(() => {
-    const records = inventory.connections.filter((entry) => providerCode(entry.provider) === "OPENROUTER");
-    /* Every account's readings: keyRows binds each row to its own connection's. */
-    const readings = heldSnapshots.filter((row) => row.provider === "OPENROUTER" && Number.isFinite(row.limitAmount));
-    const rows = keyRows({ status: spendStatus, openrouter: { records, readings } }, now);
-    const key = JSON.stringify(rows);
-    if (key === drawnKeys) return;
-    renderKeys(document, elements.keyRows, rows, keyHandlers);
-    const spendRows = rows.filter((row) => row.state === "reading" && (row.amount || row.cny));
-    elements.spendSection.hidden = spendRows.length === 0;
-    renderKeys(document, elements.spendRows, spendRows, keyHandlers, { readOnly: true });
-    drawnKeys = key;
-  });
+  const records = inventory.connections.filter((entry) => providerCode(entry.provider) === "OPENROUTER");
+  const readings = heldSnapshots.filter((row) => row.provider === "OPENROUTER" && Number.isFinite(row.limitAmount));
+  const opencode = inventory.connections.filter((entry) => providerCode(entry.provider) === "OPENCODE");
+  const rows = keyRows({ status: spendStatus, opencode, openrouter: { records, readings } }, now);
+  if (spendUnavailable) for (const row of rows) {
+    if (row.kind === "spend" && row.state === "reading" && !row.badges.includes(KEYS_EN.unavailable)) row.badges.push(KEYS_EN.unavailable);
+  }
+  const key = JSON.stringify(rows);
+  if (key === drawnKeys) return;
+  renderKeys(document, elements.keyRows, rows, keyHandlers);
+  const spendRows = rows.filter((row) => row.state === "reading" && (row.amount || row.cny));
+  elements.spendSection.hidden = spendRows.length === 0;
+  renderKeys(document, elements.spendRows, spendRows, keyHandlers, { readOnly: true });
+  drawnKeys = key;
 }
 
 bindHomeRefresh({
@@ -1176,16 +1037,16 @@ document.addEventListener("click", (event) => {
   if (choice !== null) setTheme(choice.getAttribute("data-theme-choice") === "light" ? "light" : "dark");
 });
 
-/* The tools' steps: Claude Code's setup, the pasted keys, Codex's import. */
-initConnections({
-  onMetersChanged: () => {
-    void refresh();
+const flow = initConnections({
+  onMetersChanged: refresh,
+  repaint: () => {
+    if (inventory.detections || drawnTools) paintTools(heldSnapshots, new Date().toISOString());
   },
-  hasFreshLocalClaude: () => freshLocalClaude,
 });
 
 /* The agents section exists only while a session does. */
 const disposeAgents = mountAgents(elements.agentsMount, {
+  listen,
   markFor: officialMark,
   onCount: (count) => { elements.agentsSection.hidden = count === 0; },
 });
@@ -1197,58 +1058,74 @@ void initWhatsNew().catch(() => {
   // Release notes must not prevent startup if the local resource is unavailable.
 });
 
+let configuredSynced = false;
 function syncConfigured() {
-  const removed = readRemovedProviders();
-  void accountSyncConfiguredSnapshot(readConfiguredProviders().filter((code) => !removed.includes(code)));
+  configuredSynced = true;
+  void accountSyncConfiguredSnapshot(readConfiguredProviders());
 }
 
 /* The account is read once at launch: the menu, the phone panel, the plan
    and the offer under the first bar all wait on this answer. */
-void accountStatus().then(async (result) => {
-  if (!result.ok) return;
-  applyAccountState(result.value);
-  await readPlan();
-  await renderSettings(elements.settingsMount);
-  syncConfigured();
+void accountStatus().then((result) => {
+  if (!result.ok || signInBusy || elements.menuSync.disabled) return;
+  if (!accountKnown) applyAccountState(result.value);
+  if (homeRead && !configuredSynced) syncConfigured();
 }, () => {});
 
-initFirstRun({
+const firstRunOptions = {
   setProviderEnabled,
-  detectProviders: listDetectedProviders,
   markFor: officialMark,
+  limitRow,
+  open: flow.open,
+  scan: flow.scan,
+  read: flow.read,
+  changed: refresh,
   autostartFirstRun: autostartFirstRunComplete,
-  codexSignIn: codexDeviceLoginStart,
-  codexSignInPoll: codexDeviceLoginStatus,
-  codexSignInCancel: codexDeviceLoginCancel,
-  /* Rust says so once its first scan lands, and after every collection, so
-     Connect fills in from the real scan rather than the empty inventory a
-     window opened before it. */
-  onScanUpdate: (handler) => listen("collector-updated", handler),
-  onContinue: () => {
-    void refresh();
-  },
-});
-
-void refresh();
-/* Updates are looked for at start, every two hours, and whenever the window
-   comes back after half an hour: one check at start left a window that stays
-   open for days never offering the release that came out meanwhile. */
-const UPDATE_CHECK_EVERY = 2 * 60 * 60 * 1000;
-const UPDATE_RECHECK_AFTER = 30 * 60 * 1000;
-let lastUpdateCheck = 0;
-const checkForUpdatesQuietly = () => {
-  lastUpdateCheck = Date.now();
-  void runUpdateCheck(true);
+  onAutostartFailed: sayOnUsage,
+  onContinue: refresh,
 };
-checkForUpdatesQuietly();
-window.setInterval(checkForUpdatesQuietly, UPDATE_CHECK_EVERY);
-document.addEventListener("visibilitychange", () => {
-  if (document.visibilityState === "visible" && Date.now() - lastUpdateCheck > UPDATE_RECHECK_AFTER) checkForUpdatesQuietly();
-});
-window.addEventListener("openlimiter:providers-changed", () => {
+if (document.documentElement.dataset.firstRun === "pending") firstRun = initFirstRun(firstRunOptions) ?? null;
+
+/* What went wrong outside the window's own controls, on the tab it opens to. */
+function sayOnUsage(sentence) {
+  if (elements.refreshStatus) elements.refreshStatus.textContent = sentence;
+}
+
+/* The tray's items land here. The browser on this computer is not the phone,
+   so the phone item opens this window's own panel. */
+void listen("open-phone-panel", () => {
+  if (elements.phonePopover.hidden) elements.phoneButton.click();
+}).catch(() => {});
+void listen("trial-page-refused", () => {
+  document.getElementById("tab-usage").click();
+  sayOnUsage("Your browser did not open. Visit " + TRIAL_URL.replace("https://", "") + ".");
+}).catch(() => {});
+
+void followView(refresh);
+void listen("update-available", ({ payload }) => showUpdate(payload))
+  .catch(() => {}).then(() => runUpdateCheck(true));
+
+window.addEventListener("openlimiter:providers-changed", (event) => {
   syncConfigured();
-  void refresh();
+  if (!event.detail?.detected) void refresh();
 });
-window.setInterval(() => {
-  void refresh();
-}, REFRESH_INTERVAL);
+let visualTimer;
+function ageReadings() {
+  window.clearTimeout(visualTimer);
+  if (document.visibilityState !== "visible") return;
+  visualTimer = window.setTimeout(() => {
+    tickDesktopTrial();
+    const now = new Date().toISOString();
+    paintTools(heldSnapshots, now);
+    paintKeys(now);
+    ageReadings();
+  }, 60_000);
+}
+document.addEventListener("visibilitychange", () => {
+  ageReadings();
+  if (document.visibilityState === "visible") {
+    checkPlanEnd();
+    void refresh();
+  }
+});
+ageReadings();

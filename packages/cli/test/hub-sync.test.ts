@@ -2,8 +2,11 @@ import { mkdir, mkdtemp, readFile, realpath, rm, symlink, writeFile } from "node
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { parseOpenrouterPayload } from "@openlimiter/connectors";
-import { CACHE_FILE_NAME, CACHE_LOCK_NAME, PROVIDER_CODES, mergeSnapshotCache, normalizeMeters, opaqueAccountId, withStateLock, writeSnapshotCache, type Snapshot } from "@openlimiter/core";
+import { parseAmpPayload, parseOpenrouterPayload } from "@openlimiter/connectors";
+import {
+  AUTHORITATIVE_CACHE_FILE_NAME, CACHE_FILE_NAME, CACHE_LOCK_NAME, PROVIDER_CODES,
+  mergeSnapshotCache, normalizeMeters, opaqueAccountId, pruneSnapshotCache, readSnapshotCache, withStateLock, writeSnapshotCache, type Snapshot
+} from "@openlimiter/core";
 import { runCli } from "../src/cli.js";
 import { readSession, SESSION_LOCK_WAIT_MILLISECONDS, withSessionLock, writeSession } from "../src/session.js";
 import type { HubReply, HubRequest, HubTransport } from "../src/hub.js";
@@ -257,6 +260,43 @@ describe("usageSamplesFromSnapshots", () => {
   });
 });
 
+describe("stated money balances", () => {
+  it("keeps only the newest window per tool login and refuses mismatched units", () => {
+    const row = usageSnapshot({ provider: "COPILOT", meter: "CHAT", accountId: "work" });
+    const rows = usageSamplesFromSnapshots([
+      row, { ...row, accountId: "home" }, { ...row, observedAt: NOW, value: 12 },
+      { ...row, meter: "BALANCE", kind: "money_balance", unit: "CREDITS", currency: "USD" },
+      { ...row, meter: "OTHER" }, { ...row, meter: "FREE", observedAt: "2026-09-07T12:01:00.000Z" },
+    ], NOW);
+    expect(rows.map(item => [item.account_id, item.usage_percent])).toEqual([["work", 12], ["home", 27.5]]);
+  });
+
+  it("syncs the balance a tool states in money with its amount and currency, zero included", () => {
+    const balance = (provider: "HERMES" | "COMMANDCODE" | "CRUSH", value: number) => usageSnapshot({
+      provider,
+      meter: "BALANCE",
+      value,
+      unit: "CREDITS",
+      kind: "money_balance",
+      currency: "USD",
+      window: { kind: "lifetime" },
+      resetAt: null,
+    });
+    const rows = usageSamplesFromSnapshots([
+      balance("HERMES", 0),
+      balance("COMMANDCODE", 15),
+      balance("CRUSH", 18.25),
+      (({ currency: _currency, ...rest }) => ({ ...rest, meter: "NO_CURRENCY" }))(balance("CRUSH", 3)),
+      usageSnapshot({ provider: "CODEX", meter: "CREDITS", unit: "CREDITS", value: 40 }),
+    ], NOW);
+    expect(rows.map((row) => [row.provider, row.meter, row.usage_percent, row.amount, row.currency])).toEqual([
+      ["HERMES", "BALANCE", null, 0, "USD"],
+      ["COMMANDCODE", "BALANCE", null, 15, "USD"],
+      ["CRUSH", "BALANCE", null, 18.25, "USD"],
+    ]);
+  });
+});
+
 describe("apiSpendSamplesFromSnapshots", () => {
   it.each([false, true])("separates lifetime key and account spending, balance first %s", async reverse => {
     const directory = await temporaryDirectory("spend-");
@@ -296,6 +336,16 @@ describe("apiSpendSamplesFromSnapshots", () => {
     const later = "2026-09-07T13:00:00.000Z";
     expect(await apiSpendSamplesFromSnapshots([{ ...balance, usedAmount: 64, observedAt: later }], later, directory))
       .toMatchObject([{ spend_usd: 4, source_period: [NOW, later] }]);
+  });
+
+  it("syncs a monthly key midway through December without a credit report", async () => {
+    const at = "2026-12-04T12:34:56.789Z";
+    const key = { data: { limit: 20, limit_remaining: 16, usage: 74, limit_reset: "monthly" } };
+    const snapshots = normalizeMeters(parseOpenrouterPayload(key, at)!).map(row => ({ ...row, accountId: "key" }));
+    expect(await apiSpendSamplesFromSnapshots(snapshots, at)).toMatchObject([
+      { key_label: "Key", spend_usd: 4, source_period: ["2026-12-01T00:00:00.000Z", at] }
+    ]);
+    expect(snapshots[0]).toMatchObject({ resetAt: "2027-01-01T00:00:00.000Z", window: { durationSeconds: 31 * 86400 } });
   });
 
   it("builds a row only when the amount, limit and currency all travel together", async () => {
@@ -351,6 +401,15 @@ describe("apiSpendSamplesFromSnapshots", () => {
     expect(rows[0]?.period_complete).toBe(false);
   });
 
+  it("skips the observation the baseline was taken from, and any older one", async () => {
+    const directory = await temporaryDirectory("openlimiter-openrouter-");
+    await apiSpendSamplesFromSnapshots([lifetimeSpendSnapshot(5)], NOW, directory);
+    // The next sync still finds the same reading in the cache: its period would have no length.
+    expect(await apiSpendSamplesFromSnapshots([lifetimeSpendSnapshot(5)], NOW, directory)).toEqual([]);
+    const older = new Date(Date.parse(NOW) - 60_000).toISOString();
+    expect(await apiSpendSamplesFromSnapshots([lifetimeSpendSnapshot(5, older)], NOW, directory)).toEqual([]);
+  });
+
   it("resets the baseline at a UTC month rollover and after a lifetime reset", async () => {
     const directory = await temporaryDirectory("openlimiter-openrouter-");
     await apiSpendSamplesFromSnapshots([lifetimeSpendSnapshot(5)], NOW, directory);
@@ -398,7 +457,40 @@ describe("sync consent", () => {
     return { directory, cli, sent, options, file: path.join(directory, "sync-consent.json") };
   }
 
-  it.each(["detection-policy.json", "connections.json", "autostart.json"])("waits for a desktop choice before refresh or renewal with %s", async (marker) => {
+  it("dates an upload after a slow session renewal", async () => {
+    const { cli } = await signedIn();
+    const later = "2026-09-07T12:01:00.000Z";
+    let clock = NOW;
+    const { sent, transport } = recordingTransport(() => {
+      if (clock === later) return accepted(1);
+      clock = later;
+      return { status: 200, body: JSON.stringify({
+        token: TOKEN, expires_at: "2026-09-07T13:00:00.000Z",
+        refresh_credential: "r".repeat(32), refresh_expires_at: "2026-10-07T12:00:00.000Z"
+      }) };
+    });
+    const result = await runCli(["sync"], { ...cli, hubTransport: transport, now: () => clock });
+    expect(result.exitCode).toBe(0);
+    expect(sent).toHaveLength(2);
+    expect(JSON.parse(sent[1]!.body).observed_at).toBe(later);
+  });
+
+  it.each([
+    [{}, "Synced: accepted, tier pro, rows 1."],
+    [{ usage_rows: 1, api_spend_rows: 0, skipped: {} }, "Synced: accepted, tier pro, rows 1."],
+    [{ usage_rows: 0, api_spend_rows: 0, skipped: { consent_required: 1 } },
+      "Synced: 0 of 1 rows stored, tier pro. Not stored: consent required (1)."],
+    [{ usage_rows: 0, api_spend_rows: 0 }, "Synced: 0 of 1 rows stored, tier pro. Not stored: already up to date (1)."]
+  ])("sync says what the server really stored: %j", async (counts, sentence) => {
+    const { cli } = await signedIn("2026-09-07T15:00:00.000Z");
+    const { transport } = recordingTransport(() => ({
+      status: 200, body: JSON.stringify({ accepted: true, sequence: 1, tier: "pro", ...counts })
+    }));
+    expect(await runCli(["sync"], { ...cli, hubTransport: transport })).toMatchObject({ exitCode: 0, stdout: sentence });
+  });
+
+  it.each(["detection-policy.json", "connections.json", "autostart.json", "provider-switches-extra.json",
+    "notifications-v2-extra.json", "request-policy-extra.json"])("waits for a desktop choice before refresh or renewal with %s", async (marker) => {
     const { directory, cli, sent } = await signedIn();
     await writeFile(path.join(directory, marker), "{}");
     await runCli(["refresh"], cli);
@@ -629,6 +721,19 @@ describe("sync consent", () => {
     expect(await syncIsDue(directory, "2026-09-07T12:01:00.000Z")).toBe(true);
   });
 
+  it("explains why credits without a currency stay on this device", async () => {
+    const { cli, directory, sent, file } = await signedIn("2026-09-07T20:00:00.000Z");
+    await writeFile(file, JSON.stringify({ version: 1, enabled: true }));
+    await writeSnapshotCache([usageSnapshot({ provider: "CRUSH", meter: "BALANCE", unit: "CREDITS",
+      accountId: "crush-work", source: "internal_payload", writer: "desktop", resetAt: null })], directory);
+    await writeFile(path.join(directory, "detection-policy.json"), JSON.stringify({
+      scanned_at: Date.parse(NOW), accounts: Object.fromEntries(PROVIDER_CODES.filter(code => code !== "MANUAL")
+        .map(code => [code, code === "CRUSH" ? ["crush-work"] : []]))
+    }));
+    expect((await runCli(["sync"], cli)).stdout).toContain("Credits without a currency stay on this device.");
+    expect(sent).toHaveLength(0);
+  });
+
   it("records an attempt even when there is nothing to sync", async () => {
     const { cli, directory, sent } = await signedIn("2026-09-07T20:00:00.000Z");
     await writeSnapshotCache([], directory);
@@ -690,6 +795,21 @@ describe("sync consent", () => {
     expect((await readCursor(directory))["pendingEventId"]).toBeUndefined();
   });
 
+  it("dates the policy check after waiting for the first upload", async () => {
+    const { cli, directory } = await signedIn("2026-09-07T14:00:00.000Z");
+    let clock = NOW;
+    const { transport, sent } = recordingTransport(async () => {
+      clock = "2026-09-07T12:01:00.000Z";
+      await writeFile(path.join(directory, "detection-policy.json"), JSON.stringify({
+        scanned_at: Date.parse(clock), accounts: { ...detected, CLAUDE: [] }
+      }));
+      throw new Error("lost");
+    });
+    await runCli(["sync"], { ...cli, hubTransport: transport, now: () => clock });
+    expect(JSON.parse(sent[0]!.body).observed_at).toBe(NOW);
+    expect(sent).toHaveLength(1);
+  });
+
   it("saves off during a live sync and never replays its event after turning on", async () => {
     const { options, cli, directory, file } = await signedIn();
     let stopped: ReturnType<typeof runCli>;
@@ -712,6 +832,18 @@ describe("sync consent", () => {
     return machine;
   }
 
+  it("syncs measured Amp paid use without inventing a reset", async () => {
+    const { options } = await desktopOn();
+    const fixture = JSON.parse(await readFile("packages/connectors/fixtures/cases/amp/paid-tier.json", "utf8"));
+    const snapshots = normalizeMeters(parseAmpPayload(fixture.body, NOW)!)
+      .map(row => ({ ...row, accountId: "amp", writer: "desktop" as const }));
+    const { transport, sent } = recordingTransport(() => accepted(1));
+    expect((await runSync({ ...options, snapshots, transport })).kind).toBe("accepted");
+    expect(JSON.parse(sent[0]!.body).usage_samples).toMatchObject([
+      { provider: "AMP", window_id: "TIER", usage_percent: 7.15, reset_at: null }
+    ]);
+  });
+
   it("accepts only terminal reads newer than the scan, subject to switches and user pauses", async () => {
     const { directory, options } = await desktopOn();
     await writeFile(path.join(directory, "detection-policy.json"), JSON.stringify({
@@ -733,6 +865,19 @@ describe("sync consent", () => {
       { id: "saved", provider_id: "codex", codex_account_id: "local", pause_reason: "paused_by_user" }
     ] }));
     expect((await sync()).kind).toBe("nothing_to_sync");
+  });
+
+  it("honours both switch files and stops sync if the second cannot be read", async () => {
+    const { options, directory } = await desktopOn();
+    const extra = path.join(directory, "provider-switches-extra.json");
+    await writeFile(path.join(directory, "provider-switches.json"), '["claude"]');
+    await writeFile(extra, '["copilot"]');
+    const { transport, sent } = recordingTransport(() => accepted(1));
+    const sync = () => runSync({ ...options, transport, snapshots: [usageSnapshot(), usageSnapshot({ provider: "COPILOT", meter: "CHAT" })] });
+    expect((await sync()).kind).toBe("nothing_to_sync");
+    await writeFile(extra, "[");
+    expect((await sync()).kind).toBe("providers_unreadable");
+    expect(sent).toHaveLength(0);
   });
 
   it("filters switched off providers, hidden meters and removed connections from usage and spend", async () => {
@@ -800,7 +945,7 @@ describe("sync consent", () => {
     expect(envelope.api_spend_samples).toEqual([]);
   });
 
-  it("keeps the readings of a connected account the scan cannot name", async () => {
+  it("an unresolved connection vouches only for its own record", async () => {
     const { options, directory } = await desktopOn();
     await writeFile(path.join(directory, "detection-policy.json"), JSON.stringify({
       scanned_at: Date.parse(NOW), accounts: { ...detected, GROK: [] }
@@ -811,27 +956,210 @@ describe("sync consent", () => {
     await writeFile(path.join(directory, "connections.json"), JSON.stringify({ version: 4, connections: [
       { id: "grok-connection", provider_id: "grok", pause_reason: null }
     ] }));
-    expect((await runSync({ ...options, snapshots: [row], transport })).kind).toBe("accepted");
-    expect(JSON.parse(sent[0]!.body).usage_samples).toEqual([expect.objectContaining({ account_id: "grok-opaque" })]);
+    expect((await runSync({ ...options, snapshots: [row], transport })).kind).toBe("nothing_to_sync");
+    const snapshots = [row, { ...row, accountId: "grok-connection" }];
+    expect((await runSync({ ...options, snapshots, transport })).kind).toBe("accepted");
+    expect(JSON.parse(sent[0]!.body).usage_samples).toEqual([expect.objectContaining({ account_id: "grok-connection" })]);
   });
 
-  it("matches a Codex connection by its own id and by its login", async () => {
-    const { options, directory } = await desktopOn();
+  it.each(["sibling", "scan", "local", "none"])("a plan pause needs a witness for upload, with %s", async witness => {
+    const { directory, options } = await desktopOn();
+    const login = opaqueAccountId("GROK", "fixture");
+    const record = { provider_id: "grok", resolved_account_id: login };
+    await writeFile(path.join(directory, "connections.json"), JSON.stringify({ version: 4, connections: [
+      { ...record, id: "paused", pause_reason: "paused_by_plan" },
+      ...(witness === "sibling" ? [{ ...record, id: "active" }] : [])
+    ] }));
+    if (witness === "scan" || witness === "local") {
+      await writeFile(path.join(directory, "detection-policy.json"), JSON.stringify({
+        scanned_at: Date.parse(NOW) - 60_000, accounts: { ...detected, GROK: witness === "scan" ? [login] : [] }
+      }));
+    }
+    const row = usageSnapshot({ provider: "GROK", accountId: witness === "local" ? login : "paused" });
+    const snapshots = [witness === "local" ? usageSnapshot({ ...row, writer: "cli",
+      provenance: { sourceKind: "remote_api", observedVia: "remote_http" } }) : row];
+    if (witness === "sibling") {
+      await writeSnapshotCache(snapshots, directory);
+      const cached = await readSnapshotCache(directory, undefined, [], Date.parse(NOW));
+      expect(cached.ok && cached.snapshots.map(item => item.accountId)).toEqual([login]);
+    }
+    const { transport, sent } = recordingTransport(() => accepted(1));
+    const result = await runSync({ ...options, snapshots, transport });
+    expect(result.kind).toBe(witness === "none" ? "nothing_to_sync" : "accepted");
+    if (witness === "none") expect(sent).toHaveLength(0);
+    else expect(JSON.parse(sent[0]!.body).usage_samples).toEqual([expect.objectContaining({ account_id: login })]);
+  });
+
+  it("a Grok pause covers the record, detection and a later terminal read", async () => {
+    const { options, directory, sent } = await desktopOn();
+    const login = opaqueAccountId("GROK", "fixture");
     await writeFile(path.join(directory, "detection-policy.json"), JSON.stringify({
-      scanned_at: Date.parse(NOW), accounts: { ...detected, CODEX: [] }
+      scanned_at: Date.parse(NOW) - 60_000, accounts: { ...detected, GROK: [login] }
+    }));
+    const snapshots = [usageSnapshot({ provider: "GROK", accountId: "saved" }),
+      usageSnapshot({ provider: "GROK", accountId: login, writer: "cli",
+        provenance: { sourceKind: "remote_api", observedVia: "remote_http" } })];
+    await writeFile(path.join(directory, "connections.json"), JSON.stringify({ version: 4, connections: [
+      { id: "saved", provider_id: "grok", resolved_account_id: login, pause_reason: "paused_by_user" }
+    ] }));
+    expect((await runSync({ ...options, snapshots })).kind).toBe("nothing_to_sync");
+    expect(sent).toHaveLength(0);
+    await writeSnapshotCache(snapshots, directory);
+    const cached = await readSnapshotCache(directory, undefined, [], Date.parse(NOW));
+    expect(cached.ok && cached.snapshots).toEqual([]);
+    await rm(path.join(directory, "connections.json"));
+    await runSync({ ...options, snapshots: [usageSnapshot({ provider: "GROK", accountId: login })] });
+    expect(JSON.parse(sent[0]!.body).usage_samples).toEqual([expect.objectContaining({ account_id: login })]);
+  });
+
+  it.each([null, "paused_by_user"])("never infers a login from a missing scan or another provider with pause %s", async pause_reason => {
+    const { options, directory } = await desktopOn();
+    await writeFile(path.join(directory, "connections.json"), JSON.stringify({ version: 3, connections: [
+      { id: "saved", provider_id: "grok", pause_reason }
+    ] }));
+    const snapshots = [usageSnapshot({ provider: "GROK", accountId: "unrelated" }), usageSnapshot({ accountId: "saved" })];
+    const { transport, sent } = recordingTransport(() => accepted(1));
+    expect((await runSync({ ...options, snapshots, transport })).kind).toBe("accepted");
+    expect(JSON.parse(sent[0]!.body).usage_samples).toEqual([expect.objectContaining({ provider: "CLAUDE", account_id: "saved" })]);
+  });
+
+  it("resolves both sides of a drift suppression before the terminal reads the cache", async () => {
+    const { directory } = await desktopOn();
+    const login = opaqueAccountId("CODEX", "workspace");
+    await writeFile(path.join(directory, "connections.json"), JSON.stringify({ version: 4, connections: [
+      { id: "saved", provider_id: "codex", codex_account_id: "workspace" }
+    ] }));
+    for (const [accountId, hidden] of [["saved", login], [login, "saved"]] as const) {
+      await writeFile(path.join(directory, CACHE_FILE_NAME), JSON.stringify({ version: 3,
+        snapshots: [usageSnapshot({ provider: "CODEX", accountId })],
+        suppressions: [{ provider: "CODEX", accountId: hidden, reason: "drift", suppressedAt: NOW }]
+      }));
+      const result = await readSnapshotCache(directory, undefined, [], Date.parse(NOW));
+      expect(result.ok && result.snapshots).toEqual([]);
+    }
+  });
+
+  it("uploads the newest Codex reading per login and window under the resolved id", async () => {
+    const { options, directory } = await desktopOn();
+    const other = opaqueAccountId("CODEX", "workspace-2");
+    await writeFile(path.join(directory, "detection-policy.json"), JSON.stringify({
+      scanned_at: Date.parse(NOW), accounts: { ...detected, CODEX: [other] }
     }));
     const login = opaqueAccountId("CODEX", "workspace-1");
-    const snapshots = ["codex-connection", login, "former"].map((accountId) => usageSnapshot({ provider: "CODEX", accountId }));
+    const row = usageSnapshot({ provider: "CODEX", accountId: "codex-connection", value: 15 });
+    const snapshots = [row, { ...row, accountId: login, value: 82, observedAt: "2026-09-07T11:59:00.000Z" },
+      { ...row, accountId: login, meter: "SEVEN_DAY" }, { ...row, accountId: "former" }];
     const connect = (pause_reason: string | null) => writeFile(path.join(directory, "connections.json"), JSON.stringify({
       version: 4, connections: [{ id: "codex-connection", provider_id: "codex", codex_account_id: "workspace-1", pause_reason }]
     }));
     const { transport, sent } = recordingTransport(() => accepted(1));
     await connect(null);
-    await runSync({ ...options, snapshots, transport });
-    expect(JSON.parse(sent[0]!.body).usage_samples.map((row: { account_id: string }) => row.account_id).sort())
-      .toEqual(["codex-connection", login].sort());
+    await runSync({ ...options, snapshots: [...snapshots, { ...row, accountId: other }], transport });
+    const samples = JSON.parse(sent[0]!.body).usage_samples;
+    expect(samples).toHaveLength(3);
+    expect(samples).toEqual(expect.arrayContaining([
+      expect.objectContaining({ account_id: login, meter: "FIVE_HOUR", usage_percent: 15 }),
+      expect.objectContaining({ account_id: login, meter: "SEVEN_DAY" }),
+      expect.objectContaining({ account_id: other, meter: "FIVE_HOUR" })
+    ]));
     await connect("paused_by_user");
     expect((await runSync({ ...options, snapshots, transport })).kind).toBe("nothing_to_sync");
+  });
+
+  it("withdraws removed rows from reads and retries before the next cache write", async () => {
+    const { directory, options, sent } = await desktopOn();
+    const login = opaqueAccountId("GROK", "fixture");
+    const snapshots = ["saved", login].map(accountId => usageSnapshot({ provider: "GROK", accountId }));
+    await writeSnapshotCache([...snapshots, usageSnapshot()], directory);
+    const at = Date.parse(snapshots[0]!.observedAt);
+    await writeFile(path.join(directory, "removed-accounts.json"), JSON.stringify({ GROK: { saved: at, [login]: at } }));
+    expect((await runSync({ ...options, snapshots })).kind).toBe("nothing_to_sync");
+    expect(sent).toHaveLength(0);
+    const visible = await readSnapshotCache(directory, undefined, [], Date.parse(NOW));
+    expect(visible.ok && visible.snapshots.map(row => row.provider)).toEqual(["CLAUDE"]);
+    await mergeSnapshotCache([usageSnapshot()], directory, Date.parse(NOW));
+    expect(JSON.parse(await readFile(path.join(directory, CACHE_FILE_NAME), "utf8")).snapshots)
+      .toEqual([expect.objectContaining({ provider: "CLAUDE" })]);
+    const poll = path.join(directory, AUTHORITATIVE_CACHE_FILE_NAME);
+    await writeFile(poll, JSON.stringify({ version: 3, snapshots }));
+    await pruneSnapshotCache(directory, Date.parse(NOW));
+    expect(JSON.parse(await readFile(poll, "utf8")).snapshots).toEqual([]);
+    const fresh = { ...snapshots[1]!, observedAt: new Date(at + 1).toISOString() };
+    const merged = await mergeSnapshotCache([...snapshots, fresh], directory, Date.parse(NOW));
+    expect(merged.merged.filter(row => row.provider === "GROK")).toEqual([fresh]);
+    const after = await readSnapshotCache(directory, undefined, [], Date.parse(NOW));
+    expect(after.ok && after.snapshots.filter(row => row.provider === "GROK")).toEqual([fresh]);
+    const { transport, sent: uploads } = recordingTransport(() => accepted(1));
+    const invalid = { ...fresh, observedAt: "invalid" };
+    expect((await runSync({ ...options, snapshots: [invalid], transport })).kind).toBe("nothing_to_sync");
+    await runSync({ ...options, snapshots: [...snapshots, fresh], transport });
+    expect(JSON.parse(uploads[0]!.body).usage_samples).toEqual([
+      expect.objectContaining({ account_id: login, observed_at: fresh.observedAt })
+    ]);
+  });
+
+  it.each(["broken", "future", "unreadable"])("draws cached rows but refuses uploads with %s connections", async kind => {
+    const { options, directory, sent } = await desktopOn();
+    const target = path.join(directory, "connections.json");
+    if (kind === "unreadable") await mkdir(target);
+    else await writeFile(target, kind === "future" ? '{"version":99,"connections":[]}' : "{");
+    expect((await runSync(options)).kind).toBe("providers_unreadable");
+    expect(sent).toHaveLength(0);
+    const cached = await readSnapshotCache(directory, undefined, [], Date.parse(NOW));
+    expect(cached.ok && cached.snapshots).toEqual(options.snapshots);
+    const update = usageSnapshot({ value: 12, observedAt: NOW });
+    expect((await mergeSnapshotCache([update], directory, Date.parse(NOW))).merged).toEqual([update]);
+    await writeFile(path.join(directory, "removed-accounts.json"), JSON.stringify({CLAUDE: {"claude-personal": Date.parse(NOW)}}));
+    expect(await readSnapshotCache(directory, undefined, [], Date.parse(NOW))).toMatchObject({ ok: true, snapshots: [] });
+    expect((await mergeSnapshotCache([update], directory, Date.parse(NOW))).merged).toEqual([]);
+  });
+
+  it("keeps valid removals when a sibling timestamp or provider is malformed", async () => {
+    const { directory, options, sent } = await desktopOn();
+    await writeFile(path.join(directory, "removed-accounts.json"), JSON.stringify({
+      CLAUDE: { "claude-personal": Date.parse(NOW), broken: -1 }, GROK: { login: -1 }, KIMI: []
+    }));
+    expect((await runSync(options)).kind).toBe("nothing_to_sync");
+    expect(sent).toHaveLength(0);
+    expect(await readSnapshotCache(directory, undefined, [], Date.parse(NOW))).toMatchObject({ ok: true, snapshots: [] });
+    await writeSnapshotCache(options.snapshots, directory);
+    expect(JSON.parse(await readFile(path.join(directory, CACHE_FILE_NAME), "utf8")).snapshots).toEqual([]);
+  });
+
+  it.each(["{", '{"GROK":[false]}', '{"GROK":{"login":-1}}'])("ignores malformed removals %s", async text => {
+    const { directory, options } = await desktopOn();
+    await writeFile(path.join(directory, "removed-accounts.json"), text);
+    const { transport } = recordingTransport(() => accepted(1));
+    expect((await runSync({ ...options, transport })).kind).toBe("accepted");
+    expect(await readSnapshotCache(directory, undefined, [], Date.parse(NOW))).toMatchObject({ ok: true, snapshots: options.snapshots });
+    await writeSnapshotCache([usageSnapshot({ value: 12 })], directory);
+    expect(await readSnapshotCache(directory, undefined, [], Date.parse(NOW))).toMatchObject({ snapshots: [{ value: 12 }] });
+  });
+
+  it("refuses a write while removals cannot be opened and recovers on retry", async () => {
+    const { directory, options } = await desktopOn();
+    const file = path.join(directory, "removed-accounts.json");
+    await mkdir(file);
+    expect((await runSync(options)).kind).toBe("providers_unreadable");
+    await expect(writeSnapshotCache([], directory)).rejects.toThrow("Unreadable account removals");
+    await rm(file, { recursive: true });
+    expect(await readSnapshotCache(directory, undefined, [], Date.parse(NOW))).toMatchObject({ snapshots: options.snapshots });
+    await writeSnapshotCache([], directory);
+  });
+
+  it("skips the prune lock until a row or removal entry would go", async () => {
+    const { directory } = await desktopOn();
+    const file = path.join(directory, "removed-accounts.json");
+    const now = Date.parse(NOW);
+    const recent = { CLAUDE: { "claude-personal": now - 60_000 } };
+    await writeFile(file, JSON.stringify(recent));
+    flushed.mockClear();
+    expect(await pruneSnapshotCache(directory, now)).toBe(0);
+    expect(flushed).not.toHaveBeenCalled();
+    await writeFile(file, JSON.stringify({ ...recent, GROK: { former: now - 7 * 86_400_000 - 1 } }));
+    await pruneSnapshotCache(directory, now);
+    expect(JSON.parse(await readFile(file, "utf8"))).toEqual(recent);
+    expect(await readSnapshotCache(directory, undefined, [], Date.parse(NOW))).toMatchObject({ snapshots: [{ provider: "CLAUDE" }] });
   });
 
   it("never treats a broken provider list as unrestricted", async () => {
@@ -848,6 +1176,7 @@ describe("sync consent", () => {
   it.each([
     ["provider-switches.json", [false]],
     ["connections.json", { version: 4, connections: [{ provider_id: "other", id: 1 }] }],
+    ["connections.json", { version: 4, connections: [{ provider_id: "grok", id: "saved", resolved_account_id: "wrong" }] }],
     ["detection-policy.json", { scanned_at: 0, accounts: { ...detected, CLAUDE: "wrong" } }]
   ] as const)("blocks malformed settings in %s", async (file, contents) => {
     const { options, directory, sent } = await desktopOn();
@@ -884,11 +1213,29 @@ describe("runSync", () => {
       deviceId: DEVICE_ID,
       snapshots: [usageSnapshot()]
     });
-    expect(result).toEqual({ kind: "accepted", rows: 1, tier: "pro" });
+    expect(result).toEqual({ kind: "accepted", sent: 1, rows: 1, tier: "pro" });
     const envelope = JSON.parse(sent[0]?.body ?? "{}") as { previous_sequence: number; sequence: number };
     expect(envelope.previous_sequence).toBe(0);
     expect(envelope.sequence).toBe(1);
     expect((await readCursor(directory))["sequence"]).toBe(1);
+  });
+
+  it.each([
+    ["an old server that counts nothing", {}, { rows: 1 }],
+    ["everything kept", { usage_rows: 1, api_spend_rows: 0 }, { rows: 1 }],
+    ["a spending row left out", { usage_rows: 1, api_spend_rows: 0, skipped: { source_not_enabled: 1 } },
+      { rows: 1, skipped: { source_not_enabled: 1 } }],
+    ["reasons without counts", { skipped: { api_spend_disabled: 1 } }, { rows: 0, skipped: { api_spend_disabled: 1 } }],
+    ["counts and reasons it cannot read", { usage_rows: "1", api_spend_rows: -1, skipped: { "x\u001b[31m": 1, duplicate_spend: 0, late: "2" } }, { rows: 1 }]
+  ] as const)("reports what the server stored: %s", async (_name, answer, expected) => {
+    const { transport } = recordingTransport(() => ({
+      status: 200, body: JSON.stringify({ accepted: true, sequence: 1, tier: "pro", ...answer })
+    }));
+    const result = await runSync({
+      directory: await temporaryDirectory("openlimiter-sync-"), environment: CONFIGURED, transport,
+      now: NOW, token: TOKEN, deviceId: DEVICE_ID, snapshots: [usageSnapshot()]
+    });
+    expect(result).toEqual({ kind: "accepted", tier: "pro", sent: 1, ...expected });
   });
 
   it.each([0, 1.5, Number.MAX_SAFE_INTEGER + 1, "1"])(
@@ -1017,7 +1364,7 @@ describe("runSync", () => {
       deviceId: DEVICE_ID,
       snapshots: [usageSnapshot()]
     });
-    expect(result).toEqual({ kind: "accepted", rows: 1, tier: "free" });
+    expect(result).toEqual({ kind: "accepted", sent: 1, rows: 1, tier: "free" });
     expect(sent).toHaveLength(2);
     const retried = JSON.parse(sent[1]?.body ?? "{}") as { previous_sequence: number };
     expect(retried.previous_sequence).toBe(5);

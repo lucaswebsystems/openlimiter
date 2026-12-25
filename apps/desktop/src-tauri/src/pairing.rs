@@ -83,12 +83,10 @@ impl PairingPhase {
         }
     }
 
-    /// Whether anything more can happen to this pairing.
+    /// Whether anything more can happen to this pairing. An approved one still
+    /// waits for the phone to pick up its access.
     fn settled(self) -> bool {
-        matches!(
-            self,
-            Self::Approved | Self::Denied | Self::Delivered | Self::Expired
-        )
+        matches!(self, Self::Denied | Self::Delivered | Self::Expired)
     }
 
     /// Whether a status poll would tell this window anything.
@@ -137,6 +135,23 @@ impl PairingRuntime {
     fn write(&self, session: Option<PairingSession>) -> Result<(), ProFailure> {
         let mut held = self.session.lock().map_err(|_| ProFailure::Storage)?;
         *held = session;
+        Ok(())
+    }
+
+    /// Forget the pairing, and hand back the one whose code the service would
+    /// still accept.
+    fn cancel(&self) -> Result<Option<PairingSession>, ProFailure> {
+        let held = self.session.lock().map_err(|_| ProFailure::Storage)?.take();
+        Ok(held.filter(|session| matches!(session.phase, PairingPhase::Pending | PairingPhase::Claimed)))
+    }
+
+    /// Write a status answer, unless the pairing it was asked about has moved
+    /// on: cancelled, replaced by a new code, or being decided.
+    fn refresh(&self, asked: &PairingSession, answer: &PairingSession) -> Result<(), ProFailure> {
+        let mut held = self.session.lock().map_err(|_| ProFailure::Storage)?;
+        if held.as_ref() == Some(asked) {
+            *held = Some(answer.clone());
+        }
         Ok(())
     }
 
@@ -447,7 +462,7 @@ pub async fn pairing_status(
     let device_id = crate::pro::desktop_device_id(store.inner())?;
     let response = action(store.inner(), "status", &device_id, Some(&session.code)).await?;
     let updated = parse_status(&response, &session, now_seconds()?)?;
-    runtime.write(Some(updated.clone()))?;
+    runtime.refresh(&session, &updated)?;
     Ok(updated)
 }
 
@@ -473,11 +488,20 @@ pub async fn pairing_deny(
     decide(store.inner(), runtime.inner(), "deny", PairingPhase::Denied).await
 }
 
-/// Forget the pairing in flight. Closing the panel ends the pairing as far as
-/// this window is concerned; the code lapses on the server on its own.
+/// Forget the pairing in flight, then tell the service its code is spent.
+///
+/// The window has let go either way. Unheard, the code still lapses by itself,
+/// and until then it holds one of this desktop's three open codes.
 #[tauri::command]
-pub fn pairing_cancel(runtime: State<'_, PairingRuntime>) -> Result<(), ProFailure> {
-    runtime.write(None)
+pub async fn pairing_cancel(
+    store: State<'_, KeyringStore>,
+    runtime: State<'_, PairingRuntime>,
+) -> Result<(), ProFailure> {
+    if let Some(open) = runtime.cancel()? {
+        let device_id = crate::pro::desktop_device_id(store.inner())?;
+        action(store.inner(), "deny", &device_id, Some(&open.code)).await?;
+    }
+    Ok(())
 }
 
 /// Every device on the account, phones included, with the current one marked.
@@ -754,7 +778,17 @@ mod tests {
         )
         .expect("an approval");
         assert_eq!(approved.phase, PairingPhase::Approved);
-        assert!(approved.phase.settled());
+        /* Not finished either: the phone still has to pick up its access, so
+        this one is asked about until it did or its code ran out. */
+        assert!(!approved.phase.quiet());
+        for (status, later, phase) in [
+            ("approved", NOW + 20, PairingPhase::Approved),
+            ("approved", NOW + PAIRING_TTL_SECONDS, PairingPhase::Expired),
+            ("delivered", NOW + PAIRING_TTL_SECONDS, PairingPhase::Delivered),
+        ] {
+            let answer = json!({ "status": status, "expires_at": NOW + PAIRING_TTL_SECONDS });
+            assert_eq!(parse_status(&answer, &approved, later).unwrap().phase, phase);
+        }
         assert_eq!(
             guard_decision(&approved, NOW + 7),
             Err(ProFailure::InvalidInput)
@@ -950,6 +984,43 @@ mod tests {
             false
         );
         assert_eq!(runtime.read().expect("the runtime"), None);
+    }
+
+    #[test]
+    fn cancelling_forgets_the_pairing_and_names_the_code_the_service_still_holds() {
+        let runtime = PairingRuntime::default();
+        let with = |phase| PairingSession { phase, ..claimed() };
+        for (phase, told) in [
+            (PairingPhase::Pending, true),
+            (PairingPhase::Claimed, true),
+            (PairingPhase::Approved, false),
+            (PairingPhase::Denied, false),
+            (PairingPhase::Delivered, false),
+            (PairingPhase::Expired, false),
+        ] {
+            runtime.write(Some(with(phase))).unwrap();
+            assert_eq!(runtime.cancel().unwrap().is_some(), told, "{phase:?}");
+            assert_eq!(runtime.read().unwrap(), None);
+        }
+        assert_eq!(runtime.cancel().unwrap(), None);
+    }
+
+    #[test]
+    fn a_late_status_never_replaces_what_the_window_moved_on_to() {
+        let runtime = PairingRuntime::default();
+        let asked = claimed();
+        let answer = PairingSession { seconds_remaining: 3, ..claimed() };
+        let mut other = pending();
+        other.code = "ZZ23ZZZZ".to_string();
+        let deciding = PairingSession { phase: PairingPhase::Deciding, ..claimed() };
+        for now_held in [None, Some(other), Some(deciding)] {
+            runtime.write(now_held.clone()).unwrap();
+            runtime.refresh(&asked, &answer).unwrap();
+            assert_eq!(runtime.read().unwrap(), now_held);
+        }
+        runtime.write(Some(asked.clone())).unwrap();
+        runtime.refresh(&asked, &answer).unwrap();
+        assert_eq!(runtime.read().unwrap(), Some(answer));
     }
 
     #[test]

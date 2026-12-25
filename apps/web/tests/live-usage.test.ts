@@ -59,6 +59,17 @@ const OWNER_SCREEN: readonly SyncedProviderUsage[] = [
 ];
 
 describe("live synced usage", () => {
+  it("keeps a default weekly reading until a newer visible weekly reading arrives", () => {
+    const weekly = { windowName: "SEVEN_DAY", percentage: 36, resetAt: null, observedAt: "2026-10-01T11:00:00Z", stale: true };
+    const newer = { ...weekly, observedAt: "2026-10-01T11:50:00Z" };
+    const visible = (replacement: SyncedProviderUsage["windows"][number]) =>
+      snapshotsFromSyncedUsage([provider("CODEX", "default", [weekly]), provider("CODEX", IDENTIFIED_CODEX, [replacement])], NOW)
+        .map(row => row.accountId);
+    expect(visible({ ...newer, windowName: "FIVE_HOUR" })).toContain("default");
+    expect(visible({ ...newer, resetAt: NOW })).toContain("default");
+    expect(visible(newer)).toEqual([IDENTIFIED_CODEX]);
+  });
+
   it("shows every percentage meter emitted from the connector fixture families", () => {
     const connectorNow = "2026-08-07T12:00:00.000Z";
     const claude = connectorFixture("claude.usage.json");
@@ -113,7 +124,7 @@ describe("live synced usage", () => {
       "KIMI:FIVE_HOUR_2",
     ]));
     expect(visible.find((row) => row.provider === "OPENROUTER")?.expiresAt)
-      .toBe("2026-08-07T12:07:00.000Z");
+      .toBe("2026-08-07T12:19:45.000Z");
   });
 
   it("excludes placeholders, runtime information, and non percentage rows by semantics", () => {
@@ -176,6 +187,7 @@ describe("live synced usage", () => {
     }])], NOW);
     expect(snapshots[0]).toMatchObject({
       meter: "ACCOUNT_BALANCE",
+      expiresAt: "2026-10-01T12:19:45.000Z",
       unit: "CREDITS",
       value: 12.34,
       kind: "money_balance",
@@ -185,6 +197,41 @@ describe("live synced usage", () => {
       readout: "$12.34",
       metricKind: "balance",
     });
+  });
+
+  it("keeps the current Cursor meter when the device syncs it", () => {
+    const [row] = snapshotsFromSyncedUsage([provider("CURSOR", "cursor-1234567890abcdef12345678", [{
+      windowName: "AUTO", percentage: 25, resetAt: null, observedAt: NOW, stale: false,
+    }])], NOW);
+    expect(row).toMatchObject({ meter: "AUTO", value: 25 });
+  });
+
+  it("does not revive a reading the device already marked stale", () => {
+    const rows = snapshotsFromSyncedUsage([provider("CODEX", IDENTIFIED_CODEX, [{
+      windowName: "PRIMARY", percentage: 25, resetAt: null, observedAt: NOW, stale: true,
+    }])], NOW);
+    expect(rows.map(row => freshness(row.observedAt, row.expiresAt, NOW))).toEqual(["stale"]);
+  });
+
+  it("projects the balances Hermes, Command Code and Crush state as money", () => {
+    const money = (code: string, amount: number) => provider(code, code.toLowerCase() + "-account", [{
+      windowName: "BALANCE",
+      percentage: null,
+      amount,
+      currency: "USD",
+      kind: "money_balance",
+      resetAt: null,
+      observedAt: NOW,
+      stale: false,
+    }]);
+    const snapshots = snapshotsFromSyncedUsage([money("HERMES", 0), money("COMMANDCODE", 15), money("CRUSH", 18.25)], NOW);
+    expect(snapshots.map((row) => [row.provider, row.meter, row.unit, row.value, row.currency])).toEqual([
+      ["COMMANDCODE", "BALANCE", "CREDITS", 15, "USD"],
+      ["CRUSH", "BALANCE", "CREDITS", 18.25, "USD"],
+      ["HERMES", "BALANCE", "CREDITS", 0, "USD"],
+    ]);
+    expect(buildProviderAccountRows(snapshots, NOW).flatMap((row) => row.windows.map((window) => window.readout)))
+      .toEqual(["$0.00", "$15.00", "$18.25"]);
   });
 
   it("reproduces the owner screen with every login's real quota meters from the last seven days", () => {
@@ -244,7 +291,7 @@ describe("live synced usage", () => {
     ]);
 
     const expired = rows.map((row) => row.provider === "CODEX" && row.meter === "FIVE_HOUR"
-      ? { ...row, observedAt: "2026-10-01T11:52:59.000Z", expiresAt: "2026-10-01T11:59:59.000Z" }
+      ? { ...row, observedAt: "2026-10-01T11:52:14.000Z", expiresAt: "2026-10-01T11:59:59.000Z" }
       : row);
     expect(visibleQuotaSnapshots(expired, NOW)
       .filter((row) => row.provider === "CODEX" && row.meter === "FIVE_HOUR")

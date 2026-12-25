@@ -2,7 +2,9 @@ import {
   spawn,
   type ChildProcessWithoutNullStreams
 } from "node:child_process";
-import { windowsSystemTool } from "@openlimiter/core";
+import { stat } from "node:fs/promises";
+import path from "node:path";
+import { windowsPathTool, windowsSystemTool } from "@openlimiter/core";
 
 /** A foreign status line may not hold Claude's prompt open indefinitely. */
 export const STATUSLINE_WRAPPER_TIMEOUT_MILLISECONDS = 2_000;
@@ -18,7 +20,9 @@ export interface StatuslineWrapperResult {
 }
 
 export interface StatuslineWrapperOptions {
+  host?: string;
   ingest: (payload: Buffer) => Promise<unknown>;
+  print?: (bytes: Buffer) => Promise<void>;
   timeoutMilliseconds?: number;
   ingestTimeoutMilliseconds?: number;
   spawnCommand?: StatuslineWrapperSpawn;
@@ -27,6 +31,32 @@ export interface StatuslineWrapperOptions {
 export type StatuslineWrapperSpawn = (
   command: string
 ) => ChildProcessWithoutNullStreams;
+
+/** Claude uses Git Bash when available. The other Windows hosts use cmd. */
+export async function windowsStatuslineCommand(
+  host: string, command: string, env: Readonly<Record<string, string | undefined>> = process.env
+) {
+  if (host !== "claude") {
+    return { file: windowsSystemTool("cmd.exe", env), args: ["/d", "/s", "/c", `"${command}"`], verbatim: true };
+  }
+  const git = await windowsPathTool("git.exe", env);
+  const candidates = [
+    env["CLAUDE_CODE_GIT_BASH_PATH"],
+    git && path.win32.resolve(path.win32.dirname(git), "..", "bin", "bash.exe"),
+    ...[env["ProgramFiles"], env["ProgramFiles(x86)"], env["LOCALAPPDATA"] && path.win32.join(env["LOCALAPPDATA"], "Programs")]
+      .map(root => root && path.win32.join(root, "Git", "bin", "bash.exe"))
+  ];
+  for (const file of candidates) {
+    if (file && path.win32.isAbsolute(file) && await stat(file).then(info => info.isFile(), () => false)) {
+      return { file, args: ["-c", command], verbatim: false };
+    }
+  }
+  return {
+    file: windowsSystemTool("WindowsPowerShell", "v1.0", "powershell.exe", env),
+    args: ["-NoProfile", "-NonInteractive", "-EncodedCommand", Buffer.from(command, "utf16le").toString("base64")],
+    verbatim: false
+  };
+}
 
 /**
  * The settings writer uses this alphabet because every character is inert in
@@ -128,32 +158,30 @@ function runOriginalCommand(
 
 /**
  * Capture Claude's payload and preserve the foreign status line as the primary
- * operation. OpenLimiter ingestion runs beside it, is bounded, and is silent.
+ * operation. OpenLimiter ingestion runs beside it, is bounded, is silent, and
+ * the host's output never waits for it.
  */
 export async function runStatuslineWrapper(
   payload: Buffer,
   originalCommand: string,
   options: StatuslineWrapperOptions
 ): Promise<StatuslineWrapperResult> {
-  const ingestion = Promise.resolve()
-    .then(() => options.ingest(payload))
-    .catch(() => undefined);
-  const original = runOriginalCommand(
+  const ingestion = Promise.resolve().then(() => options.ingest(payload)).catch(() => undefined);
+  const windows = !options.spawnCommand && process.platform === "win32"
+    ? await windowsStatuslineCommand(options.host ?? "claude", originalCommand) : null;
+  const result = await runOriginalCommand(
     originalCommand,
     payload,
     options.timeoutMilliseconds ?? STATUSLINE_WRAPPER_TIMEOUT_MILLISECONDS,
-    // A statusline command is a user configured shell command string (pipes, quoting,
-    // env expansion), not an argv array: shell:true is required to honour it unchanged,
-    // exactly as encodeWrappedStatuslineCommand's contract above documents. The string
-    // is never built from untrusted network input; it is the user's own local setting.
+    // The command comes from the person's own status line setting.
     // nosemgrep: javascript.lang.security.audit.spawn-shell-true.spawn-shell-true, javascript.lang.security.detect-child-process.detect-child-process
-    options.spawnCommand ?? ((command) => spawn(command, {
-      shell: process.platform === "win32" ? windowsSystemTool("cmd.exe") : true,
+    options.spawnCommand ?? ((command) => spawn(windows?.file ?? "/bin/sh", windows?.args ?? ["-c", command], {
+      windowsVerbatimArguments: windows?.verbatim ?? false,
       windowsHide: true,
       stdio: ["pipe", "pipe", "pipe"]
     }))
   );
-  const result = await original;
+  if (result.stdout.length) await options.print?.(result.stdout);
   await quietDeadline(
     ingestion,
     options.ingestTimeoutMilliseconds ??

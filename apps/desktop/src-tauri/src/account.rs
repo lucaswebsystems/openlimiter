@@ -42,16 +42,20 @@ const AUTH_DIAGNOSTICS_FILE: &str = "auth-diagnostics.log";
 const AUTH_DIAGNOSTICS_LINES: usize = 50;
 /// The Supabase Auth error codes a diagnostics line or a sentence may name.
 /// Any other code is `other`, and no server text is ever kept at all.
-const NAMED_AUTH_ERROR_CODES: [&str; 11] = [
+const NAMED_AUTH_ERROR_CODES: [&str; 15] = [
     "flow_state_not_found",
     "flow_state_expired",
     "bad_code_verifier",
-    "email_not_confirmed",
     "user_banned",
     "signup_disabled",
     "provider_disabled",
     "validation_failed",
-    "invalid_credentials",
+    "otp_expired",
+    "otp_disabled",
+    "email_provider_disabled",
+    "email_address_invalid",
+    "email_address_not_authorized",
+    "over_email_send_rate_limit",
     "over_request_rate_limit",
     "unexpected_failure",
 ];
@@ -102,12 +106,24 @@ pub enum AccountFailure {
     OauthTimeout,
     OauthRejected,
     OauthFlowExpired,
+    LoginReplaced,
     UserBanned,
     SignupDisabled,
     /// The service has not switched this provider on. Answered before a
     /// browser tab is opened, so the window can say so in its own words.
     ProviderDisabled,
-    EmailConfirmationRequired,
+    /// The service has not switched email sign in on.
+    EmailDisabled,
+    /// The mail could not be sent, for its own limit or any other reason.
+    EmailNotSent,
+    /// Asked again too soon. The last email is still good, so the window keeps
+    /// its code field and says how long to wait.
+    EmailTooSoon {
+        seconds: u32,
+    },
+    /// A wrong and an expired code get one answer from the service.
+    CodeRefused,
+    TooManyTries,
     /// The account already holds as many devices as it may. The upload was
     /// refused for that reason alone, so the window says which reason it was
     /// instead of showing a sync that quietly never happens.
@@ -151,6 +167,7 @@ struct AuthPostFailure {
     failure: AccountFailure,
     status: Option<u16>,
     error_code: Option<&'static str>,
+    wait_seconds: Option<u32>,
 }
 
 impl AuthPostFailure {
@@ -159,6 +176,7 @@ impl AuthPostFailure {
             failure,
             status: None,
             error_code: None,
+            wait_seconds: None,
         }
     }
 }
@@ -185,12 +203,18 @@ impl SaveSessionFailure {
     }
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct EmailAccountInput {
+pub struct EmailAddressInput {
     pub email: String,
-    pub password: String,
-    pub create: bool,
+}
+
+/// No `Debug`: nothing may print the address or the code.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct EmailCodeInput {
+    pub email: String,
+    pub code: String,
 }
 
 #[derive(Debug, Deserialize)]
@@ -263,8 +287,9 @@ fn valid_email(value: &str) -> bool {
     trimmed.len() <= 320 && trimmed.contains('@') && !trimmed.chars().any(char::is_control)
 }
 
-fn valid_password(value: &str) -> bool {
-    (8..=512).contains(&value.len()) && !value.chars().any(char::is_control)
+/// The window turns what was typed or pasted into plain digits first.
+fn valid_code(value: &str) -> bool {
+    value.len() == 6 && value.bytes().all(|byte| byte.is_ascii_digit())
 }
 
 fn configured() -> bool {
@@ -276,7 +301,7 @@ fn configured() -> bool {
 
 /// Supabase's error code from an error body of either shape it sends,
 /// `{"error_code": ...}` or `{"error": ...}`, as a named code or `other`.
-/// Message text (`msg`, `error_description`) is never read.
+/// Message text (`msg`, `error_description`) is never read here.
 fn auth_error_code(body: &[u8]) -> Option<&'static str> {
     let value = serde_json::from_slice::<serde_json::Value>(body).ok()?;
     let code = ["error_code", "error"]
@@ -290,11 +315,21 @@ fn auth_error_code(body: &[u8]) -> Option<&'static str> {
     )
 }
 
+/// How long the service asks to wait, which it says in its sentence and
+/// nowhere else ("... you can only request this after 42 seconds."). This is
+/// the one place that sentence is read, and only its number leaves here.
+fn wait_seconds(body: &[u8]) -> Option<u32> {
+    let value = serde_json::from_slice::<serde_json::Value>(body).ok()?;
+    let (_, rest) = value.get("msg")?.as_str()?.split_once(" after ")?;
+    let (seconds, unit) = rest.split_once(' ')?;
+    let seconds = seconds.parse::<u32>().ok()?;
+    unit.starts_with("second").then(|| seconds.clamp(1, 3_600))
+}
+
 fn auth_failure_from_code(error_code: Option<&'static str>) -> AccountFailure {
     match error_code {
         Some("flow_state_not_found" | "flow_state_expired") => AccountFailure::OauthFlowExpired,
         Some("bad_code_verifier") => AccountFailure::OauthRejected,
-        Some("email_not_confirmed") => AccountFailure::EmailConfirmationRequired,
         Some("user_banned") => AccountFailure::UserBanned,
         Some("signup_disabled") => AccountFailure::SignupDisabled,
         Some("other") | None => AccountFailure::authentication(),
@@ -302,6 +337,34 @@ fn auth_failure_from_code(error_code: Option<&'static str>) -> AccountFailure {
             error_code: Some(error_code),
         },
     }
+}
+
+/// Why an email with a code did not go out. Whatever is not named here is the
+/// mail itself failing, and the window points at the ways in that need none.
+fn email_request_failure(mut error: AuthPostFailure) -> AuthPostFailure {
+    error.failure = match (error.error_code, error.wait_seconds) {
+        (_, Some(seconds)) => AccountFailure::EmailTooSoon { seconds },
+        (Some("email_provider_disabled" | "otp_disabled"), _) => AccountFailure::EmailDisabled,
+        (Some("validation_failed" | "email_address_invalid"), _) => AccountFailure::InvalidInput,
+        (Some("over_request_rate_limit"), _) => AccountFailure::TooManyTries,
+        _ if matches!(error.failure, AccountFailure::Authentication { .. }) => {
+            AccountFailure::EmailNotSent
+        }
+        _ => error.failure,
+    };
+    error
+}
+
+/// Why a code did not sign anybody in.
+fn email_code_failure(mut error: AuthPostFailure) -> AuthPostFailure {
+    match (error.error_code, error.status) {
+        (Some("otp_expired"), _) => error.failure = AccountFailure::CodeRefused,
+        (Some("over_request_rate_limit"), _) | (_, Some(429)) => {
+            error.failure = AccountFailure::TooManyTries
+        }
+        _ => {}
+    }
+    error
 }
 
 fn auth_diagnostic_lock() -> &'static std::sync::Mutex<()> {
@@ -420,7 +483,7 @@ fn read_consent(directory: &Path) -> Result<Option<SyncConsent>, AccountFailure>
     }
 }
 
-fn discard_desktop_pending(store: &dyn SecretStore) -> Result<(), AccountFailure> {
+pub(crate) fn discard_desktop_pending(store: &dyn SecretStore) -> Result<(), AccountFailure> {
     let raw = match store.read_secret(SYNC_CURSOR_CREDENTIAL_ID) {
         Err(CredentialError::NotFound) => return Ok(()),
         Err(CredentialError::Store) => return Err(AccountFailure::Storage),
@@ -566,8 +629,8 @@ pub(crate) fn migrate_sync_settings(store: &dyn SecretStore) -> bool {
     !matches!(copy, Err(CredentialError::Store))
 }
 
-/// Once per start, and before anything is sent or shown: the first upload
-/// does not wait for the work at start.
+/// Once per start, and before anything is sent or shown: the window can ask
+/// for an upload while the work at start still runs.
 pub(crate) fn settle_sync_choice(store: &dyn SecretStore) {
     static SETTLED: std::sync::Mutex<bool> = std::sync::Mutex::new(false);
     let mut settled = SETTLED.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
@@ -748,7 +811,15 @@ async fn auth_post(path: &str, body: serde_json::Value) -> Result<AuthResponse, 
     if !configured() {
         return Err(AuthPostFailure::plain(AccountFailure::Unconfigured));
     }
-    let endpoint = format!("{}{}", configured_url().trim_end_matches('/'), path);
+    auth_post_to(configured_url(), path, body).await
+}
+
+async fn auth_post_to(
+    base: &str,
+    path: &str,
+    body: serde_json::Value,
+) -> Result<AuthResponse, AuthPostFailure> {
+    let endpoint = format!("{}{}", base.trim_end_matches('/'), path);
     let payload = serde_json::to_vec(&body)
         .map_err(|_| AuthPostFailure::plain(AccountFailure::InvalidInput))?;
     let mut response = client()
@@ -767,16 +838,14 @@ async fn auth_post(path: &str, body: serde_json::Value) -> Result<AuthResponse, 
         .chunk()
         .await
         .map_err(|_| AuthPostFailure {
-            failure: AccountFailure::Network,
             status: Some(status.as_u16()),
-            error_code: None,
+            ..AuthPostFailure::plain(AccountFailure::Network)
         })?
     {
         if bytes.len() + chunk.len() > MAX_RESPONSE_BYTES {
             return Err(AuthPostFailure {
-                failure: AccountFailure::authentication(),
                 status: Some(status.as_u16()),
-                error_code: None,
+                ..AuthPostFailure::plain(AccountFailure::authentication())
             });
         }
         bytes.extend_from_slice(&chunk);
@@ -787,12 +856,12 @@ async fn auth_post(path: &str, body: serde_json::Value) -> Result<AuthResponse, 
             failure: auth_failure_from_code(error_code),
             status: Some(status.as_u16()),
             error_code,
+            wait_seconds: wait_seconds(&bytes).filter(|_| status.as_u16() == 429),
         });
     }
     serde_json::from_slice(&bytes).map_err(|_| AuthPostFailure {
-        failure: AccountFailure::authentication(),
         status: Some(status.as_u16()),
-        error_code: None,
+        ..AuthPostFailure::plain(AccountFailure::authentication())
     })
 }
 
@@ -804,15 +873,57 @@ async fn refresh_session(session: &StoredSession) -> Result<AuthResponse, AuthPo
     .await
 }
 
-fn session_refresh_lock() -> &'static tokio::sync::Mutex<()> {
-    static LOCK: OnceLock<tokio::sync::Mutex<()>> = OnceLock::new();
-    LOCK.get_or_init(|| tokio::sync::Mutex::new(()))
+// A browser link and the right to save a session belong to the same attempt.
+#[derive(Default)]
+struct LoginState {
+    generation: u64,
+    authorize: Option<String>,
+}
+
+static SESSION: tokio::sync::Mutex<LoginState> =
+    tokio::sync::Mutex::const_new(LoginState { generation: 0, authorize: None });
+
+impl LoginState {
+    fn advance(&mut self) -> u64 {
+        self.authorize = None;
+        self.generation += 1;
+        self.generation
+    }
+
+    fn set_link(&mut self, attempt: u64, url: Option<String>) -> Result<(), AccountFailure> {
+        self.ensure_current(attempt)?;
+        self.authorize = url;
+        Ok(())
+    }
+
+    fn ensure_current(&self, attempt: u64) -> Result<(), AccountFailure> {
+        if self.generation != attempt {
+            return Err(AccountFailure::LoginReplaced);
+        }
+        Ok(())
+    }
+}
+
+async fn save_login(
+    session: &tokio::sync::Mutex<LoginState>,
+    attempt: u64,
+    store: &dyn SecretStore,
+    provider: &'static str,
+    response: Result<AuthResponse, AccountFailure>,
+) -> Result<AccountStatus, AccountFailure> {
+    let held = session.lock().await;
+    held.ensure_current(attempt)?;
+    let response = response?;
+    let previous = stored_session(store).ok();
+    save_session(store, response, previous.as_ref())
+        .map_err(|error| record_save_failure(provider, "save", error))?;
+    Ok(status_for(store, true))
 }
 
 pub(crate) async fn current_access_token(
     store: &dyn SecretStore,
 ) -> Result<Zeroizing<String>, AccountFailure> {
-    let _held = session_refresh_lock().lock().await;
+    let _held = SESSION.lock().await;
     let mut session = stored_session(store)?;
     if session.expires_at <= now_seconds() + 120 {
         let response = refresh_session(&session)
@@ -1129,6 +1240,15 @@ fn sync_outcome(status: u16, body: &serde_json::Value, sent_sequence: u64) -> Sy
     }
 }
 
+/// Whether an accepted upload left any row on the server. An acceptance also
+/// ends an upload whose rows were all left out, and `skipped` then says why.
+/// A count the answer does not have is an older server, which kept every row.
+fn kept_rows(body: &serde_json::Value) -> bool {
+    ["usage_rows", "api_spend_rows"]
+        .iter()
+        .any(|part| body.get(part).and_then(serde_json::Value::as_u64) != Some(0))
+}
+
 /// Where the cursor stands after one answer.
 ///
 /// Only an acceptance advances it, and only an answer that reached us clears
@@ -1299,7 +1419,24 @@ fn usage_samples_from_cache(
                 continue;
             }
         }
-        let account_balance = provider == "OPENROUTER" && window == "ACCOUNT_BALANCE";
+        // A balance without a total is money only where the tool states a currency.
+        let login_unit = crate::reader_registry::login_meter_unit(provider, window);
+        let stated_balance = matches!(login_unit, Some("currency" | "credits_or_currency"))
+            && snapshot.get("kind").and_then(serde_json::Value::as_str)
+            == Some("money_balance")
+            && snapshot.get("unit").and_then(serde_json::Value::as_str) == Some("CREDITS")
+            && snapshot.get("usedAmount").is_none_or(serde_json::Value::is_null)
+            && snapshot.get("limitAmount").is_none_or(serde_json::Value::is_null);
+        if crate::reader_registry::login_tool_name(provider).is_some() {
+            let observed = snapshot.get("observedAt").and_then(serde_json::Value::as_str).and_then(instant);
+            if (!stated_balance && login_unit != Some("percent_used"))
+                || observed.is_none() || observed > instant(envelope_observed_at)
+            {
+                continue;
+            }
+        }
+        let account_balance =
+            (provider == "OPENROUTER" && window == "ACCOUNT_BALANCE") || stated_balance;
         if !account_balance
             && snapshot.get("unit").and_then(serde_json::Value::as_str) != Some("PERCENT")
         {
@@ -1334,7 +1471,18 @@ fn usage_samples_from_cache(
         {
             continue;
         }
-        let balance_money = if account_balance {
+        let balance_money = if stated_balance {
+            let amount = snapshot.get("value").and_then(serde_json::Value::as_f64);
+            let currency = snapshot.get("currency").and_then(serde_json::Value::as_str);
+            match (amount, currency) {
+                (Some(amount), Some(currency @ ("USD" | "CNY")))
+                    if amount.is_finite() && (0.0..=1_000_000.0).contains(&amount) =>
+                {
+                    Some((amount, currency.to_string()))
+                }
+                _ => None,
+            }
+        } else if account_balance {
             let used = snapshot.get("usedAmount").and_then(serde_json::Value::as_f64);
             let limit = snapshot.get("limitAmount").and_then(serde_json::Value::as_f64);
             let currency = snapshot.get("currency").and_then(serde_json::Value::as_str);
@@ -1394,7 +1542,7 @@ fn usage_samples_from_cache(
             window.to_string(),
         );
         match selected.get(&key) {
-            Some(current) if current.usage_percent >= sample.usage_percent => {}
+            Some(current) if instant(&current.observed_at) >= instant(&sample.observed_at) => {}
             _ => {
                 selected.insert(key, sample);
             }
@@ -1415,9 +1563,10 @@ fn usage_samples_from_cache_text(
     envelope_observed_at: &str,
     now: time::OffsetDateTime,
 ) -> Result<Vec<UsageSample>, AccountFailure> {
-    serde_json::from_str::<serde_json::Value>(raw).map_err(|_| AccountFailure::Storage)?;
-    let snapshots = crate::native_snapshot::surface_snapshots(Some(raw))
-        .map_err(|_| AccountFailure::Storage)?;
+    let document = serde_json::from_str::<serde_json::Value>(raw).map_err(|_| AccountFailure::Storage)?;
+    if document.get("cacheError").is_some() {
+        return Err(AccountFailure::Storage);
+    }
     // Use the same account witnesses and hidden meters as the window. A
     // removed connection can still have readings in either cache.
     let directory = crate::state::state_directory().ok_or(AccountFailure::Storage)?;
@@ -1427,22 +1576,11 @@ fn usage_samples_from_cache_text(
     for provider in configured_providers {
         active.entry(provider.clone()).or_default();
     }
-    for record in crate::connections::ConnectionsStore::at_state_directory()
-        .list().map_err(|_| AccountFailure::Storage)?
-    {
-        let accounts = active.entry(record.provider_id.code().to_string()).or_default();
-        // The collector stores readings under the record's own id, and every
-        // failure and detected login under the identity the poller resolved.
-        let resolved = crate::poll_identity::resolve_connection(&record, store).account_id().to_string();
-        for id in [record.id, resolved] {
-            match record.pause_reason {
-                None => { accounts.insert(id); }
-                // Only a person's own pause outranks a login found on this computer.
-                Some(crate::connections::PauseReason::PausedByUser) => { accounts.remove(&id); }
-                Some(_) => {}
-            }
-        }
-    }
+    let records = crate::connections::ConnectionsStore::at_state_directory()
+        .list().map_err(|_| AccountFailure::Storage)?;
+    let aliases = crate::data_rules::saved_policy(&records, store, &mut active);
+    let snapshots = crate::native_snapshot::surface_snapshots(Some(raw), &aliases)
+        .map_err(|_| AccountFailure::Storage)?;
     let snapshots = crate::data_rules::project(snapshots, now_ms as i64, &active, &Default::default()).snapshots;
     usage_samples_from_cache(
         &serde_json::json!({ "snapshots": snapshots }),
@@ -1462,7 +1600,7 @@ fn sync_rows(
     };
     let mut usage = Vec::new();
     if !configured.is_empty() {
-        if let Some(raw) = crate::state::read_cache() {
+        if let Some(raw) = crate::state::read_cache_document().map_err(|_| AccountFailure::Storage)? {
             usage = usage_samples_from_cache_text(
                 store, &raw, &configured, observed_at, time::OffsetDateTime::now_utc(),
             )?;
@@ -1508,35 +1646,45 @@ fn sync_request(
         .map_err(|_| AccountFailure::Network)
 }
 
+// Removal waits for a spend request still opening its connection, but
+// never for token renewal or a later retry.
+pub(crate) static SPEND_SEND: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
 fn post_envelope<S>(
+    app: &AppHandle<impl tauri::Runtime>,
     store: &dyn SecretStore,
     device_id: &str,
     entitled: bool,
     retry: bool,
     send: impl FnOnce(SyncCursor, u64, Vec<u8>) -> S,
-) -> Result<Option<S>, AccountFailure> {
+) -> Result<Option<(S, Option<tokio::sync::MutexGuard<'static, ()>>)>, AccountFailure> {
     let directory = crate::state::state_directory().ok_or(AccountFailure::Storage)?;
-    // Both setters take this lock. Hand the request to the client inside it,
-    // then release it before waiting for the network.
+    // Release the shared settings lock before waiting for the network.
     crate::cli_config::with_lock(&directory, |held| {
         let spend_allowed = spend_samples_allowed(entitled, crate::pro::api_spend_sync_enabled(store));
-        let Some((cursor, envelope)) = prepare_upload(store, device_id, spend_allowed, retry)? else {
+        let Some((cursor, envelope)) = prepare_upload(app, store, device_id, spend_allowed, retry)? else {
             return Ok(None);
         };
         let payload = serde_json::to_vec(&envelope).map_err(|_| AccountFailure::Storage)?;
         let pending = cursor.awaiting(&envelope);
         save_cursor(store, &pending)?;
         let choice = read_consent(&directory);
+        let mut sending = None;
+        let sources_current = envelope.api_spend_samples.is_empty() || {
+            sending = SPEND_SEND.try_lock().ok();
+            let current = crate::api_spend::synced_spend_samples(SYNC_MAX_ROWS);
+            sending.is_some() && envelope.api_spend_samples.iter().all(|row| current.contains(row))
+        };
         if !matches!(choice, Ok(Some(SyncConsent {
             enabled: true, reset_desktop: false, ..
-        }))) || !held.owned() {
+        }))) || !sources_current || !held.owned() {
             if load_cursor(store, device_id) == pending {
                 save_cursor(store, &cursor.settled(cursor.sequence))?;
             }
             choice?;
             return Ok(None);
         }
-        Ok(Some(send(cursor, envelope.sequence, payload)))
+        Ok(Some((send(cursor, envelope.sequence, payload), sending)))
     }).map_err(|_| AccountFailure::Storage)?
 }
 
@@ -1580,16 +1728,41 @@ fn usage_accounts(rows: &[UsageSample]) -> Vec<String> {
         .collect()
 }
 
+// Only publish the rows the window saw. Recheck the current cache and permissions
+// before every send, since a withdrawal can precede the next view update.
+fn published_sync_rows(
+    app: &AppHandle<impl tauri::Runtime>,
+    store: &dyn SecretStore,
+    observed_at: &str,
+    include_spend: bool,
+) -> Result<(Vec<UsageSample>, Vec<ApiSpendSample>), AccountFailure> {
+    let (authorized, spend) = sync_rows(store, observed_at, include_spend)?;
+    if authorized.is_empty() {
+        return Ok((authorized, spend));
+    }
+    let view = crate::desktop_view::current(app).map_err(|_| AccountFailure::Storage)?;
+    let providers = authorized.iter().map(|row| row.provider.clone()).collect();
+    let mut usage = usage_samples_from_cache(
+        &serde_json::json!({ "snapshots": view.projection.snapshots }),
+        &providers,
+        observed_at,
+        time::OffsetDateTime::now_utc(),
+    )?;
+    usage.retain(|row| authorized.contains(row));
+    Ok((usage, spend))
+}
+
 // Rebuild after renewal and before each retry. Only a still authorized,
 // byte identical pending event may be retried after a lost reply.
 fn prepare_upload(
+    app: &AppHandle<impl tauri::Runtime>,
     store: &dyn SecretStore,
     device_id: &str,
     spend_allowed: bool,
     retry: bool,
 ) -> Result<Option<(SyncCursor, SyncEnvelope)>, AccountFailure> {
     let observed_at = now_rfc3339()?;
-    let (usage, spend) = sync_rows(store, &observed_at, spend_allowed)?;
+    let (usage, spend) = published_sync_rows(app, store, &observed_at, spend_allowed)?;
     if usage.is_empty() && spend.is_empty() {
         return Ok(None);
     }
@@ -1616,14 +1789,18 @@ fn prepare_upload(
     Ok(Some((cursor, envelope)))
 }
 
-pub(crate) async fn sync_snapshot(store: &dyn SecretStore) -> Result<bool, AccountFailure> {
+/// Whether this upload left rows on the server.
+pub(crate) async fn sync_snapshot(
+    app: &AppHandle<impl tauri::Runtime>,
+    store: &dyn SecretStore,
+) -> Result<bool, AccountFailure> {
     static UPLOAD: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
     let _upload = UPLOAD.lock().await;
     settle_sync_choice(store);
     if !sync_choice(store, None)? {
         return Ok(false);
     }
-    let (usage, spend) = sync_rows(store, &now_rfc3339()?, true)?;
+    let (usage, spend) = published_sync_rows(app, store, &now_rfc3339()?, true)?;
     if usage.is_empty() && spend.is_empty() {
         return Ok(false);
     }
@@ -1638,7 +1815,7 @@ pub(crate) async fn sync_snapshot(store: &dyn SecretStore) -> Result<bool, Accou
     );
     let http = client()?;
     upload_snapshot(
-        store, &device_id, entitlement,
+        app, store, &device_id, entitlement,
         |token, payload| {
             let response = sync_request(&http, &endpoint, &access_token, token, payload)
                 .map(|request| http.execute(request));
@@ -1657,6 +1834,7 @@ pub(crate) async fn sync_snapshot(store: &dyn SecretStore) -> Result<bool, Accou
 }
 
 async fn upload_snapshot<S, R>(
+    app: &AppHandle<impl tauri::Runtime>,
     store: &dyn SecretStore,
     device_id: &str,
     mut entitlement: Option<String>,
@@ -1682,14 +1860,14 @@ where
             |token| {
                 // Both a lost reply and a repeat after 401 need the same pending event.
                 let started = post_envelope(
-                    store, device_id, token.is_some(), sent.is_some(),
+                    app, store, device_id, token.is_some(), sent.is_some(),
                     |cursor, sequence, payload| {
                         sent = Some((cursor, sequence));
                         send(token.as_deref(), payload)
                     },
                 );
                 async move {
-                    let response = started.map_err(Stop::Failed)?.ok_or(Stop::Skipped)?;
+                    let (response, _sending) = started.map_err(Stop::Failed)?.ok_or(Stop::Skipped)?;
                     response.await.map_err(Stop::Failed)
                 }
             },
@@ -1718,7 +1896,7 @@ where
             save_cursor(store, &cursor_after(&cursor, outcome))?;
         }
         match outcome {
-            SyncOutcome::Accepted(_) => return Ok(true),
+            SyncOutcome::Accepted(_) => return Ok(kept_rows(&body)),
             SyncOutcome::Reconcile(_) if !reconciled => reconciled = true,
             SyncOutcome::DeviceCapReached => return Err(AccountFailure::DeviceCapReached),
             SyncOutcome::Unavailable => return Err(AccountFailure::Network),
@@ -1755,40 +1933,90 @@ pub async fn account_status(
     })
 }
 
+/// A PKCE verifier and its challenge.
+fn pkce_pair() -> (String, String) {
+    let verifier = format!(
+        "{}{}",
+        uuid::Uuid::new_v4().simple(),
+        uuid::Uuid::new_v4().simple()
+    );
+    let challenge = URL_SAFE_NO_PAD.encode(Sha256::digest(verifier.as_bytes()));
+    (verifier, challenge)
+}
+
+/// What a request for a code names as its way back, as the site does
+/// (`CODE_EMAIL` in apps/web/lib/sign-in.ts). Both email templates know it.
+const CODE_EMAIL: &str = "https://openlimiter.com/app?email=code";
+
+/// Send the email that carries the code. The first one makes the account, as
+/// it does on the site.
 #[tauri::command]
-pub async fn account_email(
-    input: EmailAccountInput,
-    store: State<'_, KeyringStore>,
-) -> Result<AccountStatus, AccountFailure> {
-    let email = input.email.trim().to_lowercase();
-    if !valid_email(&email) || !valid_password(&input.password) {
+pub async fn account_email_code(input: EmailAddressInput) -> Result<(), AccountFailure> {
+    if !configured() {
+        return Err(AccountFailure::Unconfigured);
+    }
+    SESSION.lock().await.advance();
+    request_email_code(configured_url(), &input.email).await
+}
+
+async fn request_email_code(base: &str, email: &str) -> Result<(), AccountFailure> {
+    let email = email.trim().to_lowercase();
+    if !valid_email(&email) {
         return Err(AccountFailure::InvalidInput);
     }
-    let path = if input.create {
-        "/auth/v1/signup"
-    } else {
-        "/auth/v1/token?grant_type=password"
-    };
-    let response = auth_post(
-        path,
-        serde_json::json!({ "email": email, "password": input.password }),
+    /* The email templates leave the link out for this address, because a link
+    cannot sign in a window. The verifier is dropped on purpose as well: should
+    a link ever be sent, it leaves a code that nobody can exchange instead of a
+    session in a browser's address bar, and the six digits work as ever. */
+    let (_, challenge) = pkce_pair();
+    let way_back = url::form_urlencoded::byte_serialize(CODE_EMAIL.as_bytes())
+        .collect::<String>();
+    auth_post_to(
+        base,
+        &format!("/auth/v1/otp?redirect_to={way_back}"),
+        serde_json::json!({
+            "email": email,
+            "create_user": true,
+            "code_challenge": challenge,
+            "code_challenge_method": "s256",
+        }),
     )
     .await
-    .map_err(|error| record_auth_post_failure("email", "exchange", error))?;
-    if input.create
-        && response.access_token.is_none()
-        && response
-            .user
-            .as_ref()
-            .and_then(|user| user.email.as_deref())
-            .is_some_and(valid_email)
-    {
-        return Err(AccountFailure::EmailConfirmationRequired);
+    .map(|_| ())
+    .map_err(|error| record_auth_post_failure("email", "request", email_request_failure(error)))
+}
+
+/// Trade the six digits from the email for a session.
+#[tauri::command]
+pub async fn account_email_verify(
+    input: EmailCodeInput,
+    store: State<'_, KeyringStore>,
+) -> Result<AccountStatus, AccountFailure> {
+    if !configured() {
+        return Err(AccountFailure::Unconfigured);
     }
-    let previous = stored_session(store.inner()).ok();
-    save_session(store.inner(), response, previous.as_ref())
-        .map_err(|error| record_save_failure("email", "save", error))?;
-    Ok(status_for(store.inner(), true))
+    verify_email_code(configured_url(), store.inner(), input, &SESSION).await
+}
+
+async fn verify_email_code(
+    base: &str,
+    store: &dyn SecretStore,
+    input: EmailCodeInput,
+    session: &tokio::sync::Mutex<LoginState>,
+) -> Result<AccountStatus, AccountFailure> {
+    let attempt = session.lock().await.advance();
+    let email = input.email.trim().to_lowercase();
+    if !valid_email(&email) || !valid_code(&input.code) {
+        return Err(AccountFailure::InvalidInput);
+    }
+    let response = auth_post_to(
+        base,
+        "/auth/v1/verify",
+        serde_json::json!({ "type": "email", "email": email, "token": input.code }),
+    )
+    .await
+    .map_err(|error| record_auth_post_failure("email", "exchange", email_code_failure(error)));
+    save_login(session, attempt, store, "email", response).await
 }
 
 fn request_head(stream: &mut std::net::TcpStream, deadline: std::time::Instant) -> Option<String> {
@@ -1827,13 +2055,39 @@ fn request_head(stream: &mut std::net::TcpStream, deadline: std::time::Instant) 
         .map(str::to_string)
 }
 
+/// The browser's own connection, still waiting for its page, then the code
+/// and the state it brought.
+type OauthCallback = (std::net::TcpStream, String, String);
+
+/// The page the browser tab ends on. It is sent once the sign in is over,
+/// because the page on the site says this device is signed in.
+fn answer_browser(mut browser: std::net::TcpStream, signed_in: bool) {
+    let (head, body) = if signed_in {
+        /* The browser leaves the loopback address at once and lands on the
+        live site, so nobody is left looking at a 127.0.0.1 page. */
+        (format!("303 See Other\r\nLocation: {SIGNED_IN_PAGE}"), "OpenLimiter is signed in. You can close this tab.")
+    } else {
+        ("502 Bad Gateway".to_string(), "Sign in did not finish. Return to OpenLimiter and try again.")
+    };
+    let _ = browser.set_write_timeout(Some(Duration::from_secs(OAUTH_CONNECTION_TIMEOUT_SECONDS)));
+    let _ = browser.write_all(
+        format!(
+            "HTTP/1.1 {head}\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            body.len()
+        )
+        .as_bytes(),
+    );
+}
+
 fn oauth_request_with_timeout(
     listener: &TcpListener,
     timeout: Duration,
-) -> Result<(String, String), AccountFailure> {
+    replaced: impl Fn() -> bool,
+) -> Result<OauthCallback, AccountFailure> {
     oauth_request_with_connection_timeout(
         listener,
         timeout,
+        replaced,
         Duration::from_secs(OAUTH_CONNECTION_TIMEOUT_SECONDS),
     )
 }
@@ -1841,12 +2095,17 @@ fn oauth_request_with_timeout(
 fn oauth_request_with_connection_timeout(
     listener: &TcpListener,
     timeout: Duration,
+    replaced: impl Fn() -> bool,
     connection_timeout: Duration,
-) -> Result<(String, String), AccountFailure> {
+) -> Result<OauthCallback, AccountFailure> {
     let deadline = std::time::Instant::now() + timeout;
     loop {
         if std::time::Instant::now() >= deadline {
             return Err(AccountFailure::OauthTimeout);
+        }
+        // A closed attempt gives the port back, or the next one finds it busy.
+        if replaced() {
+            return Err(AccountFailure::LoginReplaced);
         }
         match listener.accept() {
             Ok((mut stream, _)) => {
@@ -1887,6 +2146,9 @@ fn oauth_request_with_connection_timeout(
                     .find(|(key, _)| key == "code")
                     .map(|(_, value)| value.into_owned())
                 else {
+                    /* A sign in cancelled at the provider comes back without a
+                    code. The wait goes on: any program here could send this. */
+                    answer_browser(stream, false);
                     continue;
                 };
                 let state = url
@@ -1894,15 +2156,7 @@ fn oauth_request_with_connection_timeout(
                     .find(|(key, _)| key == "state")
                     .map(|(_, value)| value.into_owned())
                     .unwrap_or_default();
-                /* The browser leaves the loopback address at once and lands on
-                the live site, so nobody is left looking at a 127.0.0.1 page. */
-                let body = "OpenLimiter is signed in. You can close this tab.";
-                let response = format!(
-                    "HTTP/1.1 303 See Other\r\nLocation: {SIGNED_IN_PAGE}\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
-                    body.len(), body
-                );
-                let _ = stream.write_all(response.as_bytes());
-                return Ok((code, state));
+                return Ok((stream, code, state));
             }
             Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
                 if std::time::Instant::now() >= deadline {
@@ -1915,8 +2169,11 @@ fn oauth_request_with_connection_timeout(
     }
 }
 
-fn oauth_request(listener: &TcpListener) -> Result<(String, String), AccountFailure> {
-    oauth_request_with_timeout(listener, Duration::from_secs(OAUTH_TIMEOUT_SECONDS))
+fn oauth_request(
+    listener: &TcpListener,
+    replaced: impl Fn() -> bool,
+) -> Result<OauthCallback, AccountFailure> {
+    oauth_request_with_timeout(listener, Duration::from_secs(OAUTH_TIMEOUT_SECONDS), replaced)
 }
 
 /// Whether an authorize answer is the service refusing a provider it has not
@@ -1971,6 +2228,18 @@ async fn provider_switched_on(authorize: &Url) -> Result<(), AccountFailure> {
     Ok(())
 }
 
+/// A sign in that was replaced gives its port back within one look, 50 ms, or
+/// once the browser connection it is reading has had its time.
+async fn sign_in_port(address: &str) -> Result<TcpListener, AccountFailure> {
+    for _ in 0..(OAUTH_CONNECTION_TIMEOUT_SECONDS + 1) * 20 {
+        if let Ok(listener) = TcpListener::bind(address) {
+            return Ok(listener);
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    Err(AccountFailure::OauthBusy)
+}
+
 #[tauri::command]
 pub async fn account_oauth(
     input: OauthAccountInput,
@@ -1980,16 +2249,8 @@ pub async fn account_oauth(
     if !configured() {
         return Err(AccountFailure::Unconfigured);
     }
-    let listener = TcpListener::bind("127.0.0.1:17391").map_err(|_| AccountFailure::OauthBusy)?;
-    listener
-        .set_nonblocking(true)
-        .map_err(|_| AccountFailure::OauthBusy)?;
-    let verifier = format!(
-        "{}{}",
-        uuid::Uuid::new_v4().simple(),
-        uuid::Uuid::new_v4().simple()
-    );
-    let challenge = URL_SAFE_NO_PAD.encode(Sha256::digest(verifier.as_bytes()));
+    let attempt = SESSION.lock().await.advance();
+    let (verifier, challenge) = pkce_pair();
     let mut authorize = Url::parse(&format!(
         "{}/auth/v1/authorize",
         configured_url().trim_end_matches('/')
@@ -2013,25 +2274,31 @@ pub async fn account_oauth(
     Left alone, the service mints its own state and resolves it, and the
     proof of custody stays the PKCE verifier, which never leaves here. */
     provider_switched_on(&authorize).await?;
+    let listener = sign_in_port("127.0.0.1:17391").await?;
+    listener
+        .set_nonblocking(true)
+        .map_err(|_| AccountFailure::OauthBusy)?;
     /* The address is kept for the length of this one attempt, so the window
     can open the browser to it again, and cleared however the attempt ends. */
-    set_pending_authorize(Some(authorize.to_string()));
+    SESSION.lock().await.set_link(attempt, Some(authorize.to_string()))?;
     let outcome = complete_oauth(
         &app,
         store.inner(),
+        attempt,
         input.provider,
         authorize,
         listener,
         verifier,
     )
     .await;
-    set_pending_authorize(None);
+    SESSION.lock().await.set_link(attempt, None)?;
     outcome
 }
 
 async fn complete_oauth(
     app: &AppHandle,
     store: &KeyringStore,
+    attempt: u64,
     provider: OauthProvider,
     authorize: Url,
     listener: TcpListener,
@@ -2046,7 +2313,10 @@ async fn complete_oauth(
                 AccountFailure::OauthRejected,
             )
         })?;
-    let (code, _state) = tauri::async_runtime::spawn_blocking(move || oauth_request(&listener))
+    /* The listener closes with this wait, so a slow exchange below holds one
+    browser tab and nothing else. */
+    let replaced = move || SESSION.try_lock().is_ok_and(|held| held.generation != attempt);
+    let (browser, code, _state) = tauri::async_runtime::spawn_blocking(move || oauth_request(&listener, replaced))
         .await
         .map_err(|_| {
             record_plain_failure(
@@ -2056,48 +2326,38 @@ async fn complete_oauth(
             )
         })?
         .map_err(|failure| record_plain_failure(provider.as_str(), "callback", failure))?;
+    let saved = save_oauth_session(store, attempt, provider, code, verifier).await;
+    answer_browser(browser, saved.is_ok());
+    saved
+}
+
+async fn save_oauth_session(
+    store: &KeyringStore,
+    attempt: u64,
+    provider: OauthProvider,
+    code: String,
+    verifier: String,
+) -> Result<AccountStatus, AccountFailure> {
     let response = auth_post(
         "/auth/v1/token?grant_type=pkce",
         serde_json::json!({ "auth_code": code, "code_verifier": verifier }),
     )
     .await
-    .map_err(|error| record_auth_post_failure(provider.as_str(), "exchange", error))?;
-    let previous = stored_session(store).ok();
-    save_session(store, response, previous.as_ref())
-        .map_err(|error| record_save_failure(provider.as_str(), "save", error))?;
-    Ok(status_for(store, true))
+    .map_err(|error| record_auth_post_failure(provider.as_str(), "exchange", error));
+    save_login(&SESSION, attempt, store, provider.as_str(), response).await
 }
 
-/// The authorize address of the sign in in flight, if there is one.
-///
-/// A browser tab can be closed or lost while this window waits on it, and the
-/// window offers to open the link again. The address is set for the length of
-/// one attempt and cleared with it, whichever way the attempt ends, so a
-/// reopen outside an attempt has nothing to open.
-fn pending_authorize() -> &'static std::sync::Mutex<Option<String>> {
-    static PENDING: OnceLock<std::sync::Mutex<Option<String>>> = OnceLock::new();
-    PENDING.get_or_init(|| std::sync::Mutex::new(None))
-}
-
-fn set_pending_authorize(value: Option<String>) {
-    if let Ok(mut slot) = pending_authorize().lock() {
-        *slot = value;
-    }
-}
-
-fn pending_authorize_url() -> Option<String> {
-    pending_authorize()
-        .lock()
-        .ok()
-        .and_then(|slot| slot.clone())
+#[tauri::command]
+pub async fn account_cancel_login() {
+    SESSION.lock().await.advance();
 }
 
 /// Open the browser to the sign in already in flight, once more. Nothing in
 /// flight is an input error rather than a new attempt: a new attempt is what
 /// the provider buttons are for.
 #[tauri::command]
-pub fn account_oauth_reopen(app: AppHandle) -> Result<(), AccountFailure> {
-    let Some(url) = pending_authorize_url() else {
+pub async fn account_oauth_reopen(app: AppHandle) -> Result<(), AccountFailure> {
+    let Some(url) = SESSION.lock().await.authorize.clone() else {
         return Err(AccountFailure::InvalidInput);
     };
     app.opener()
@@ -2114,25 +2374,64 @@ pub fn account_set_sync(
     Ok(status_for(store.inner(), true))
 }
 
+fn logout_requests(
+    http: &reqwest::Client,
+    base: &str,
+    bearer: &str,
+    device: Option<&str>,
+) -> impl Iterator<Item = reqwest::RequestBuilder> {
+    let post = |path: &str| {
+        http.post(format!("{}{path}", base.trim_end_matches('/')))
+            .timeout(Duration::from_secs(2))
+            .header("apikey", configured_key())
+            .bearer_auth(bearer)
+    };
+    let grant = device.map(|id| {
+        post("/functions/v1/cli-login")
+            .header(CONTENT_TYPE, "application/json")
+            .body(serde_json::json!({ "action": "desktop_logout", "device_id": id }).to_string())
+    });
+    grant.into_iter().chain([post("/auth/v1/logout?scope=local")])
+}
+
 #[tauri::command]
 pub async fn account_logout(store: State<'_, KeyringStore>) -> Result<(), AccountFailure> {
-    if let Ok(access_token) = current_access_token(store.inner()).await {
-        let endpoint = format!("{}/auth/v1/logout", configured_url().trim_end_matches('/'));
-        if let Ok(client) = client() {
-            let _ = client
-                .post(endpoint)
-                .header("apikey", configured_key())
-                .bearer_auth(&*access_token)
-                .send()
-                .await;
+    // A refresh already in flight must finish before we forget the session.
+    let (session, device, account_cleared) = {
+        let mut held = SESSION.lock().await;
+        held.advance();
+        let session = stored_session(store.inner()).ok();
+        let cleared = matches!(
+            store.delete_secret(ACCOUNT_CREDENTIAL_ID),
+            Ok(()) | Err(CredentialError::NotFound)
+        );
+        let device = crate::pro::clear_authorization_for_logout(
+            store.inner(),
+            session.as_ref().map(|s| s.account_id.as_str()),
+        );
+        (session, device, cleared)
+    };
+    if let Some(session) = session.filter(|_| configured()) {
+        // Refresh only in memory. Never recreate a local session after logout.
+        let refreshed = if session.expires_at <= now_seconds() + 5 {
+            tokio::time::timeout(Duration::from_secs(2), refresh_session(&session))
+                .await
+                .ok()
+                .and_then(Result::ok)
+                .and_then(|response| response.access_token)
+        } else {
+            None
+        };
+        let bearer = Zeroizing::new(refreshed.unwrap_or(session.access_token));
+        if let Ok(http) = client() {
+            let id = device.as_ref().ok().and_then(|id| id.as_deref());
+            // Older servers refuse the new action. Always finish local Auth logout.
+            for request in logout_requests(&http, configured_url(), &bearer, id) {
+                let _ = request.send().await;
+            }
         }
     }
-    let account_cleared = matches!(
-        store.delete_secret(ACCOUNT_CREDENTIAL_ID),
-        Ok(()) | Err(CredentialError::NotFound)
-    );
-    let pro_cleared = crate::pro::clear_local_authorization(store.inner()).is_ok();
-    if account_cleared && pro_cleared {
+    if account_cleared && device.is_ok() {
         Ok(())
     } else {
         Err(AccountFailure::Storage)
@@ -2140,26 +2439,29 @@ pub async fn account_logout(store: State<'_, KeyringStore>) -> Result<(), Accoun
 }
 
 #[tauri::command]
-pub async fn account_sync_snapshot(store: State<'_, KeyringStore>) -> Result<bool, AccountFailure> {
-    sync_snapshot(store.inner()).await
-}
-
-#[tauri::command]
 pub async fn account_sync_configured_snapshot(
+    app: AppHandle,
     configured_providers: Vec<String>,
     store: State<'_, KeyringStore>,
 ) -> Result<bool, AccountFailure> {
     save_configured_providers(store.inner(), configured_providers)?;
-    sync_snapshot(store.inner()).await
+    sync_snapshot(&app, store.inner()).await
 }
 
-pub fn spawn_sync() {
+async fn sync_timer(view: AppHandle<impl tauri::Runtime>) -> tokio::time::Interval {
+    // An upload sends only what the window shows. Without a view the first
+    // one would fail and the next is five minutes away.
+    let _ = tauri::async_runtime::spawn_blocking(move || crate::desktop_view::first(&view).is_ok()).await;
+    tokio::time::interval(Duration::from_secs(5 * 60))
+}
+
+pub fn spawn_sync(app: AppHandle) {
     tauri::async_runtime::spawn(async move {
+        let mut interval = sync_timer(app.clone()).await;
         let store = KeyringStore;
-        let mut interval = tokio::time::interval(Duration::from_secs(5 * 60));
         loop {
             interval.tick().await;
-            let _ = sync_snapshot(&store).await;
+            let _ = sync_snapshot(&app, &store).await;
         }
     });
 }
@@ -2168,6 +2470,41 @@ pub fn spawn_sync() {
 mod tests {
     use super::*;
     use crate::test_support::InMemorySecrets;
+
+    #[test]
+    fn logout_only_ends_this_session_and_its_desktop_grant() {
+        let _ = rustls::crypto::ring::default_provider().install_default();
+        let http = client().unwrap();
+        let base = "https://project.example.test/";
+        for device in [None, Some("this-device")] {
+            let mut requests = logout_requests(&http, base, "session", device).map(|r| r.build().unwrap());
+            if let Some(id) = device {
+                let grant = requests.next().unwrap();
+                assert_eq!(grant.url().path(), "/functions/v1/cli-login");
+                assert_eq!(grant.headers()["authorization"], "Bearer session");
+                assert_eq!(
+                    serde_json::from_slice::<serde_json::Value>(grant.body().unwrap().as_bytes().unwrap()).unwrap(),
+                    serde_json::json!({ "action": "desktop_logout", "device_id": id })
+                );
+            }
+            let auth = requests.next().unwrap();
+            assert_eq!(auth.url().as_str(), "https://project.example.test/auth/v1/logout?scope=local");
+            assert_eq!(auth.headers()["authorization"], "Bearer session");
+            assert!(requests.next().is_none());
+        }
+    }
+
+    #[tokio::test]
+    async fn a_new_sign_in_waits_for_the_port_of_the_one_it_replaces() {
+        let old = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = old.local_addr().unwrap().to_string();
+        let closing = tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(120)).await;
+            drop(old);
+        });
+        assert!(sign_in_port(&address).await.is_ok());
+        closing.await.unwrap();
+    }
 
     #[test]
     fn account_failure_crosses_ipc_without_payload() {
@@ -2245,10 +2582,6 @@ mod tests {
         assert_eq!(
             serde_json::to_value(failure("bad_code_verifier")).expect("verifier failure"),
             serde_json::json!({ "kind": "oauth_rejected" })
-        );
-        assert_eq!(
-            serde_json::to_value(failure("email_not_confirmed")).expect("confirmation failure"),
-            serde_json::json!({ "kind": "email_confirmation_required" })
         );
         assert_eq!(
             serde_json::to_value(failure("user_banned")).expect("banned failure"),
@@ -2387,7 +2720,7 @@ mod tests {
         let listener = TcpListener::bind("127.0.0.1:0").expect("the loopback port");
         let address = listener.local_addr().expect("the listener address");
         listener.set_nonblocking(true).expect("nonblocking");
-        let handle = std::thread::spawn(move || oauth_request(&listener));
+        let handle = std::thread::spawn(move || oauth_request(&listener, || false));
 
         /* A path this device never told the provider to use: answered and
         ignored, never read as this sign in's own code and state. */
@@ -2418,17 +2751,61 @@ mod tests {
                 b"GET /auth/callback?code=real-code&state=real-state HTTP/1.1\r\nHost: x\r\n\r\n",
             )
             .expect("write");
-            let mut buffer = [0_u8; 256];
-            let count = real.read(&mut buffer).expect("read");
-            assert!(String::from_utf8_lossy(&buffer[..count]).starts_with("HTTP/1.1 303") && String::from_utf8_lossy(&buffer[..count]).contains("Location: https://openlimiter.com/app/desktop\r\n"));
+            let (browser, code, state) = handle
+                .join()
+                .expect("thread joined")
+                .expect("oauth_request");
+            assert_eq!(code, "real-code");
+            assert_eq!(state, "real-state");
+            answer_browser(browser, true);
+            assert_signed_in_page(real);
         }
+    }
 
-        let (code, state) = handle
-            .join()
-            .expect("thread joined")
-            .expect("oauth_request");
-        assert_eq!(code, "real-code");
-        assert_eq!(state, "real-state");
+    fn assert_signed_in_page(mut tab: std::net::TcpStream) {
+        let mut page = String::new();
+        tab.read_to_string(&mut page).expect("the page");
+        assert!(page.starts_with("HTTP/1.1 303"), "{page}");
+        assert!(page.contains("Location: https://openlimiter.com/app/desktop\r\n"), "{page}");
+    }
+
+    /// The page on the site says this device is signed in, so the tab waits
+    /// until that is true, and is told when it did not become true.
+    #[test]
+    fn the_browser_hears_nothing_until_the_sign_in_is_over() {
+        use std::net::TcpStream;
+
+        for signed_in in [true, false] {
+            let listener = TcpListener::bind("127.0.0.1:0").expect("the loopback port");
+            let address = listener.local_addr().expect("the listener address");
+            listener.set_nonblocking(true).expect("nonblocking");
+            let handle = std::thread::spawn(move || oauth_request(&listener, || false));
+            // Cancelled at the provider: said at once, and the wait goes on.
+            let mut cancelled = TcpStream::connect(address).expect("connect");
+            cancelled
+                .write_all(b"GET /auth/callback?error=access_denied HTTP/1.1\r\nHost: x\r\n\r\n")
+                .expect("write");
+            let mut page = String::new();
+            cancelled.read_to_string(&mut page).expect("the page");
+            assert!(page.ends_with("Sign in did not finish. Return to OpenLimiter and try again."), "{page}");
+
+            let mut tab = TcpStream::connect(address).expect("connect");
+            tab.write_all(b"GET /auth/callback?code=c&state=s HTTP/1.1\r\nHost: x\r\n\r\n")
+                .expect("write");
+            let (browser, _, _) = handle.join().expect("thread joined").expect("oauth_request");
+            tab.set_read_timeout(Some(Duration::from_millis(100))).expect("bounded read");
+            assert!(tab.read(&mut [0_u8; 1]).is_err(), "a page was sent before the session was saved");
+            tab.set_read_timeout(None).expect("read");
+            answer_browser(browser, signed_in);
+            if signed_in {
+                assert_signed_in_page(tab);
+            } else {
+                let mut page = String::new();
+                tab.read_to_string(&mut page).expect("the page");
+                assert!(!page.contains("Location"), "{page}");
+                assert!(page.ends_with("Sign in did not finish. Return to OpenLimiter and try again."), "{page}");
+            }
+        }
     }
 
     #[test]
@@ -2439,12 +2816,22 @@ mod tests {
         let address = listener.local_addr().expect("the listener address");
         listener.set_nonblocking(true).expect("nonblocking");
         let handle = std::thread::spawn(move || {
-            oauth_request_with_timeout(&listener, Duration::from_millis(120))
+            oauth_request_with_timeout(&listener, Duration::from_millis(120), || false)
         });
         let silent = TcpStream::connect(address).expect("connect");
         let answer = handle.join().expect("thread joined");
         assert!(matches!(answer, Err(AccountFailure::OauthTimeout)));
         drop(silent);
+    }
+
+    #[test]
+    fn a_closed_browser_login_gives_its_port_back() {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("the loopback port");
+        listener.set_nonblocking(true).expect("nonblocking");
+        let started = std::time::Instant::now();
+        let answer = oauth_request(&listener, || true);
+        assert!(matches!(answer, Err(AccountFailure::LoginReplaced)));
+        assert!(started.elapsed() < Duration::from_secs(2));
     }
 
     #[test]
@@ -2460,6 +2847,7 @@ mod tests {
             oauth_request_with_timeout(
                 &listener,
                 Duration::from_secs(OAUTH_CONNECTION_TIMEOUT_SECONDS + 3),
+                || false,
             )
         });
 
@@ -2472,15 +2860,10 @@ mod tests {
         callback
             .write_all(b"GET /auth/callback?code=queued-code&state=queued-state HTTP/1.1\r\nHost: x\r\n\r\n")
             .expect("callback");
-        let mut buffer = [0_u8; 256];
-        let count = callback.read(&mut buffer).expect("response");
-        assert!(String::from_utf8_lossy(&buffer[..count]).starts_with("HTTP/1.1 303") && String::from_utf8_lossy(&buffer[..count]).contains("Location: https://openlimiter.com/app/desktop\r\n"));
-
-        let answer = handle.join().expect("thread joined").expect("callback");
-        assert_eq!(
-            answer,
-            ("queued-code".to_string(), "queued-state".to_string())
-        );
+        let (browser, code, state) = handle.join().expect("thread joined").expect("callback");
+        assert_eq!((code.as_str(), state.as_str()), ("queued-code", "queued-state"));
+        answer_browser(browser, true);
+        assert_signed_in_page(callback);
         drop(idle);
     }
 
@@ -2492,7 +2875,7 @@ mod tests {
         let address = listener.local_addr().expect("the listener address");
         listener.set_nonblocking(true).expect("nonblocking");
         let handle = std::thread::spawn(move || {
-            oauth_request_with_timeout(&listener, Duration::from_secs(1))
+            oauth_request_with_timeout(&listener, Duration::from_secs(1), || false)
         });
         let mut callback = TcpStream::connect(address).expect("connect");
         callback
@@ -2502,21 +2885,412 @@ mod tests {
         callback
             .write_all(b"&state=fragmented-state HTTP/1.1\r\nHost: x\r\n\r\n")
             .expect("second fragment");
-        let mut buffer = [0_u8; 256];
-        let count = callback.read(&mut buffer).expect("response");
-        assert!(String::from_utf8_lossy(&buffer[..count]).starts_with("HTTP/1.1 303") && String::from_utf8_lossy(&buffer[..count]).contains("Location: https://openlimiter.com/app/desktop\r\n"));
-
-        let (code, state) = handle.join().expect("thread joined").expect("callback");
+        let (browser, code, state) = handle.join().expect("thread joined").expect("callback");
+        answer_browser(browser, true);
+        assert_signed_in_page(callback);
         assert_eq!(code, "fragmented-code");
         assert_eq!(state, "fragmented-state");
     }
 
     #[test]
-    fn email_and_password_validation_is_bounded() {
+    fn both_emails_leave_the_link_out_when_a_code_is_asked_for() {
+        for template in [
+            include_str!("../../../../docs/email-templates/magic-link.html"),
+            include_str!("../../../../docs/email-templates/confirm-signup.html"),
+        ] {
+            let (before, rest) = template
+                .split_once(&format!("{{{{ if ne .RedirectTo \"{CODE_EMAIL}\" }}}}"))
+                .expect("the condition names this address");
+            let (older, rest) = rest.split_once("{{ else }}").expect("the words without a link");
+            assert!(before.contains("{{ .Token }}") && older.contains("{{ .ConfirmationURL }}"));
+            assert!(!before.contains("ConfirmationURL") && !rest.contains("ConfirmationURL"));
+        }
+    }
+
+    #[test]
+    fn email_and_code_validation_is_strict() {
         assert!(valid_email("person@example.com"));
         assert!(!valid_email("missing-at.example.com"));
-        assert!(valid_password("eight888"));
-        assert!(!valid_password("short"));
+        assert!(valid_code("012345"));
+        for code in [
+            "",
+            "12345",
+            "1234567",
+            "12 456",
+            "12345a",
+            "-12345",
+            "\u{ff11}\u{ff12}\u{ff13}\u{ff14}\u{ff15}\u{ff16}",
+            "\u{661}\u{662}\u{663}",
+        ] {
+            assert!(!valid_code(code), "{code}");
+        }
+        let address = |value| serde_json::from_value::<EmailAddressInput>(value).is_ok();
+        assert!(address(
+            serde_json::json!({ "email": "person@example.com" })
+        ));
+        assert!(!address(
+            serde_json::json!({ "email": "person@example.com", "password": "eight888" })
+        ));
+        let code = |value| serde_json::from_value::<EmailCodeInput>(value).is_ok();
+        assert!(code(
+            serde_json::json!({ "email": "person@example.com", "code": "012345" })
+        ));
+        assert!(!code(serde_json::json!({ "email": "person@example.com" })));
+        assert!(!code(
+            serde_json::json!({ "email": "person@example.com", "code": "012345", "create": true })
+        ));
+    }
+
+    /// A service on this machine that gives each request the next answer, and
+    /// hands back the head and the body of everything it was sent.
+    fn stub_service(
+        answers: Vec<(u16, String)>,
+    ) -> (
+        String,
+        std::thread::JoinHandle<Vec<(String, serde_json::Value)>>,
+    ) {
+        let _ = rustls::crypto::ring::default_provider().install_default();
+        let listener = TcpListener::bind("127.0.0.1:0").expect("listener");
+        let base = format!("http://{}/", listener.local_addr().expect("address"));
+        let served = std::thread::spawn(move || {
+            answers
+                .into_iter()
+                .map(|(status, answer)| {
+                    let (mut stream, _) = listener.accept().expect("connection");
+                    let mut received = Vec::new();
+                    let mut chunk = [0_u8; 1024];
+                    let (head, body) = loop {
+                        let count = stream.read(&mut chunk).expect("read");
+                        assert!(count > 0, "the request ended early");
+                        received.extend_from_slice(&chunk[..count]);
+                        let text = String::from_utf8(received.clone()).expect("text");
+                        let Some((head, body)) = text.split_once("\r\n\r\n") else { continue };
+                        let length = head
+                            .lines()
+                            .find_map(|line| line.to_ascii_lowercase().strip_prefix("content-length: ").map(str::to_string))
+                            .and_then(|length| length.parse::<usize>().ok())
+                            .expect("a length");
+                        if body.len() == length {
+                            break (head.to_string(), serde_json::from_str(body).expect("json"));
+                        }
+                    };
+                    stream
+                        .write_all(
+                            format!(
+                                "HTTP/1.1 {status} Stub\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{answer}",
+                                answer.len()
+                            )
+                            .as_bytes(),
+                        )
+                        .expect("answer");
+                    (head, body)
+                })
+                .collect()
+        });
+        (base, served)
+    }
+
+    fn typed_code(code: &str) -> EmailCodeInput {
+        EmailCodeInput {
+            email: " Person@Example.com ".to_string(),
+            code: code.to_string(),
+        }
+    }
+
+    fn auth_diagnostics() -> String {
+        let path = crate::state::state_directory()
+            .expect("a test directory")
+            .join(AUTH_DIAGNOSTICS_FILE);
+        std::fs::read_to_string(path).unwrap_or_default()
+    }
+
+    #[tokio::test]
+    async fn an_address_alone_asks_for_a_code_and_the_link_can_never_carry_a_session() {
+        let (base, served) = stub_service(vec![(200, "{}".to_string()), (200, "{}".to_string())]);
+        for _ in 0..2 {
+            request_email_code(&base, " Person@Example.com ")
+                .await
+                .expect("the email went out");
+        }
+        let requests = served.join().expect("requests");
+        for (head, body) in &requests {
+            assert!(
+                head.starts_with("POST /auth/v1/otp?redirect_to=https%3A%2F%2Fopenlimiter.com%2Fapp%3Femail%3Dcode HTTP/1.1\r\n"),
+                "{head}"
+            );
+            assert!(head.to_ascii_lowercase().contains("\r\napikey:"));
+            let challenge = body["code_challenge"].as_str().expect("a challenge");
+            assert_eq!(
+                URL_SAFE_NO_PAD.decode(challenge).expect("base64url").len(),
+                32
+            );
+            /* The whole request: no password, and nothing that says who holds the verifier. */
+            assert_eq!(
+                *body,
+                serde_json::json!({
+                    "email": "person@example.com",
+                    "create_user": true,
+                    "code_challenge": challenge,
+                    "code_challenge_method": "s256",
+                })
+            );
+        }
+        assert_ne!(
+            requests[0].1["code_challenge"],
+            requests[1].1["code_challenge"]
+        );
+        assert_eq!(auth_diagnostics(), "");
+    }
+
+    #[test]
+    fn a_challenge_belongs_to_its_verifier() {
+        let (verifier, challenge) = pkce_pair();
+        assert_eq!(verifier.len(), 64);
+        assert_eq!(
+            challenge,
+            URL_SAFE_NO_PAD.encode(Sha256::digest(verifier.as_bytes()))
+        );
+        assert_ne!(verifier, pkce_pair().0);
+    }
+
+    #[tokio::test]
+    async fn only_the_newer_login_can_finish() {
+        let store = InMemorySecrets::new();
+        let reply = |id: &str| serde_json::json!({
+            "access_token": "a".repeat(32), "refresh_token": "r".repeat(12),
+            "user": { "id": id, "email": typed_code("").email.trim() }
+        }).to_string();
+        let newer = uuid::Uuid::new_v4().to_string();
+        let (first, served_first) = stub_service(vec![(200, reply(&uuid::Uuid::new_v4().to_string()))]);
+        let (second, served_second) = stub_service(vec![(200, reply(&newer))]);
+        let session = tokio::sync::Mutex::default();
+        let (old, new) = tokio::join!(biased;
+            verify_email_code(&first, &store, typed_code("123456"), &session),
+            verify_email_code(&second, &store, typed_code("654321"), &session)
+        );
+        served_first.join().unwrap();
+        served_second.join().unwrap();
+        assert!(old.is_err(), "superseded login was saved");
+        assert_eq!(serde_json::to_value(old.unwrap_err()).unwrap()["kind"], "login_replaced");
+        assert!(new.unwrap().signed_in);
+        assert_eq!(active_account_id(&store).unwrap(), newer);
+    }
+
+    #[tokio::test]
+    async fn six_digits_end_in_the_session_every_other_way_in_saves() {
+        let store = InMemorySecrets::new();
+        persist_session(
+            &store,
+            &StoredSession {
+                version: 2,
+                account_id: "00000000-0000-4000-8000-000000000001".to_string(),
+                email: "before@example.com".to_string(),
+                access_token: "b".repeat(32),
+                refresh_token: "b".repeat(12),
+                expires_at: now_seconds() + 3_600,
+            },
+        )
+        .expect("an earlier session");
+        let (base, served) = stub_service(vec![(
+            200,
+            serde_json::json!({
+                "access_token": "a".repeat(32),
+                "refresh_token": "r".repeat(12),
+                "expires_in": 3_600,
+                "user": { "id": "00000000-0000-4000-8000-000000000002", "email": "person@example.com" },
+            })
+            .to_string(),
+        )]);
+        let status = verify_email_code(&base, &store, typed_code("012345"), &Default::default())
+            .await
+            .expect("signed in");
+        assert!(status.signed_in);
+        assert_eq!(status.email.as_deref(), Some("person@example.com"));
+        let saved = stored_session(&store).expect("the new session");
+        assert_eq!(saved.account_id, "00000000-0000-4000-8000-000000000002");
+        assert_eq!(saved.refresh_token, "r".repeat(12));
+        let (head, body) = served.join().expect("request").remove(0);
+        assert!(
+            head.starts_with("POST /auth/v1/verify HTTP/1.1\r\n"),
+            "{head}"
+        );
+        assert_eq!(
+            body,
+            serde_json::json!({ "type": "email", "email": "person@example.com", "token": "012345" })
+        );
+    }
+
+    #[tokio::test]
+    async fn a_code_that_is_not_six_digits_never_leaves_this_machine() {
+        let store = InMemorySecrets::new();
+        /* Nothing listens here, so a request would answer as a network failure. */
+        let failure = verify_email_code("http://127.0.0.1:1/", &store, typed_code("12 345"), &Default::default()).await;
+        assert!(matches!(failure, Err(AccountFailure::InvalidInput)));
+        let failure = request_email_code("http://127.0.0.1:1/", "nobody").await;
+        assert!(matches!(failure, Err(AccountFailure::InvalidInput)));
+    }
+
+    #[tokio::test]
+    async fn every_refusal_of_the_two_email_steps_has_its_own_closed_kind() {
+        let refusal = |status: u16, code: &str, msg: &str| {
+            (
+                status,
+                serde_json::json!({ "code": status, "error_code": code, "msg": msg }).to_string(),
+            )
+        };
+        let too_soon = "For security purposes, you can only request this after 42 seconds.";
+        let request = [
+            (
+                refusal(429, "over_email_send_rate_limit", too_soon),
+                serde_json::json!({ "kind": "email_too_soon", "seconds": 42 }),
+            ),
+            (
+                refusal(
+                    429,
+                    "over_email_send_rate_limit",
+                    "For security purposes, you can only request this after 0 seconds.",
+                ),
+                serde_json::json!({ "kind": "email_too_soon", "seconds": 1 }),
+            ),
+            (
+                refusal(
+                    429,
+                    "over_email_send_rate_limit",
+                    "email rate limit exceeded",
+                ),
+                serde_json::json!({ "kind": "email_not_sent" }),
+            ),
+            (
+                refusal(429, "over_request_rate_limit", "Request rate limit reached"),
+                serde_json::json!({ "kind": "too_many_tries" }),
+            ),
+            (
+                refusal(500, "unexpected_failure", "Error sending magic link email"),
+                serde_json::json!({ "kind": "email_not_sent" }),
+            ),
+            (
+                refusal(
+                    400,
+                    "email_address_not_authorized",
+                    "Email address cannot be used",
+                ),
+                serde_json::json!({ "kind": "email_not_sent" }),
+            ),
+            (
+                (502, "<html>bad gateway</html>".to_string()),
+                serde_json::json!({ "kind": "email_not_sent" }),
+            ),
+            (
+                refusal(422, "email_provider_disabled", "Email logins are disabled"),
+                serde_json::json!({ "kind": "email_disabled" }),
+            ),
+            (
+                refusal(422, "otp_disabled", "Signups not allowed for otp"),
+                serde_json::json!({ "kind": "email_disabled" }),
+            ),
+            (
+                refusal(
+                    422,
+                    "signup_disabled",
+                    "Signups not allowed for this instance",
+                ),
+                serde_json::json!({ "kind": "signup_disabled" }),
+            ),
+            (
+                refusal(
+                    400,
+                    "email_address_invalid",
+                    "Email address person@example.com is invalid",
+                ),
+                serde_json::json!({ "kind": "invalid_input" }),
+            ),
+            (
+                refusal(400, "validation_failed", "Unable to validate email address"),
+                serde_json::json!({ "kind": "invalid_input" }),
+            ),
+        ];
+        let (answers, kinds): (Vec<_>, Vec<_>) = request.into_iter().unzip();
+        let (base, served) = stub_service(answers);
+        for kind in kinds {
+            let failure = request_email_code(&base, "person@example.com")
+                .await
+                .expect_err("refused");
+            assert_eq!(serde_json::to_value(failure).expect("failure"), kind);
+        }
+        served.join().expect("requests");
+
+        let store = InMemorySecrets::new();
+        let verify = [
+            (
+                refusal(403, "otp_expired", "Token has expired or is invalid"),
+                serde_json::json!({ "kind": "code_refused" }),
+            ),
+            (
+                refusal(429, "over_request_rate_limit", "Request rate limit reached"),
+                serde_json::json!({ "kind": "too_many_tries" }),
+            ),
+            (
+                (429, "slow down".to_string()),
+                serde_json::json!({ "kind": "too_many_tries" }),
+            ),
+            (
+                refusal(403, "user_banned", "User is banned"),
+                serde_json::json!({ "kind": "user_banned" }),
+            ),
+            (
+                refusal(500, "unexpected_failure", "Database error finding user"),
+                serde_json::json!({ "kind": "authentication", "error_code": "unexpected_failure" }),
+            ),
+            (
+                (200, "{}".to_string()),
+                serde_json::json!({ "kind": "authentication" }),
+            ),
+        ];
+        let (answers, kinds): (Vec<_>, Vec<_>) = verify.into_iter().unzip();
+        let (base, served) = stub_service(answers);
+        for kind in kinds {
+            let failure = verify_email_code(&base, &store, typed_code("012345"), &Default::default())
+                .await
+                .expect_err("refused");
+            assert_eq!(serde_json::to_value(failure).expect("failure"), kind);
+        }
+        served.join().expect("requests");
+        assert_eq!(store.stored_count(), 0);
+
+        for failure in [
+            request_email_code("http://127.0.0.1:1/", "person@example.com")
+                .await
+                .expect_err("nobody listens"),
+            verify_email_code("http://127.0.0.1:1/", &store, typed_code("012345"), &Default::default())
+                .await
+                .expect_err("nobody listens"),
+        ] {
+            assert!(matches!(failure, AccountFailure::Network));
+        }
+
+        /* The log names the step and the code of the refusal, never who asked,
+        what they typed or what the service said. */
+        let log = auth_diagnostics();
+        assert_eq!(log.lines().count(), 20);
+        for expected in [
+            "\"stage\":\"request\"",
+            "\"stage\":\"exchange\"",
+            "over_email_send_rate_limit",
+            "otp_expired",
+        ] {
+            assert!(log.contains(expected), "{expected}");
+        }
+        for private in [
+            "person",
+            "example.com",
+            "012345",
+            "seconds",
+            "42 ",
+            "Token",
+            "html",
+        ] {
+            assert!(!log.contains(private), "{private} reached the log");
+        }
     }
 
     #[test]
@@ -2664,6 +3438,42 @@ mod tests {
         save_configured_providers(store, vec!["antigravity".into()]).unwrap();
     }
 
+    fn publish_for_sync() -> tauri::App<tauri::test::MockRuntime> {
+        let app = tauri::test::mock_builder()
+            .build(tauri::generate_context!(test = true)).unwrap();
+        crate::desktop_view::test_cache(app.handle()).unwrap();
+        app
+    }
+
+    #[tokio::test]
+    async fn first_upload_waits_for_the_first_published_view() {
+        let app = tauri::test::mock_builder()
+            .manage(crate::desktop_view::DesktopView::default())
+            .build(tauri::generate_context!(test = true)).unwrap();
+        let store = InMemorySecrets::new();
+        cache_sync_reading(&store);
+        let mut first = Box::pin(sync_timer(app.handle().clone()));
+        assert!(tokio::time::timeout(Duration::from_millis(50), &mut first).await.is_err());
+        crate::desktop_view::test_cache(app.handle()).unwrap();
+        let mut timer = first.await;
+        tokio::time::timeout(Duration::from_secs(1), timer.tick()).await.unwrap();
+        let upload = prepare_upload(app.handle(), &store, "device", false, false).unwrap().unwrap();
+        assert_eq!(upload.1.usage_samples.len(), 1);
+    }
+
+    #[test]
+    fn the_upload_cannot_get_ahead_of_the_published_window() {
+        let store = InMemorySecrets::new();
+        let app = publish_for_sync();
+        cache_sync_reading(&store);
+        let prepare = || prepare_upload(app.handle(), &store, "device", false, false).unwrap();
+        assert!(prepare().is_none(), "unpublished reading reached sync");
+        crate::desktop_view::test_cache(app.handle()).unwrap();
+        assert_eq!(prepare().unwrap().1.usage_samples.len(), 1);
+        std::fs::remove_file(crate::state::state_directory().unwrap().join("openlimiter-cache.json")).unwrap();
+        assert!(prepare().is_none(), "withdrawn reading reached sync");
+    }
+
     #[test]
     fn sync_consent_keeps_the_configured_list_in_the_store_and_respects_switches_after_a_cache_write() {
         let store = InMemorySecrets::new();
@@ -2679,7 +3489,23 @@ mod tests {
     }
 
     #[test]
-    fn sync_consent_uploads_a_connected_account_under_either_id_its_readings_carry() {
+    fn sync_selects_the_latest_observation_even_when_usage_decreased() {
+        let now = time::OffsetDateTime::now_utc();
+        let mut row = serde_json::json!({
+            "provider": "CODEX", "meter": "FIVE_HOUR", "accountId": "login",
+            "unit": "PERCENT", "value": 88, "observedAt": "2026-09-07T11:58:00.000Z"
+        });
+        let older = row.clone();
+        row["value"] = 9.into();
+        row["observedAt"] = "2026-09-07T11:59:00.000Z".into();
+        let samples = usage_samples_from_cache(&serde_json::json!({"snapshots":[row, older]}),
+            &HashSet::from(["CODEX".to_owned()]), "2026-09-07T12:00:00.000Z", now).unwrap();
+        assert_eq!(samples.len(), 1);
+        assert_eq!(samples[0].usage_percent, Some(9.0));
+    }
+
+    #[test]
+    fn sync_consent_uploads_legacy_and_current_readings_under_one_resolved_id() {
         use crate::connections::{ConnectionRecord, ConnectionsStore};
         let store = InMemorySecrets::new();
         cache_sync_reading(&store);
@@ -2709,11 +3535,51 @@ mod tests {
             "base_seconds": crate::reader_registry::ReaderId::GrokUsage.base_seconds(), "status": "READY_TO_ENABLE", "legacy_grandfathered": false
         })).unwrap();
         connections.insert(record).unwrap();
-        let mut both = vec![account, "grok-connection".to_string()];
-        both.sort();
-        assert_eq!(uploaded_usage_accounts(&store), both);
+        assert_eq!(uploaded_usage_accounts(&store), [account.clone()]);
+        document["snapshots"].as_array_mut().unwrap().remove(0);
+        std::fs::write(&cache, document.to_string()).unwrap();
+        assert_eq!(uploaded_usage_accounts(&store), [account.clone()]);
+        document["suppressions"] = serde_json::json!([{
+            "provider": "GROK", "accountId": account, "reason": "drift",
+            "suppressedAt": document["snapshots"][0]["observedAt"]
+        }]);
+        std::fs::write(&cache, document.to_string()).unwrap();
+        assert!(uploaded_usage_accounts(&store).is_empty(), "drift under the resolved id must hide the old row");
+        let aliases = crate::data_rules::saved_policy(&connections.list().unwrap(), &store, &mut Default::default());
+        let writer = crate::cache_write::CacheWriter::at_state_directory();
+        crate::native_snapshot::prune_cache(&writer, crate::connections::now_epoch_ms(), &aliases).unwrap();
+        let migrated = std::fs::read_to_string(&cache).unwrap();
+        assert!(!migrated.contains("grok-connection"));
+        assert!(migrated.contains(&account));
+        assert!(uploaded_usage_accounts(&store).is_empty());
+        document["suppressions"] = serde_json::json!([]);
+        std::fs::write(&cache, document.to_string()).unwrap();
         connections.set_user_paused("grok-connection", true, true).unwrap();
         assert!(uploaded_usage_accounts(&store).is_empty(), "a paused account was uploaded");
+
+        let mut sibling = connections.set_user_paused("grok-connection", false, true).unwrap();
+        sibling.id = "keeper".into();
+        connections.insert(sibling).unwrap();
+        let records = connections.apply_plan(false, &["keeper".into()]).unwrap();
+        assert_eq!(records[0].pause_reason, Some(crate::connections::PauseReason::PausedByPlan));
+        let mut active = Default::default();
+        let aliases = crate::data_rules::saved_policy(&records, &store, &mut active);
+        let rows = crate::native_snapshot::surface_snapshots(Some(&document.to_string()), &aliases).unwrap();
+        let shown = crate::data_rules::project(rows, crate::connections::now_epoch_ms() as i64, &active, &Default::default());
+        assert_eq!(shown.snapshots.len(), 1, "the plan pause hid the active sibling");
+        assert_eq!(uploaded_usage_accounts(&store), [account.clone()]);
+        connections.remove("keeper").unwrap();
+        assert!(uploaded_usage_accounts(&store).is_empty(), "the plan pause had no witness");
+        crate::data_rules::saved_policy(&connections.list().unwrap(), &store, &mut active);
+        assert!(active["GROK"].contains(&account), "the plan pause erased detection");
+    }
+
+    #[test]
+    fn sync_refuses_an_invalid_cache_instead_of_uploading_an_empty_account() {
+        let store = InMemorySecrets::new();
+        cache_sync_reading(&store);
+        std::fs::write(crate::state::state_directory().unwrap().join("openlimiter-cache.json"), "{").unwrap();
+        assert!(matches!(sync_rows(&store, &now_rfc3339().unwrap(), false), Err(AccountFailure::Storage)));
     }
 
     #[test]
@@ -2734,8 +3600,9 @@ mod tests {
         assert!(sync_choice(&store, None).unwrap());
         let mut sent = 0;
         let mut renewed = false;
+        let app = publish_for_sync();
         let result = upload_snapshot(
-            &store, "device", Some("old".into()),
+            app.handle(), &store, "device", Some("old".into()),
             |_, _| {
                 sent += 1;
                 std::future::ready(Ok((401, serde_json::Value::Null)))
@@ -2765,8 +3632,9 @@ mod tests {
             assert!(sync_choice(&store, None).unwrap());
             let mut sent = 0;
             let mut renewals = 0;
+            let app = publish_for_sync();
             let result = upload_snapshot(
-                &store, "device", Some("old".into()),
+                app.handle(), &store, "device", Some("old".into()),
                 |_, _| {
                     sent += 1;
                     let status = if sent == 1 { Some(first) } else { second };
@@ -2790,13 +3658,39 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn an_upload_whose_rows_were_all_left_out_is_settled_but_not_sent() {
+        for (counts, sent) in [
+            (serde_json::json!({}), true),
+            (serde_json::json!({"usage_rows":1}), true),
+            (serde_json::json!({"usage_rows":1,"api_spend_rows":0,"skipped":{"api_spend_feature_required":2}}), true),
+            (serde_json::json!({"usage_rows":0,"api_spend_rows":1}), true),
+            (serde_json::json!({"usage_rows":0,"api_spend_rows":0,"skipped":{"duplicate_spend":1}}), false),
+        ] {
+            let store = InMemorySecrets::new();
+            cache_sync_reading(&store);
+            assert!(sync_choice(&store, None).unwrap());
+            let mut body = counts.clone();
+            body["accepted"] = true.into();
+            let app = publish_for_sync();
+            let result = upload_snapshot(
+                app.handle(), &store, "device", None,
+                |_, _| std::future::ready(Ok((200, body.clone()))),
+                || std::future::ready(Err(AccountFailure::Network)),
+            ).await;
+            assert_eq!(result.unwrap(), sent, "{counts}");
+            assert_eq!(load_cursor(&store, "device").sequence, 1, "the server took the sequence");
+        }
+    }
+
+    #[tokio::test]
     async fn sync_consent_retries_identical_bytes_then_renews_and_reconciles() {
         let store = InMemorySecrets::new();
         cache_sync_reading(&store);
         assert!(sync_choice(&store, None).unwrap());
         let mut sent = Vec::new();
+        let app = publish_for_sync();
         let result = upload_snapshot(
-            &store, "device", Some("old".into()),
+            app.handle(), &store, "device", Some("old".into()),
             |token, payload| {
                 sent.push((token.unwrap().to_string(), payload));
                 std::future::ready(match sent.len() {
@@ -2827,7 +3721,8 @@ mod tests {
         cache_sync_reading(&store);
         let cursor = SyncCursor::new("9c1d4f60-2e83-4b17-8a5c-71e0d3f95b46").settled(3);
         save_cursor(&store, &cursor).unwrap();
-        let prepare = |retry| prepare_upload(&store, &cursor.device_id, false, retry).unwrap();
+        let app = publish_for_sync();
+        let prepare = |retry| prepare_upload(app.handle(), &store, &cursor.device_id, false, retry).unwrap();
         let (_, pending) = prepare(false).unwrap();
         save_cursor(&store, &cursor.awaiting(&pending)).unwrap();
         assert_eq!(prepare(true).unwrap().1, pending);
@@ -2837,7 +3732,7 @@ mod tests {
             "pendingEventId":"event", "pendingObservedAt":pending.observed_at, "pendingDigest":"digest"
         }).to_string()).unwrap();
         store.store_secret(SYNC_SETTING_CREDENTIAL_ID, "false").unwrap();
-        assert!(!sync_snapshot(&store).await.unwrap());
+        assert!(!sync_snapshot(app.handle(), &store).await.unwrap());
         let cleared = load_cursor(&store, &cursor.device_id);
         assert_eq!(cleared, cursor, "off kept a pending desktop event");
         assert_eq!(serde_json::from_str::<serde_json::Value>(&std::fs::read_to_string(terminal).unwrap()).unwrap(),
@@ -2898,6 +3793,49 @@ mod tests {
     }
 
     #[test]
+    fn removal_during_cursor_save_stops_the_spend_upload() {
+        struct Removing(InMemorySecrets);
+        impl SecretStore for Removing {
+            fn read_secret(&self, id: &str) -> Result<Zeroizing<String>, CredentialError> {
+                self.0.read_secret(id)
+            }
+            fn store_secret(&self, id: &str, text: &str) -> Result<(), CredentialError> {
+                self.0.store_secret(id, text)?;
+                if id == SYNC_CURSOR_CREDENTIAL_ID && serde_json::from_str::<SyncCursor>(text).unwrap().pending_event_id.is_some() {
+                    let path = crate::state::state_directory().unwrap().join("api-spend-v1.json");
+                    let mut doc: serde_json::Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+                    doc["sources"].as_array_mut().unwrap().remove(0);
+                    std::fs::write(path, doc.to_string()).unwrap();
+                }
+                Ok(())
+            }
+            fn delete_secret(&self, id: &str) -> Result<(), CredentialError> {
+                self.0.delete_secret(id)
+            }
+        }
+        let store = Removing(InMemorySecrets::new());
+        let path = crate::state::state_directory().unwrap().join("api-spend-v1.json");
+        std::fs::write(&path, include_str!("../tests/fixtures/api-spend-v1-2.0.2.json")).unwrap();
+        save_configured_providers(&store, vec!["openrouter".into()]).unwrap();
+        assert!(sync_choice(&store, Some(true)).unwrap());
+        let device = uuid::Uuid::new_v4().to_string();
+        let app = publish_for_sync();
+        let before = crate::api_spend::synced_spend_samples(8);
+        let sent = post_envelope(app.handle(), &store, &device, false, false, |_, _, _| ()).unwrap();
+        let after = crate::api_spend::synced_spend_samples(8);
+        assert!(!after.is_empty());
+        assert_eq!(before.len(), after.len() + 1, "no pending spend upload");
+        assert!(sent.is_none(), "request started after source removal");
+        assert!(load_cursor(&store, &device).pending_event_id.is_none());
+
+        let started = post_envelope(app.handle(), &store.0, &device, false, false, |_, _, _| ()).unwrap();
+        assert!(started.is_some());
+        assert!(SPEND_SEND.try_lock().is_err(), "removal could pass a queued send");
+        drop(started);
+        assert!(SPEND_SEND.try_lock().is_ok());
+    }
+
+    #[test]
     fn sync_consent_rechecks_after_saving_the_pending_cursor() {
         struct Interrupted(InMemorySecrets);
         impl SecretStore for Interrupted {
@@ -2921,7 +3859,8 @@ mod tests {
         cache_sync_reading(&store);
         assert!(sync_choice(&store, Some(true)).unwrap());
         let device = "9c1d4f60-2e83-4b17-8a5c-71e0d3f95b46";
-        let sent = post_envelope(&store, device, false, false, |_, _, _| ()).unwrap();
+        let app = publish_for_sync();
+        let sent = post_envelope(app.handle(), &store, device, false, false, |_, _, _| ()).unwrap();
         assert!(sent.is_none(), "request started after Off");
         assert!(load_cursor(&store, device).pending_event_id.is_none());
     }
@@ -2931,14 +3870,15 @@ mod tests {
         let store = InMemorySecrets::new();
         cache_sync_reading(&store);
         let id = "9c1d4f60-2e83-4b17-8a5c-71e0d3f95b46";
-        let (cursor, pending) = prepare_upload(&store, id, false, false).unwrap().unwrap();
+        let app = publish_for_sync();
+        let (cursor, pending) = prepare_upload(app.handle(), &store, id, false, false).unwrap().unwrap();
         save_cursor(&store, &cursor.awaiting(&pending)).unwrap();
         let file = crate::state::state_directory().unwrap().join(SYNC_CONSENT_FILE);
         std::fs::write(&file, r#"{"version":1,"enabled":true,"resetDesktop":true}"#).unwrap();
         migrate_sync_settings(&store);
         assert_eq!(load_cursor(&store, id), cursor);
         assert!(sync_choice(&store, None).unwrap());
-        assert!(prepare_upload(&store, id, false, true).unwrap().is_none());
+        assert!(prepare_upload(app.handle(), &store, id, false, true).unwrap().is_none());
         assert!(!read_consent(file.parent().unwrap()).unwrap().unwrap().reset_desktop);
     }
 
@@ -3042,15 +3982,6 @@ mod tests {
         assert_eq!(status.email.as_deref(), Some("person@example.com"));
     }
 
-    #[test]
-    fn pending_email_confirmation_has_a_closed_failure_kind() {
-        assert_eq!(
-            serde_json::to_value(AccountFailure::EmailConfirmationRequired)
-                .expect("email confirmation failure"),
-            serde_json::json!({ "kind": "email_confirmation_required" })
-        );
-    }
-
     /// Microsoft travels as `azure` and asks for the one scope it needs.
     ///
     /// The wire value and the label disagreeing is deliberate: the service
@@ -3090,15 +4021,18 @@ mod tests {
 
     #[test]
     fn the_pending_link_is_kept_for_one_attempt_and_cleared_with_it() {
-        set_pending_authorize(Some(
-            "https://auth.example/authorize?provider=github".to_string(),
-        ));
-        assert_eq!(
-            pending_authorize_url().as_deref(),
-            Some("https://auth.example/authorize?provider=github")
-        );
-        set_pending_authorize(None);
-        assert_eq!(pending_authorize_url(), None);
+        let mut login = LoginState::default();
+        let first = login.advance();
+        let url = "https://auth.example/authorize?provider=github";
+        login.set_link(first, Some(url.into())).unwrap();
+        assert_eq!(login.authorize.as_deref(), Some(url));
+        let next = login.advance();
+        assert_eq!(login.authorize, None);
+        login.set_link(next, Some(url.into())).unwrap();
+        assert!(matches!(login.set_link(first, None), Err(AccountFailure::LoginReplaced)));
+        assert_eq!(login.authorize.as_deref(), Some(url));
+        login.set_link(next, None).unwrap();
+        assert_eq!(login.authorize, None);
     }
 
     #[test]
@@ -3908,6 +4842,65 @@ mod tests {
         assert_eq!(rows[0].usage_percent, None);
         assert_eq!(rows[0].amount, Some(12.34));
         assert_eq!(rows[0].currency.as_deref(), Some("USD"));
+    }
+
+    #[test]
+    fn a_balance_a_tool_states_in_money_syncs_its_amount_and_currency() {
+        let now = time::OffsetDateTime::parse(
+            "2026-09-07T12:00:00Z",
+            &time::format_description::well_known::Rfc3339,
+        )
+        .expect("a clock");
+        let balance = |provider: &str, value: f64| serde_json::json!({
+            "provider": provider, "meter": "BALANCE", "unit": "CREDITS", "value": value,
+            "kind": "money_balance", "currency": "USD",
+            "accountId": format!("{}-personal", provider.to_ascii_lowercase()), "resetAt": null,
+            "observedAt": "2026-09-07T11:59:30.000Z", "expiresAt": "2026-09-07T12:04:30.000Z"
+        });
+        let document = serde_json::json!({ "version": 2, "snapshots": [
+            balance("COPILOT", 8.0),
+            { "provider": "AMP", "meter": "OTHER", "unit": "PERCENT", "value": 3.0 },
+            { "provider": "AMP", "meter": "FREE", "unit": "PERCENT", "value": 3.0,
+              "observedAt": "2026-09-07T12:01:00.000Z" },
+            balance("HERMES", 0.0),
+            balance("COMMANDCODE", 15.0),
+            balance("CRUSH", 18.25),
+            {
+                "provider": "HERMES", "meter": "MONTHLY", "unit": "PERCENT", "value": 30.0,
+                "accountId": "hermes-personal", "resetAt": "2026-09-30T00:00:00.000Z",
+                "observedAt": "2026-09-07T11:59:30.000Z", "expiresAt": "2026-09-07T12:04:30.000Z"
+            },
+            /* Credits that are not money, and a balance with no currency, stay out. */
+            {
+                "provider": "CODEX", "meter": "CREDITS", "unit": "CREDITS", "value": 40.0,
+                "accountId": "codex-personal", "resetAt": null,
+                "observedAt": "2026-09-07T11:59:30.000Z", "expiresAt": "2026-09-07T12:04:30.000Z"
+            },
+            {
+                "provider": "CRUSH", "meter": "OTHER", "unit": "CREDITS", "value": 3.0,
+                "kind": "money_balance", "accountId": "crush-personal", "resetAt": null,
+                "observedAt": "2026-09-07T11:59:30.000Z", "expiresAt": "2026-09-07T12:04:30.000Z"
+            }
+        ]});
+        let configured = ["HERMES", "COMMANDCODE", "CRUSH", "CODEX", "AMP", "COPILOT"]
+            .into_iter()
+            .map(str::to_string)
+            .collect::<HashSet<String>>();
+        let rows = usage_samples_from_cache(&document, &configured, "2026-09-07T12:00:00.000Z", now)
+            .expect("rows");
+        let shown = rows
+            .iter()
+            .map(|row| (row.provider.as_str(), row.meter.as_str(), row.usage_percent, row.amount, row.currency.as_deref()))
+            .collect::<Vec<_>>();
+        assert_eq!(
+            shown,
+            vec![
+                ("COMMANDCODE", "BALANCE", None, Some(15.0), Some("USD")),
+                ("CRUSH", "BALANCE", None, Some(18.25), Some("USD")),
+                ("HERMES", "BALANCE", None, Some(0.0), Some("USD")),
+                ("HERMES", "MONTHLY", Some(30.0), None, None),
+            ]
+        );
     }
 
     #[test]

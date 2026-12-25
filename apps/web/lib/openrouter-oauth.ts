@@ -82,25 +82,33 @@ function verifierKey(nonce: string): string {
   return `${VERIFIER_STORAGE_PREFIX}${nonce}`;
 }
 
-/** Write the verifier under its nonce, the one time it is ever stored. */
-export function storeOpenRouterVerifier(nonce: string, verifier: string): void {
-  if (typeof window === "undefined") return;
+/**
+ * Write the verifier under its nonce, the one time it is ever stored.
+ *
+ * False when the browser would not keep it. The sign in cannot finish without
+ * it, so nobody is sent to OpenRouter on that answer.
+ */
+export function storeOpenRouterVerifier(nonce: string, verifier: string, userId: string): boolean {
+  if (typeof window === "undefined") return false;
   try {
-    window.sessionStorage.setItem(verifierKey(nonce), verifier);
+    window.sessionStorage.setItem(verifierKey(nonce), JSON.stringify({ verifier, userId }));
+    return true;
   } catch {
-    /* A browser refusing storage cannot complete this flow; the callback page
-       reports it as any other missing verifier would be reported. */
+    return false;
   }
 }
 
 /** Read the verifier back and remove it in the same call. Never read twice. */
-export function takeOpenRouterVerifier(nonce: string): string | null {
+export function takeOpenRouterVerifier(nonce: string): { verifier: string; userId: string } | null {
   if (typeof window === "undefined") return null;
   try {
     const key = verifierKey(nonce);
     const value = window.sessionStorage.getItem(key);
-    if (value !== null) window.sessionStorage.removeItem(key);
-    return value;
+    if (value === null) return null;
+    window.sessionStorage.removeItem(key);
+    const { verifier, userId } = JSON.parse(value);
+    return typeof verifier === "string" && verifier && typeof userId === "string" && userId
+      ? { verifier, userId } : null;
   } catch {
     return null;
   }

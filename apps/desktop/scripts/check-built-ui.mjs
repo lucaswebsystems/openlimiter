@@ -13,7 +13,7 @@ const dist = path.join(desktop, "ui", "dist");
 const config = JSON.parse(await readFile(path.join(desktop, "src-tauri", "tauri.conf.json"), "utf8"));
 const csp = config.app.security.csp;
 assert.equal(typeof csp, "string");
-checkImportGraph(dist, ["index.html", "tray.html", "edge-tab.html", "edge-panel.html"]);
+checkImportGraph(dist, ["index.html", "edge-tab.html", "edge-panel.html"]);
 
 function loadPlaywright() {
   const roots = [import.meta.url, new URL("../../web/package.json", import.meta.url)];
@@ -91,6 +91,7 @@ function installCaptureStub({ providers = 0 } = {}) {
      events a check sends as native code would, and writes it makes fail. */
   window.__order = { mode: "usage", providers: [], revision: 0 };
   window.__calls = [];
+  window.__signIns = [];
   window.__listeners = {};
   window.__emit = (name, payload) => (window.__listeners[name] ?? []).forEach((handler) => handler({ payload }));
   window.__failOrderWrites = 0;
@@ -100,16 +101,25 @@ function installCaptureStub({ providers = 0 } = {}) {
   const account = { provider: "claude", account: null, headlineMeterId: "quota", kind: "quota_percent", value: 42, meaning: "used", windowLabel: "Session", resetAt: null, freshness: "fresh", availability: "available", band: "green", precision: "exact", fidelityMarker: null, sessions: { busy: 1, waiting: 0, done: 0, idle: 0, unknown: 0 } };
   window.__TAURI__ = {
     core: { invoke: async (name, args) => {
-      if (["set_tray_status", "set_provider_order", "plugin:rail|rail_card_height", "plugin:rail|rail_card_hold",
-        "plugin:rail|rail_card_close", "refresh_home"].includes(name)) {
+      if (["read_cache", "set_tray_status", "evaluate_notifications", "check_for_update", "install_update", "set_provider_order", "plugin:rail|rail_card_height", "plugin:rail|rail_card_hold",
+        "plugin:rail|rail_card_close", "refresh_home", "codex_device_login_start", "codex_device_login_cancel", "plugin:opener|open_url"].includes(name)) {
         window.__calls.push([name, args]);
       }
+      if (name === "install_update") throw { kind: "update_install_failed" };
       /* A refresh pass: held until a check lands it, refused when it says so. */
       if (name === "refresh_home") {
         if (window.__refreshHeld) await new Promise((resolve) => { window.__landRefresh = resolve; });
         if (window.__failRefresh) return { succeeded: false, failed_providers: ["codex"] };
         window.__observedAt = new Date().toISOString();
         return { succeeded: true, failed_providers: [] };
+      }
+      if (name === "connect_provider" && args.input.credential_kind === "codex_session") {
+        window.__calls.push([name, args]);
+        return { id: "local", resolved_account_id: "codex-fixture" };
+      }
+      if (name === "test_provider") {
+        window.__calls.push([name, args]);
+        return { kind: "cache_committed", connection_id: args.input.connection_id };
       }
       if (name === "provider_order") return window.__order;
       if (name === "set_provider_order") {
@@ -135,9 +145,12 @@ function installCaptureStub({ providers = 0 } = {}) {
         const taken = snapshots.map((reading) => ({ ...reading, observedAt: window.__observedAt }));
         return JSON.stringify({ version: 2, snapshots: desk.noReadings ? [] : taken, suppressions: [] });
       }
-      if (name === "read_manual") return "";
-      if (name === "state_directory") return "the demo fixtures";
-      if (name === "account_status") return { signedIn: false, syncEnabled: false, backendReachable: false };
+      /* A sign in waits for the check to land it, as it would for the service. */
+      if (["account_email_code", "account_email_verify", "account_oauth"].includes(name)) {
+        window.__calls.push([name, args]);
+        return new Promise((resolve, reject) => { window.__signIns.push({ name, resolve, reject }); });
+      }
+      if (name === "account_status") return window.__account ?? { signedIn: false, syncEnabled: false, backendReachable: false };
       if (name === "notification_settings") return { enabled: false };
       if (name === "terminal_captions") return { captions: "short" };
       if (name === "pro_status") {
@@ -153,14 +166,14 @@ function installCaptureStub({ providers = 0 } = {}) {
       if (name === "claude_connect_preflight") return { kind: "ready", cli_path: "openlimiter" };
       if (name === "claude_poll_enabled") return false;
       if (name === "terminal_runtime_status") return { version: "2.0.3", app_version: "2.1.0" };
-      if (name === "list_detected_providers") {
+      if (name === "list_detected_providers" || name === "rescan_detected_providers") {
         if (desk.unscanned) return { version: 1, scanned_at: "", providers: [] };
         return { providers: desk.detected ?? [] };
       }
-      if (name === "codex_device_login_start") return { sessionId: "capture-session", userCode: "ABCD-1234", verificationUrl: "https://auth.openai.com/codex/device", expiresInSeconds: 150 };
+      if (name === "codex_device_login_start") return { sessionId: "capture-session", userCode: "ABCD-1234", verificationUrl: "https://auth.openai.com/codex/device", expiresInSeconds: 900 };
       if (name === "codex_device_login_status") return { kind: "pending" };
       if (name === "codex_device_login_cancel") return null;
-      if (["list_connections", "disabled_providers", "notification_events"].includes(name)) return [];
+      if (["list_connections", "disabled_providers"].includes(name)) return [];
       return null;
     } },
     event: { listen: async (name, handler) => {
@@ -253,7 +266,7 @@ function inspectChrome(page) {
 function inspectView(page, id) {
   const required = {
     usage: ["#usage-rows", "#spend-rows", "#agents-mount"],
-    tools: ["#tool-rows", "#key-rows", "#tool-catalogue"],
+    tools: ["#tool-rows", "#key-rows", "#add-tool", "#add-key"],
     settings: ["#settings-appearance", "#settings-alerts", "#pro-mount"],
   }[id];
   return page.evaluate(({ panelId, selectors }) => {
@@ -273,17 +286,19 @@ async function inspectTab(page, id, width, height, shots) {
   if (id === "tools") {
     const antigravity = page.locator('#tab-panel-tools [data-provider="ANTIGRAVITY"] [data-action="connect"]');
     await antigravity.click();
-    const setup = page.locator("#antigravity-add");
+    const setup = page.locator("#tool-flow");
     await setup.waitFor({ state: "visible" });
-    await setup.scrollIntoViewIfNeeded();
+    const status = setup.locator(".q-fstatus");
+    await status.waitFor();
+    assert.ok(await status.evaluate((line) => line.getBoundingClientRect().height > 0), "empty status lost its line");
+    await setup.locator("summary").click();
     const setupBox = await setup.boundingBox();
-    const rowBox = await page.locator('#tab-panel-tools [data-provider-card][data-provider="ANTIGRAVITY"]').boundingBox();
-    if (!setupBox || setupBox.top < -1 || setupBox.bottom > height + 1) throw new Error("Antigravity setup is not in the viewport");
-    if (!rowBox || setupBox.top < rowBox.bottom - 1) throw new Error("Antigravity setup is not under its row");
+    if (!setupBox || setupBox.y < -1 || setupBox.y + setupBox.height > height + 1) throw new Error("Antigravity setup is not in the viewport");
+    if (await page.locator("#key-rows input").count()) throw new Error("A key field was left open");
     const setupGeometry = await setup.evaluate((panel) => {
       const intersects = (left, right) => left.left < right.right && left.right > right.left && left.top < right.bottom && left.bottom > right.top;
       const panelBox = panel.getBoundingClientRect();
-      const closeBox = panel.querySelector("[data-setup-close]").getBoundingClientRect();
+      const closeBox = panel.querySelector(".q-setup-header button").getBoundingClientRect();
       const commandBoxes = [...panel.querySelectorAll(".q-command-box")];
       return {
         closeIntersections: commandBoxes.filter((box) => intersects(closeBox, box.getBoundingClientRect())).length,
@@ -292,12 +307,15 @@ async function inspectTab(page, id, width, height, shots) {
     });
     if (setupGeometry.closeIntersections !== 0) throw new Error("Antigravity close button intersects a command box");
     if (setupGeometry.copyEdgeGaps.some((gap) => gap < 8)) throw new Error("Antigravity Copy button is less than 8 px from the panel edge");
+    await page.keyboard.press("Escape");
+    await setup.waitFor({ state: "detached" });
+    assert.ok(await antigravity.evaluate((button) => button === document.activeElement));
   }
   if (id === "usage") {
     /* The stub's terminal runtime 2.0.3 is older than this build, and the
        command names this build, never the 2.1.0 the stamp read reports. */
-    const update = page.locator('#tab-panel-usage [data-provider-card][data-provider="CLAUDE"] .q-runtime-notice pre');
-    if ((await update.textContent()).replace("npx.cmd", "npx") !== `npx -y openlimiter@${config.version} terminal install claude`) throw new Error("the Usage tab's Claude card does not offer the runtime update");
+    const update = page.locator('#usage-rows > .q-runtime-notice pre');
+    if ((await update.textContent()).replace("npx.cmd", "npx") !== `npx -y openlimiter@${config.version} terminal install claude`) throw new Error("the Usage tab does not offer the runtime update");
   }
   const findings = await page.evaluate(({ panelId, tabId }) => {
     const panel = document.querySelector(panelId);
@@ -306,7 +324,6 @@ async function inspectTab(page, id, width, height, shots) {
       ...(panel && !panel.hidden ? [] : [`${panelId} is hidden`]),
       ...(tabs.filter(tab => tab.getAttribute("aria-selected") === "true").map(tab => tab.id).join() === `tab-${tabId}` ? [] : [`tab-${tabId} is not selected`]),
       ...(document.querySelectorAll(`${panelId} [role=tabpanel]`).length ? [`${panelId} contains a nested panel`] : []),
-      ...(panelId === "#tab-panel-tools" && !document.querySelector("#antigravity-add") ? ["Antigravity setup is missing"] : []),
     ];
   }, { panelId: panel, tabId: id });
   findings.push(...await inspectView(page, id));
@@ -347,6 +364,196 @@ async function inspectSheet(page, shots, suffix) {
   await sheet.waitFor({ state: "hidden" });
   if (!await opener.evaluate((node) => document.activeElement === node)) findings.push("focus did not return to the control that opened the sheet");
   return findings;
+}
+
+/* The email way in, on the real window: an address, then six digits. Every
+   control keeps its size, the focus is where the next thing is typed, a
+   provider still works meanwhile, and a sheet put away and opened again, even
+   mid request, is on the step the person left. */
+async function inspectEmailSignIn(browser, origin, { width, height, theme }, shots) {
+  const context = await browser.newContext({ viewport: { width, height }, serviceWorkers: "block", reducedMotion: "reduce" });
+  await context.addInitScript((desk) => { window.__desk = desk; }, { theme });
+  await context.addInitScript(installCaptureStub);
+  const page = await context.newPage();
+  const errors = [];
+  page.on("pageerror", (error) => errors.push(error.message));
+  page.on("console", (message) => { if (message.type() === "error") errors.push(message.text()); });
+  await page.goto(`${origin}/index.html`);
+  await page.waitForLoadState("networkidle");
+  await dismissModal(page);
+  await page.locator("#tab-settings").click();
+
+  const shot = (name) => shots && page.screenshot({ path: path.join(shots, `signin-${theme}-${width}x${height}-${name}.png`) });
+  const land = async (name, answer) => {
+    await page.waitForFunction((wanted) => window.__signIns.some((entry) => entry.name === wanted), name);
+    await page.evaluate(({ name, answer }) => {
+      const at = window.__signIns.findIndex((entry) => entry.name === name);
+      const [entry] = window.__signIns.splice(at, 1);
+      if (answer?.kind) entry.reject(answer); else entry.resolve(answer);
+    }, { name, answer });
+    await page.waitForTimeout(30);
+  };
+  const asked = (name) => page.evaluate((name) => window.__calls.filter(([call]) => call === name).map(([, args]) => args.input), name);
+  const said = (row = "email-") => page.locator(`#sign-in-${row}status-text`).textContent();
+  const focused = () => page.evaluate(() => document.activeElement?.id);
+  const open = async () => { await page.locator("#menu-sign-in").click(); await page.locator("#sign-in").waitFor({ state: "visible" }); };
+  const close = async () => {
+    await page.keyboard.press("Escape");
+    await page.locator("#sign-in").waitFor({ state: "hidden" });
+    await page.locator('#sign-in-body[aria-busy="false"]').waitFor({ state: "attached" });
+  };
+  /* Every control on screen by its size, and what is cut off or a button on two lines. */
+  const measure = () => page.evaluate(() => {
+    const sizes = {};
+    const cut = [];
+    const panel = document.querySelector(".sign-in-panel").getBoundingClientRect();
+    for (const node of document.querySelectorAll("#sign-in-body button, #sign-in-body input, #sign-in-body p")) {
+      if (!node.checkVisibility() || node.matches(".sign-in-status:not([data-tone])")) continue;
+      const box = node.getBoundingClientRect();
+      if (node.id && node.localName !== "p") sizes[node.id] = [box.width, box.height].map((side) => Math.round(side)).join("x");
+      const words = document.createRange();
+      words.selectNodeContents(node);
+      const wrapped = node.localName === "button" && words.getBoundingClientRect().height > 1.9 * parseFloat(getComputedStyle(node).fontSize);
+      if (wrapped || node.scrollWidth > node.clientWidth + 1 || box.left < panel.left || box.right > panel.right) cut.push(node.id || node.className);
+    }
+    return { sizes, cut };
+  });
+  const inView = async (step, ...ids) => assert.deepEqual(await page.evaluate((ids) => {
+    const panel = document.querySelector(".sign-in-panel").getBoundingClientRect();
+    return ids.filter((id) => {
+      const box = document.getElementById(id).getBoundingClientRect();
+      return box.top < panel.top || box.bottom > panel.bottom;
+    });
+  }, ids), [], `${step}: out of sight`);
+  const same = async (step, rest) => {
+    const now = await measure();
+    assert.deepEqual(now.sizes, rest.sizes, `${step}: a control changed its size`);
+    assert.deepEqual(now.cut, [], `${step}: cut off or wrapped`);
+  };
+
+  await open();
+  assert.equal(await focused(), "account-github");
+  await page.locator("#account-email-toggle").click();
+  assert.equal(await focused(), "account-email");
+  await page.keyboard.type("person@example.com");
+  const address = await measure();
+  assert.deepEqual(address.cut, []);
+  await inView("address", "account-email", "account-email-send");
+  await shot("1-address");
+  await page.keyboard.press("Enter");
+  assert.equal(await said(), "Sending the email.");
+  await same("sending", address);
+  await shot("2-sending");
+  await land("account_email_code", { kind: "email_not_sent" });
+  assert.match(await said(), /GitHub or Google/u);
+  assert.equal(await focused(), "account-email");
+  await same("not sent", address);
+  await inView("not sent", "account-email", "sign-in-email-status");
+  await shot("3-not-sent");
+  await page.keyboard.press("Enter");
+  await land("account_email_code", null);
+  assert.deepEqual(await asked("account_email_code"), Array(2).fill({ email: "person@example.com" }));
+
+  assert.equal(await focused(), "account-code");
+  await inView("code", "account-code", "account-code-submit");
+  const code = await measure();
+  assert.deepEqual(code.cut, []);
+  await shot("4-code");
+  await page.keyboard.type("012 345");
+  assert.deepEqual(await asked("account_email_verify"), [{ email: "person@example.com", code: "012345" }]);
+  assert.equal(await said(), "Checking the code.");
+  assert.equal(await focused(), "account-code", "the field lost the focus while its code is checked");
+  await page.keyboard.press("Enter");
+  await same("checking", code);
+  await shot("5-checking");
+  await land("account_email_verify", { kind: "code_refused" });
+  assert.equal(await page.locator("#account-code").inputValue(), "");
+  assert.equal(await focused(), "account-code");
+  assert.equal((await asked("account_email_verify")).length, 1);
+  await same("wrong code", code);
+  await inView("wrong code", "account-code", "sign-in-email-status");
+  await shot("6-wrong");
+
+  /* A provider button works while the code is waited for, and its refusal leaves the field alone. */
+  await page.locator("#account-github").click();
+  assert.equal(await said(""), "Opening GitHub in your browser.");
+  await land("account_oauth", { kind: "oauth_timeout" });
+  assert.match(await said(""), /did not come back/u);
+  assert.ok(await page.locator("#account-code").isVisible());
+
+  /* Away to the email and back: the same field, the same address, nothing typed. */
+  await page.locator("#account-code").fill("54");
+  await close();
+  await open();
+  assert.equal(await focused(), "account-code");
+  assert.equal(await page.locator("#account-code").inputValue(), "");
+  assert.equal(await page.locator("#account-code-sent").textContent(), "Type the code we sent to person@example.com.");
+
+  /* Put away while a code is checked, then a new one asked for: the late answer ends nothing. */
+  await page.keyboard.type("543210");
+  await close();
+  await open();
+  assert.equal((await asked("account_email_verify")).length, 2);
+  await page.locator("#account-code-again").click();
+  await same("sending a new code", code);
+  await land("account_email_verify", { kind: "code_refused" });
+  assert.equal(await said(), "Sending the email.");
+  assert.ok(await page.locator("#account-code-again").isDisabled(), "a late answer let go of a later request");
+  await land("account_email_code", null);
+  assert.equal(await said(), "A new code is on its way. Only the newest one works.");
+  assert.equal(await focused(), "account-code");
+  await same("a new code", code);
+  await shot("7-new-code");
+  await page.locator("#account-code-again").click();
+  await land("account_email_code", { kind: "email_too_soon", seconds: 42 });
+  assert.equal(await said(), "You can send a new code in 42 seconds.");
+  await inView("too soon", "account-code", "sign-in-email-status");
+  await shot("8-too-soon");
+
+  /* A closed attempt cannot apply a session or replace the next one. */
+  const signedIn = { signedIn: true, email: (await asked("account_email_code"))[0].email, syncEnabled: true, backendReachable: true };
+  await page.keyboard.type("112233");
+  await close();
+  await land("account_email_verify", signedIn);
+  assert.equal(await page.locator("#menu-sign-in").isVisible(), true);
+  await open();
+  await page.locator("#account-github").click();
+  await close();
+  await open();
+  await page.keyboard.type("332211");
+  await page.evaluate((account) => { window.__account = account; }, signedIn);
+  await land("account_email_verify", signedIn);
+  await land("account_oauth", { ...signedIn, email: "other." + signedIn.email });
+  assert.equal(await page.locator("#menu-account-email").textContent(), "person@example.com");
+  assert.equal(await page.locator("#menu-sign-in").isVisible(), false);
+  assert.deepEqual(errors, []);
+  await context.close();
+}
+
+/* The arrival, and the wait it ends. */
+async function inspectEmailArrival(browser, origin, shots) {
+  const context = await browser.newContext({ viewport: { width: 520, height: 720 }, serviceWorkers: "block" });
+  await context.addInitScript(installCaptureStub);
+  const page = await context.newPage();
+  await page.goto(`${origin}/index.html`);
+  await page.waitForLoadState("networkidle");
+  await dismissModal(page);
+  await page.locator("#tab-settings").click();
+  await page.locator("#menu-sign-in").click();
+  await page.locator("#account-email-toggle").click();
+  await page.keyboard.type("person@example.com");
+  await page.keyboard.press("Enter");
+  await page.evaluate(() => window.__signIns.shift().resolve(null));
+  await page.locator("#account-code").waitFor({ state: "visible" });
+  await page.keyboard.type("012345");
+  await page.evaluate(() => window.__signIns.shift().resolve({ signedIn: true, email: "person@example.com", syncEnabled: true, backendReachable: true }));
+  await page.locator("#sign-in-success-text", { hasText: "Signed in as person@example.com." }).waitFor();
+  assert.equal(await page.locator("#account-code").isVisible(), false);
+  if (shots) await page.screenshot({ path: path.join(shots, "signin-9-arrival.png") });
+  await page.locator("#sign-in").waitFor({ state: "hidden" });
+  assert.equal(await page.locator("#account-code-form").evaluate((form) => form.hidden), true, "the wait outlived the sign in");
+  assert.equal(await page.evaluate(() => JSON.stringify([{ ...localStorage }, { ...sessionStorage }]).includes("person@example.com")), false);
+  await context.close();
 }
 
 /* The start at sign in switch renders in Settings, reads the OS state, and
@@ -481,7 +688,10 @@ async function inspectReorder(page, width, height, shots) {
   if ((await order()).join() !== dropped.join()) findings.push(`the drop shows ${(await order()).join()}`);
   const after = await page.evaluate(() => ({ order: window.__order, calls: window.__calls.map(([name]) => name) }));
   if (after.order.mode !== "custom" || after.order.providers.join() !== dropped.join()) findings.push(`stored ${JSON.stringify(after.order)}`);
-  if (after.calls.lastIndexOf("set_tray_status") < after.calls.indexOf("set_provider_order")) findings.push("the tray was not repainted after the move");
+  if (after.calls.some(name => name === "set_tray_status" || name === "evaluate_notifications")) findings.push("the window ran a native view job");
+  const reads = after.calls.filter(name => name === "read_cache").length;
+  await page.evaluate(() => window.__emit("desktop-view-changed", 2));
+  await page.waitForFunction(count => window.__calls.filter(([name]) => name === "read_cache").length > count, reads);
   if (await page.locator("#usage-rows .q-ordermenu").count()) findings.push("the drop's click opened the menu");
   await shot("usage-dropped");
   // The keyboard path: Enter on the first grip, End, Enter moves it to the bottom.
@@ -776,6 +986,20 @@ async function inspectPanelRefresh(browser, origin, shots) {
   await main.locator("#home-refresh").click();
   await main.waitForFunction(() => window.__calls.some(([name]) => name === "refresh_home"));
   const windowAsked = await main.evaluate(() => window.__calls.find(([name]) => name === "refresh_home")[1]);
+  // A failed install stays on screen with Retry, without a second check.
+  await main.evaluate(() => window.__emit("update-available", { version: "2.1.15", manual: false }));
+  const offer = main.locator("#update-banner");
+  await offer.click();
+  await main.waitForFunction(() => {
+    const button = document.getElementById("update-banner");
+    return !button.hidden && !button.disabled && button.textContent === "Update failed. Retry";
+  });
+  await main.evaluate(() => window.__emit("update-available", { version: "2.1.15", manual: false, failed: true }));
+  await main.waitForTimeout(150);
+  if (await offer.textContent() !== "Update failed. Retry") findings.push("the old offer was painted over a failed install");
+  const updates = await main.evaluate(() => window.__calls.map(([name]) => name)
+    .filter(name => name === "check_for_update" || name === "install_update"));
+  if (updates.join() !== "check_for_update,install_update") findings.push("the window repeated an update check or lost the install");
   const page = await context.newPage();
   await page.goto(`${origin}/edge-panel.html`);
   await page.waitForLoadState("networkidle");
@@ -853,7 +1077,7 @@ try {
   const shots = shotsArgument ? path.resolve(shotsArgument.slice("--shots=".length)) : null;
   if (shots) await mkdir(shots, { recursive: true });
 
-  for (const entry of ["tray.html", "edge-tab.html", "edge-panel.html"]) {
+  for (const entry of ["edge-tab.html", "edge-panel.html"]) {
     const context = await browser.newContext({ viewport: { width: 720, height: 800 }, serviceWorkers: "block" });
     await context.addInitScript(installCaptureStub);
     const page = await context.newPage();
@@ -907,6 +1131,14 @@ try {
     assert.deepEqual(errors, [], "edge panel browser errors at 360 by 480");
     await context.close();
   }
+  for (const size of [{ width: 380, height: 480 }, { width: 520, height: 720 }]) {
+    for (const theme of ["dark", "light"]) {
+      await inspectEmailSignIn(browser, origin, { ...size, theme }, shots);
+      process.stdout.write(`PASS email sign in ${size.width}x${size.height} ${theme}\n`);
+    }
+  }
+  await inspectEmailArrival(browser, origin, shots);
+  process.stdout.write("PASS email sign in ends on the arrival and leaves nothing behind\n");
   for (const work of [1080, 768]) {
     for (const providers of [3, 6, 9]) {
       const fit = await inspectPanelFit(browser, origin, providers, work, shots);
@@ -994,7 +1226,7 @@ try {
     await page.waitForLoadState("networkidle");
     const screen = page.locator("#first-run");
     await screen.waitFor({ state: "visible" });
-    await page.locator("#first-run-status", { hasText: "Scan complete." }).waitFor();
+    await page.locator("#first-run-status", { hasText: "are ready." }).waitFor();
     const findings = [];
     const exit = await page.locator("#first-run-continue").boundingBox();
     if (!exit || exit.y < 0 || exit.y + exit.height > height + 1) findings.push(`Show my bars is off screen at ${width}x${height}`);
@@ -1009,19 +1241,55 @@ try {
     if (await page.evaluate(() => innerWidth !== document.documentElement.clientWidth)) findings.push("a second scrollbar stands beside the first run");
     const suffix = theme === "dark" ? "" : `-${theme}`;
     if (shots) await page.screenshot({ path: path.join(shots, `firstrun-${width}x${height}${suffix}.png`) });
-    /* The Codex device code counts down under itself, and Cancel ends the
-       flow with Try again on the row. */
+    await page.locator('#first-run-providers [data-provider="CLAUDE"] .q-row', { hasText: "42%" }).waitFor();
+    await page.locator('#first-run-providers [data-provider="ANTIGRAVITY"] .q-row', { hasText: "84%" }).waitFor();
+    /* The shared dialog owns the device code and cancellation. */
     const codex = page.locator('#first-run-providers [data-provider="CODEX"]');
     await codex.locator("button", { hasText: "Sign in" }).click();
-    await codex.locator(".first-run-countdown", { hasText: /^Code expires in 2:(?:30|29|28)$/u }).waitFor();
-    if (await codex.locator(".first-run-countdown").evaluate((node) => node.closest('[aria-live]:not([aria-live="off"]), [role="status"], [role="alert"], [role="timer"]') !== null)) {
+    const flow = page.locator("#tool-flow");
+    await flow.locator(".first-run-countdown", { hasText: /^Code expires in (?:15:00|14:5[0-9])$/u }).waitFor();
+    if (await flow.locator(".first-run-countdown").evaluate((node) => node.closest('[aria-live]:not([aria-live="off"]), [role="status"], [role="alert"], [role="timer"]') !== null)) {
       findings.push("the countdown ticks inside a live region");
     }
-    if (await codex.locator('[role="status"]').textContent() !== "Open this page and enter the code.") findings.push("the row did not say a code is waiting");
+    const copy = flow.getByRole("button", { name: "Copy code and open the page" });
+    await copy.waitFor();
+    const controls = await flow.evaluate((panel) => {
+      const box = (selector) => panel.querySelector(selector).getBoundingClientRect();
+      const status = box(".q-fstatus");
+      return {
+        ordered: status.top >= box(".q-flow-choice").bottom && status.bottom <= box(".first-run-code").top &&
+          box(".first-run-code").bottom <= box(".q-btn-primary").top && box(".q-btn-primary").bottom <= box(".first-run-countdown").top,
+        close: box(".q-setup-header button").height,
+        primary: box(".q-btn-primary").height,
+      };
+    });
+    if (!controls.ordered || controls.close < 32 || controls.close > controls.primary) findings.push("code or dialog controls out of place");
+    assert.equal(await flow.getByText("https://auth.openai.com/codex/device").count(), 0);
     if (shots) await page.screenshot({ path: path.join(shots, `firstrun-codex-${width}x${height}${suffix}.png`) });
-    await codex.locator("button", { hasText: "Cancel" }).click();
-    await codex.locator("button", { hasText: "Try again" }).waitFor();
-    if (await codex.locator(".first-run-countdown").count()) findings.push("the countdown outlived its flow");
+    await page.evaluate(() => {
+      Object.defineProperty(navigator, "clipboard", {
+        configurable: true, value: { writeText: async (code) => { window.__copied = code; } },
+      });
+    });
+    await copy.click();
+    await flow.getByText("Code copied. Paste it on the page.").waitFor();
+    assert.equal(await page.evaluate(() => window.__copied), "ABCD-1234");
+    assert.deepEqual(await page.evaluate(() => window.__calls.filter(([name]) => name === "plugin:opener|open_url")),
+      [["plugin:opener|open_url", { url: "https://auth.openai.com/codex/device" }]]);
+    await page.keyboard.press("Escape");
+    await flow.waitFor({ state: "detached" });
+    assert.match(await codex.innerText(), /Waiting for sign in/u);
+    if (shots) await page.screenshot({ path: path.join(shots, `firstrun-waiting-${width}x${height}${suffix}.png`) });
+    await codex.getByRole("button", { name: /Show code/u }).click();
+    await flow.getByText("ABCD-1234").waitFor();
+    assert.deepEqual(await page.evaluate(() => window.__calls.map(([name]) => name).filter((name) => ["codex_device_login_start", "codex_device_login_cancel"].includes(name))),
+      ["codex_device_login_start"]);
+    if (shots) await page.screenshot({ path: path.join(shots, `firstrun-resumed-${width}x${height}${suffix}.png`) });
+    await flow.locator("button", { hasText: "Cancel" }).click();
+    await flow.locator("button", { hasText: "Try again" }).waitFor();
+    if (await flow.locator(".first-run-countdown").count()) findings.push("the countdown outlived its flow");
+    await page.keyboard.press("Escape");
+    await flow.waitFor({ state: "detached" });
     const exitAfter = await page.locator("#first-run-continue").boundingBox();
     if (!exitAfter || exitAfter.y + exitAfter.height > height + 1) findings.push("Show my bars left the screen during a sign in");
     await page.locator("#first-run-continue").click();
@@ -1053,19 +1321,96 @@ try {
     const findings = [];
     if (await page.locator("#first-run-status").innerText() !== "Checking local tools.") findings.push("an unscanned inventory did not keep checking");
     if (await page.locator("#first-run-providers .first-run-row").count()) findings.push("rows were drawn from an unscanned inventory");
-    if (await page.locator("#first-run-absent").innerText() !== "") findings.push("an unscanned inventory called tools absent");
+    if (/did not find|not on this computer/iu.test(await page.locator("#first-run").innerText())) findings.push("an unscanned inventory called tools absent");
     if (shots) await page.screenshot({ path: path.join(shots, `firstrun-checking-${width}x${height}.png`) });
     await page.evaluate(() => {
       window.__desk.unscanned = false;
       window.__desk.detected = [{ provider_id: "codex", state: "present", accounts: [] }];
       for (const handler of window.__listeners?.["collector-updated"] ?? []) handler({ payload: null });
     });
-    await page.locator("#first-run-status", { hasText: "Scan complete." }).waitFor();
+    await page.locator("#first-run-status", { hasText: "Codex is ready." }).waitFor();
     const rows = await page.locator("#first-run-providers .first-run-row").evaluateAll((nodes) => nodes.map((node) => node.dataset.provider));
     if (rows.join() !== "CODEX") findings.push(`the landed scan drew ${rows.join()}`);
     assert.deepEqual(errors, [], "unscanned first run browser errors");
     if (findings.length) throw new Error(`FAIL unscanned first run: ${findings.join(", ")}`);
     process.stdout.write(`PASS first run waits for the scan ${width}x${height}\n`);
+    await context.close();
+  }
+
+  /* The command completes first. Only a later native publish supplies a bar. */
+  {
+    const context = await browser.newContext({ viewport: { width: 380, height: 480 }, serviceWorkers: "block", reducedMotion: "reduce" });
+    await context.addInitScript(() => {
+      window.__desk = { fresh: true, noReadings: true, detected: [] };
+    });
+    await context.addInitScript(installCaptureStub);
+    const page = await context.newPage();
+    const errors = [];
+    page.on("pageerror", (error) => errors.push(error.message));
+    await page.goto(`${origin}/index.html`);
+    await page.locator("#first-run-status", { hasText: "did not find" }).waitFor();
+    assert.ok(await page.evaluate(() => {
+      const box = (selector) => document.querySelector(selector).getBoundingClientRect();
+      const note = box("#first-run-status");
+      const actions = box(".first-run-empty-actions button");
+      return note.left === box("#first-run-intro").left && actions.left === note.left && actions.top > note.bottom;
+    }), "first run status and actions should align with the intro");
+    assert.equal(await page.locator(".first-run-row .first-run-mark").count(), 14);
+    const exit = page.locator("#first-run-continue");
+    const box = await exit.boundingBox();
+    assert.ok(box && box.y >= 0 && box.y + box.height <= 481, "Show my bars left the short window");
+    await page.getByRole("button", { name: "Add a key", exact: true }).click();
+    const dialog = page.locator("#tool-flow");
+    await dialog.getByText("API spend and balances", { exact: false }).waitFor();
+    assert.equal(await dialog.getByText("Other tools").count(), 0);
+    await page.keyboard.press("Escape");
+    await dialog.waitFor({ state: "detached" });
+    await exit.click();
+    await page.locator("#usage-connect").click();
+    await dialog.locator('input[type="search"]').waitFor();
+    await page.keyboard.press("Escape");
+    await dialog.waitFor({ state: "detached" });
+    assert.equal(await page.evaluate(() => document.activeElement.id), "usage-connect");
+    await page.evaluate(() => {
+      window.__desk.detected = [{ provider_id: "codex", state: "present", accounts: [] }];
+      window.__emit("collector-updated");
+    });
+    await page.locator("#tab-tools").click();
+    await page.locator('#tool-rows [data-provider-card][data-provider="CODEX"]').waitFor();
+    await page.locator("#add-tool").click();
+    assert.equal(await dialog.evaluate((node) => node.querySelector("input") === document.activeElement), true);
+    assert.ok(await dialog.evaluate((panel) => {
+      const left = panel.querySelector("input").getBoundingClientRect().left;
+      return [...panel.querySelectorAll("h3, .q-flow-choice .q-mark")].every((item) => Math.abs(item.getBoundingClientRect().left - left) < 1);
+    }), "the chooser marks must line up with the headings and search");
+    await dialog.getByText("OpenRouter balance", { exact: true }).waitFor();
+    if (shots) await page.screenshot({ path: path.join(shots, "connect-chooser.png") });
+    await dialog.locator("input").fill("Codex");
+    await dialog.locator('.q-flow-choice[data-provider="CODEX"]').click();
+    assert.equal(await dialog.getByRole("button", { name: "Read now" }).count(), 0);
+    assert.equal(await dialog.getByRole("button", { name: "Check now" }).count(), 0);
+    await dialog.getByText("Reading", { exact: true }).waitFor();
+    if (shots) await page.screenshot({ path: path.join(shots, "connect-reading.png") });
+    assert.equal(await dialog.getByText("Done").count(), 0);
+    assert.deepEqual(await page.evaluate(() => window.__calls.map(([name]) => name)
+      .filter((name) => ["connect_provider", "test_provider", "refresh_home"].includes(name))), ["connect_provider", "test_provider"]);
+    await page.evaluate(() => {
+      window.__desk.noReadings = false;
+      window.__observedAt = new Date().toISOString();
+      window.__emit("desktop-view-changed");
+    });
+    await dialog.locator('[data-provider-card][data-provider="CODEX"] .q-row', { hasText: "68%" }).waitFor();
+    await dialog.getByRole("button", { name: "Add another" }).waitFor();
+    if (shots) await page.screenshot({ path: path.join(shots, "connect-bar.png") });
+    for (const key of ["Tab", "Tab", "Tab", "Shift+Tab"]) {
+      await page.keyboard.press(key);
+      assert.ok(await dialog.evaluate((node) => node.contains(document.activeElement)), "focus left the dialog");
+    }
+    await dialog.getByRole("button", { name: "Done" }).click();
+    await dialog.waitFor({ state: "detached" });
+    assert.equal(await page.evaluate(() => document.activeElement.id), "add-tool");
+    assert.deepEqual(errors, []);
+    process.stdout.write("PASS empty first run, Usage, Add a tool to a published bar and focus return\n");
     await context.close();
   }
 
@@ -1138,8 +1483,7 @@ try {
     await context.close();
   }
 
-  /* Tools that are set up but have not read yet wait on Usage with no button,
-     and a signed out one keeps its row there with its action. */
+  /* Found and signed out tools keep their own action while waiting on Usage. */
   for (const width of [380, 520, 900]) {
     const height = 800;
     const context = await browser.newContext({ viewport: { width, height }, serviceWorkers: "block" });
@@ -1162,15 +1506,14 @@ try {
     await page.waitForLoadState("networkidle");
     await dismissModal(page);
     const usage = page.locator("#usage-rows");
-    await usage.locator('[data-provider-card][data-provider="CODEX"]', { hasText: "Waiting for first reading" }).waitFor();
+    await usage.locator('[data-provider-card][data-provider="CODEX"]', { hasText: "Read now" }).waitFor();
     const findings = [];
     if (await page.locator("#usage-empty").isVisible()) findings.push("Usage says No bars yet over connected tools");
     const gemini = usage.locator('[data-provider-card][data-provider="GEMINI_CLI"]');
     if (!(await gemini.innerText()).includes("Signed out") || await gemini.locator("button", { hasText: "Sign in again" }).count() !== 1) {
       findings.push("the signed out tool has no row with its action on Usage");
     }
-    /* No action on a waiting row; its grip is the one every Usage block carries. */
-    if (await usage.locator('[data-provider-card][data-provider="CODEX"] button:not(.q-grip)').count()) findings.push("a waiting row offers a button");
+    if (await usage.locator('[data-provider-card][data-provider="CODEX"] [data-action]').count() !== 1) findings.push("a found login needs one action");
     findings.push(...await inspectFit(page));
     assert.deepEqual(errors, [], `waiting ${width}x${height} browser errors`);
     if (shots) await page.screenshot({ path: path.join(shots, `usage-waiting-${width}x${height}.png`), fullPage: true });

@@ -22,7 +22,7 @@ it("refresh honors a desktop lease, takes over at expiry, and retains the plan's
     current += 60000;
     expect((await runCli(["refresh"], dependencies)).exitCode).toBe(0);
     expect(calls).toBe(1);
-    const cache = await readSnapshotCache(dir);
+    const cache = await readSnapshotCache(dir, undefined, [], current);
     const deadline = current + 7 * 86400_000;
     expect(cache.ok && cache.snapshots.some((row) => row.availability === "rate_limited" && row.retryAt === new Date(deadline).toISOString())).toBe(true);
     current += 86400_000;

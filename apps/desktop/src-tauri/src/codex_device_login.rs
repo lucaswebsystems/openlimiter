@@ -48,25 +48,17 @@ use crate::net::ReqwestTransport;
 use crate::provider_detection::DetectionStore;
 use crate::request_policy::RequestPolicy;
 
-/// The client release that first carried `--device-auth`.
-///
-/// Measured on this machine on 2026-09-07 against 0.153.3. Below this the
-/// subcommand is not there, and a spawn would end in an unreadable error a
-/// person cannot act on, so the row offers an upgrade instead.
-pub const MINIMUM_CODEX_VERSION: (u64, u64, u64) = (0, 153, 3);
+/// We support device login from 0.100.0. The same option and prompt
+/// already existed in 0.80.0.
+pub const MINIMUM_CODEX_VERSION: (u64, u64, u64) = (0, 100, 0);
 
-/// How long a login may stay open before it is abandoned.
-pub const LOGIN_TIMEOUT_SECONDS: u64 = 180;
+/// Codex gives the person fifteen minutes to enter the code and sign in.
+pub const LOGIN_TIMEOUT_SECONDS: u64 = 15 * 60;
 
-/// How long the client has to print its code before it is given up on.
-///
-/// Much shorter than the login's own deadline, and a different question. The
-/// three minutes are for the person walking to another device; this is for the
-/// client, which prints its code within a second of starting. Waiting longer
-/// only means the command that started it waits longer.
+/// A silent client must give up its startup worker much sooner.
 pub const START_TIMEOUT_SECONDS: u64 = 20;
 
-/// The one page Codex sends a person to, the same in its source from 0.100.0
+/// The one page Codex sends a person to, the same in its source from 0.80.0
 /// to 0.177.4. The child's text is untrusted and must not choose a browser
 /// destination, so nothing but this exact address is taken from it.
 const CODEX_DEVICE_LOGIN_URL: &str = "https://auth.openai.com/codex/device";
@@ -396,12 +388,13 @@ pub struct DeviceLoginSession {
     home: PathBuf,
     child: Mutex<Box<dyn DeviceLoginChild>>,
     deadline: Instant,
-    cancelled: Mutex<bool>,
+    outcome: Mutex<DeviceLoginState>,
 }
 
 impl Drop for DeviceLoginSession {
     fn drop(&mut self) {
-        self.cancel();
+        self.stop_child();
+        crate::startup_cleanup::remove_login_home(&self.home, None);
     }
 }
 
@@ -427,8 +420,7 @@ impl DeviceLoginSession {
     /// `start`, with the deadline itself an argument.
     ///
     /// Tests shrink it to observe, in milliseconds, the backend timer that
-    /// enforces it; the public `start` above always passes the real three
-    /// minutes.
+    /// enforces it; the public `start` above uses the full login deadline.
     fn start_with_timeout<R: DeviceLoginRunner>(
         runner: &R,
         session_id: &str,
@@ -457,7 +449,7 @@ impl DeviceLoginSession {
         std::fs::OpenOptions::new()
             .write(true)
             .create_new(true)
-            .open(home.join(crate::startup_cleanup::LOGIN_MARKER))
+            .open(home.join(crate::provider_detection::PENDING_LOGIN_MARKER))
             .map_err(|_| DeviceLoginFailure::Storage)?;
         let mut child = runner.start(&home).inspect_err(|_| {
             crate::startup_cleanup::remove_login_home(&home, None);
@@ -465,8 +457,7 @@ impl DeviceLoginSession {
         /* A separate, much shorter deadline than the login's own. The client
         prints its code within a second of starting, so twenty is generous, and
         the alternative is the command that started it waiting on a child that
-        will never speak. The three minute deadline is for the person at the
-        other device, not for this. */
+        will never speak. */
         let startup = Instant::now() + startup_timeout;
         let mut code = None;
         let mut url = None;
@@ -498,13 +489,11 @@ impl DeviceLoginSession {
             home,
             child: Mutex::new(child),
             deadline,
-            cancelled: Mutex::new(false),
+            outcome: Mutex::new(DeviceLoginState::Pending),
         });
-        /* The deadline began before the client printed its code, so what the
-        window counts down from, and what the timer waits for, is what is left
-        of it now, rounded up to whole seconds. */
+        // Startup uses part of the same deadline the window counts down.
         let left = deadline.saturating_duration_since(Instant::now());
-        arm_deadline_timer(&session, left);
+        arm_deadline_timer(&session);
         Ok((
             session,
             DeviceLoginStart {
@@ -521,8 +510,10 @@ impl DeviceLoginSession {
     /// this login owns. Not an exit code, which another product is free to
     /// change, and not a line of output, which is another product's prose.
     pub fn state(&self, now: Instant) -> DeviceLoginState {
-        if self.cancelled.lock().is_ok_and(|value| *value) {
-            return DeviceLoginState::Cancelled;
+        if let Ok(outcome) = self.outcome.lock() {
+            if *outcome != DeviceLoginState::Pending {
+                return outcome.clone();
+            }
         }
         if credential_written(&self.home) {
             self.stop_child();
@@ -553,13 +544,28 @@ impl DeviceLoginSession {
         DeviceLoginState::Pending
     }
 
-    /// Stop the login and say so from here on.
-    pub fn cancel(&self) {
-        if let Ok(mut cancelled) = self.cancelled.lock() {
-            *cancelled = true;
+    // Registration and cancellation decide the outcome before the quota read.
+    fn register(&self, detection: &DetectionStore) -> Result<Option<String>, DeviceLoginFailure> {
+        let mut outcome = self.outcome.lock().map_err(|_| DeviceLoginFailure::Storage)?;
+        if *outcome == DeviceLoginState::Cancelled {
+            return Ok(None);
         }
+        let id = detection.register_managed_account(self.home()).ok_or(DeviceLoginFailure::Storage)?;
+        *outcome = DeviceLoginState::Complete { quota: None };
+        Ok(Some(id))
+    }
+
+    pub fn cancel(&self) -> DeviceLoginState {
+        let mut outcome = self.outcome.lock().unwrap_or_else(|e| e.into_inner());
+        if *outcome != DeviceLoginState::Pending {
+            return outcome.clone();
+        }
+        *outcome = DeviceLoginState::Cancelled;
         self.stop_child();
+        // Nobody else knows this login, so a cancelled one leaves nothing to sign in with.
+        let _ = std::fs::remove_file(self.home.join(CREDENTIAL_FILE));
         crate::startup_cleanup::remove_login_home(&self.home, None);
+        DeviceLoginState::Cancelled
     }
 
     /// Stop the client without marking this login as somebody's own
@@ -625,26 +631,16 @@ fn quota_state(outcome: &crate::codex_oauth::CodexOutcome) -> DeviceLoginQuotaSt
     }
 }
 
-/// End a login on its own once its deadline passes, whether or not the
-/// webview ever asks this session how it is going again.
-///
-/// The deadline used to fire only as a side effect of `codex_device_login_status`
-/// being polled: close the window, or lose the tab, and nothing was left
-/// checking the clock, so the client kept running past its own three minutes.
-/// One thread, parked for exactly as long as the deadline allows, holding
-/// only a weak reference so a login that already ended cannot be kept alive
-/// by its own timer. Calling `state` is enough: it already knows how to tell
-/// a credential that arrived in time from one that never did, and how to stop
-/// the client either way.
-fn arm_deadline_timer(
-    session: &Arc<DeviceLoginSession>,
-    timeout: Duration,
-) -> std::thread::JoinHandle<()> {
+/// Enforce the deadline even if the window stops polling. Sleep on the
+/// runtime clock so each attempt does not park a thread for fifteen minutes.
+/// Only the final file and process check needs a blocking worker.
+fn arm_deadline_timer(session: &Arc<DeviceLoginSession>) -> tauri::async_runtime::JoinHandle<()> {
+    let deadline = session.deadline;
     let session = Arc::downgrade(session);
-    std::thread::spawn(move || {
-        std::thread::sleep(timeout);
+    tauri::async_runtime::spawn(async move {
+        tokio::time::sleep_until(deadline.into()).await;
         if let Some(session) = session.upgrade() {
-            let _ = session.state(Instant::now());
+            let _ = tauri::async_runtime::spawn_blocking(move || session.state(Instant::now())).await;
         }
     })
 }
@@ -653,29 +649,6 @@ fn arm_deadline_timer(
 pub struct SystemDeviceLoginRunner {
     executable: PathBuf,
     version: Option<String>,
-}
-
-fn device_login_command(executable: &Path) -> Command {
-    #[cfg(windows)]
-    if executable.extension().is_some_and(|extension| {
-        matches!(
-            extension.to_string_lossy().to_ascii_lowercase().as_str(),
-            "cmd" | "bat"
-        )
-    }) {
-        /* npm exposes Windows command shims as `.cmd` or `.bat` files. They
-        are not direct executables, so route them through cmd.exe while
-        keeping the discovered launcher and its arguments bounded. */
-        let mut command = Command::new(crate::windows_system_tool::tool(&["cmd.exe"]));
-        command
-            .args(["/d", "/s", "/c"])
-            .arg(format!("\"{}\" login --device-auth", executable.display()));
-        return command;
-    }
-
-    let mut command = Command::new(executable);
-    command.args(["login", "--device-auth"]);
-    command
 }
 
 /// Send one stream's lines until it ends or nobody is listening.
@@ -727,9 +700,14 @@ impl DeviceLoginChild for SystemChild {
 
 impl DeviceLoginRunner for SystemDeviceLoginRunner {
     fn start(&self, home: &Path) -> Result<Box<dyn DeviceLoginChild>, DeviceLoginFailure> {
-        check_version(self.version.as_deref(), || probe_version(&self.executable))?;
-        let mut command = device_login_command(&self.executable);
+        // Discovery already maps package manager shims to the vendor binary.
+        let executable = crate::provider_detection::program::executable(&self.executable)
+            .ok_or(DeviceLoginFailure::Spawn)?;
+        check_version(self.version.as_deref(), || probe_version(&executable))?;
+        let mut command = Command::new(executable);
         command
+            .args(["login", "--device-auth"])
+            .env("PATH", crate::provider_detection::program::search_path(crate::provider_detection::program::person_path()))
             /* The client's own configuration variable, pointed at a folder
             this product owns. The person's own Codex home is never named and
             never touched. */
@@ -749,7 +727,7 @@ impl DeviceLoginRunner for SystemDeviceLoginRunner {
          * "block on stdout until it closes". A client that prints its code to
          * stderr and holds stdout open while it waits, which is what waiting
          * for a login looks like, would never have its code read: the command
-         * that started it would sit there, and the three minute deadline would
+         * that started it would sit there, and the login deadline would
          * never get a chance to fire, because nothing was checking it.
          *
          * One thread per stream, one channel, whoever speaks first is heard.
@@ -814,7 +792,13 @@ impl OpenDeviceLogin {
     pub fn cancel_open(&self) {
         if let Ok(mut held) = self.open.lock() {
             if let Some((_, session)) = held.take() {
-                session.cancel();
+                // Signed in, and the app closes before it took the login over:
+                // the next start finishes it. The client stops first, or it
+                // could still sign in between the look and the clean up.
+                session.stop_child();
+                if !credential_written(session.home()) {
+                    session.cancel();
+                }
             }
         }
     }
@@ -921,15 +905,14 @@ pub async fn codex_device_login_status(
         Some((_, session)) => {
             let state = session.state(Instant::now());
             if matches!(&state, DeviceLoginState::Complete { .. }) {
-                let home = session.home().to_path_buf();
-                let account_id = tauri::async_runtime::spawn_blocking(move || {
+                let Some(account_id) = tauri::async_runtime::spawn_blocking(move || {
                     use tauri::Manager;
-                    app.state::<DetectionStore>()
-                        .register_managed_account(&home)
+                    session.register(app.state::<DetectionStore>().inner())
                 })
                 .await
-                .map_err(|_| DeviceLoginFailure::Storage)?
-                .ok_or(DeviceLoginFailure::Storage)?;
+                .map_err(|_| DeviceLoginFailure::Storage)?? else {
+                    return Ok(DeviceLoginState::Cancelled);
+                };
                 let (outcome, _) = crate::codex_oauth::collect_account_guarded(
                     &detection,
                     &runtime,
@@ -952,15 +935,17 @@ pub async fn codex_device_login_status(
 }
 
 /// Stop the open login.
-#[tauri::command]
-pub fn codex_device_login_cancel(session_id: String, open: tauri::State<'_, OpenDeviceLogin>) {
-    if let Ok(mut held) = open.open.lock() {
-        if held.as_ref().is_some_and(|(id, _)| *id == session_id) {
-            if let Some((_, session)) = held.take() {
-                session.cancel();
-            }
-        }
+#[tauri::command(async)]
+pub fn codex_device_login_cancel(session_id: String, open: tauri::State<'_, OpenDeviceLogin>) -> DeviceLoginState {
+    let mut held = open.open.lock().unwrap_or_else(|e| e.into_inner());
+    let Some((_, session)) = held.as_ref().filter(|(id, _)| *id == session_id) else {
+        return DeviceLoginState::Cancelled;
+    };
+    let outcome = session.cancel();
+    if outcome == DeviceLoginState::Cancelled {
+        held.take();
     }
+    outcome
 }
 
 #[cfg(test)]
@@ -1088,20 +1073,24 @@ mod tests {
             session_id(),
             Instant::now(),
             Duration::from_secs(1),
-            Duration::from_millis(300),
+            Duration::from_millis(2_500),
         );
         let second = start_on_blocking_thread(
             runner(&started_lines(), false),
             session_id(),
             Instant::now(),
             Duration::from_secs(1),
-            Duration::from_millis(40),
+            Duration::from_secs(1),
         );
         tokio::pin!(login);
         tokio::pin!(second);
-        let second_result = tokio::time::timeout(Duration::from_millis(100), &mut second)
-            .await
-            .expect("the second command was not blocked");
+        // Poll the silent login first so the other command runs alongside it.
+        let second_result = tokio::select! {
+            biased;
+            _ = &mut login => panic!("the silent client ended before the second command"),
+            result = tokio::time::timeout(Duration::from_secs(2), &mut second) => result,
+        }
+        .expect("the second command was not blocked");
         assert!(second_result.is_ok());
         assert_eq!(login.await.err(), Some(DeviceLoginFailure::NoCode));
     }
@@ -1120,7 +1109,7 @@ mod tests {
     #[test]
     fn repair_version_without_metadata_asks_the_client() {
         assert_eq!(check_version(None, || Some("codex-cli 0.177.4\n".into())), Ok(()));
-        assert_eq!(check_version(Some("0.153.2"), || panic!()), Err(DeviceLoginFailure::TooOld));
+        assert_eq!(check_version(Some("0.99.9"), || panic!()), Err(DeviceLoginFailure::TooOld));
         for answer in [None, Some("unknown".to_string()), Some("0.177.4-failed".to_string())] {
             let failure = check_version(None, || answer).unwrap_err();
             assert_eq!(serde_json::to_value(failure).unwrap(), "version_unreadable");
@@ -1175,12 +1164,12 @@ mod tests {
 
     #[test]
     fn only_a_client_new_enough_to_have_the_subcommand_is_offered_it() {
-        for supported in ["0.153.3", "0.153.4", "0.154.0", "1.0.0", "v0.153.3"] {
+        for supported in ["0.100.0", "v0.100.0", "0.152.9", "0.153.3", "1.0.0"] {
             assert!(check_version(Some(supported), || None).is_ok(), "{supported} was refused");
         }
         for refused in [
-            "0.153.2",
-            "0.152.9",
+            "0.99.99",
+            "0.80.0",
             "0.1.0",
             "",
             "0.153",
@@ -1311,7 +1300,7 @@ mod tests {
 
     /// A client that starts and says nothing must not hold the caller.
     ///
-    /// The startup deadline is separate from the login's own three minutes,
+    /// The startup deadline is separate from the login deadline,
     /// and it exists because the command that starts a login delegates its
     /// blocking child work to a worker: waiting on a silent child must not
     /// hold the window dispatcher, and the deadline must still end the child.
@@ -1324,9 +1313,9 @@ mod tests {
             .expect("a silent client is a failure");
         assert_eq!(error, DeviceLoginFailure::NoCode);
         assert!(stopped.load(Ordering::SeqCst));
-        /* Twenty seconds for the client, three minutes for the person. */
+        /* Twenty seconds for the client, fifteen minutes for the person. */
         assert_eq!(START_TIMEOUT_SECONDS, 20);
-        assert_eq!(LOGIN_TIMEOUT_SECONDS, 180);
+        assert_eq!(LOGIN_TIMEOUT_SECONDS, 900);
     }
 
     /// Spawning a child can be slow; the 20 second startup timer starts after
@@ -1590,6 +1579,37 @@ mod tests {
     }
 
     #[test]
+    fn cancelling_before_registration_keeps_a_written_login_out_of_scans() {
+        let (session, _) = DeviceLoginSession::start(
+            &runner(&started_lines(), true), &session_id(), Instant::now()).unwrap();
+        std::fs::write(session.home().join(CREDENTIAL_FILE),
+            r#"{"tokens":{"access_token":"test-access","account_id":"test-account"}}"#).unwrap();
+        assert!(matches!(session.state(Instant::now()), DeviceLoginState::Complete { .. }));
+        session.cancel();
+        assert!(!session.home().exists(), "a cancelled login left its credential");
+        let store = DetectionStore::for_test_home(&crate::state::state_directory().unwrap(), 1_800_000_000_000);
+        assert_eq!(session.register(&store).unwrap(), None);
+        assert!(store.account_ids(crate::provider_detection::DetectedProviderId::Codex).is_empty(),
+            "cancelled login was discovered");
+    }
+
+    #[test]
+    fn cancelling_after_registration_reports_the_connection() {
+        let (session, _) = DeviceLoginSession::start(
+            &runner(&started_lines(), true), &session_id(), Instant::now()).unwrap();
+        std::fs::write(session.home().join(CREDENTIAL_FILE),
+            r#"{"tokens":{"access_token":"test-access","account_id":"test-account"}}"#).unwrap();
+        let home = crate::state::state_directory().unwrap();
+        let store = DetectionStore::for_test_home(&home, 1_800_000_000_000);
+        let codex = crate::provider_detection::DetectedProviderId::Codex;
+        assert!(store.account_ids(codex).is_empty());
+        assert!(matches!(session.state(Instant::now()), DeviceLoginState::Complete { .. }));
+        let id = session.register(&store).unwrap().unwrap();
+        assert_eq!(session.cancel(), DeviceLoginState::Complete { quota: None });
+        assert_eq!(DetectionStore::for_test_home(&home, 1_800_000_000_000).account_ids(codex), [id]);
+    }
+
+    #[test]
     fn success_is_the_credential_appearing_and_nothing_else() {
         let stub = runner(
             &[
@@ -1626,7 +1646,7 @@ mod tests {
 
     /// The window counts down from what is actually left. The deadline began
     /// before the client printed its code, so the start reports the remainder
-    /// rather than the whole three minutes.
+    /// rather than the whole fifteen minutes.
     #[test]
     fn the_start_reports_the_lifetime_that_is_left_not_the_whole_timeout() {
         let stub = runner(
@@ -1642,7 +1662,7 @@ mod tests {
         let (session, start) = DeviceLoginSession::start(&stub, &session_id(), began)
             .expect("a started login");
         assert!(
-            (154..=155).contains(&start.expires_in_seconds),
+            (874..=875).contains(&start.expires_in_seconds),
             "reported {} seconds left",
             start.expires_in_seconds
         );
@@ -1680,10 +1700,15 @@ mod tests {
         let started = Instant::now();
         let (session, _) =
             DeviceLoginSession::start(&stub, &session_id(), started).expect("a started login");
+        let waiting = started + Duration::from_secs(899);
+        assert_eq!(session.state(waiting), DeviceLoginState::Pending);
+        assert!(!stopped.load(Ordering::SeqCst));
+        assert!(session.child.try_lock().is_ok());
+        assert!(session.outcome.try_lock().is_ok());
         let after = started + Duration::from_secs(LOGIN_TIMEOUT_SECONDS + 1);
         assert_eq!(session.state(after), DeviceLoginState::TimedOut);
         assert!(stopped.load(Ordering::SeqCst));
-        assert_eq!(LOGIN_TIMEOUT_SECONDS, 180);
+        assert_eq!(LOGIN_TIMEOUT_SECONDS, 900);
     }
 
     /// A credential that arrives right on the deadline still counts. The
@@ -1741,8 +1766,8 @@ mod tests {
     /// A credential that beat the timer to it is still a success: the timer
     /// calls the same `state` a poll would, and `state` checks the file
     /// before it ever checks the clock.
-    #[test]
-    fn the_backend_timer_leaves_a_completed_login_completed() {
+    #[tokio::test]
+    async fn the_backend_timer_leaves_a_completed_login_completed() {
         let dir = TempDir::new();
         let stub = runner(
             &[
@@ -1755,7 +1780,7 @@ mod tests {
             home: dir.path().to_path_buf(),
             child: Mutex::new(stub.start(dir.path()).expect("a started client")),
             deadline: Instant::now(),
-            cancelled: Mutex::new(false),
+            outcome: Mutex::new(DeviceLoginState::Pending),
         });
         // Establish completion before arming the timer. Writing a fixture
         // after starting a 20 ms timer races the filesystem and scheduler.
@@ -1765,8 +1790,8 @@ mod tests {
             session.state(Instant::now()),
             DeviceLoginState::Complete { .. }
         ));
-        arm_deadline_timer(&session, Duration::ZERO)
-            .join()
+        arm_deadline_timer(&session)
+            .await
             .expect("the backend timer completed");
         assert!(matches!(
             session.state(Instant::now()),
@@ -1794,6 +1819,43 @@ mod tests {
         open.cancel_open();
         assert!(stopped.load(Ordering::SeqCst));
         assert!(open.open.lock().unwrap().is_none());
+    }
+
+    #[test]
+    fn closing_the_app_right_after_signing_in_keeps_the_login_for_the_next_start() {
+        let stub = runner(&["Open https://auth.openai.com/codex/device", "BDXK-9QTZ"], true);
+        let stopped = Arc::clone(&stub.stopped);
+        let (session, _) = DeviceLoginSession::start(&stub, &session_id(), Instant::now())
+            .expect("a started login");
+        let home = session.home().to_path_buf();
+        std::fs::write(home.join(CREDENTIAL_FILE), "{}").unwrap();
+        let open = OpenDeviceLogin {
+            open: Mutex::new(Some(("whatever-id".to_string(), session))),
+        };
+        open.cancel_open();
+        assert!(stopped.load(Ordering::SeqCst));
+        assert!(credential_written(&home), "the finished login was deleted");
+    }
+
+    #[test]
+    fn a_client_that_signs_in_while_the_app_closes_keeps_its_login() {
+        struct Finishing(PathBuf, std::vec::IntoIter<&'static str>);
+        impl DeviceLoginChild for Finishing {
+            fn next_line(&mut self, _: Instant) -> Option<String> { self.1.next().map(str::to_string) }
+            fn finished(&mut self) -> bool { false }
+            fn stop(&mut self) { std::fs::write(self.0.join(CREDENTIAL_FILE), "{}").unwrap(); }
+        }
+        struct Runner;
+        impl DeviceLoginRunner for Runner {
+            fn start(&self, home: &Path) -> Result<Box<dyn DeviceLoginChild>, DeviceLoginFailure> {
+                let lines = vec!["Open https://auth.openai.com/codex/device", "BDXK-9QTZ"];
+                Ok(Box::new(Finishing(home.to_path_buf(), lines.into_iter())))
+            }
+        }
+        let (session, _) = DeviceLoginSession::start(&Runner, &session_id(), Instant::now()).expect("a started login");
+        let home = session.home().to_path_buf();
+        OpenDeviceLogin { open: Mutex::new(Some(("whatever-id".to_string(), session))) }.cancel_open();
+        assert!(credential_written(&home), "the login written while closing was deleted");
     }
 
     #[test]

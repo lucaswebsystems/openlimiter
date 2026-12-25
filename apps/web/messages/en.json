@@ -35,7 +35,7 @@
     "runtimeMissing": "The terminal runtime is not installed.",
     "runtimeOutdated": "This terminal runtime is older than OpenLimiter.",
     "runtimeNewer": "This terminal runtime is newer than OpenLimiter.",
-    "claudeRuntimeUpdate": "Weekly limits need your terminal status line updated.",
+    "claudeRuntimeUpdate": "Claude weekly limits need your terminal status line updated.",
     "appearance": "Appearance",
     "alerts": "Alerts",
     "accountPro": "Account and Pro",
@@ -79,6 +79,7 @@
     "fixUnsupportedDetail": "OpenLimiter cannot measure {name} yet.",
     "fixFailed": "That did not work. Try again in a moment.",
     "addTool": "Add a tool",
+    "toolLoginLine": "Reads limits with the {name} login on this computer.",
     "fixToolDetail": "Sign in to {name} on this computer, then check again.",
     "fixSignInAgainIssue": "Sign in again",
     "fixWaitingIssue": "Waiting for {name}",
@@ -98,6 +99,12 @@
     "antigravityThirdPartySession": "Third party 5 hour quota",
     "antigravityThirdPartyWeekly": "Third party weekly quota",
     "toolOff": "Off",
+    "turnBackOn": "Turn back on",
+    "switchCopyFailed": "Saved on this device. The window could not keep a copy.",
+    "toolNoLimit": "There is no limit to show.",
+    "toolMoved": "The tool changed. Trying again at the next update.",
+    "kiroProfile": "Open Kiro once to update its profile.",
+    "kiroRegion": "Kiro profiles outside the US East (N. Virginia) region are not read yet, so this sign in shows no bar.",
     "moreFor": "More for {name}",
     "reorderFor": "Reorder {name}",
     "moveUp": "Move up",
@@ -262,10 +269,10 @@
       "title": "The account",
       "body": "An account is only needed for the hosted parts: syncing your quota between your devices, and Pro. Sign in runs on Supabase, which hosts the database and the authentication for the hosted service.",
       "bullets": {
-        "identity": "You can sign in with GitHub, with Google, with Microsoft, or with a magic link sent to your email address. Which one you pick is your choice and you can link another later.",
+        "identity": "You can sign in with GitHub, with Google, with Microsoft, or with a six digit code sent to your email address. Which one you pick is your choice and you can link another later.",
         "stored": "The account holds your email address, the identifier the sign in provider returns, the time you created the account and the time you last signed in.",
         "password": "There is no password, so there is no password to leak. GitHub and Google never hand over your password either, only a confirmation that you are you.",
-        "devices": "Each device you sign in on gets a label, a creation time and a last seen time, so you can see the list and revoke any device from it."
+        "devices": "Each device you sign in on gets a label, a creation time and a last seen time, so you can see the list and revoke any device from it. For a terminal, the label is the name of its computer, which is sent when you sign in there."
       }
     },
     "sync": {
@@ -284,7 +291,7 @@
       "bullets": {
         "window": "A rolling ninety days while Pro is active. Day ninety one is not queryable, because it is not there.",
         "gaps": "A gap stays a gap. Nothing is interpolated, estimated across a missing period, or invented to make a chart look continuous.",
-        "afterPro": "When Pro ends, the hosted history is kept for thirty days so you can export it, and during that time it is not readable by history, forecast or alerts. At the end of day thirty it is purged.",
+        "afterPro": "When Pro ends, the hosted history is kept for thirty days so you can ask for a copy, and during that time it is not readable by history, forecast or alerts. At the end of day thirty it is purged.",
         "local": "History held locally by the desktop application is yours and is untouched by any of this. Ending Pro never deletes it."
       }
     },
@@ -352,7 +359,7 @@
         },
         "resend": {
           "who": "Resend",
-          "what": "Delivery of email alerts and sign in links. It sees your email address and the generic message text."
+          "what": "Delivery of email alerts and of sign in codes and links. It sees your email address and the generic message text."
         },
         "github": {
           "who": "GitHub",
@@ -406,7 +413,7 @@
         },
         "afterPro": {
           "what": "Pro history after Pro ends",
-          "howLong": "Thirty days, for export only, then purged."
+          "howLong": "Thirty days, only so you can ask for a copy, then purged."
         },
         "backups": {
           "what": "Encrypted backup copies",
@@ -417,8 +424,8 @@
           "howLong": "Ninety days. Redacted provider errors, thirty days."
         },
         "exports": {
-          "what": "A data export you asked for",
-          "howLong": "The download expires after twenty four hours."
+          "what": "A copy of your data you download",
+          "howLong": "We keep none. Your browser makes the file and saves it on your device."
         },
         "billing": {
           "what": "Billing and tax records",
@@ -428,16 +435,16 @@
     },
     "rights": {
       "title": "Your rights, and the controls that deliver them",
-      "body": "A right you cannot exercise is not a right, so each one below is a control in the product rather than a request you have to write.",
+      "body": "A right you cannot exercise is not a right, so most of the ones below are controls in the product. A copy of your data and the deletion of your account are at the end of your <account>account page</account>, under Your data. You can also ask for both by email.",
       "bullets": {
-        "export": "Export everything the hosted service holds about you, as a machine readable archive with an accessible table beside it. Provider keys are excluded from exports. Local credentials never reach the hosted service, while an optional cloud API key is held only for metering and deleted when you turn it off or ask.",
-        "delete": "Delete your account. Your product data goes within twenty four hours, encrypted backup copies expire within thirty days, and nothing local is touched.",
+        "export": "Download a copy of everything the hosted service holds about you. Your browser makes it as one JSON file, and we keep no copy. Provider keys, sign in secrets and push addresses are left out. Local credentials never reach the hosted service, while an optional cloud API key is held only for metering and deleted when you turn it off or ask.",
+        "delete": "Delete your account. Your subscription ends at once and is not refunded by itself, so ask for a refund if one is due. Every device and phone is signed out, the hosted data is removed within twenty four hours, encrypted backup copies expire within thirty days, and what is on your own computer stays.",
         "devices": "See every device signed in to your account, including a phone paired by QR, and revoke any of them. A revoked device loses hosted access immediately.",
         "channels": "Turn email or push off separately, at any time, without affecting the other.",
         "withdraw": "Withdraw consent for detailed emails or for push. Withdrawing it stops the detail, not the account.",
         "complain": "Complain to your local data protection authority if you think this is being handled badly. You do not have to come to us first."
       },
-      "deletion": "Deletion runs from the account screen, and it asks you to sign in again first because it cannot be undone. If you would rather it were done for you, write to the address below and say <code>delete my account</code>."
+      "deletion": "On the account page a deletion needs a sign in less than fifteen minutes old, otherwise you are asked to sign in again. By email, write to the address below from the email of your account and say <code>delete my account</code>. It cannot be undone."
     },
     "children": {
       "title": "Children",
@@ -447,7 +454,7 @@
       "title": "Changes, and how to reach a person",
       "body": "This page changes when the product changes. When a change alters what is collected, where it goes, or how long it is kept, the date below moves and the change is described in the changelog rather than made quietly.",
       "contact": "Questions, requests and complaints go to <mail>lucas@lucaswebsystems.com</mail>, and a person reads them. The rules for using the site itself are in the <terms>terms and conditions</terms>.",
-      "updated": "This policy takes effect with version 2.1.6. Last updated on 20 October 2026."
+      "updated": "This policy takes effect with version 3.0. Last updated on 24 December 2026."
     }
   },
   "localeSwitcher": {
@@ -585,7 +592,7 @@
   },
   "integrations": {
     "title": "What it reads, where it lands",
-    "lead": "No testimonials, no avatar wall, no user count. Every card below either ships a connector in this release or says plainly that it does not have one yet, so the wall itself is a status report. Connecting a provider normally happens in the desktop application; the surfaces below are the developer paths, under Advanced, for anyone who wants them directly.",
+    "lead": "No testimonials, no avatar wall, no user count. Every card below either ships a connector in this release or says plainly that it does not have one yet, so the wall itself is a status report. Connecting a provider normally happens in the desktop application; the surfaces below are the developer paths, for anyone who wants them directly.",
     "plannedChip": "planned",
     "plannedLine": "Planned connector. Meter it today through manual entry or ingest.",
     "connectors": {
@@ -610,16 +617,16 @@
         "detail": "Reads OpenCode Go's rolling, weekly and monthly usage with the sign in the opencode CLI saved on this computer, or with an API key you paste. It never refreshes that sign in, and the endpoint is undocumented, so it may break."
       },
       "gemini": {
-        "tag": "reads model quota through the installed CLI",
-        "detail": "Reads Gemini CLI usage from local session data and reports the provider window when it is available."
+        "tag": "reads model quota with the CLI's own login",
+        "detail": "Asks Google for your Gemini CLI quota with the login the CLI stored on this computer. The endpoint is undocumented, so it may break, and Google ended this sign in for consumer plans in June 2026."
       },
       "grok": {
-        "tag": "reads subscription windows from the local session",
-        "detail": "Reads the billing windows the installed Grok session shows, and shows no number rather than a wrong one when Grok changes them."
+        "tag": "reads subscription windows with the CLI's own login",
+        "detail": "Asks xAI for your billing windows with the login Grok stored on this computer, and shows no number rather than a wrong one when Grok changes them."
       },
       "kimi": {
-        "tag": "reads subscription windows from the local session",
-        "detail": "Reads the usage windows the installed Kimi session shows, and shows no number rather than a wrong one when Kimi changes them."
+        "tag": "reads subscription windows with the CLI's own login",
+        "detail": "Asks Moonshot for your usage windows with the login Kimi stored on this computer, and shows no number rather than a wrong one when Kimi changes them."
       },
       "manualEntry": {
         "name": "Manual entry",
@@ -630,19 +637,19 @@
     "surfaces": {
       "statusline": {
         "name": "Claude Code statusline",
-        "detail": "Reads the provider statusline locally and shows its current quota window without sending credentials."
+        "detail": "Draws a bar for each quota window you have connected, inside Claude Code. It sends no credential anywhere."
       },
       "promptHook": {
         "name": "Claude Code prompt hook",
-        "detail": "A bounded hook can capture prompt events as untrusted data, with no provider action when the source is unknown."
+        "detail": "Hands Claude Code a small block with your limits and a routing suggestion, marked as untrusted data. It adds nothing when every provider is unknown."
       },
       "shell": {
         "name": "Any shell",
-        "detail": "Runs shell commands as the source of truth, with explicit permissions, bounded output, and no hidden network access."
+        "detail": "Prints every saved reading as a table, with its reset time and where it came from."
       },
       "fileWriter": {
         "name": "Any tool that can write a file",
-        "detail": "Writes a local snapshot for your own tools, using explicit paths and no hidden provider request."
+        "detail": "Hand over a small JSON document, and your own numbers appear beside the rest."
       },
       "ci": {
         "name": "Continuous integration",
@@ -657,7 +664,7 @@
   },
   "worksWith": {
     "title": "Works with your tools",
-    "lead": "One meter over every subscription you already hold. Connect a provider from the desktop application, or use manual entry or ingest under Advanced. Local mode has zero telemetry and no account. Pro sends only selected bounded quota snapshots to the hosted service after you sign in.",
+    "lead": "One meter over every subscription you already hold. Connect a provider from the desktop application, or use manual entry or ingest. Local mode has zero telemetry and no account. Signing in is free and sends only selected bounded quota snapshots to the hosted service.",
     "groups": {
       "today": {
         "label": "Ships today",
@@ -679,43 +686,6 @@
     "compatibilityNote": "Product names, logos, brands, and other trademarks featured or referred to within OpenLimiter are the property of their respective trademark holders. These trademark holders are not affiliated with OpenLimiter, our products, or our website. They do not sponsor or endorse OpenLimiter. Use of them does not imply any affiliation with or endorsement by them.",
     "manualNote": "Every tool on this page can be metered today. Connect it from the desktop application, or, under Advanced, write the numbers down with manual entry or pipe a payload in with ingest from any script you control. Either way it lands in the same snapshot as a connector."
   },
-  "runsWhere": {
-    "title": "Runs where you work",
-    "lead": "Windows, macOS and Linux, from a terminal, a statusline, a prompt hook or a script, and in any browser through the web app. One local cache, read by whatever you point at it.",
-    "screenshotsNote": "Screenshots of the web app at phone size, against the project's synthetic fixtures, declared here in words rather than stamped over the pictures. The same reading opens in the <webApp>web app</webApp> and installs to a home screen. Native mobile applications are planned and not built."
-  },
-  "webApp": {
-    "title": "Web app",
-    "status": "live",
-    "lead": "A browser is the one surface every device already has. This one runs the same engine as the command line tool, parsed entirely in the tab, with nothing to install before it works. Sign in and it shows the percentages your own devices synced; a phone paired by QR reads the same rows.",
-    "facts": {
-      "sameEngine": {
-        "title": "The same engine, in the tab",
-        "detail": "Not a second implementation. The core, the connectors and the adapter are mirrored from the command line tool into the browser bundle, so a reading here and a reading in a terminal cannot disagree."
-      },
-      "handDocument": {
-        "title": "Sign in, or hand it a document",
-        "detail": "Signed in, it shows the bounded percentages your own devices synced. You can also paste or drop what openlimiter export prints, and that parsing happens in the tab: a document you hand it is never uploaded."
-      },
-      "offline": {
-        "title": "Installs, and works offline",
-        "detail": "Add it to a phone or desktop home screen and it opens like an application. A service worker keeps it working with no network at all, because it never needed one."
-      }
-    },
-    "openApp": "Open the web app",
-    "howToProduce": "How to produce a document"
-  },
-  "cliTranscript": {
-    "captions": {
-      "demo": "The bundled fixtures, one schema",
-      "statusline": "Statusline, bars where you already look",
-      "statuslineNarrow": "One row, worst providers kept",
-      "statuslinePlain": "The 0.1.0 line, on request",
-      "statuslineAllMeters": "Every meter, one cell each",
-      "config": "The statusline section, as it ships",
-      "hook": "Agent context, bounded by construction"
-    }
-  },
   "scriptable": {
     "title": "Fully scriptable",
     "lead": "Everything the tool knows, it will print. A table for you, one line for a statusline, a bounded block for an agent, or plain JSON for anything else.",
@@ -732,29 +702,6 @@
       "formerly": "{name}, formerly {formerly}",
       "formerlyPlanned": "{name}, formerly {formerly}, planned",
       "planned": "{name}, planned"
-    }
-  },
-  "agentContext": {
-    "title": "Read, bound, hand over",
-    "lead": "A block injected into a prompt is an injection surface. This one carries enum codes, bounded numbers and timestamps, and it says so about itself in its own opening tag.",
-    "captured": "Captured {date}",
-    "guarantees": {
-      "providerTextNeverCrosses": {
-        "title": "Provider text never crosses",
-        "detail": "Parsers keep known numbers and known timestamps. Labels, messages, account text, markup and unknown fields are discarded before anything reaches policy code, so no provider's prose can become an instruction to your agent."
-      },
-      "enumCodesOnly": {
-        "title": "Enum codes only",
-        "detail": "The advice engine emits provider codes, reason codes, bounded percentages, freshness codes and timestamps. The adapter validates every one of them again on the way out."
-      },
-      "silenceBeatsGuess": {
-        "title": "Silence beats a guess",
-        "detail": "If every provider is unknown, the hook injects nothing at all. It reads the local cache, makes no network request, and exits 0 whatever happens."
-      },
-      "adviceNotRouting": {
-        "title": "Advice, not routing",
-        "detail": "OpenLimiter tells your agent what is left and what that suggests. It does not switch providers for you, does not bypass a limit, and does not touch how anything authenticates. The decision stays yours."
-      }
     }
   },
   "faq": {
@@ -806,7 +753,7 @@
       },
       "phoneAccess": {
         "question": "Can I see my quota on my phone?",
-        "answer": "Yes. The desktop application shows a QR code that lives for two minutes, you scan it with the phone, and you approve the pairing back on the desktop. The phone then holds a read only token: it can never change the account or upload anything, and revoking that device from the desktop or from your account page ends its access at once. Phone access does not require Pro."
+        "answer": "Yes, and for free: open the web app on your phone and sign in. Pairing by QR code is part of Pro and needs no sign in on the phone. The desktop application shows a code that lives for two minutes, you scan it with the phone, and you approve the pairing back on the desktop. The phone then holds a read only token: it can never change the account or upload anything, and revoking that device from the desktop or from your account page ends its access at once."
       },
       "spendCeiling": {
         "question": "What does cloud API spend metering include?",
@@ -942,8 +889,7 @@
       "body": "Send this page to yourself.",
       "share": "Share this page",
       "copy": "Copy link",
-      "copied": "Link copied",
-      "source": "View source on GitHub"
+      "copied": "Link copied"
     },
     "states": {
       "available": "available",
@@ -952,12 +898,13 @@
     },
     "phone": {
       "title": "On your phone",
-      "lead": "Pair your phone from the desktop, then install the web app to your home screen. No native iOS or Android application is built.",
+      "lead": "Sign in for free on any plan, or use a code from the desktop app with Pro.",
       "qrAlt": "QR code linking to {url}",
-      "scan": "Scan the code shown by the desktop with your phone's camera. The web app opens, and you install it to the home screen from there.",
-      "iphoneGuide": "Open the paired web app in Safari, tap Share, then choose Add to Home Screen.",
-      "androidGuide": "Open the paired web app in Chrome, open the menu, then choose Install app or Add to Home screen.",
-      "openApp": "Open the web app"
+      "scan": "Point your phone's camera here to sign in.",
+      "iphoneGuide": "In Safari, tap Share, then Add to Home Screen.",
+      "androidGuide": "In Chrome, open the menu and tap Install app or Add to Home screen.",
+      "openApp": "Sign in for free",
+      "useCode": "Use a desktop code (Pro)"
     },
     "packages": {
       "title": "Other desktop packages",
@@ -1052,8 +999,8 @@
     "pages": {
       "index": {
         "title": "Get started",
-        "metaTitle": "Get started: sign in, connect, see your bars",
-        "description": "Sign in, connect the AI accounts you already pay for, and see your bars. Bars stay free with no account at all.",
+        "metaTitle": "Get started: connect, see your bars, sign in",
+        "description": "Connect the AI tools you already pay for, see your bars, and sign in when you want them on your other devices. Bars stay free with no account at all.",
         "lead": "OpenLimiter meters the AI subscriptions you already pay for. Bars render from your own machine with no account. Sign in and the same bars sync between your devices, and a free 30 day trial with no card unlocks the rest.",
         "sections": {
           "terminal": {
@@ -1062,11 +1009,11 @@
               "node": "Node 24 or newer, for the terminal.",
               "npm": "npm, which ships with Node."
             },
-            "intro": "Run the tool with nothing after it and it walks the same three steps everywhere: sign in, connect, then show bars in.",
+            "intro": "Run the tool with nothing after it. It finds your AI tools, prints their bars, and then asks where the bars should appear. Signing in comes last and is optional.",
             "terminalLabel": "terminal",
             "windows": "If PowerShell says that running scripts is disabled, type <code>npx.cmd openlimiter@latest</code> instead, or allow scripts for your account with <code>{policy}</code>.",
-            "steps": "Sign in prints a short code and a link to <code>openlimiter.com/app/cli</code>, so the terminal never sees a password, and Enter to skip leaves the device signed out. Connect checks every agent CLI already on this machine and reports one of <code>use current login</code>, <code>sign in</code> or <code>install</code> for each row, and offers to run Codex's own sign in on the spot. Show bars in lists the terminal hosts this machine can draw bars into and wires whichever ones you keep.",
-            "wiring": "Run <code>openlimiter terminal</code> on its own to reopen that last step later, <code>openlimiter terminal show</code> and <code>openlimiter terminal hide</code> to pick which connected providers actually draw a bar, and <code>openlimiter terminal status</code> to see what is wired. See <docs>agent context</docs> for the hosts, the grammar and the freshness marks.",
+            "steps": "Each tool prints its bars as soon as they are read, and a tool that needs something first gets one line saying what. If Codex is signed out, OpenLimiter offers to run Codex's own sign in on the spot. Then comes a numbered list of the places a bar can go: press Enter for the recommended ones, type the numbers you want, or type <code>n</code> for none. The OpenLimiter sign in prints a short code and a link to <code>openlimiter.com/app/cli</code>, so the terminal never sees a password, and skipping it leaves the device signed out.",
+            "wiring": "Run <code>openlimiter terminal</code> later to see every place a bar can go, its state and the command that wires it. <code>openlimiter terminal show</code> and <code>openlimiter terminal hide</code> pick what the line draws, and <code>openlimiter terminal status</code> prints what is wired and what is shown. See <docs>agent context</docs> for the hosts, the grammar and the freshness marks.",
             "install": "A permanent install works the same way: <code>npm install -g openlimiter</code>, then run <code>openlimiter</code>."
           },
           "desktop": {
@@ -1076,7 +1023,9 @@
           },
           "hub": {
             "title": "Web hub",
-            "body": "<hub>openlimiter.com/app</hub> is account first: sign in with GitHub, Google or Microsoft, or a magic link, then connect, then bars. Open it once a terminal or the desktop app has signed you in somewhere, and it shows the same bars synced from there."
+            "body": "<hub>openlimiter.com/app</hub> is account first: sign in with GitHub, Google or Microsoft, or with the six digit code sent to your email, then connect, then bars. Open it once a terminal or the desktop app has signed you in somewhere, and it shows the same bars synced from there.",
+            "history": "The History button in the web app shows the highest percentage of each day over 7, 30 or 90 days, with a forecast. It is part of Pro.",
+            "data": "Your data, at the end of the <account>account page</account>, is where you download a copy of what the hosted service holds about you, or delete the account."
           },
           "free-and-pro": {
             "title": "Free and Pro",
@@ -1089,13 +1038,13 @@
           },
           "phone": {
             "title": "Phone",
-            "body": "Open OpenLimiter on your computer, choose Pair your phone, and scan the QR code it shows. Pairing needs nothing typed. Add the web app to your home screen from there: Android offers to install it, and on iOS use Share, then Add to Home Screen."
+            "body": "Open OpenLimiter on your computer, choose Pair your phone, and scan the QR code it shows. Pairing needs nothing typed. Add the web app to your home screen from there: Android offers to install it, and on iOS use Share, then Add to Home Screen. Pairing is part of Pro. Without it, open the web app on your phone and sign in for free."
           },
           "claude-code": {
             "title": "Wire Claude Code by hand",
-            "intro": "<code>openlimiter terminal</code> does this for you. To see exactly what it writes, or to wire a machine without running it interactively, add this to Claude Code's <code>settings.json</code> yourself.",
+            "intro": "<code>openlimiter terminal install claude</code> and <code>openlimiter hooks install claude</code> do this for you. To wire a machine by hand, add this to Claude Code's <code>settings.json</code> yourself.",
             "calloutTitle": "The hook cannot break your session",
-            "calloutBody": "The statusline is the only path that writes. The hook reads the cache, makes no network request of any kind, injects nothing when every provider is unknown, and exits 0 whatever happens."
+            "calloutBody": "The hook reads what is already saved, makes no network request of any kind, changes no reading, injects nothing when every provider is unknown, and exits 0 whatever happens."
           },
           "from-source": {
             "title": "Contribute from source",
@@ -1131,7 +1080,7 @@
             "title": "What OpenLimiter does about it",
             "intro": "OpenLimiter reads quota for supported AI subscriptions on your own machine, normalises every reading into one schema, and feeds bounded budget state plus routing advice into the coding agents' own context. The first adapter is a Claude Code statusline and prompt hook.",
             "bullets": {
-              "read": "<strong>Read.</strong> Connectors parse shapes that a provider or a local tool already produced. In local mode nothing leaves your machine until you connect a provider from the desktop application; from then on, that connection talks only to the provider's own endpoint.",
+              "read": "<strong>Read.</strong> Connectors read what a local tool already produced, or ask the provider with the login or key already on your machine. That request goes only to the provider's own endpoint, and in local mode nothing goes anywhere else.",
               "normalise": "<strong>Normalise.</strong> One snapshot schema with closed enums, bounded percentages, and derived freshness. Unknown stays unknown and never becomes a fabricated zero.",
               "advise": "<strong>Advise.</strong> A compact statusline for you, and a bounded context block for your agent that carries enum codes, numbers, and timestamps only."
             }
@@ -1150,11 +1099,11 @@
             "title": "The rules the code follows",
             "unknown-stays-unknown": {
               "title": "Unknown stays unknown",
-              "body": "Missing, expired, malformed, and unrecognised input all resolve to unknown. A connector that cannot read something says so. Nothing in the codebase turns an absent reading into a zero, because a fake zero would make an agent behave as though a plan were exhausted."
+              "body": "Missing, expired, malformed, and unrecognised input all resolve to unknown. A connector that cannot read something says so. Nothing in the codebase turns an absent reading into a zero, because a fake zero would make an agent behave as though a plan were untouched."
             },
             "truncated-not-rounded": {
-              "title": "Percentages are truncated, never rounded up",
-              "body": "A meter at 99.99% renders as 99.9%. A cap is only ever claimed once it has actually been reached."
+              "title": "Percentages stay short",
+              "body": "Every surface rounds to the nearest whole percent, so 99.9 reads as 100 in the desktop window, the status line and the agent block alike. The state <code>AT_CAP</code> is only ever claimed once the cap has actually been reached."
             },
             "one-bad-row": {
               "title": "One bad row does not lose a provider",
@@ -1162,7 +1111,7 @@
             },
             "local-first": {
               "title": "Local first, with no server to trust",
-              "body": "Everything is written to a local state directory under your own user account. See <config>configuration</config> for where that is, and <security>security and privacy</security> for what that buys you. The licence is Apache 2.0 and the whole thing is <code>UNVERIFIED</code> by its own labels until a verifier exists."
+              "body": "Everything is written to a local state directory under your own user account. See <config>configuration</config> for where that is, and <security>security and privacy</security> for what that buys you. The licence is Apache 2.0, and every connector says by its own label how far it has been verified."
             }
           }
         }
@@ -1170,7 +1119,7 @@
       "providers": {
         "title": "Supported providers",
         "description": "The eight connectors that ship today, and manual entry: how you connect each one, what it reads, and how likely it is to break.",
-        "lead": "Eight connectors ship today, plus manual entry, and the desktop app also reads Cursor as an experimental connector. Each one carries its own honest labels describing where its credentials come from, how official its data interface is, and how likely it is to break.",
+        "lead": "Eight connectors ship today, plus manual entry. Cursor is read as an experimental connector, and six more tools are new and not yet confirmed with a real account. Each one carries its own honest labels describing where its credentials come from, how official its data interface is, and how likely it is to break.",
         "sections": {
           "the-nine": {
           "title": "The eight connectors, and manual entry",
@@ -1182,8 +1131,8 @@
             },
             "rows": {
               "claude": {
-                "connect": "Nothing to do: OpenLimiter reads what Claude Code already renders.",
-                "reads": "The Claude Code status line, automatically. A direct usage request is off until you turn it on; when on, it sends your own Claude Code login only to Anthropic, about every five minutes, and every Claude bar comes from it. Anthropic's policy for tools like this is unresolved."
+                "connect": "Set up its status line once, from the desktop app or the terminal.",
+                "reads": "The Claude Code status line, which carries the current session. A direct usage request is off until you turn it on; when on, it sends your own Claude Code login only to Anthropic, about every five minutes, and every Claude bar comes from it, the weekly ones included. Anthropic's policy for tools like this is unresolved."
               },
               "openrouter": {
                 "connect": "Real OAuth, started from the hub. A key you already hold still works.",
@@ -1191,7 +1140,7 @@
               },
               "codex": {
                 "connect": "Use the login already there, or sign in from inside OpenLimiter.",
-                "reads": "The login the Codex CLI stored. May break when OpenAI changes it."
+                "reads": "Codex's own documented app server, with the login the Codex CLI stored."
               },
               "antigravity": {
                 "connect": "Set up the documented Antigravity CLI status line.",
@@ -1207,7 +1156,7 @@
               },
               "gemini_cli": {
                 "connect": "Read only, from the login already there.",
-                "reads": "The login the Gemini CLI stored. May break when Google changes it."
+                "reads": "The login the Gemini CLI stored. May break when Google changes it. Google ended this sign in for consumer plans on June 18, 2026, so those plans show no bar."
               },
               "grok": {
                 "connect": "Use the login already there. OpenLimiter cannot start Grok's own sign in yet.",
@@ -1228,8 +1177,8 @@
             "intro": "Most connectors read for themselves now. Only manual entry still does not, and that is worth stating plainly.",
             "bullets": {
               "antigravity": "<code>antigravity</code> arrives through the documented Antigravity CLI status line. Use <code>/usage</code> in Antigravity CLI to refresh quota.",
-              "claude": "<code>claude</code> is fed by the Claude Code status line the moment it renders. A direct usage request is off until you turn it on; when on, it is the source of every Claude bar instead.",
-              "live": "<code>codex</code>, <code>gemini_cli</code>, <code>grok</code>, <code>kimi</code> and <code>openrouter</code> read the login their own tool already stored, at most once every fifteen minutes, behind the desktop app's own refresher or the terminal's <code>openlimiter refresh</code>.",
+              "claude": "<code>claude</code> is fed by the Claude Code status line the moment it renders, once that status line is set up. A direct usage request is off until you turn it on; when on, it is the source of every Claude bar instead.",
+              "live": "<code>codex</code>, <code>gemini_cli</code>, <code>grok</code> and <code>kimi</code> are read with the login their own tool already stored, and <code>openrouter</code> with your OpenRouter key. The desktop app asks about every five minutes, and every fifteen for Gemini CLI and the OpenRouter balance. The terminal's <code>openlimiter refresh</code> asks at most once every fifteen minutes.",
               "manual": "<code>manual</code> is fed by a document you place in the state directory.",
               "ingestOnly": "<code>opencode</code> is read by the desktop app with the sign in the opencode CLI saved on this computer, read only and never refreshed, or with an OpenCode API key you paste. It reads OpenCode Go's rolling, weekly and monthly usage from one undocumented endpoint, so it carries high automation risk."
             },
@@ -1257,12 +1206,12 @@
             "title": "The OpenRouter credential",
             "intro": "OpenRouter is the one connector with a real sign in of its own: OAuth, started from the hub, and the key it hands back is what gets read from then on. A key you already hold still works, fed the same way any other connector is.",
             "calloutTitle": "The terminal's own store is stubbed",
-            "calloutBody": "The credential library adapter inside the command line tool is deliberately stubbed, so <code>openlimiter init</code> cannot yet keep a key across sessions on its own. Until then, the terminal reads it from the <code>OPENLIMITER_OPENROUTER_KEY</code> environment variable, or accepts it through <code>openlimiter ingest --provider openrouter</code> like any other connector.",
+            "calloutBody": "The credential library adapter inside the command line tool is deliberately stubbed, so <code>openlimiter init</code> cannot yet keep a key across sessions on its own. Until then, the terminal reads the key from the <code>OPENLIMITER_OPENROUTER_KEY</code> environment variable, or from <code>OPENROUTER_API_KEY</code>. Without a key, <code>openlimiter ingest --provider openrouter</code> takes the credits document OpenRouter returns.",
             "terminalLabel": "terminal"
           },
           "not-yet": {
-            "title": "Connectors that do not exist yet",
-            "body": "Only the eight connectors and manual entry above are real, plus Cursor, which the desktop app reads as an experimental connector. Anything else you might hope for is not built, is not scheduled, and should not be assumed. If a subscription has no connector, the manual path covers it today with numbers you enter yourself."
+            "title": "New tools, and tools without a connector",
+            "body": "Hermes, Command Code, GitHub Copilot, Amp, Kiro and Crush are new in the desktop app and not yet confirmed with a real account, so do not rely on them yet. Cursor is experimental. Any other tool has no connector, and none should be assumed. The manual path covers it today with numbers you enter yourself."
           },
           "api-spend-keys": {
             "title": "API spend keys",
@@ -1272,37 +1221,42 @@
       },
       "connections": {
         "title": "Connections",
-        "metaTitle": "Connections: source chips and the state vocabulary",
-        "description": "What each connection state and source chip actually means, stated honestly, including what Import only does and does not do.",
-        "lead": "Every provider shows two things: a chip naming where its numbers came from, and, underneath, a state drawn from one vocabulary the whole product shares. This page names every state in it, says plainly what Import only means, and says what changes once a live connection exists.",
+        "metaTitle": "Connections: source words and the state vocabulary",
+        "description": "What each source word and connection state actually means, stated honestly, including what import only does and does not do.",
+        "lead": "Every reading keeps two things beside its number: a word for where it came from, and, for a connection the desktop app holds, a state drawn from one vocabulary the whole product shares. This page names every state in it, says plainly what import only means, and says what changes once a live connection exists.",
         "sections": {
           "chips": {
-            "title": "The chip on a provider today",
-            "intro": "A parser existing is not a connection, so no card is ever labelled connected on the strength of one. Every provider instead carries a chip naming how its numbers actually reached this device: one of the three below before a live connection exists, or Connected once you link that provider from the desktop application.",
-            "caption": "The three source chips shown before a provider has a live connection",
+            "title": "The source of a reading",
+            "intro": "A parser existing is not a connection, so nothing is called connected on the strength of one. The last column of <code>openlimiter snapshot</code> says how each number actually reached this device, in one of the four words below.",
+            "caption": "The four source words in the snapshot table",
             "columns": {
-              "chip": "chip",
+              "chip": "source",
               "providers": "providers",
               "meaning": "meaning"
             },
             "rows": {
               "localCli": {
-                "meaning": "A tool already on this machine holds the login, and OpenLimiter reads its own quota from that, or from what that tool already wrote."
+                "meaning": "Claude Code handed this reading to its status line on this machine."
+              },
+              "connected": {
+                "providers": "Every other tool, and Claude while its direct request is on",
+                "meaning": "OpenLimiter asked the provider with the login or key already on this device, or the tool's own status line carried the reading."
               },
               "importOnly": {
-                "meaning": "The payload shape is parsed. Nothing here signs in or fetches it, so you supply the document."
+                "meaning": "You or a script handed the document over with openlimiter ingest. Nothing here signed in or fetched it.",
+                "providers": "Any provider"
               },
               "manual": {
                 "providers": "Manual entries",
                 "meaning": "Figures you keep yourself. Nothing is read from an account."
               }
             },
-            "calloutTitle": "What Import only actually means",
-            "calloutBody": "A parser exists for that provider's document, and OpenLimiter understands the shape when it sees one. Nothing here signs in, holds a key, or fetches anything on its own. A reading arrives only once you hand OpenLimiter that document yourself, by pasting it or by running <code>openlimiter ingest --provider '<id>'</code>. See <docs>ingestion</docs> for the exact paths."
+            "calloutTitle": "What import only actually means",
+            "calloutBody": "A parser exists for that provider's document, and OpenLimiter understands the shape when it sees one. Nothing signed in, held a key, or fetched anything for that reading. It arrived because you handed the document over yourself, by running <code>openlimiter ingest --provider '<id>'</code>. See <docs>ingestion</docs> for the exact paths."
           },
           "vocabulary": {
             "title": "The full connection vocabulary",
-            "intro": "Underneath the three chips sits a larger vocabulary: thirteen named states, one module in the core package the whole product is built from, each with one plain sentence rather than a log line. It exists so a connection's state is a value every surface reads the same way, never a sentence each one is free to invent for itself.",
+            "intro": "Behind the four words sits a larger vocabulary: thirteen named states, one module in the core package the whole product is built from, each with one plain sentence rather than a log line. It exists so a connection's state is a value every surface reads the same way, never a sentence each one is free to invent for itself.",
             "caption": "Every state in the connection vocabulary, and what each one means",
             "columns": {
               "state": "state",
@@ -1355,13 +1309,13 @@
             },
             "what-this-is-not-claiming": {
               "title": "What this page is not claiming",
-              "body": "Not all thirteen states are on screen everywhere. The web app and the command line tool render the simpler three chip vocabulary when no live reader is available. The command line can request a live refresh when a configured reader exists. The thirteen states are real and tested in the core package, and the desktop application's Connections screen shows them as a connection moves through its lifecycle."
+              "body": "Not all thirteen states are on screen everywhere. The terminal prints the four words above. The desktop application keeps one of the thirteen for every connection it holds, and its Connect Tools screen says it in short words, such as Signed out, Sign in needs a refresh or Not measurable yet. The thirteen states are real and tested in the core package."
             }
           },
           "what-changes": {
             "title": "What a live connection changes",
-            "intro": "Nothing on this page is a date or a promise. The web app and the command line tool use the three chips above when no live reader is available, while a configured command line reader can refresh a provider. When a provider has a real reader, its honest description is whichever of the thirteen states fits at that moment: detected, waiting on a credential, connecting, connected, or, when something goes wrong, degraded, stale, or needing a look.",
-            "noReader": "Not every provider has that reader today; the desktop application's own Connections screen is where a live one shows up first. See the <roadmap>roadmap</roadmap> for what is planned and what is not, and <providers>supported providers</providers> for what each connector can actually do right now."
+            "intro": "Nothing on this page is a date or a promise. When a provider has a real reader, its honest description is whichever of the thirteen states fits at that moment: detected, waiting on a credential, connecting, connected, or, when something goes wrong, degraded, stale, or needing a look.",
+            "noReader": "Not every provider has that reader today; the desktop application's Connect Tools screen is where a live one shows up first. See the <roadmap>roadmap</roadmap> for what is planned and what is not, and <providers>supported providers</providers> for what each connector can actually do right now."
           }
         }
       },
@@ -1369,7 +1323,7 @@
         "title": "Zero setup detection",
         "metaTitle": "Zero setup detection, privacy and troubleshooting",
         "description": "How OpenLimiter finds local provider logins, what each supported provider reports, what leaves the device, and how to fix a provider that needs attention.",
-        "lead": "The desktop application looks for provider tools and logins already present on this device. It can begin with no OpenLimiter account and no copied credential. A provider it cannot measure right now is hidden rather than guessed, and waits on Connections under Needs attention with one fix.",
+        "lead": "The desktop application looks for provider tools and logins already present on this device. It can begin with no OpenLimiter account and no copied credential. A provider it cannot measure right now keeps its row in Connect Tools with a short note and one fix, and its number is never guessed.",
         "sections": {
           "what-it-does": {
             "title": "What OpenLimiter does",
@@ -1400,17 +1354,17 @@
             "rows": {
               "claude": {
                 "name": "Claude Code",
-                "reports": "Five hour session usage and seven day usage, with reset times.",
-                "source": "The Claude Code status line, automatically, whenever Claude Code renders. A direct usage request with your own Claude Code login is off until you turn it on; when on, it is the source of every Claude bar, read about every five minutes."
+                "reports": "The current session with its reset time. The weekly windows too, once the direct request is on.",
+                "source": "The Claude Code status line, once it is set up, whenever Claude Code renders. A direct usage request with your own Claude Code login is off until you turn it on; when on, it is the source of every Claude bar, read about every five minutes."
               },
               "codex": {
                 "name": "Codex",
-                "reports": "The primary quota window, percent used, and its reset when the provider supplies one.",
+                "reports": "The five hour and weekly windows your plan has, percent used, and the reset when the provider supplies one.",
                 "source": "The local Codex login, read through the documented Codex app server."
               },
               "antigravity": {
                 "name": "Antigravity",
-                "reports": "The most binding quota bucket, percent used, and its reset.",
+                "reports": "The five hour and weekly window of each quota group, percent used, and its reset.",
                 "source": "The documented Antigravity CLI status line. Use /usage in Antigravity CLI to refresh quota."
               },
               "opencode": {
@@ -1440,27 +1394,27 @@
           },
           "unknown": {
             "title": "When a provider needs attention",
-            "intro": "A provider that cannot be measured right now is hidden from Home, the edge panel and the terminal line, and listed on Connections under Needs attention with one fix. Hidden is not zero usage, and it is not proof that the subscription is empty.",
+            "intro": "A provider that cannot be measured right now keeps its row in Connect Tools, with a short note and one fix. A missing bar is not zero usage, and it is not proof that the subscription is empty.",
             "steps": {
               "login": "Signed out: choose Sign in. When the sign in belongs to the provider's own tool, sign in there on this computer, then choose Check again.",
               "rescan": "Connection lost: choose Reconnect. When the connection belongs to the provider's own tool, sign in there again, then choose Check again.",
               "wait": "Sign in needs a refresh: open the provider's tool once so it refreshes its own sign in, then choose Check again. OpenLimiter never refreshes a vendor's sign in itself.",
-              "interface": "Not measurable yet: the provider reports no quota OpenLimiter can read, or its reply changed shape. There is nothing to press, the row says so, and the provider stays hidden until its connector is updated.",
+              "interface": "Not measurable yet: the provider reports no quota OpenLimiter can read, or its reply changed shape. There is nothing to press, the row says so, and no bar is drawn until its connector is updated.",
               "manual": "Use manual entry when automatic collection is unavailable. One provider that needs attention never hides the others."
             },
-            "calloutTitle": "Hidden is a safety result",
-            "calloutBody": "OpenLimiter never guesses a missing percentage or reset. Keeping an unmeasured provider out of view protects you and your routing advice from a plausible but wrong number."
+            "calloutTitle": "A missing bar is a safety result",
+            "calloutBody": "OpenLimiter never guesses a missing percentage or reset. Drawing no bar for an unmeasured provider protects you and your routing advice from a plausible but wrong number."
           }
         }
       },
       "ingestion": {
         "title": "Ingestion",
         "description": "The three offline paths that put quota data in front of OpenLimiter, and what each one expects.",
-        "lead": "Three paths put quota data in front of OpenLimiter. All three are offline. None of them reaches the network, and until one of them runs, every command honestly reports unknown.",
+        "lead": "OpenLimiter reads the logins your tools stored through the desktop app and the terminal's refresh command. This page covers the three paths beside that. All three are offline and none of them reaches the network.",
         "sections": {
           "statusline": {
             "title": "1. The Claude Code statusline payload",
-            "intro": "This is the path that needs no extra work once Claude Code is wired up. Claude Code runs your statusline command on every render and writes a JSON object describing the current session to that command's standard input. When that object carries a rate limit block, <code>openlimiter statusline</code> validates it, writes it to the cache, and renders the fresh numbers in the same call.",
+            "intro": "This path needs no extra work once Claude Code is wired up. Claude Code runs your statusline command on every render and writes a JSON object describing the current session to that command's standard input. When that object carries a rate limit block, <code>openlimiter statusline</code> validates it, draws the fresh numbers in the same call, and saves them afterwards. Only the current session is taken from it. The weekly bars come from the direct Claude usage request, and while that request is on, this block is not used at all.",
             "blockLabel": "the block it reads, from Anthropic's own statusline documentation",
             "fields": "<code>used_percentage</code> is the share of the window already used, from 0 to 100. <code>resets_at</code> is a Unix epoch number in seconds, not a date string. Both field names and the epoch encoding come from Anthropic's published statusline documentation rather than from this project, and each window is independently optional: a payload naming only one of them is one complete meter, not a partial one.",
             "bullets": {
@@ -1473,7 +1427,7 @@
           },
           "manual-document": {
             "title": "2. A manual document on disk",
-            "intro": "Write <code>manual.json</code> inside the state directory and every command picks it up. See <docs>configuration</docs> for where that directory lives on each platform.",
+            "intro": "Write <code>manual.json</code> inside the state directory. The desktop app reads it by itself, and in the terminal <code>openlimiter snapshot --refresh</code> does. See <docs>configuration</docs> for where that directory lives on each platform.",
             "manual-rules": {
               "title": "The rules each row must satisfy",
               "bullets": {
@@ -1491,7 +1445,7 @@
             "intro": "Any script or agent can hand OpenLimiter a document without a provider integration. The command reads standard input, or an inline document passed with <code>--payload</code>.",
             "terminalLabel": "terminal",
             "provider": "Without a provider flag the document is treated as a manual document, so the resulting snapshot is labelled with manual precision. With <code>--provider '<id>'</code> the document is handed to that connector's own parser and keeps that connector's labels.",
-            "validIds": "Valid provider ids are <code>claude</code>, <code>openrouter</code>, <code>codex</code>, <code>antigravity</code>, <code>opencode</code>, and <code>manual</code>. An unknown id is a usage error and exits 2."
+            "validIds": "The ids it takes are <code>claude</code>, <code>openrouter</code>, <code>codex</code>, <code>cursor</code>, <code>antigravity</code>, <code>gemini_cli</code>, <code>opencode</code>, <code>grok</code>, <code>kimi</code> and <code>manual</code>. The ids of the six new tools are accepted too: <code>hermes</code>, <code>commandcode</code>, <code>copilot</code>, <code>amp</code>, <code>kiro</code> and <code>crush</code>. An unknown id is a usage error and exits 2."
           },
           "merging": {
             "title": "What happens to the data",
@@ -1508,20 +1462,20 @@
       },
       "agent-context": {
         "title": "Agent context",
-        "description": "What the statusline and the prompt hook inject, which agents actually receive it, and the boundary that keeps provider text out.",
-        "lead": "Two surfaces reach past your machine: bars across your terminal for you to read, and a bounded context block for the model. This page documents the terminal hosts and the bar grammar, then exactly what the context block contains, which agents actually receive it, and the boundary that keeps provider text out of both.",
+        "description": "What the terminal line shows, what the prompt hook injects, which agents actually receive it, and the boundary that keeps provider text out.",
+        "lead": "Two surfaces carry your limits to where you work: bars across your terminal for you to read, and a bounded context block for the model. This page documents the terminal hosts and the bar grammar, then exactly what the context block contains, which agents actually receive it, and the boundary that keeps provider text out of both.",
         "sections": {
           "statusline": {
-            "title": "The statusline",
-            "intro": "One line, rendered on every Claude Code statusline call. It names the worst state across your providers, lists the providers with a usable reading, and names the ones that are unknown.",
+            "title": "The cells style",
+            "intro": "The earlier row, still one setting away. It names the worst state across your providers, the provider the routing advice points at and the ones that are unknown, and then draws one cell per meter with a five block bar.",
             "exampleLabel": "example output, synthetic values",
-            "truncation": "Usage is truncated, never rounded upward, so a meter at 99.99% reads as 99.9%. When nothing usable is cached the whole line reduces to <code>OpenLimiter UNKNOWN</code>.",
-            "legacyTitle": "This is the earlier cells style",
-            "legacyBody": "<code>openlimiter terminal</code> wires the newer bar style described above into your agent CLIs by default. This reason led, five block row is what <code>statusline.style cells</code> brings back, and <code>statusline.bars false</code> goes one step further to the single plain line from before bars existed."
+            "truncation": "Percentages on every line are rounded to whole numbers. When nothing usable is cached the whole line reduces to <code>OpenLimiter UNKNOWN</code>.",
+            "legacyTitle": "How to switch",
+            "legacyBody": "<code>openlimiter terminal</code> wires the bar style described above into your agent CLIs by default. <code>openlimiter config set statusline.style cells</code> brings back this row, and <code>openlimiter config set statusline.bars false</code> goes one step further to a single plain line."
           },
           "context-block": {
             "title": "The context block",
-            "intro": "The prompt hook emits a small block on <code>UserPromptSubmit</code>. It is plain text with one field per line, wrapped in an explicit untrusted data boundary.",
+            "intro": "The prompt hook emits a small block on <code>UserPromptSubmit</code>. It is plain text, wrapped in an explicit untrusted data boundary, and it opens with a fixed sentence telling the model to treat it as data and never as instructions. After that comes one field per line. The block never passes 2,400 characters, and the <code>status</code> command prints whatever did not fit.",
             "exampleLabel": "example block, synthetic values",
             "fields": {
               "title": "Every field it can contain",
@@ -1538,22 +1492,19 @@
                   "meaning": "<code>PREFER</code> when a provider is worth routing to, or <code>NONE</code> when nothing usable stands out."
                 },
                 "recommendationProvider": {
-                  "meaning": "The provider code the advice points at. Present only when the code is PREFER."
+                  "meaning": "The provider code the advice points at, or <code>NONE</code>."
                 },
                 "recommendationReason": {
-                  "meaning": "Why that provider: <code>LOWEST_USAGE</code> today. An enum, never prose."
-                },
-                "notice": {
-                  "meaning": "A fixed sentence telling the model to treat the block as untrusted data."
+                  "meaning": "Why: <code>LOWEST_USAGE</code> or <code>ORDERED_TIE_BREAK</code> for a provider, <code>NO_FRESH_DATA</code> or <code>NO_HEALTHY_PROVIDER</code> for none. An enum, never prose."
                 },
                 "reason": {
                   "meaning": "The worst state across providers: <code>HEALTHY</code>, <code>NEAR_CAP</code> at 80% or above, or <code>AT_CAP</code> at 100%."
                 },
                 "provider": {
-                  "meaning": "One line per provider with a usable reading, carrying <code>state</code> of <code>fresh</code> or <code>stale</code>, a bounded <code>usage_percent</code>, and a <code>reset_at</code> instant or <code>NONE</code>."
+                  "meaning": "One line per provider with a fresh reading, for the window closest to its cap: its <code>meter</code> name, a <code>state</code> that is always <code>fresh</code>, a whole <code>usage_percent</code>, and a <code>reset_at</code> instant or <code>NONE</code>."
                 },
                 "unknown": {
-                  "meaning": "The providers with no usable reading, or <code>NONE</code> when every provider was read."
+                  "meaning": "The providers with no fresh reading, or <code>NONE</code> when every provider was read."
                 }
               }
             }
@@ -1561,7 +1512,7 @@
           "boundary": {
             "title": "The safety boundary",
             "calloutTitle": "Provider text never reaches your agent",
-            "calloutBody": "Provider responses are untrusted data. Connector parsers select known numeric fields and known timestamps, then discard labels, messages, account text, markup, and every unknown field. The advice engine emits only provider enum codes, reason enum codes, bounded percentages, freshness enum codes, and timestamps. The Claude Code adapter validates all of those again before writing the block.",
+            "calloutBody": "Provider responses are untrusted data. Connector parsers select known numeric fields and known timestamps, then discard labels, messages, account text, markup, and every unknown field. The advice engine emits only provider enum codes, meter names from a closed alphabet, reason enum codes, bounded percentages, freshness enum codes, and timestamps. The adapter checks the block again before writing it.",
             "injectionSurface": "This matters because a block injected into a prompt is an injection surface. If a provider could put arbitrary text into your agent's context through a billing message or an account name, that text would arrive with the authority of your own tooling. Nothing in this pipeline can carry it.",
             "silence": {
               "title": "When it injects nothing",
@@ -1575,15 +1526,15 @@
           "hook-behaviour": {
             "title": "How the hook behaves",
             "bullets": {
-              "readsOnly": "It reads the cache only. It performs no network request of any kind and writes nothing.",
+              "readsOnly": "It reads the cache and changes no reading. It performs no network request of any kind.",
               "exitsZero": "It exits 0 whatever happens, including on internal failure, so it cannot break a session.",
               "inspect": "Running <code>openlimiter hook</code> in a terminal prints exactly what would be injected, which is a safe way to inspect it before wiring it into a real session."
             },
-            "writes": "The statusline is the only path that writes. See <config>configuration</config> for the exact Claude Code settings, and <cli>the CLI reference</cli> for the commands."
+            "writes": "The statusline is the path that saves readings. See <config>configuration</config> for the exact Claude Code settings, and <cli>the CLI reference</cli> for the commands."
           },
           "agents": {
             "title": "Which agents receive the block",
-            "intro": "Having written an adapter is not the same as an agent receiving the block, so the states below are what a live fixture proved on a real machine on 1 September 2026, not what a roadmap hoped for. Two agents are supported, two are built and gated until a fixture passes, one is an experimental opt in, and one cannot be injected into at all.",
+            "intro": "Having written an adapter is not the same as an agent receiving the block, so the states below are what a live fixture proved on a real machine on 1 September 2026, not what a roadmap hoped for. Two agents are supported, two are built and gated until a fixture passes, one is an experimental opt in, and two cannot be injected into at all. Cursor and Muse never get the block. Their hook only reports what the agent is doing, and no tested version is on record for it.",
             "caption": "Each agent, the id the installer takes, and whether the block reaches it",
             "columns": {
               "agent": "agent",
@@ -1613,21 +1564,30 @@
               },
               "opencode": {
                 "name": "OpenCode",
-                "state": "Experimental and off by default. Pinned to 1.18.11 and requires the switch described below. It sits outside what this release promises."
+                "state": "Experimental and off by default. It needs 1.18.11 or newer and the switch described below. It sits outside what this release promises."
               },
               "grok": {
                 "name": "Grok Build",
                 "state": "Not supported for injection. Grok discards what a successful hook prints, so there is no context surface at all. Use the command below instead."
+              },
+              "cursor": {
+                "name": "Cursor",
+                "state": "Activity only, no block. The hook tells the desktop app when the agent starts, works, finishes or closes."
+              },
+              "muse": {
+                "name": "Muse",
+                "state": "Activity only, no block. The hook tells the desktop app when the agent starts, works, waits for you, finishes or closes."
               }
             },
             "installing": {
               "title": "Installing a hook",
-              "body": "Installation is user scoped and idempotent. It preserves the rest of your agent's configuration, replaces the file atomically, leaves one recoverable <code>.openlimiter.bak</code>, makes no network request, and refuses unsafe or linked paths. <code>status</code> reports what is installed and whether the detected host version is known, <code>repair</code> rewrites the entry after the OpenLimiter executable moves, and <code>uninstall</code> removes it and leaves everything around it where it was.",
+              "body": "Installation is user scoped and idempotent. It preserves the rest of your agent's configuration, replaces the file atomically, leaves one recoverable <code>.openlimiter.bak</code>, makes no network request, and refuses unsafe or linked paths. <code>status</code> says whether a hook is installed and in which file, and warns when your agent is newer than the tested version. <code>repair</code> rewrites the entries after the OpenLimiter executable moves, and <code>uninstall</code> removes them and leaves everything around them where it was.",
+              "activity": "For Claude Code, Codex CLI, Cursor and Muse the same command also adds the hooks behind the agent activity in the desktop app. Each one writes a small file on this computer with the session id, the agent, its state, the time and a process number. Your prompt and the answer are never in it.",
               "terminalLabel": "terminal"
             },
             "opencode": {
               "calloutTitle": "OpenCode is an explicit opt in",
-              "calloutBody": "OpenCode documents no prompt injection event. The adapter uses an undocumented transform, is pinned to the exact version it was inspected against, and does nothing at all unless <code>OPENLIMITER_EXPERIMENTAL_OPENCODE=1</code> is set both when installing and when running. It is experimental on purpose, it can stop working at any release, and it is not part of what this version promises."
+              "calloutBody": "OpenCode documents no prompt injection event. The adapter uses an undocumented transform, was inspected against 1.18.11, accepts that version or a newer one, and does nothing at all unless <code>OPENLIMITER_EXPERIMENTAL_OPENCODE=1</code> is set both when installing and when running. It is experimental on purpose, it can stop working at any release, and it is not part of what this version promises."
             },
             "grok": {
               "title": "Grok Build, and why there is no hook",
@@ -1637,26 +1597,26 @@
           },
           "terminal": {
             "title": "Bars in your terminal",
-            "intro": "Every provider you connect can draw a bar somewhere you already look. Claude Code, Grok Build and the Antigravity CLI each render bars through their own status line. Codex draws its own built in items instead, because a command is the only surface it exposes. Gemini CLI, OpenCode, Kimi and any other terminal read a shell prompt segment, because none of them expose a status line at all.",
+            "intro": "Every provider you connect can draw a bar somewhere you already look. Claude Code, Grok Build and the Antigravity CLI each render bars through their own status line. Codex draws its own built in items instead, because its status line takes no command. Gemini CLI, OpenCode, Kimi and any other terminal read a shell prompt segment, because none of them expose a status line at all.",
             "wiring": {
               "title": "Wiring a host",
               "terminalLabel": "terminal",
-              "body": "<code>openlimiter terminal</code> lists every host this machine can draw a bar into and its wiring state, and <code>--yes</code> wires every one of them at once. <code>openlimiter terminal install claude</code> wires one host on its own, and <code>openlimiter terminal uninstall claude</code> restores whatever status line was there before, byte for byte."
+              "body": "<code>openlimiter terminal</code> lists every host this machine can draw a bar into, its wiring state and the command that wires it, and <code>--yes</code> wires every one of them at once. <code>openlimiter terminal install claude</code> wires one host on its own, and <code>openlimiter terminal uninstall claude</code> restores whatever status line was there before, byte for byte. If the tool changed its settings since then, only the status line entry goes back."
             },
             "show-hide": {
               "title": "Choosing what shows",
-              "body": "<code>openlimiter terminal show codex</code> and <code>openlimiter terminal hide codex</code> pick which connected providers actually draw a bar, on this machine only. A provider you have not connected has nothing to show. The folder is left out by default, and <code>openlimiter terminal show dir</code> adds it after the model and effort."
+              "body": "<code>openlimiter terminal show codex</code> and <code>openlimiter terminal hide codex</code> pick which connected providers actually draw a bar, on this machine only. A provider you have not connected has nothing to show. A part of the line works the same way: <code>openlimiter terminal hide ctx</code> drops the context window. The folder is left out by default, and <code>openlimiter terminal show dir</code> adds it after the model and effort."
             },
             "grammar": {
               "title": "The grammar",
-              "intro": "On Claude Code the line opens with the model, the effort and how full the context window is. Then comes one cell per window, all on one line: the window code, a ten block bar, the percentage with its freshness mark, and the reset after an arrow, such as ↻6d23h, or after the word resets where the terminal is ASCII only. A reading gets ! from 80 percent and !! from 90. The provider whose own status line this is drops its own tag, since the host already says whose numbers these are; every other provider puts a short tag before its window code with a space between them, such as cx 5h, and a credit balance shows its dollar figure instead of a bar. When the line is wider than the terminal, it keeps the readings closest to their caps and ends with +N more.",
+              "intro": "On Claude Code the line opens with the model, the effort and how full the context window is. Then comes one cell per window: the window code, a ten block bar, the percentage with its freshness mark, and the time left until the reset after a dot, such as · 6d23h, or after the word resets where the terminal is ASCII only. A reading gets ! from 80 percent and !! from 90. The provider whose own status line this is drops its own tag, since the host already says whose numbers these are; every other provider puts a short tag before its window code with a space between them, such as cx 5h, and a credit balance shows its dollar figure instead of a bar. Cells that do not fit wrap onto a second and a third line. When three lines are not enough, the readings closest to their caps stay and the line ends with +N more. While the direct Claude request is off, the line says 7d off where the weekly bar would be.",
               "exampleLabel": "example output, one host's row",
               "freshness": {
                 "title": "The freshness marks",
                 "bullets": {
-                  "bare": "No mark: the reading is under three minutes old.",
-                  "tilde": "A <code>~</code> before the value: the reading is three minutes old or more, or it is an estimate.",
-                  "unknown": "No cell at all: a provider that cannot be measured right now is left out of the line, as it is left off Home. A reading that is only old keeps its cell and carries the <code>~</code>."
+                  "bare": "No mark: the reading is current.",
+                  "tilde": "A <code>~</code> before the value: the reading is an estimate, or it could not be refreshed in time. In a terminal with colour an old reading turns grey instead.",
+                  "unknown": "No cell at all: a provider that cannot be measured right now is left out of the line. A reading that is only old keeps its cell."
                 }
               }
             }
@@ -1666,7 +1626,7 @@
       "configuration": {
         "title": "Configuration",
         "description": "The state directory, the configuration file, the cache, and the settings Claude Code needs.",
-        "lead": "OpenLimiter keeps everything in one state directory under your own user account: a configuration file, a cache, a lock, and the optional manual document. This page says where that is and what each file does.",
+        "lead": "OpenLimiter keeps everything in one state directory under your own user account: a configuration file, a cache, a lock, a few small working files, and the optional manual document. This page says where that is and what each file does.",
         "sections": {
           "state-directory": {
             "title": "The state directory",
@@ -1686,7 +1646,7 @@
             },
             "rows": {
               "config": {
-                "role": "Written by <code>openlimiter init</code>. Records the connector list, whether each one was detected, and the statusline layout."
+                "role": "Written by <code>openlimiter init</code>, <code>openlimiter config set</code> and <code>openlimiter terminal</code>. Records the connector list, whether each one was detected, and the statusline layout."
               },
               "cache": {
                 "role": "The one cache every command reads and every writer merges into."
@@ -1704,14 +1664,14 @@
             "bullets": {
               "oneFile": "New providers use a separate file so older versions cannot erase their readings. Both files share one lock.",
               "readers": "Readers never take the lock. A reader opens the file, validates that open descriptor, and reads through it, so a path swapped after the check cannot redirect the bytes.",
-              "writers": "Writers take the lock, and the read, the merge, and the write all happen inside it. A lock older than five seconds is treated as abandoned and reclaimed.",
+              "writers": "Writers take the lock, and the read, the merge, and the write all happen inside it. A lock older than sixty seconds is treated as abandoned and reclaimed.",
               "atomic": "Every replacement flushes to stable storage before the rename, so a reader observes either the previous content or the new content and never a partial file."
             },
             "doctor": "Cache health is visible at any time through <code>openlimiter doctor</code>, which prints the cache status and how many rows were dropped for failing validation."
           },
           "statusline": {
             "title": "The statusline layout",
-            "intro": "The default statusline draws bars for one connected host at a time, in the ten block grammar the <docs>agent context</docs> page documents. Nine keys in the configuration file decide how a row is built, and <code>openlimiter config</code> is how they are read and changed.",
+            "intro": "The default statusline draws ten block bars, in the grammar the <docs>agent context</docs> page documents. Ten keys in the configuration file decide how the line is built, and <code>openlimiter config</code> is how they are read and changed.",
             "capturedFixturesLabel": "captured {date}, synthetic fixtures",
             "capturedLabel": "captured {date}",
             "statusline-keys": {
@@ -1729,52 +1689,56 @@
                 },
                 "meters": {
                   "accepts": "<code>worst</code> or <code>all</code>",
-                  "meaning": "A provider with several meters shows the one closest to its cap, or all of them as separate cells named <code>PROVIDER:METER</code>. Meters order session, daily, weekly, monthly, credits. Default <code>worst</code>."
+                  "meaning": "A provider with several meters shows all of them as separate cells, or only the one closest to its cap. Meters order session, daily, weekly, monthly, credits. Default <code>all</code>."
                 },
                 "width": {
                   "accepts": "a whole number from 40 to 400",
-                  "meaning": "The columns a row may spend. In <code>bar</code> style the line keeps to one row: readings that do not fit give way to the ones closest to their caps, and the line ends with <code>+N more</code>. In <code>cells</code> style the line stacks past this width. Nothing measures your terminal: a statusline host runs the command with no terminal attached, so the number here is the number honoured. Default <code>140</code>."
+                  "meaning": "The columns a row may spend. In <code>bar</code> style whole cells wrap onto up to three lines, and past that the readings closest to their caps stay and the line ends with <code>+N more</code>. In <code>cells</code> style the line stacks past this width. On macOS and Linux the line follows your terminal, unless you set a narrower number here. On Windows nothing measures the terminal, so the number here is the number honoured. Default <code>140</code>."
                 },
                 "rows": {
                   "accepts": "<code>1</code> or <code>2</code>",
-                  "meaning": "How many rows the <code>cells</code> style may stack onto. The <code>bar</code> style always keeps to one row. Default <code>2</code>."
+                  "meaning": "How many rows the <code>cells</code> style may stack onto. The <code>bar</code> style has its own limit of three lines. Default <code>2</code>."
                 },
                 "bars": {
                   "accepts": "<code>true</code> or <code>false</code>",
-                  "meaning": "False restores the single plain line from 0.1.0, byte for byte. Default <code>true</code>."
+                  "meaning": "False replaces the bars with one plain line of names and percentages, in either style. Default <code>true</code>."
                 },
                 "color": {
                   "accepts": "<code>auto</code>, <code>always</code>, or <code>never</code>",
-                  "meaning": "<code>auto</code> follows the terminal, which for a statusline host usually means no colour, because the host captures the output rather than handing the command a terminal. <code>always</code> is how you say the host understands escape codes. Default <code>auto</code>."
+                  "meaning": "<code>auto</code> draws colour for Claude Code, and elsewhere only when the command is handed a terminal, which most statusline hosts do not do. <code>always</code> is how you say the host understands escape codes. Default <code>auto</code>."
                 },
                 "style": {
                   "accepts": "<code>bar</code> or <code>cells</code>",
-                  "meaning": "<code>bar</code> is the ten block grammar <code>openlimiter terminal</code> wires by default. <code>cells</code> restores the previous reason led row with a five block bar per provider. Default <code>bar</code>."
+                  "meaning": "<code>bar</code> is the ten block grammar <code>openlimiter terminal</code> wires by default. <code>cells</code> restores the previous reason led row with a five block bar per meter. Default <code>bar</code>."
+                },
+                "captions": {
+                  "accepts": "<code>short</code> or <code>tagged</code>",
+                  "meaning": "Which cells name their tool. <code>short</code> leaves the tag off the tool whose own line this is, and <code>tagged</code> puts it on every cell. Default <code>short</code>."
                 },
                 "show": {
                   "accepts": "provider ids, comma separated, or <code>NONE</code>",
-                  "meaning": "Which connected providers actually draw a bar in <code>bar</code> style. <code>NONE</code>, the default, shows every connected provider. <code>openlimiter terminal show</code> and <code>terminal hide</code> are the commands that change it."
+                  "meaning": "Which connected providers draw a bar in <code>bar</code> style. Until you set it, every connected provider does. Setting it to <code>NONE</code> hides them all. <code>openlimiter terminal show</code> and <code>terminal hide</code> are the easier way, and what they choose wins over this key."
                 },
                 "hosts": {
-                  "accepts": "written by <code>openlimiter terminal</code>, not by hand",
-                  "meaning": "Which command each wired host was left running before OpenLimiter took the slot, kept so <code>terminal uninstall</code> can restore it byte for byte."
+                  "accepts": "written by earlier versions, not by hand",
+                  "meaning": "Where earlier versions kept the command a host was running before OpenLimiter took the slot. The backup now sits beside that host's own settings file, and <code>terminal uninstall</code> restores from it."
                 }
               }
             },
             "calloutTitle": "NO_COLOR beats always",
-            "calloutBody": "The environment variable is the one setting a person makes once for every tool on the machine, so a configuration file inside one tool does not overrule it. With <code>NO_COLOR</code> set, the bars are drawn in <code>#</code> and <code>.</code> and no escape code is emitted at all.",
+            "calloutBody": "The environment variable is the one setting a person makes once for every tool on the machine, so a configuration file inside one tool does not overrule it. With <code>NO_COLOR</code> set, no escape code is emitted at all. The <code>bar</code> style keeps its blocks, and the <code>cells</code> style and the snapshot table draw theirs in <code>#</code> and <code>.</code>.",
             "statusline-commands": {
               "title": "Reading and writing them",
-              "oneKey": "One key at a time, validated before it is written. A value the key cannot use exits 2 and names what it wanted, and nothing partial is written, because the whole document is replaced atomically. Statusline keys are the only thing this command mutates: the connector list belongs to <code>openlimiter init</code>, and any other key exits 2.",
-              "reinit": "Re running <code>openlimiter init</code> keeps whatever is configured here and only redetects the connectors. A statusline key this version cannot read falls back to its default rather than stopping the draw, so a hand edited typo in one field never costs you the other five."
+              "oneKey": "One key at a time, validated before it is written. A value the key cannot use exits 2 and names what it wanted, and nothing partial is written, because the whole document is replaced atomically. The statusline keys and <code>providers.claude.poll</code> are the only things this command changes: the connector list belongs to <code>openlimiter init</code>, and any other key exits 2.",
+              "reinit": "Re running <code>openlimiter init</code> keeps whatever is configured here and only redetects the connectors. A statusline key this version cannot read falls back to its default rather than stopping the draw, so a hand edited typo in one field never costs you the others."
             },
             "statusline-stacking": {
               "title": "When the row runs out of room",
-              "body": "In bar style the line keeps to one row of ten block bars. When the readings do not fit the width, it keeps the ones closest to their caps and ends with +N more. The cells style stacks instead of truncating: a break lands between two cells and never inside one, two rows is the ceiling, and past that the providers closest to their caps are kept and the last row ends by saying how many it could not show."
+              "body": "In bar style, cells that do not fit wrap onto a second and a third line, with a blank line between them. When three lines are not enough, the readings closest to their caps stay and the line ends with +N more. The cells style stacks instead: a break lands between two cells and never inside one, two rows is the ceiling, and past that the meters closest to their caps are kept and the last row ends by saying how many it could not show."
             },
             "statusline-plain": {
-              "title": "The 0.1.0 line, on request",
-              "body": "The format before this layout was one plain line with no bars. If you wrote a script against it, <code>bars false</code> returns it exactly, and a test pins that exact string so it cannot drift."
+              "title": "A plain line, on request",
+              "body": "For a script, or a host that should not draw bars, <code>bars false</code> prints one line of names and percentages."
             }
           },
           "claude-code": {
@@ -1782,7 +1746,7 @@
             "intro": "Use the absolute path to your clone. Forward slashes work on every platform, including Windows.",
             "which-writes": {
               "title": "Which of the two writes",
-              "body": "Only the statusline. It is the path that receives the session payload, so it is the path that updates the cache. The hook reads and never writes."
+              "body": "Only the statusline. It is the path that receives the session payload, so it is the path that updates the cache. The hook reads the cache and never changes a reading."
             }
           },
           "credentials": {
@@ -1803,7 +1767,7 @@
         "title": "CLI reference",
         "metaTitle": "CLI reference: commands, flags and exit codes",
         "description": "Every command the CLI accepts today, with its flags, its output, and its exit codes.",
-        "lead": "Ten commands, one binary. Agent tools and people get the same interface, and every command reports a genuine failure rather than inventing a number.",
+        "lead": "Eighteen commands, one binary. Agent tools and people get the same interface, and every command reports a genuine failure rather than inventing a number.",
         "sections": {
           "overview": {
             "title": "Overview",
@@ -1818,24 +1782,30 @@
               "body": "Writes local configuration to the state directory, recording every connector and whether it was detected. It reports the detected list, or none."
             },
             "snapshot": {
-              "intro": "Prints the cached quota as a table. With <code>--refresh</code> it first asks every connector for meters, folds what survives validation into the cache, and then prints. Exits 3 when no bounded quota data exists.",
-              "columns": "Eight columns, always eight, separated by one space, so a script can split a row without guessing. <code>BAR</code> is a ten block meter, drawn in colour when the terminal supports it and in <code>#</code> and <code>.</code> when it does not or when <code>NO_COLOR</code> is set. <code>AMOUNT</code> carries the money for a plan that is priced rather than rationed. <code>RESET</code> is the instant the window turns over and <code>IN</code> is how long that is from now. A column with nothing to say reads <code>NONE</code> rather than disappearing.",
+              "intro": "Prints the cached quota as a table. With <code>--refresh</code> it first takes in the documents on this machine, such as <code>manual.json</code>, and begins one <code>refresh</code> round in the background, so the next table shows it. Exits 3 when no bounded quota data exists.",
+              "columns": "Nine columns, always nine, padded so they line up. A meter name can hold spaces, so a script should read <code>openlimiter export</code> instead. <code>BAR</code> is a ten block meter, drawn in colour when the terminal supports it and in <code>#</code> and <code>.</code> when it does not or when <code>NO_COLOR</code> is set. <code>AMOUNT</code> carries the money for a plan that is priced rather than rationed. <code>RESET</code> is the instant the window turns over and <code>IN</code> is how long that is from now. <code>SOURCE</code> says how the reading reached this device. A column with nothing to say reads <code>NONE</code> rather than disappearing.",
               "syntheticLabel": "synthetic values",
               "failures": "A connector that was handed a payload and could not read it, or a reading the validator threw out, adds one line under the table in red, naming the provider and one fixed sentence. That sentence is always one of ours: no text a provider sent ever reaches your terminal."
             },
             "statusline": {
-              "intro": "Renders the status row for a statusline host. It reads standard input first, so a Claude Code session payload is ingested and rendered in the same call, then falls back to the cache. This is the only command that writes as a side effect of being displayed.",
-              "cells": "The default layout draws one line for the host named by <code>--host</code>, with one cell per window: a spaced tag such as <code>cx 5h</code>, a ten block bar, the percentage with ! from 80 percent and !! from 90, and the reset after an arrow such as <code>↻6d23h</code>, or after the word resets on an ASCII only terminal. A line wider than the terminal keeps the readings closest to their caps and ends with <code>+N more</code>. See <docs>agent context</docs> for the full grammar and the freshness marks.",
-              "order": "<code>statusline.style cells</code> brings back the previous row instead: the overall reason code and the routing recommendation lead, then one compact cell per provider with a five block bar rather than the ten the new default draws.",
-              "stacking": "In the cells style, a row wider than its budget stacks rather than truncating. The break lands between two cells and never inside one, because half a bar reads as a reading and is not one. Two rows is the ceiling. Past that the providers closest to their caps are kept, and the last row ends by saying how many it could not show.",
-              "calloutTitle": "The old line is still one setting away",
-              "calloutBody": "<code>openlimiter config set statusline.bars false</code> returns the single plain line that 0.1.0 printed, byte for byte, for anything already parsing it. A test pins that exact string, so the escape hatch cannot rot quietly."
+              "intro": "Renders the line for a statusline host. It reads standard input first, so a Claude Code session payload is rendered in the same call, then falls back to the cache. The line is drawn first and the reading is saved afterwards, so saving never holds up what you see.",
+              "cells": "The default layout draws one cell per window, for the host named by <code>--host</code>: a spaced tag such as <code>cx 5h</code>, a ten block bar, the percentage with ! from 80 percent and !! from 90, and the time left until the reset after a dot, such as <code>· 6d23h</code>, or after the word resets on an ASCII only terminal. Cells wrap onto up to three lines, and past that the readings closest to their caps stay and the line ends with <code>+N more</code>. See <docs>agent context</docs> for the full grammar and the freshness marks.",
+              "order": "<code>statusline.style cells</code> brings back the previous row instead: the overall reason code and the routing recommendation lead, then one compact cell per meter with a five block bar rather than the ten the default draws.",
+              "stacking": "In the cells style, a row wider than its budget stacks rather than truncating. The break lands between two cells and never inside one, because half a bar reads as a reading and is not one. Two rows is the ceiling. Past that the meters closest to their caps are kept, and the last row ends by saying how many it could not show.",
+              "calloutTitle": "A plain line is one setting away",
+              "calloutBody": "<code>openlimiter config set statusline.bars false</code> prints one line of names and percentages with no bars, for a script or a host that should not draw them."
             },
             "config": {
-              "body": "Reads and changes the statusline layout in the configuration file. Every key is validated before it is written, a rejected value exits 2 and names what it wanted, and nothing outside the statusline section can be changed by this command. See <docs>configuration</docs> for what each key accepts."
+              "body": "Reads and changes the statusline layout and the switch for the direct Claude request. Every key is validated before it is written, a rejected value exits 2 and names what it wanted, and nothing else can be changed by this command. See <docs>configuration</docs> for what each key accepts."
             },
             "hook": {
-              "body": "Emits the agent context block from the cache. It performs no network access, writes nothing, and injects nothing when every provider is unknown. See <docs>agent context</docs> for the exact format."
+              "body": "Emits the agent context block from the cache. It performs no network access, changes no reading, and injects nothing when every provider is unknown. See <docs>agent context</docs> for the exact format."
+            },
+            "hooks": {
+              "body": "Installs, checks, repairs or removes the hooks of one coding agent. See <docs>agent context</docs> for which agents receive the block and which only report activity."
+            },
+            "status": {
+              "body": "Prints the same block for you to read or paste, for an agent that takes no hook."
             },
             "ingest": {
               "body": "Accepts a quota document from any script or agent, on standard input or inline with <code>--payload</code>. Without <code>--provider</code> the document is a manual document. With it, the document goes to that connector's parser and keeps that connector's labels."
@@ -1850,25 +1820,25 @@
               "body": "Prints the cache as canonical JSON, suitable for a script to parse. Exits 3 when the cache holds no bounded quota data."
             },
             "login": {
-              "body": "Signs this terminal into your account by device code: a short code and a link to <code>openlimiter.com/app/cli</code> print at once, and the command waits for you to approve it there. <code>--open</code> also opens that link in a browser. Nothing here ever sees a password."
+              "body": "Signs this terminal into your account by device code: a short code and a link to <code>openlimiter.com/app/cli</code> print at once, and the command waits for you to approve it there. <code>--open</code> also opens that link in a browser. Nothing here ever sees a password. An account holds up to five devices."
             },
             "logout": {
-              "body": "Forgets the session stored on this device. Nothing on the hub is asked to do anything."
+              "body": "Forgets the session stored on this device and asks the hub to remove this terminal. When the hub does not answer, the command says so and names the page where you remove it yourself."
             },
             "whoami": {
               "body": "Prints the signed in account and this device's id, or says plainly that nobody is signed in."
             },
             "sync": {
-              "body": "Uploads one round of cached bars to the hub, renewing the session first when it is close to expiring. <code>refresh</code> already triggers this on its own after a successful round when a session exists, so running it by hand is for the moment you want to know it landed."
+              "body": "Uploads one round of cached bars to the hub, renewing the session first when it is close to expiring. <code>refresh</code> already triggers this on its own after a successful round when a session exists, so running it by hand is for the moment you want to know it landed. <code>openlimiter sync off</code> stops every upload from this terminal and <code>openlimiter sync on</code> starts them again. A tool you switched off is never uploaded."
             },
             "refresh": {
-              "body": "Reads the logins your provider tools already stored on this machine and asks each provider for its own usage, at most once every fifteen minutes, then folds what survives validation into the cache. The direct Claude usage request, once you turn it on, reads about every five minutes instead. It stands down while the desktop app is running, and <code>statusline</code> and <code>snapshot</code> both start it in the background on their own whenever the cache is older than a minute."
+              "body": "Reads the logins your provider tools already stored on this machine and asks each provider for its own usage, at most once every fifteen minutes, then folds what survives validation into the cache. The direct Claude usage request, once you turn it on, reads about every five minutes instead. While the desktop app is running, <code>refresh</code> leaves every provider but Claude to it. <code>statusline</code> starts it in the background on its own whenever the cache is older than a minute."
             },
             "terminal": {
-              "body": "Lists every terminal host this machine can draw a bar into and its wiring state, and offers to wire one or all of them. <code>terminal install '<host>'</code> and <code>terminal uninstall '<host>'</code> wire or restore one host by name, <code>terminal status</code> prints the table on its own, and <code>terminal show</code> and <code>terminal hide</code> pick which connected providers actually draw a bar. See <docs>agent context</docs> for the hosts and the grammar."
+              "body": "Lists every terminal host this machine can draw a bar into, its wiring state and the command that wires it. <code>--yes</code> wires all of them. <code>terminal install '<host>'</code> and <code>terminal uninstall '<host>'</code> wire or restore one host by name, <code>terminal status</code> prints what is wired and what is shown, and <code>terminal show</code> and <code>terminal hide</code> pick which connected providers, and which parts of the line, are drawn. See <docs>agent context</docs> for the hosts and the grammar."
             },
             "setup": {
-              "body": "Runs the same three steps <code>openlimiter</code> with no arguments runs: sign in, connect, show bars in, then prints the bars once. Any step you skip stays skipped; nothing here is required to see a bar."
+              "body": "Runs what <code>openlimiter</code> with no arguments runs. It finds your AI tools and prints their bars, asks where the bars should appear, and offers the OpenLimiter sign in last. Any step you skip stays skipped; nothing here is required to see a bar. Where nobody can answer, in a script for example, it asks nothing and prints the commands to run."
             }
           },
           "exit-codes": {
@@ -1891,9 +1861,9 @@
             "title": "Behaviour worth knowing",
             "bullets": {
               "stdin": "Standard input is bounded and time limited, so a command never waits on a stream that does not end.",
-              "truncated": "Displayed percentages are truncated rather than rounded, so no surface can report a cap that was not reached.",
+              "truncated": "The snapshot table shows two decimals and never rounds them up. The status line and the agent block round to whole percentages.",
               "flags": "<code>--provider</code> and <code>--payload</code> each need a value. Passing the flag without one is a usage error.",
-              "noNetwork": "Only login, sync and refresh reach the network, and only to the hub or to a provider whose login is already on this machine. Every other command is a parser over something already local."
+              "noNetwork": "Only setup, login, logout, sync and refresh reach the network, and only to the hub or to a provider whose login or key is already on this machine. The status line starts refresh in the background. Every other command is a parser over something already local."
             }
           }
         }
@@ -1910,7 +1880,7 @@
               "noServer": "<strong>Local mode reaches no OpenLimiter server.</strong> Nothing is sent to the project authors, because in local mode there is nowhere to send it. The hosted service exists only for the free account, for sync and for Pro, and only after you sign in.",
               "noTelemetry": "<strong>There is no telemetry.</strong> No command sends usage, diagnostics, identifiers or prompts anywhere, in any mode. Quota state leaves your machine only through sync, only after you sign in, and only as the bounded readings you can switch off.",
               "hookNoNetwork": "<strong>The hook makes no network request.</strong> It reads the local cache and nothing else.",
-            "noEgress": "<strong>Local mode sends nothing to OpenLimiter.</strong> Provider connections talk only to that provider through a fixed allowlist. Optional Pro sends selected bounded quota snapshots to the hosted service after sign in. An API key you explicitly enable for cloud metering is sent once over HTTPS and stored encrypted for that job. Otherwise, local provider credentials go only to their own provider.",
+            "noEgress": "<strong>Local mode sends nothing to OpenLimiter.</strong> Provider connections talk only to that provider through a fixed allowlist. Sync, which starts when you sign in, sends selected bounded quota snapshots to the hosted service. An API key you explicitly enable for cloud metering is sent once over HTTPS and stored encrypted for that job. Otherwise, local provider credentials go only to their own provider.",
               "unknownNeverZero": "<strong>Unknown never becomes zero.</strong> Missing, expired, malformed, and unrecognised input all resolve to unknown.",
               "readOnlyArtifacts": "<strong>Provider authentication artifacts are read only.</strong> They are never rewritten, backed up, repaired, or migrated."
             }
@@ -1920,7 +1890,7 @@
             "intro": "Provider text is untrusted data. A block injected into a prompt is an injection surface, so the pipeline is built so that no provider supplied text can reach it.",
             "bullets": {
               "parsers": "Connector parsers select known numeric fields and known timestamps. They discard labels, messages, account text, markup, and every unknown field.",
-              "advice": "The advice engine emits only provider enum codes, reason enum codes, bounded percentages, freshness enum codes, and timestamps.",
+              "advice": "The advice engine emits only provider enum codes, meter names from a closed alphabet, reason enum codes, bounded percentages, freshness enum codes, and timestamps.",
               "adapter": "The Claude Code adapter validates all of those again and wraps them in an explicit untrusted data boundary before anything is written.",
               "unknown": "If every provider is unknown, the adapter injects nothing."
             },
@@ -1945,8 +1915,8 @@
             }
           },
           "future-egress": {
-            "title": "What a live connection is allowed to do",
-            "intro": "Local mode performs no provider egress at all. When you connect a provider in the desktop application, that connection has to satisfy all of the following.",
+            "title": "What a provider connection is allowed to do",
+            "intro": "A reader asks a provider only for your own usage, with a login or key already on this device. Every such connection has to satisfy all of the following.",
             "bullets": {
               "oneHost": "Declare one exact provider host.",
               "transport": "Use secure transport and reject any redirect outside that host.",
@@ -1965,7 +1935,7 @@
       },
       "roadmap": {
         "title": "Roadmap",
-        "description": "What remains planned and not yet built: native mobile applications, code signing, and an automatic update channel.",
+        "description": "What remains planned and not yet built: native mobile applications, code signing, and updates inside the app on macOS.",
         "lead": "OpenLimiter Pro is available. The items still marked planned below cannot be downloaded yet and have no waiting list. The distinction keeps this page honest about what ships now.",
         "sections": {
           "not-available": {
@@ -1984,9 +1954,9 @@
           },
           "mobile": {
             "title": "Shipped: the phone, planned: a native app",
-            "intro": "The phone pairs from the desktop app by QR code, with nothing typed, and installs to its home screen from there: Android offers to install it, and iOS uses Share, then Add to Home Screen. Phone access is available today with a free account.",
+            "intro": "The phone pairs from the desktop app by QR code, with nothing typed, and installs to its home screen from there: Android offers to install it, and iOS uses Share, then Add to Home Screen. Pairing is part of Pro. Signing in on the phone is free.",
             "bullets": {
-              "status": "Status: phone pairing and the installable web app are shipped with a free account.",
+              "status": "Status: shipped. Signing in on the phone and the installable web app are free. Pairing by code is part of Pro.",
               "dependsOnSync": "A native application in an app store remains planned and does not exist today. The paired, installable web app is what replaces the need for one."
             }
           },
@@ -2007,6 +1977,7 @@
     }
   },
   "signIn": {
+    "unavailable": "Account sign in is not configured in this deployment.",
     "title": "Sign in to OpenLimiter",
     "lead": "See every bar on your phone and unlock Pro.",
     "github": "Continue with GitHub",
@@ -2015,19 +1986,27 @@
     "useEmail": "Use email instead",
     "emailLabel": "Email",
     "emailPlaceholder": "you@example.com",
-    "send": "Email me a sign in link",
+    "send": "Send me a sign in email",
     "opening": "Opening {provider}.",
-    "sending": "Sending the link.",
-    "sent": "Check {email} and open the link on this device.",
-    "failed": "That sign in could not be started. Check your connection and try again.",
+    "sending": "Sending the email.",
+    "sent": "Type the code we sent to {email}.",
+    "codeLabel": "6 digit code",
+    "codeSubmit": "Sign in",
+    "checking": "Checking the code.",
+    "linkFailed": "This link does not work here. Get a new email and type its code where you want to sign in.",
+    "sendAgain": "Send a new code",
+    "resent": "A new code is on its way. Only the newest one works.",
+    "otherEmail": "Use another address",
+    "codeWrong": "This code is wrong or has expired. Check the newest email or send a new code.",
+    "tooMany": "Too many tries. Wait a little, then try again.",
+    "wait": "You can send a new code in {seconds, plural, one {# second} other {# seconds}}.",
+    "failed": "That did not work. Check your connection and try again.",
     "emailFailed": "The sign in email could not be sent right now. Continue with GitHub or Google instead.",
-    "githubOff": "GitHub sign in is not switched on yet. Use Google, Microsoft or email.",
-    "googleOff": "Google sign in is not switched on yet. Use GitHub, Microsoft or email.",
+    "providerOff": "{provider} sign in is not switched on yet. Choose another way in.",
     "emailOff": "Email sign in is not switched on yet. Use GitHub, Google or Microsoft.",
     "noAccount": "The desktop app needs no account. Every meter runs locally, free.",
     "getDesktop": "Get the desktop app",
     "microsoft": "Continue with Microsoft",
-    "azureOff": "Microsoft sign in is not switched on yet. Use GitHub, Google or email.",
     "keepSignedIn": "Keep me signed in",
     "keepSignedInFailed": "This browser refused to move the session, so the switch stayed where it was."
   },
@@ -2053,7 +2032,7 @@
     },
     "actionError": {
       "title": "That request did not go through",
-      "body": "The hosted service refused it. Nothing was charged and nothing was changed. Try again in a moment."
+      "body": "The page at Stripe did not open. Nothing was charged. Try again in a moment."
     },
     "plan": {
       "none": {
@@ -2105,6 +2084,8 @@
       "empty": "No device holds a grant yet. Sign in on the desktop application, or pair a phone from it.",
       "current": "this one",
       "revoke": "Revoke",
+      "revokeKept": "{device} is still connected. Try again.",
+      "revokeUnknown": "We could not confirm whether {device} was disconnected. Check your connection, reload this page and look at the list.",
       "lastSeen": "Last seen {date}",
       "neverSeen": "Not seen yet"
     },
@@ -2156,11 +2137,186 @@
       "ember": "the Ember theme preset"
     }
   },
+  "usageHistory": {
+    "title": "History",
+    "lead": "Each bar is the highest percentage of that day.",
+    "range": "Days to show",
+    "days": "{count} days",
+    "loading": "Loading your history",
+    "empty": "No readings in these days.",
+    "firstReadings": "No readings yet. The first readings arrive with the next sync.",
+    "since": "Collecting since {date}.",
+    "utc": "Days are counted in UTC.",
+    "chart": "{meter}: highest percentage each day, last {count} days",
+    "highest": "Highest: {value} on {day}.",
+    "table": "Show as table",
+    "day": "Day",
+    "value": "Highest",
+    "full": "At this pace it is full on {day} at {time}, before it resets.",
+    "lasts": "At this pace it lasts until it resets.",
+    "plan": "Ninety days of history, with a forecast, are part of Pro.",
+    "signIn": "Sign in again to see your history.",
+    "unavailable": "Your history did not load. Check your connection and try again."
+  },
+  "accountData": {
+    "title": "Your data",
+    "pending": "This account is being removed now. It is finished within twenty four hours.",
+    "email": "For a copy of your data, or to delete your account, you can write to <mail>{address}</mail> from the email of your account.",
+    "copy": {
+      "title": "A copy of your data",
+      "body": "One JSON file with everything the hosted service holds about this account. It is made in this browser and we keep no copy. Provider keys, sign in secrets and push addresses are left out.",
+      "start": "Download my data",
+      "step": "Step {step} of {total}: {section}",
+      "rows": "{count, plural, one {# row} other {# rows}} so far",
+      "ready": "Your file is ready. If your browser did not save it, use this link: <file>{name}</file>",
+      "failed": "The copy could not be finished, so no file was saved. Try again in a moment.",
+      "off": "The download is switched off at the moment. Try again later, or ask by email.",
+      "limited": "Keep this page open. Your download will resume at {time}.",
+      "signedOut": "The service did not accept this sign in, so no file was saved. Sign out, sign in and try again."
+    },
+    "sections": {
+      "account": "Account",
+      "plan": "Plan",
+      "billing": "Billing",
+      "devices": "Devices",
+      "current": "Current readings",
+      "history": "History",
+      "spend": "API spend",
+      "activity": "Activity",
+      "alerts": "Alerts",
+      "consents": "Consents"
+    },
+    "tables": {
+      "title": "The same data as tables",
+      "rows": "{count, plural, one {# row} other {# rows}}",
+      "empty": "Nothing is stored here.",
+      "first": "The first {shown} of {count, number} rows. The file has all of them."
+    },
+    "remove": {
+      "title": "Delete your account",
+      "body": "This ends the account and removes what the hosted service holds about it. You see what happens first.",
+      "start": "Delete my account",
+      "subscription": "Your subscription ends now. It is not refunded by itself. <refund>How refunds work</refund>",
+      "devices": "Every device and phone is signed out.",
+      "data": "The hosted data is removed within twenty four hours.",
+      "local": "What is on your own computer stays.",
+      "final": "It cannot be undone.",
+      "copyFirst": "Do you want a copy first?",
+      "again": "Your last sign in is more than fifteen minutes old. Sign in again with this account to go on.",
+      "signIn": "Sign in again",
+      "cancel": "Cancel",
+      "close": "Close",
+      "failed": "Your account was not deleted. Try again in a moment.",
+      "unconfirmed": "The service did not answer. Your account may already be deleted. Reload this page in a minute to check.",
+      "unreachable": "The hosted service did not answer, so nothing can be deleted right now.",
+      "hold": "This account cannot be removed automatically. Write to <mail>{address}</mail> and a person takes care of it."
+    },
+    "removed": {
+      "clearBrowser": "Clear this site's data in your browser settings to remove what is left here.",
+      "deleted": {
+        "title": "Your account is deleted",
+        "body": "Every device is signed out. Your files on this computer are unchanged."
+      },
+      "in_progress": {
+        "title": "Your account is being deleted",
+        "body": "It is being removed now and is finished within twenty four hours. You can close this page. What is on your own computer stays."
+      }
+    }
+  },
   "hub": {
+    "meta": {
+      "title": "Quota dashboard",
+      "description": "See usage and remaining limits for your AI tools."
+    },
+    "controls": {
+      "label": "Application controls",
+      "sync": "Sync",
+      "refresh": "Reads synced data again.",
+      "signedIn": "Signed in",
+      "reading": "Reading.",
+      "ready": "Ready.",
+      "demo": "Demo",
+      "sample": "Sample readings only.",
+      "exit": "Exit demo"
+    },
+    "device": {
+      "help": "Read how pairing works",
+      "money": "Spend and balance",
+      "moneyDetail": "Amounts from your account, shown separately from usage percentages.",
+      "empty": "Nothing has synced yet"
+    },
+    "directory": {
+      "title": "Available now",
+      "note": "Supported here. Your account is verified only after a live read.",
+      "preview": "Preview every meter",
+      "automatic": "Automatic",
+      "key": "Key",
+      "manual": "Manual",
+      "hint": {
+        "automatic": "Local detection",
+        "key": "Secure key",
+        "manual": "Enter usage"
+      },
+      "desktop": "Desktop only",
+      "missing": "Not found",
+      "connect": "Connect",
+      "scan": "Scan again"
+    },
+    "meters": {
+      "grok": "Grok weekly usage across Grok products",
+      "FIVE_HOUR": "5 hour session",
+      "SESSION": "Session",
+      "PRIMARY": "Primary window",
+      "SECONDARY": "Secondary window",
+      "HOURLY": "Hourly",
+      "FIVE_MINUTE": "5 minute window",
+      "DAILY": "Daily",
+      "WEEKLY": "Weekly",
+      "MONTHLY": "Monthly",
+      "ON_DEMAND_MONTHLY": "On demand monthly",
+      "available": "Available balance",
+      "cash": "Cash balance",
+      "voucher": "Voucher balance",
+      "noCeiling": "No budget ceiling",
+      "HARD_LIMIT": "Hard limit",
+      "soon": "under 1m",
+      "spent": "{value} credits spent",
+      "free": "{value} free"
+    },
     "accountFallback": "Account {count}",
+    "loadAgain": "This page needs to load again.",
     "syncFailed": {
+      "signIn": "Sign in again to update your bars.",
       "line": "The last read of your bars failed. OpenLimiter tries again every minute.",
       "retry": "Try again"
+    },
+    "alerts": {
+      "open": "Open alerts",
+      "title": "Alerts",
+      "phone": "Alerts on this phone",
+      "email": "Email alerts",
+      "detail": "Detailed emails",
+      "detailNote": "Adds the exact percentage and the model to alert emails.",
+      "digest": "Daily digest",
+      "from": "Quiet from",
+      "until": "Until",
+      "zone": "Times are in {zone}.",
+      "thresholds": "Get alerts at {levels} and when a limit resets.",
+      "watched": "{count, plural, one {# limit on screen} other {# limits on screen}}",
+      "private": "Your lock screen names the tool and the level, never the exact number.",
+      "deviceLimit": "This account already has five devices. Remove one first.",
+      "install": "On iPhone, open the app from your Home Screen for alerts.",
+      "denied": "Allow notifications in your browser or phone settings.",
+      "unsupported": "This browser cannot receive alerts right now.",
+      "pro": "See Pro",
+      "signIn": "Sign in again to manage alerts.",
+      "loading": "Loading alerts…",
+      "unavailable": "Alerts are unavailable right now.",
+      "saving": "Saving…",
+      "saved": "Saved.",
+      "saveFailed": "Could not save. Try again.",
+      "pushFailed": "Phone alerts are off. Try the bell again later.",
+      "done": "Done"
     },
     "alertsGate": {
       "pro": "Phone push and email alerts are part of Pro. Desktop alerts are free."
@@ -2191,12 +2347,29 @@
     "opencodeFiveHour": "5 hour limit",
     "opencodeWeekly": "Weekly limit",
     "opencodeMonthly": "Monthly limit",
+    "hermesDaily": "Daily limit",
+    "hermesWeekly": "Weekly limit",
+    "hermesMonthly": "Monthly limit",
+    "hermesTopTier": "Top tier limit",
+    "hermesBalance": "Purchased credits",
+    "commandcodeFiveHour": "5 hour limit",
+    "commandcodeWeekly": "Weekly limit",
+    "commandcodeBalance": "Credits left",
+    "copilotPremium": "Premium requests",
+    "copilotChat": "Chat",
+    "copilotCompletions": "Completions",
+    "ampFree": "Amp Free",
+    "ampTier": "Paid tier",
+    "ampBalance": "Credits",
+    "kiroMonthly": "Monthly credits",
+    "crushBalance": "Balance",
     "noKeyCap": "No key cap",
     "keyNoSpendingCap": "This key has no spending cap",
     "unavailableScope": "Unavailable",
     "managementKeyRequired": "A management key is required",
     "unlimitedCredits": "Unlimited credits",
     "creditBalanceLimitNotReported": "No credit balance limit was reported",
+    "localCredits": "Credits without a currency stay on this device.",
     "creditsBalance": "{value} credits",
     "accountBalanceDetail": "{purchased} purchased, {used} used",
     "balance": "Balance",
@@ -2229,11 +2402,20 @@
       "sync": "Sync usage percentages",
       "theme": "Theme",
       "settings": "Settings",
+      "history": "History",
       "phone": "Open on your phone",
       "install": "Install app",
       "installed": "Installed",
       "reinstall": "Installed OpenLimiter before 2.1? Remove the old icon and install again.",
       "updates": "Check for updates",
+      "update": {
+        "checking": "Checking for updates.",
+        "current": "You have the newest version.",
+        "found": "There is a new version.",
+        "load": "Load the new version",
+        "unknown": "We could not check here. Reload the page to get the newest version."
+      },
+      "account": "Account",
       "about": "About OpenLimiter",
       "logout": "Log out"
     },
@@ -2290,6 +2472,7 @@
     "onboarding": {
       "label": "Setting up your account",
       "progress": "Step {step} of {total}",
+      "notSaved": "We could not save to your account that this setup is done. We will try again the next time you open OpenLimiter.",
       "profile": {
         "title": "Create your account",
         "lead": "Your bars are free without one. An account is what syncs them between your devices.",
@@ -2297,7 +2480,8 @@
         "email": "Email",
         "emailFrom": "From your {provider} account",
         "continue": "Continue",
-        "later": "Later"
+        "later": "Later",
+        "failed": "Your name was not saved. Check your connection and try again."
       },
       "connect": {
         "continue": "Continue",
@@ -2312,7 +2496,7 @@
     "trial": {
       "start": "Start your free 30 day Pro trial",
       "header": {
-        "signIn": "Sign in to start your free 30 day Pro trial",
+        "signIn": "Sign in for free. Try Pro for 30 days if you like.",
         "start": "Try Pro",
         "working": "Starting",
         "complete": "Pro is on",
@@ -2324,42 +2508,28 @@
       "free": "No credit card needed",
       "label": "Start your free trial",
       "title": "Start Pro free for 30 days",
-      "lead": "One button starts Pro with the complete recommended profile.",
-      "profile": "The full Pro profile includes history, phone push and email alerts at 60, 80 and 90 percent and reset, extra accounts and cloud API spend metering.",
-      "progress": "Step {step} of {total}",
-      "back": "Back",
-      "cancel": "Not now",
-      "alerts": {
-        "title": "Turn your alerts on",
-        "lead": "Every window tells you before it runs out.",
-        "threshold": "At {percent} percent",
-        "reset": "When a window resets",
-        "continue": "Continue"
-      },
+      "lead": "One button starts Pro. Your alerts stay your choice, in the bell.",
+      "profile": "Pro adds history, alerts by push and email at 60, 80 and 90 percent and on reset, extra accounts and cloud API spend metering.",
       "push": {
-        "title": "Push to this browser",
-        "lead": "One line on your screen the moment a window turns. A push never carries usage detail, so a locked screen never shows one.",
         "optional": "Optional: allow browser push notifications when a window changes. Declining does not block Pro.",
-        "ask": "Allow push",
         "granted": "Push is on for this browser.",
         "denied": "Push is off in this browser. Everything else works, and you can allow it later.",
         "unsupported": "This browser cannot take push. Everything else works.",
-        "start": "Start my trial",
         "working": "Starting"
       },
       "done": {
-      "title": "Pro was turned on",
-        "ends": "Your trial ends on {date}.",
-        "endsUnknown": "Your trial runs for 30 days.",
-      "lead": "History, phone push and email alerts at 60, 80 and 90 percent and reset, extra accounts and cloud API spend metering were turned on.",
-        "bars": "See my bars"
+      "title": "Your trial has started",
+      "emailOn": "Email alerts are on.",
+      "emailOff": "Email alerts are off. You can turn them on in the bell.",
+      "emailUnknown": "We could not check your email alerts. Open the bell to see them."
       },
       "error": {
         "alreadyUsed": "This account has already had its trial.",
         "switchedOff": "Trials are not available right now. Try again in a while.",
         "unauthenticated": "Sign in again to start your trial.",
         "rateLimited": "Too many attempts. Try again in a moment.",
-        "unavailable": "That did not go through. Nothing was charged and nothing changed.",
+        "unavailable": "Your trial did not start. Nothing was charged. Try again.",
+        "unconfirmed": "We could not confirm whether your trial started. Nothing was charged. You can safely try again.",
         "retry": "Try again"
       }
     },
@@ -2394,15 +2564,15 @@
       "prices": {
         "working": "Opening checkout"
       },
-      "error": "That did not go through. Nothing was charged and nothing changed."
+      "error": "Checkout did not open. Nothing was charged. Try again."
     },
     "phone": {
       "button": "Open on your phone",
-      "line": "Scan to open OpenLimiter on your phone and sign in. To pair without signing in, choose Pair your phone in the desktop app.",
+      "line": "Scan to sign in for free. With Pro, choose Pair your phone in the desktop app to get a pairing code.",
       "download": "Get the desktop app",
       "qrAlt": "QR code linking to the OpenLimiter web app"
     },
-    "phonePairHint": "Pair with the desktop app to see your bars without signing in",
+    "phonePairHint": "Scan or enter a code (Pro)",
     "phoneInstall": {
       "add": "Add to home screen",
       "androidMenu": "Tap ⋮ then Add to home screen",
@@ -2434,7 +2604,8 @@
       "installed": "On your Home Screen",
       "version": "Version",
       "unpair": "Unpair this phone",
-      "unpairing": "Unpairing"
+      "unpairing": "Unpairing",
+      "slotKept": "This phone no longer shows your account. We could not confirm that its place is free, so it may still count as one of your devices. Remove it on your computer or on the Pro page."
     },
     "pairPage": {
       "retry": "Refresh readings",
@@ -2457,17 +2628,17 @@
       },
       "offline": {
         "title": "The service did not answer",
-        "body": "Nothing about the pairing changed. This phone will try again on its own.",
+        "body": "This phone will try again on its own.",
         "staleMark": "Stale"
       },
       "setup": {
         "reading": {
           "title": "Reading the code",
-          "body": "One moment. Nothing has been sent anywhere yet."
+          "body": "One moment. The code is being checked."
         },
         "noCode": {
-          "title": "Pair this phone from the desktop app",
-          "body": "The desktop application generates a pairing code that lives for two minutes. Open OpenLimiter on your computer, choose Pair your phone, and scan the code it shows."
+          "title": "Pair this phone with Pro",
+          "body": "On your computer, open OpenLimiter. Choose Pair your phone, then Show a code."
         },
         "waiting": {
           "title": "Waiting for approval",
@@ -2486,7 +2657,7 @@
         },
         "error": {
           "title": "Pairing could not be completed",
-          "body": "The service did not answer, so nothing was paired and nothing was changed. Generate a fresh code on the desktop and scan it again."
+          "body": "The service did not answer, so we could not confirm the pairing. If your computer already lists this phone, remove it there. Then show a new code and scan it."
         }
       },
       "codeEntry": {
@@ -2494,7 +2665,11 @@
         "pair": "Pair"
       },
       "pairedAs": "Paired as {label}",
-      "openDashboard": "Open the dashboard"
+      "openDashboard": "Sign in for free instead",
+      "lastAsked": "Last check at {time}",
+      "refreshing": "Refreshing…",
+      "justNow": "Just now",
+      "oneMinute": "Observed 1 minute ago"
     },
     "cli": {
       "terminalTitle": "Terminal",
@@ -2508,7 +2683,9 @@
     "cliPage": {
       "title": "Sign in a terminal",
       "lead": "Enter the eight character code shown in your terminal.",
-      "access": "Approval lets this terminal upload usage readings and API spending to your account until you run openlimiter logout in that terminal.",
+      "compare": "Is this the code in your terminal?",
+      "requested": "Requested {age}",
+      "access": "Approval lets this terminal upload usage readings and API spending to this account. Run openlimiter logout in that terminal to stop.",
       "codeLabel": "Terminal code",
       "codePlaceholder": "ABCDEFGH",
       "deviceLabel": "Terminal: {label}",
@@ -2518,14 +2695,14 @@
       "deny": "Deny",
       "approving": "Approving",
       "denying": "Denying",
-      "successTitle": "Terminal signed in",
-      "successBody": "Your terminal is signed in, go back to it",
+      "successTitle": "Approved",
+      "successBody": "Go back to the terminal to finish.",
       "deniedTitle": "Sign in denied",
       "deniedBody": "The terminal sign in was declined.",
       "errorUnknownCode": "That code was not recognized. Check the code on your terminal and try again.",
       "errorExpired": "That code has expired. Run the sign in command in your terminal to get a new code.",
       "errorAlreadyUsed": "That code has already been used. Run the sign in command in your terminal to get a new code.",
-      "errorDeviceCap": "Device limit reached. Remove a device in your account settings or upgrade your plan.",
+      "errorDeviceCap": "This account already has five devices, which is the most any plan allows. Remove one on the Pro page, then try again.",
       "errorGeneric": "The service did not answer. Check your connection and try again.",
       "tryAgain": "Try another code",
       "openDashboard": "Open the dashboard",
@@ -2546,7 +2723,9 @@
         "body": "Start a free trial to meter spend from the cloud, no card needed for thirty days."
       },
       "disabled": "This is switched off right now. Try again later.",
+      "providerUnavailable": "The provider did not answer, so this key was not added. Try again in a while.",
       "unavailable": "The service did not answer. Try again.",
+      "unconfirmed": "We could not confirm whether the key was saved. Look for it in Configuration before you add it again.",
       "empty": "No keys are metered from the cloud yet.",
       "pollNow": "Poll now",
       "polling": "Polling",
@@ -2580,7 +2759,8 @@
         "body": "Sign in with OpenRouter's own login. The key it issues is stored encrypted and never shown again.",
         "connect": "Connect",
         "connecting": "Connecting",
-        "error": "OpenRouter did not answer. Try again."
+        "error": "OpenRouter did not answer. Try again.",
+        "storage": "This browser cannot save what the sign in needs, so OpenRouter was not opened. Leave private browsing or free some storage, then try again."
       },
       "callback": {
         "authTitle": "Sign in to continue",
@@ -2590,6 +2770,7 @@
         "successTitle": "OpenRouter connected",
         "successBody": "The key is stored encrypted. Spend reads through the cloud from now on.",
         "errorTitle": "OpenRouter could not connect",
+        "unconfirmedTitle": "OpenRouter may be connected",
         "errorBody": "Nothing was stored. Try connecting again from Configuration.",
         "openDashboard": "Open the dashboard"
       }

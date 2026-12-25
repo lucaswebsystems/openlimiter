@@ -18,6 +18,7 @@ mod connections;
 mod cli_config;
 mod credentials;
 mod data_rules;
+mod desktop_view;
 #[cfg(test)]
 mod deps_smoke;
 mod fsx;
@@ -28,10 +29,14 @@ mod host;
 mod kimi_oauth;
 mod opencode_login;
 mod opencode_oauth;
+mod tool_login_oauth;
+mod strict_json;
+mod tool_logins;
 mod native_readers;
 mod native_snapshot;
 mod native_time;
 mod net;
+mod notice;
 mod notifications;
 mod pairing;
 mod poll_identity;
@@ -39,7 +44,6 @@ mod pro;
 mod provider_detection;
 mod provider_order;
 mod provider_switches;
-mod providers_plugin;
 mod rail;
 mod reader_registry;
 mod request_policy;
@@ -76,127 +80,33 @@ mod windows_system_tool_tests {
 }
 
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
-use tauri::{AppHandle, Manager, WindowEvent};
+use tauri::{AppHandle, Emitter, Manager, Runtime, WindowEvent};
 
-/// OpenLimiter for the desktop.
-///
-/// A window and a tray icon around the engine that already exists. Rust does
-/// only what the webview cannot: find the state directory, read and replace
-/// state files, keep provider secrets in the operating system credential
-/// store, speak HTTPS to a closed allowlist of provider endpoints, and run the
-/// durable collector the operating system will not throttle. The webview
-/// retains freshness, advice and rendering policy, while native readers close
-/// remote collection before any result crosses IPC.
-///
-/// The webview itself gains nothing: its content security policy and its
-/// capabilities are unchanged, every request leaves from this process, and a
-/// secret that has entered `connect_provider` can never be read back across
-/// the boundary.
-/// The snapshot cache, projected, as text. A cache that is not there yet reads
-/// as an empty one; a cache that is there but cannot be read or parsed right
-/// now rejects, so the window keeps what it holds instead of drawing nothing.
+/// Every window reads the same revision, including while a writer is busy.
 #[tauri::command(async)]
 async fn read_cache(app: AppHandle) -> Result<String, String> {
-    tauri::async_runtime::spawn_blocking(move || {
-        let text = state::read_cache_document()?;
-        let rows = native_snapshot::display_snapshots(text.as_deref());
-        let projection = data_rules::for_app(&app, rows, chrono::Utc::now().timestamp_millis());
-        serde_json::to_string(&serde_json::json!({ "version": 2, "snapshots": projection.snapshots, "flags": projection.flags }))
-            .map_err(|error| error.to_string())
-    }).await.map_err(|e| e.to_string())?
+    tauri::async_runtime::spawn_blocking(move || desktop_view::first(&app)?.payload.clone())
+        .await.map_err(|e| e.to_string())?
 }
 
-#[tauri::command(async)]
-async fn connection_flags(app: AppHandle) -> Result<Vec<data_rules::ConnectionFlag>, String> {
-    tauri::async_runtime::spawn_blocking(move || {
-        data_rules::for_app(
-            &app,
-            native_snapshot::display_snapshots(state::read_cache().as_deref()),
-            chrono::Utc::now().timestamp_millis(),
-        )
-        .flags
-    }).await.map_err(|e| e.to_string())
+/// Open the trial page, or say in the window that no browser took it. The
+/// address is a constant in `tray.rs`, so a menu click can never carry one in
+/// from anywhere else.
+fn open_trial<R: Runtime, E>(app: &AppHandle<R>, open: impl FnOnce(&str) -> Result<(), E>) {
+    if open(tray::TRIAL_URL).is_err() {
+        show_window(app);
+        let _ = app.emit("trial-page-refused", ());
+    }
 }
 
-/// The manual quota document as text, for the one connector that reads a file.
-#[tauri::command(async)]
-async fn read_manual() -> Result<Option<String>, String> {
-    tauri::async_runtime::spawn_blocking(|| {
-        state::read_manual()
-    }).await.map_err(|e| e.to_string())
+/// The code a phone scans is drawn in the window. The pairing page is for the
+/// phone's own browser, so opening it on this computer pairs nothing.
+fn open_phone_panel<R: Runtime>(app: &AppHandle<R>) {
+    show_window(app);
+    let _ = app.emit("open-phone-panel", ());
 }
 
-/// Where the cache is looked for, so the window can say so plainly.
-#[tauri::command]
-fn state_directory() -> Option<String> {
-    state::state_directory().map(|path| path.to_string_lossy().into_owned())
-}
-
-/// Put the current provider readings on the tray.
-///
-/// The window sends one normalized percentage per provider. Rust derives the
-/// worst headroom, pressure icon, tooltip and native menu from that bounded
-/// input, so every shell surface moves together.
-///
-/// `trial_offered` comes from the window too, because the entitlement lives on
-/// the account and the window is the surface that already holds it. It
-/// defaults to offering the trial only where nothing has been read yet, which
-/// is the first paint, and an entitled account clears it on the first update.
-#[tauri::command(async)]
-async fn set_tray_status(
-    app: AppHandle,
-    providers: Vec<tray::ProviderStatus>,
-    trial_offered: Option<bool>,
-) -> Result<(), String> {
-    let _ = providers;
-    tauri::async_runtime::spawn_blocking(move || {
-        let now = chrono::Utc::now().timestamp_millis();
-        let projection = data_rules::for_app(
-            &app,
-            native_snapshot::display_snapshots(state::read_cache().as_deref()),
-            now,
-        );
-        let mut values = std::collections::BTreeMap::<String, f64>::new();
-        // A stale reading draws flat grey everywhere, so it never colours the
-        // tray; it only keeps the tooltip from saying there is no reading.
-        let mut stale_readings = false;
-        for row in projection.snapshots.into_iter().filter(|row| row.unit == "PERCENT") {
-            if data_rules::reason(&row, now) == Some("stale") {
-                stale_readings = true;
-                continue;
-            }
-            values
-                .entry(row.provider)
-                .and_modify(|value| *value = value.max(row.value))
-                .or_insert(row.value);
-        }
-        tray::update(
-            &app,
-            values
-                .into_iter()
-                .map(|(provider, value)| tray::ProviderStatus {
-                    provider,
-                    usage_percent: Some(value),
-                })
-                .collect(),
-            trial_offered.unwrap_or(true),
-            stale_readings,
-            // The menu lists providers in the order the window shows them.
-            &app.state::<provider_order::OrderStore>().read(),
-        )
-    }).await.map_err(|e| e.to_string())?
-}
-
-/// Open one of the two hub destinations the tray menu names.
-///
-/// The addresses are constants in `tray.rs`, so a menu click can never carry
-/// one in from anywhere else.
-fn open_hub(app: &AppHandle, url: &str) {
-    use tauri_plugin_opener::OpenerExt as _;
-    let _ = app.opener().open_url(url, None::<&str>);
-}
-
-fn show_window(app: &AppHandle) {
+fn show_window<R: Runtime>(app: &AppHandle<R>) {
     if let Some(window) = app.get_webview_window("main") {
         let _ = window.show();
         let _ = window.unminimize();
@@ -210,9 +120,8 @@ pub(crate) fn app_context<R: tauri::Runtime>() -> tauri::Context<R> {
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    /* Before anything reads PATH or starts a thread: detection scans while
-    the builder below is assembled (2.1.7). */
-    #[cfg(target_os = "macos")]
+    /* First, because the scan for installed tools waits for its answer. */
+    #[cfg(all(target_os = "macos", not(test)))]
     host::import_login_path();
     tauri::Builder::default()
         /* One running copy (2.1.6), registered first, so a second launch
@@ -248,27 +157,21 @@ pub fn run() {
         .manage(opencode_oauth::OpencodeOauthRuntime::default())
         .manage(gemini_cli_oauth::GeminiCliOauthRuntime::default())
         .manage(collector_runtime::CollectorRuntime::default())
-        .manage(data_rules::ConnectionIdentities::default())
         .manage(request_policy::RequestPolicy::at_state_directory())
+        .manage(desktop_view::DesktopView::default())
         .manage(updates::PendingUpdate::default())
         .manage(notifications::NotificationState::default())
         .manage(pairing::PairingRuntime::default())
         .plugin(tauri_plugin_updater::Builder::new().build())
-        .plugin(tauri_plugin_notification::init())
         .plugin(tauri_plugin_opener::init())
         .plugin(activity::init())
         .plugin(rail::init())
-        .plugin(providers_plugin::init())
         .invoke_handler(tauri::generate_handler![
             read_cache,
-            connection_flags,
-            read_manual,
-            state_directory,
             cli_config::terminal_captions,
             cli_config::set_terminal_captions,
             cli_config::terminal_runtime_status,
             terminal_setup::run_terminal_setup,
-            set_tray_status,
             provider_order::provider_order,
             provider_order::set_provider_order,
             api_spend::api_spend_status,
@@ -284,10 +187,8 @@ pub fn run() {
             commands::refresh_home,
             commands::disabled_providers,
             commands::set_provider_enabled,
-            commands::collector_status,
             commands::disconnect_provider,
             commands::list_connections,
-            commands::update_connection,
             commands::reconcile_connection_plan,
             commands::set_connection_paused,
             commands::detect_local_tools,
@@ -303,18 +204,17 @@ pub fn run() {
             codex_device_login::codex_device_login_status,
             codex_device_login::codex_device_login_cancel,
             account::account_status,
-            account::account_email,
+            account::account_email_code,
+            account::account_cancel_login,
+            account::account_email_verify,
             account::account_oauth,
             account::account_oauth_reopen,
             account::account_set_sync,
             account::account_logout,
-            account::account_sync_snapshot,
             account::account_sync_configured_snapshot,
             pro::pro_status,
             pro::pro_refresh,
             pro::pro_service,
-            pro::pro_sync_agent_context,
-            pro::pro_sync_hosted,
             pro::pro_disconnect,
             pro::pro_checkout_url,
             pro::pro_portal_url,
@@ -325,9 +225,6 @@ pub fn run() {
             pairing::pairing_cancel,
             pairing::devices_list,
             pairing::device_revoke,
-            notifications::notification_gate,
-            notifications::evaluate_notifications,
-            notifications::notification_events,
             notifications::notification_settings,
             notifications::set_notification_settings,
             updates::check_for_update,
@@ -341,6 +238,8 @@ pub fn run() {
             that brings the window back. */
             let directory = state::state_directory();
             let after_update = autostart::take_update_mark(directory.as_deref());
+            let updated = after_update.is_some();
+            app.state::<updates::PendingUpdate>().set_failed(after_update);
             /* Start at sign in (2.1.6): the OS entry starts the tray only. */
             let start = autostart::Autostart::new(directory, autostart::os_login_item());
             let _ = start.at_launch();
@@ -348,8 +247,54 @@ pub fn run() {
             let args: Vec<String> = std::env::args_os()
                 .map(|arg| arg.to_string_lossy().into_owned())
                 .collect();
+            let initial = tray::view(Vec::new()).expect("an empty tray view is valid");
+            let menu = tray::menu(app.handle(), &initial)?;
+            let icon = tray::icon(&initial)?;
+
+            TrayIconBuilder::with_id(tray::ID)
+                .icon(icon)
+                .icon_as_template(false)
+                .menu(&menu)
+                .tooltip("OpenLimiter")
+                /* The left click opens the window. Only the right click opens
+                the menu, which is what a tray icon does on Windows. */
+                .show_menu_on_left_click(false)
+                .on_menu_event(|app, event| match event.id.as_ref() {
+                    "open" => show_window(app),
+                    "install-update" => {
+                        let app = app.clone();
+                        tauri::async_runtime::spawn(async move {
+                            // The failure is on the Update button in the window.
+                            if updates::install_pending(&app).await.is_err() {
+                                show_window(&app);
+                            }
+                        });
+                    }
+                    "refresh" => {
+                        collector_runtime::refresh_all(app.clone());
+                    }
+                    "trial" => open_trial(app, |url| {
+                        use tauri_plugin_opener::OpenerExt as _;
+                        app.opener().open_url(url, None::<&str>)
+                    }),
+                    "phone" => open_phone_panel(app),
+                    "quit" => app.exit(0),
+                    _ => {}
+                })
+                .on_tray_icon_event(|tray, event| {
+                    if let TrayIconEvent::Click {
+                        button: MouseButton::Left,
+                        button_state: MouseButtonState::Up,
+                        ..
+                    } = event
+                    {
+                        show_window(tray.app_handle());
+                    }
+                })
+                .build(app)?;
+            desktop_view::start(app.handle().clone());
             let kept = app.state::<autostart::SecondLaunch>().open();
-            if kept || autostart::starts_visible(&args, after_update) {
+            if kept || autostart::starts_visible(&args, updated) {
                 show_window(app.handle());
             }
             /* The full collector outlives every window. Its schedule, reads,
@@ -369,7 +314,6 @@ pub fn run() {
                         .state::<provider_detection::DetectionStore>()
                         .rescan_due(false, std::time::Duration::ZERO);
                     // The fresh scan applies the moment it lands, hidden panel included.
-                    use tauri::Emitter;
                     let _ = worker.emit(collector_runtime::COLLECTOR_UPDATED_EVENT, ());
                     startup_cleanup::run(&worker);
                 })
@@ -379,49 +323,10 @@ pub fn run() {
                 provider_detection::spawn_rescans(startup);
             });
             api_spend::spawn_polling(app.handle().clone());
-            account::spawn_sync();
+            account::spawn_sync(app.handle().clone());
             pro::spawn_silent_refresh();
             #[cfg(windows)]
             cli_config::spawn_runtime_sweep();
-            let initial = tray::view(Vec::new()).expect("an empty tray view is valid");
-            let menu = tray::menu(app.handle(), &initial)?;
-            let icon = tray::icon(&initial)?;
-
-            TrayIconBuilder::with_id(tray::ID)
-                .icon(icon)
-                .icon_as_template(false)
-                .menu(&menu)
-                .tooltip("OpenLimiter")
-                /* The left click opens the window. Only the right click opens
-                the menu, which is what a tray icon does on Windows. */
-                .show_menu_on_left_click(false)
-                .on_menu_event(|app, event| match event.id.as_ref() {
-                    "open" => show_window(app),
-                    "install-update" => {
-                        let app = app.clone();
-                        tauri::async_runtime::spawn(async move {
-                            let _ = updates::install_pending(&app).await;
-                        });
-                    }
-                    "refresh" => {
-                        collector_runtime::refresh_all(app.clone());
-                    }
-                    "trial" => open_hub(app, tray::TRIAL_URL),
-                    "phone" => open_hub(app, tray::PAIR_URL),
-                    "quit" => app.exit(0),
-                    _ => {}
-                })
-                .on_tray_icon_event(|tray, event| {
-                    if let TrayIconEvent::Click {
-                        button: MouseButton::Left,
-                        button_state: MouseButtonState::Up,
-                        ..
-                    } = event
-                    {
-                        show_window(tray.app_handle());
-                    }
-                })
-                .build(app)?;
             Ok(())
         })
         .on_window_event(|window, event| {
@@ -481,6 +386,33 @@ pub fn run() {
 }
 #[cfg(test)]
 mod differential_tests;
+
+/// What a press in the tray menu leaves for the window.
+#[cfg(test)]
+mod tray_item_tests {
+    use super::*;
+    use std::sync::{Arc, Mutex};
+
+    #[test]
+    fn the_phone_item_opens_the_panel_here_and_a_refused_browser_is_said() {
+        let app = tauri::test::mock_builder()
+            .build(tauri::generate_context!(test = true))
+            .unwrap();
+        let heard = Arc::new(Mutex::new(Vec::new()));
+        for name in ["open-phone-panel", "trial-page-refused"] {
+            let heard = heard.clone();
+            tauri::Listener::listen_any(&app, name, move |_| heard.lock().unwrap().push(name));
+        }
+        open_phone_panel(app.handle());
+        assert_eq!(*heard.lock().unwrap(), ["open-phone-panel"]);
+        let mut opened = Vec::new();
+        open_trial(app.handle(), |url| { opened.push(url.to_string()); Ok::<(), ()>(()) });
+        assert_eq!(heard.lock().unwrap().len(), 1, "an open that worked says nothing");
+        open_trial(app.handle(), |url| { opened.push(url.to_string()); Err(()) });
+        assert_eq!(*heard.lock().unwrap(), ["open-phone-panel", "trial-page-refused"]);
+        assert_eq!(opened, [tray::TRIAL_URL, tray::TRIAL_URL]);
+    }
+}
 
 /// What a press on a link in the window meets, through the real permission
 /// files. An address outside the list is used, so no browser ever opens.

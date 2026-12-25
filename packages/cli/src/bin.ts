@@ -1,23 +1,29 @@
 #!/usr/bin/env node
-import { createInterface } from "node:readline/promises";
 import { HOOK_INPUT_MAX_BYTES } from "@openlimiter/adapters";
 import { runCli, runtimeDependencies } from "./cli.js";
 import { readStandardInputBuffer, readStandardInputText } from "./ingest.js";
-import {
-  decodeWrappedStatuslineCommand,
-  runStatuslineWrapper
-} from "./statusline-wrapper.js";
 
-async function promptChoice(question: string): Promise<string> {
-  if (!process.stdin.isTTY || !process.stdout.isTTY) return "";
+async function promptChoice(question: string, controller: AbortController | null): Promise<string | null> {
+  if (!process.stdin.isTTY || !process.stdout.isTTY || process.stdin.readableEnded || process.stdin.destroyed) return null;
+  const { createInterface } = await import("node:readline");
+  if (controller?.signal.aborted) return null;
   const interfaceHandle = createInterface({
     input: process.stdin,
     output: process.stdout
   });
+  const close = (): void => interfaceHandle.close();
   try {
-    return await interfaceHandle.question(question);
+    // Only an answered question can return an empty string. EOF is not Enter.
+    return await new Promise<string | null>(resolve => {
+      interfaceHandle.once("close", () => resolve(null));
+      interfaceHandle.once("error", close);
+      interfaceHandle.once("SIGINT", () => controller?.abort());
+      controller?.signal.addEventListener("abort", close, { once: true });
+      interfaceHandle.question(question, resolve);
+    });
   } finally {
-    interfaceHandle.close();
+    controller?.signal.removeEventListener("abort", close);
+    close();
   }
 }
 
@@ -33,35 +39,42 @@ async function promptChoice(question: string): Promise<string> {
  */
 const runtime = runtimeDependencies();
 
+let printed = false;
+function print(bytes: Buffer): Promise<void> {
+  printed = true;
+  return new Promise((resolve) => process.stdout.write(bytes, () => resolve()));
+}
+
 const argumentsList = process.argv.slice(2);
 // A host runs this on every redraw, with no limit of its own: a missing line beats a stuck process.
 // Ending with an error lets the launcher draw the line a person had before.
-if (argumentsList[0] === "statusline") setTimeout(() => process.exit(process.stdout.bytesWritten ? 0 : 1), 5_000).unref();
+if (argumentsList[0] === "statusline") setTimeout(() => process.exit(printed ? 0 : 1), 5_000).unref();
 const wrapIndex = argumentsList.indexOf("--wrap");
-const wrapperRequested = argumentsList[0] === "statusline" && wrapIndex !== -1;
-const wrapped = wrapperRequested
-  ? decodeWrappedStatuslineCommand(argumentsList[wrapIndex + 1] ?? "")
-  : null;
+const wrapper = argumentsList[0] === "statusline" && wrapIndex !== -1
+  ? await import("./statusline-wrapper.js") : null;
+const wrapped = wrapper?.decodeWrappedStatuslineCommand(argumentsList[wrapIndex + 1] ?? "");
 
-if (wrapperRequested && wrapped === null) {
+if (wrapped === null) {
   /* A damaged wrapper command must fail invisibly, never fall through to the
      OpenLimiter renderer and replace the user's visible status line. */
   process.exitCode = 0;
-} else if (wrapped !== null) {
+} else if (wrapper && wrapped !== undefined) {
   const hostIndex = argumentsList.indexOf("--host");
   const hostArgs = hostIndex !== -1 && argumentsList[hostIndex + 1]
     ? ["--host", argumentsList[hostIndex + 1]!]
     : [];
   const payload = await readStandardInputBuffer();
-  const result = await runStatuslineWrapper(payload, wrapped, {
+  const result = await wrapper.runStatuslineWrapper(payload, wrapped, {
+    host: hostArgs[1] ?? "claude",
+    print,
     ingest: async (buffer) => {
       await runCli(["statusline", ...hostArgs], {
         ...runtime,
+        emit: () => undefined,
         readStandardInput: async () => buffer.toString("utf8")
       });
     }
   });
-  if (result.stdout.length > 0) process.stdout.write(result.stdout);
   if (result.stderr.length > 0) process.stderr.write(result.stderr);
   // The person's own command ran, however it ended: an error here would make the launcher run it once more.
   process.exitCode = 0;
@@ -80,7 +93,8 @@ if (wrapperRequested && wrapped === null) {
   if (controller !== null) process.on("SIGINT", onInterrupt);
   const result = await runCli(argumentsList, {
     ...runtime,
-    promptChoice,
+    ...(argumentsList[0] === "statusline" ? { emit: (line: string) => print(Buffer.from(line + "\n")) } : {}),
+    promptChoice: question => promptChoice(question, controller),
     interactive: process.stdin.isTTY === true && process.stdout.isTTY === true,
     ...(controller === null ? {} : { interruptSignal: controller.signal }),
     readStandardInput: async (signal) => argumentsList[0] === "event"

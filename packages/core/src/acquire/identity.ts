@@ -16,6 +16,7 @@
 
 /** The published version this build identifies as. */
 import { createHash } from "node:crypto";
+import { LOGIN_TOOL_NAMES } from "../provider-presentation.js";
 import type { ProviderCode } from "../types.js";
 
 export const ACQUISITION_CLIENT_VERSION = "2.1.15";
@@ -58,11 +59,15 @@ function field(value: unknown, names: readonly string[]): string | null {
   return null;
 }
 
-export function jwtIdentity(token: string): string | null {
+export function jwtIdentity(token: string, provider?: ProviderCode): string | null {
   try {
     const parts = token.split(".");
     if (parts.length !== 3 || token.length > 4096) return null;
     const claims: unknown = JSON.parse(Buffer.from(parts[1]!, "base64url").toString("utf8"));
+    if (provider && Object.hasOwn(LOGIN_TOOL_NAMES, provider)) {
+      const subject = field(claims, ["sub"]);
+      if (subject !== null) return subject;
+    }
     return field(claims, ["chatgpt_account_id", "account_id", "accountId", "organization_id", "organizationId"])
       ?? field(claims, ["sub", "user_id", "userId"]);
   } catch { return null; }
@@ -90,6 +95,6 @@ export function credentialIdentityMaterial(container: unknown, root: unknown, se
 }
 
 export function acquisitionAccountId(provider: ProviderCode, credential: { accountId: string | null; secret: string; identityMaterial?: string | null; origin?: string }): string {
-  if (provider === "ANTIGRAVITY" && credential.origin === "vendor_store") return opaqueAccountId(provider, PROVIDER_SINGLETON_MATERIAL);
-  return opaqueAccountId(provider, credential.identityMaterial ?? credential.accountId ?? jwtIdentity(credential.secret) ?? PROVIDER_SINGLETON_MATERIAL);
+  if (provider === "COPILOT" || provider === "KIRO" || (provider === "ANTIGRAVITY" && credential.origin === "vendor_store")) return opaqueAccountId(provider, PROVIDER_SINGLETON_MATERIAL);
+  return opaqueAccountId(provider, credential.identityMaterial ?? credential.accountId ?? jwtIdentity(credential.secret, provider) ?? PROVIDER_SINGLETON_MATERIAL);
 }

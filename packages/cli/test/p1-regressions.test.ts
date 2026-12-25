@@ -102,18 +102,19 @@ describe("P1 audit regressions", () => {
     const result = await runCli(["setup"], {
       ...d, emit: (line) => emitted.push(line),
       detectedAgentInstallations: { codex: { version: "0.153.3", executable: "synthetic-codex", fileSize: 1, mtimeMilliseconds: 1 } },
-      promptChoice: async (question) => question.startsWith("Codex has") ? "" : "s",
+      promptChoice: async (question) => question.includes("Codex") ? "" : "n",
       codexDeviceLoginRunnerFactory: () => ({ start: async (home) => {
         managed = home;
         await writeFile(path.join(home, "auth.json"), JSON.stringify(credentialDocuments.codex));
-        return { nextLine: async () => "ABCD1234 https://auth.openai.com/device", finished: () => true, stop: () => undefined };
+        const lines = ["https://auth.openai.com/codex/device", "ABCD-1234"];
+        return { nextLine: async () => lines.shift() ?? null, finished: () => true, stop: () => undefined };
       } })
     });
     expect(emitted).toContain("Codex: signed in.");
     expect(managed).not.toBe("");
     const found = await readAcquisitionCredential("CODEX", { stateDirectory: d.stateDirectory!, homeDirectory: d.homeDirectory, environment: {}, platform: "linux", now: NOW });
     expect(found.ok).toBe(true);
-    const cache = await readSnapshotCache(d.stateDirectory);
+    const cache = await readSnapshotCache(d.stateDirectory, undefined, [], Date.parse(NOW));
     expect(cache.ok && cache.snapshots.some((snapshot) => snapshot.provider === "CODEX")).toBe(true);
     const invalid = path.join(d.stateDirectory!, "accounts", "codex", "invalid");
     await mkdir(invalid, { recursive: true });
@@ -133,7 +134,7 @@ describe("P1 audit regressions", () => {
       spawnDetached: (_exe, args) => calls.push([...args]),
       readStandardInput: async () => JSON.stringify(claudeFixture(NOW))
     });
-    const cache = await readSnapshotCache(d.stateDirectory);
+    const cache = await readSnapshotCache(d.stateDirectory, undefined, [], Date.parse(NOW));
     expect(cache.ok && cache.snapshots.some((snapshot) => snapshot.provider === "CLAUDE" && snapshot.observedAt === NOW)).toBe(true);
     expect(calls).toHaveLength(1);
   });
@@ -149,31 +150,27 @@ describe("P1 audit regressions", () => {
       const body = recordedResponses(NOW)[request.endpoint];
       return { status: body === undefined ? 404 : 200, body: JSON.stringify(body ?? {}), retryAfterSeconds: null };
     };
-    let accepted = false;
-    const result = await runCli(["setup"], { ...d, emit: (line) => emitted.push(line),
+    const result = await runCli(["setup"], { ...d,
+      detectedAgentInstallations: { ...d.detectedAgentInstallations,
+        claude: { version: "2.1.257", executable: "fixture", fileSize: 1, mtimeMilliseconds: 1 } },
+      emit: (line) => { emitted.push(line); timeline.push(line); },
       promptChoice: async (question) => {
         timeline.push("prompt:" + question);
-        if (question === "Enter to accept: ") {
-          expect(emitted.some((line) => line.startsWith("codex:"))).toBe(true);
-          accepted = true;
-        }
-        return question.startsWith("claude: Enter to install") ? "" : "s";
+        return question.includes("recommended") ? "1" : "n";
       }
     });
-    expect(accepted).toBe(true);
     expect(await readFile(path.join(d.homeDirectory, ".claude", "settings.json"), "utf8")).toContain("openlimiter");
     const output = [...emitted, result.stdout].filter(Boolean).join("\n");
-    expect(output.match(/^1\. Sign in$/gm)?.length).toBe(1);
-    expect(output.match(/^2\. Connect$/gm)?.length).toBe(1);
-    expect(output.match(/^3\. Show bars in$/gm)?.length).toBe(1);
-    expect(output.match(/^CODEX/gm)?.length).toBe(1);
-    expect(timeline.findIndex((entry) => entry === "acquire:codex_usage")).toBeGreaterThan(
-      timeline.findIndex((entry) => entry === "prompt:Enter to accept: ")
-    );
-    expect(timeline.findIndex((entry) => entry.startsWith("prompt:claude: Enter to install"))).toBeGreaterThan(
-      timeline.findIndex((entry) => entry === "acquire:codex_usage")
-    );
-    const cache = await readSnapshotCache(d.stateDirectory);
+    expect(output.match(/^Looking for your AI tools$/gm)?.length).toBe(1);
+    expect(output.match(/^1\. Claude Code/gm)?.length).toBe(1);
+    expect(output.match(/on your phone/gm)?.length).toBe(1);
+    expect(output.match(/^Codex$/gm)?.length).toBe(1);
+    const acquired = timeline.indexOf("acquire:codex_usage");
+    const block = timeline.findIndex(entry => entry.startsWith("Codex\n"));
+    expect(acquired).toBeGreaterThan(0);
+    expect(block).toBeGreaterThan(acquired);
+    expect(timeline.findIndex(entry => entry.startsWith("prompt:"))).toBeGreaterThan(block);
+    const cache = await readSnapshotCache(d.stateDirectory, undefined, [], Date.parse(NOW));
     expect(cache.ok && cache.snapshots.length > 0).toBe(true);
   }, 20_000);
 

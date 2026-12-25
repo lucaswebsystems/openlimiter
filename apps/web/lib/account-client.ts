@@ -1,7 +1,11 @@
-import { createClient, type Session, type SupabaseClient } from "@supabase/supabase-js";
+import { createClient, type Session, type SupabaseClient } from "@/lib/account-sdk";
 import { SUPABASE_ANON_KEY, SUPABASE_URL } from "@/lib/pro";
-import { endPhoneSession } from "./phone-session";
-import { authStorageKey, KEEP_SIGNED_IN_KEY, localStore, type SessionStore } from "./account-storage";
+import { releasePhonePush } from "./pro-notifications";
+import { endPhoneSession, PHONE_DISABLED_KEY, PHONE_REVISION_KEY } from "./phone-marker";
+import { accountCallback, authStorageKey, KEEP_SIGNED_IN_KEY, localStore, rejectedSignInLinks, rememberSentAddress, sessionStore, WEB_SYNC_KEY, writeKeepSignedIn, type SessionStore } from "./account-storage";
+import { cliReturnPath } from "./cli-login";
+import { CODE_EMAIL } from "./sign-in";
+import { THEME_STORAGE_KEY } from "./theme";
 
 export {
   authStorageKey, KEEP_SIGNED_IN_KEY, KEEP_SIGNED_IN_DEFAULT, readKeepSignedIn, writeKeepSignedIn, type SessionStore,
@@ -59,16 +63,6 @@ export interface EnumerableStore extends SessionStore {
   key: (index: number) => string | null;
 }
 
-function sessionStore(): Storage | null {
-  if (typeof window === "undefined") return null;
-  try {
-    return window.sessionStorage;
-  } catch {
-    /* Same answer, same reason. */
-    return null;
-  }
-}
-
 /**
  * Everything one session occupies, named by the one prefix it all hangs off.
  *
@@ -89,16 +83,16 @@ export function authStoragePrefix(url: string = SUPABASE_URL): string | null {
 }
 
 /** Every key in a store that belongs to this project's session. */
-export function sessionKeysIn(store: EnumerableStore | null, prefix: string | null): string[] {
-  if (store === null || prefix === null || prefix === "") return [];
+function sessionKeysIn(store: EnumerableStore, prefix: string): string[] | null {
   const keys: string[] = [];
   try {
     for (let index = 0; index < store.length; index += 1) {
       const key = store.key(index);
-      if (key !== null && key.startsWith(prefix)) keys.push(key);
+      if (key === null) return null;
+      if (key.startsWith(prefix)) keys.push(key);
     }
   } catch {
-    return [];
+    return null;
   }
   return keys;
 }
@@ -124,11 +118,10 @@ export function moveAuthSession(
   to: SessionStore | null,
   prefix: string | null,
 ): MoveOutcome {
-  if (from === null || to === null || from === to || prefix === null || prefix === "") {
-    return { ok: true, moved: 0 };
-  }
+  if (from === null || to === null || from === to || !prefix) return { ok: false };
 
   const keys = sessionKeysIn(from, prefix);
+  if (keys === null) return { ok: false };
   if (keys.length === 0) return { ok: true, moved: 0 };
 
   const carried: [string, string][] = [];
@@ -151,7 +144,7 @@ export function moveAuthSession(
   try {
     for (const key of keys) {
       const value = from.getItem(key);
-      if (value === null) continue;
+      if (value === null) return { ok: false };
       carried.push([key, value]);
       displaced.set(key, to.getItem(key));
     }
@@ -165,7 +158,10 @@ export function moveAuthSession(
   }
 
   try {
-    for (const [key] of carried) from.removeItem(key);
+    for (const [key] of carried) {
+      from.removeItem(key);
+      if (from.getItem(key) !== null) throw new Error("removal refused");
+    }
   } catch {
     /* A source that will not let go would leave the session readable in a
        store the reader asked to be free of it, so the move is undone whole. */
@@ -188,10 +184,16 @@ export function applyKeepSignedIn(keep: boolean): boolean {
   const local = localStore();
   const session = sessionStore();
   const prefix = authStoragePrefix();
-  const outcome = keep
-    ? moveAuthSession(session, local, prefix)
-    : moveAuthSession(local, session, prefix);
-  return outcome.ok;
+  if (!local || !session) return false;
+  try {
+    const previous = local.getItem(KEEP_SIGNED_IN_KEY);
+    // The next visit must find the session where this visit left it.
+    if (writeKeepSignedIn(keep, local) &&
+        moveAuthSession(keep ? session : local, keep ? local : session, prefix).ok) return true;
+    if (previous === null) local.removeItem(KEEP_SIGNED_IN_KEY);
+    else local.setItem(KEEP_SIGNED_IN_KEY, previous);
+  } catch { /* Keep the original client on a refused store. */ }
+  return false;
 }
 
 /**
@@ -226,26 +228,29 @@ export async function resumeAccountClient(client: SupabaseClient | null): Promis
  * browser with storage switched off signs in for as long as the tab lives and
  * never crashes the route on the way.
  */
-export function sessionStorageAdapter(keep: boolean): SessionStore {
+export function sessionStorageAdapter(keep: boolean, channel?: string): SessionStore {
   const pick = (): Storage | null => (keep ? localStore() : sessionStore());
+  // The SDK also names its broadcast channel with this key. Only the stored keys survive a reload.
+  const prefix = channel && authStorageKey();
+  const stored = (key: string) => channel && prefix ? key.replace(channel, prefix) : key;
   return {
     getItem: (key) => {
       try {
-        return pick()?.getItem(key) ?? null;
+        return pick()?.getItem(stored(key)) ?? null;
       } catch {
         return null;
       }
     },
     setItem: (key, value) => {
       try {
-        pick()?.setItem(key, value);
+        pick()?.setItem(stored(key), value);
       } catch {
         /* The session stays in memory for this page. */
       }
     },
     removeItem: (key) => {
       try {
-        pick()?.removeItem(key);
+        pick()?.removeItem(stored(key));
       } catch {
         /* Nothing to remove from a store that will not answer. */
       }
@@ -253,110 +258,148 @@ export function sessionStorageAdapter(keep: boolean): SessionStore {
   };
 }
 
-/** Remove the departing identity from both stores, keeping only a newly accepted session. */
-export function clearPrivateSessionState(next: Session | null = null): void {
-  const prefix = authStoragePrefix();
-  for (const store of [localStore(), sessionStore()]) {
-    if (!store) continue;
-    try {
-      const keys = Array.from({ length: store.length }, (_, index) => store.key(index));
-      for (const key of keys) {
-        if (!key || key === KEEP_SIGNED_IN_KEY || key.startsWith("openlimiter-phone-renew:")) continue;
-        if (prefix && key.startsWith(prefix)) {
-          // Supabase persists the new account before delivering SIGNED_IN.
-          if (next && key === prefix) {
-            try {
-              if (JSON.parse(store.getItem(key) ?? "null")?.user?.id === next.user.id) continue;
-            } catch { /* Invalid storage belongs to neither account. */ }
-          }
-          store.removeItem(key);
-        } else if (key.startsWith("openlimiter-")) store.removeItem(key);
-      }
-    } catch { /* A refused store cannot be read by this page either. */ }
-  }
+/** Remove the departing identity from both stores, keeping a newly accepted session and what names no account. */
+export function clearPrivateSessionState(next: Session | null = null, departing?: string): boolean {
   void endPhoneSession();
+  return clearPrivateStorage(next, departing);
 }
 
-/** Same origin destinations only; pairing fragments never travel to an auth server. */
+export function clearPrivateStorage(next: Session | null, departing?: string): boolean {
+  const prefix = authStoragePrefix();
+  let cleared = true;
+  for (const store of [localStore(), sessionStore()]) {
+    if (!store) { cleared = false; continue; }
+    try {
+      // The other store can belong to a separate login.
+      const saved = (key: string) => {
+        const value = store.getItem(key);
+        try { return value && JSON.parse(value); }
+        catch { return null; }
+      };
+      const owner = prefix && saved(prefix)?.user?.id;
+      const otherLogin = owner && owner !== departing && owner !== next?.user.id;
+      const keys = Array.from({ length: store.length }, (_, index) => store.key(index));
+      for (const key of keys) {
+        if (!key) { cleared = false; continue; }
+        if (key === KEEP_SIGNED_IN_KEY || key === WEB_SYNC_KEY || key === THEME_STORAGE_KEY || key === PHONE_DISABLED_KEY ||
+            key === PHONE_REVISION_KEY || key.startsWith("openlimiter-phone-renew:")) continue;
+        if (next && key === prefix && owner === next.user.id) continue;
+        if (!(prefix && key.startsWith(prefix)) && !key.startsWith("openlimiter-")) continue;
+        try {
+          if (departing) {
+            const id = /^openlimiter-(?:onboarded-|card-order-v1:user:)(.+)$/u.exec(key)?.[1] ??
+              (key.startsWith("openlimiter-") && saved(key)?.owner);
+            if (id ? id !== departing : otherLogin) continue;
+          }
+          store.removeItem(key);
+          if (store.getItem(key) !== null) cleared = false;
+        } catch { cleared = false; }
+      }
+    } catch { cleared = false; }
+  }
+  return cleared;
+}
+
+/**
+ * The one rule for where a provider comes back to. Only the paths the auth
+ * service already allows; any other page is remembered as an intent (lib/pending-intent.ts).
+ * Pairing fragments never travel to an auth server.
+ */
 export function accountReturnDestination(href: string): string {
   const url = new URL(href);
-  if (url.pathname === "/app/cli") {
-    const code = (url.searchParams.get("code") ?? "").replace(/[\s-]/gu, "").toUpperCase();
-    return `/app/cli${/^[A-Z0-9]{8}$/u.test(code) ? `?code=${code}` : ""}`;
-  }
+  if (url.pathname === "/app/cli") return cliReturnPath(url.searchParams);
   if (url.pathname === "/app/pair") return "/app/pair";
   return url.pathname === "/app" && url.searchParams.get("trial") === "1" ? "/app?trial=1" : "/app";
 }
 
-function accountRedirect(proposed?: string): string {
-  const current = accountReturnDestination(window.location.href);
-  if (proposed) {
-    try {
-      const url = new URL(proposed, window.location.origin);
-      const candidate = accountReturnDestination(url.href);
-      // The CLI removes its code from the address bar before asking for auth.
-      // Keep the validated destination its pending intent adapter already supplied.
-      if (url.origin === window.location.origin &&
-          (current === "/app" || (url.pathname === current.split("?")[0] && candidate.length >= current.length))) {
-        return window.location.origin + candidate;
-      }
-    } catch { /* Fall back to this page, never an untrusted redirect. */ }
-  }
-  return window.location.origin + current;
+function accountRedirect(): string {
+  return window.location.origin + accountReturnDestination(window.location.href);
 }
 
 /**
  * One account client, built around the answer to the switch.
  *
  * It is the same client the hub reads synced usage with, so there is one
- * session on this surface rather than one per concern. The storage key is
- * passed rather than left to the default, and it is the value the default
- * would have produced, so no existing session is orphaned and the move above
- * has an exact prefix to work with. A deployment with no hosted address builds
+ * session on this surface rather than one per concern. The adapter keeps the
+ * original keys even when each tab has its own channel, so existing sessions
+ * and pending sign ins survive. A deployment with no hosted address builds
  * nothing and says so by returning null, which is the state the sign in card
  * already draws.
  */
 export function createAccountClient(keep: boolean): SupabaseClient | null {
   if (SUPABASE_URL === "" || SUPABASE_ANON_KEY === "") return null;
   const storageKey = authStorageKey();
+  const callback = accountCallback();
+  const channel = !keep && storageKey ? crypto.randomUUID() : undefined;
+  const storage = sessionStorageAdapter(keep, channel);
   const client = createClient(SUPABASE_URL, SUPABASE_ANON_KEY, {
-    global: { fetch: (input, init) => fetch(input, { ...init, cache: "no-store" }) },
-    auth: {
-      persistSession: true,
-      autoRefreshToken: true,
-      detectSessionInUrl: true,
-      storage: sessionStorageAdapter(keep),
-      ...(storageKey === null ? {} : { storageKey }),
-    },
+    fetch: (input, init) => fetch(input, { ...init, cache: "no-store" }),
+    persistSession: true,
+    autoRefreshToken: true,
+    flowType: "pkce",
+    // A function here only gates implicit callbacks. The SDK checks PKCE separately.
+    detectSessionInUrl: callback === "pkce",
+    storage,
+    ...(storageKey === null ? {} : { storageKey: channel ?? storageKey }),
   });
-  // Preserve the requested page even when a sign in component supplies /app.
+  if (callback) {
+    // A missing verifier is silently skipped. Only a successful exchange removes the code.
+    void client.auth.initialize().then(() => {
+      if (!accountCallback()) return;
+      const url = new URL(window.location.href);
+      const answer = (key: string) => url.searchParams.get(key) ?? new URLSearchParams(url.hash.slice(1)).get(key);
+      // Pressing Cancel at the provider is no broken link and needs no explanation.
+      if (answer("error") !== "access_denied" || answer("error_code") === "otp_expired") rejectedSignInLinks.add(client);
+      url.hash = "";
+      for (const key of ["code", "sb_flow_id", "error", "error_code", "error_description"]) url.searchParams.delete(key);
+      try { window.history.replaceState(window.history.state, "", url); }
+      catch { /* Still offer another link if history is unavailable. */ }
+    });
+  }
+  // No caller chooses where a sign in comes back to.
   const oauth = client.auth.signInWithOAuth.bind(client.auth);
   client.auth.signInWithOAuth = (credentials) => {
-    return oauth({ ...credentials, options: { ...credentials.options,
-      redirectTo: accountRedirect(credentials.options?.redirectTo),
-    } });
+    return oauth({ ...credentials, options: { ...credentials.options, redirectTo: accountRedirect() } });
   };
   const otp = client.auth.signInWithOtp.bind(client.auth);
-  client.auth.signInWithOtp = (credentials) => {
-    if (!("email" in credentials)) return otp(credentials);
-    return otp({ ...credentials, options: { ...credentials.options,
-      emailRedirectTo: accountRedirect(credentials.options?.emailRedirectTo),
-    } });
-  };
+  client.auth.signInWithOtp = (credentials) => "email" in credentials
+    ? otp({ ...credentials, options: { ...credentials.options, emailRedirectTo: CODE_EMAIL } }) : otp(credentials);
   let current: Session | null = null;
+  const signOut = client.auth.signOut.bind(client.auth);
+  let signingOut: ReturnType<typeof signOut> | undefined;
+  client.auth.signOut = (options) => {
+    if (options?.scope === "others") return signOut(options);
+    if (signingOut) return signingOut;
+    const departing = current;
+    if (departing) releasePhonePush(departing);
+    current = null;
+    // Fence phone reads now, but leave the account token for revocation.
+    void endPhoneSession();
+    signingOut = signOut(options).finally(() => {
+      clearPrivateStorage(current, departing?.user.id);
+      signingOut = undefined;
+    });
+    return signingOut;
+  };
   client.auth.onAuthStateChange((event, session) => {
+    if (session) {
+      rejectedSignInLinks.delete(client);
+      rememberSentAddress(null);
+    }
     const departing = current;
     current = session;
-    if (event === "SIGNED_OUT") clearPrivateSessionState();
-    else if (departing && departing.user.id !== session?.user.id) {
+    if (departing?.user.id !== session?.user.id) releasePhonePush(departing, session);
+    if (event === "SIGNED_OUT") {
+      if (!signingOut && departing) clearPrivateSessionState(null, departing.user.id);
+    } else if (departing && departing.user.id !== session?.user.id) {
       void endPhoneSession();
       // SIGNED_IN has already replaced storage. Use the same revocation primitive
       // as auth.signOut with the retained departing token, leaving the new login intact.
       // Defer until all auth listeners have invalidated their displayed results.
-      const cleanup = Promise.resolve().then(() => client.auth.admin.signOut(departing.access_token))
+      const cleanup = Promise.resolve().then(() => client.auth.admin.signOut(departing.access_token, "local"))
         .catch(() => { /* Local cleanup is required even when revocation fails. */ })
         .then(() => {
-          clearPrivateSessionState(current);
+          clearPrivateStorage(current, departing.user.id);
           if (accountCleanup.get(client) === cleanup) accountCleanup.delete(client);
         });
       accountCleanup.set(client, cleanup);

@@ -1,23 +1,48 @@
+import { isDirectoryProvider, say } from "./names.js";
+
 export const CONFIGURED_PROVIDERS_STORAGE_KEY =
   "openlimiter-configured-providers-v1";
 export const REMOVED_PROVIDERS_STORAGE_KEY = "openlimiter-removed-providers-v1";
 
-export function readRemovedProviders() {
+/* Native switches persist even if the webview cannot update its copy. */
+const session = new Map();
+function readList(key) {
+  if (session.has(key)) return [...session.get(key)];
   try {
-    const values = JSON.parse(window.localStorage.getItem(REMOVED_PROVIDERS_STORAGE_KEY) ?? "[]");
-    return Array.isArray(values) ? values.map(normalized).filter(Boolean) : [];
+    const values = JSON.parse(window.localStorage.getItem(key) ?? "[]");
+    return Array.isArray(values) ? [...new Set(values.map(normalized).filter(Boolean))] : [];
   } catch { return []; }
+}
+
+export function readRemovedProviders() {
+  return readList(REMOVED_PROVIDERS_STORAGE_KEY);
+}
+
+function saveList(key, values) {
+  try {
+    window.localStorage.setItem(key, JSON.stringify(values));
+    session.delete(key);
+  } catch {
+    session.set(key, values);
+  }
+}
+
+function publish(configured, removed) {
+  if (removed) saveList(REMOVED_PROVIDERS_STORAGE_KEY, removed);
+  saveList(CONFIGURED_PROVIDERS_STORAGE_KEY, configured);
+  window.dispatchEvent(new CustomEvent("openlimiter:providers-changed", { detail: { detected: removed === undefined } }));
+  return configured;
 }
 
 export function adoptDetectedProviders(detections) {
   const removed = readRemovedProviders();
+  const configured = new Set(readConfiguredProviders(removed));
+  const before = configured.size;
   for (const entry of detections?.providers ?? []) {
     const provider = normalized(entry.provider_id);
-    if (entry.state === "present" && provider && !removed.includes(provider) && !isProviderConfigured(provider)) {
-      configureProvider(provider);
-    }
+    if (entry.state === "present" && provider && !removed.includes(provider)) configured.add(provider);
   }
-  return readConfiguredProviders();
+  return configured.size === before ? [...configured] : publish([...configured]);
 }
 
 export function homeSelectionControl(provider, onChange, doc = document, persist = async () => ({ ok: true }), name = String(provider).replaceAll("-", " ")) {
@@ -35,7 +60,8 @@ export function homeSelectionControl(provider, onChange, doc = document, persist
   note.className = "provider-switch-note";
   note.setAttribute("role", "status");
   const paint = () => {
-    input.checked = isProviderConfigured(provider);
+    /* A saved connection can be enabled without a browser configuration. */
+    input.checked = !readRemovedProviders().includes(normalized(provider));
     input.setAttribute("aria-checked", String(input.checked));
   };
   let busy = false;
@@ -58,6 +84,7 @@ export function homeSelectionControl(provider, onChange, doc = document, persist
       if (!result?.ok) throw new Error("save_failed");
       if (enabled) configureProvider(provider);
       else unconfigureProvider(provider);
+      if (session.size) note.textContent = say("switchCopyFailed");
       paint();
       onChange();
     } catch {
@@ -72,33 +99,13 @@ export function homeSelectionControl(provider, onChange, doc = document, persist
   return label;
 }
 
-const ALLOWED = new Set([
-  "CLAUDE",
-  "OPENROUTER",
-  "CODEX",
-  "ANTIGRAVITY",
-  "GEMINI_CLI",
-  "OPENCODE",
-  "GROK",
-  "KIMI",
-  "CURSOR",
-]);
-
 function normalized(provider) {
   const code = String(provider ?? "").toUpperCase().replaceAll("-", "_");
-  return ALLOWED.has(code) ? code : null;
+  return isDirectoryProvider(code) ? code : null;
 }
 
-export function readConfiguredProviders() {
-  try {
-    const parsed = JSON.parse(
-      window.localStorage.getItem(CONFIGURED_PROVIDERS_STORAGE_KEY) ?? "[]",
-    );
-    if (!Array.isArray(parsed)) return [];
-    return [...new Set(parsed.map(normalized).filter((code) => code !== null))];
-  } catch {
-    return [];
-  }
+export function readConfiguredProviders(removed = readRemovedProviders()) {
+  return readList(CONFIGURED_PROVIDERS_STORAGE_KEY).filter((code) => !removed.includes(code));
 }
 
 export function isProviderConfigured(provider) {
@@ -109,18 +116,13 @@ export function isProviderConfigured(provider) {
 export function configureProvider(provider) {
   const code = normalized(provider);
   if (code === null) return readConfiguredProviders();
-  const next = [...new Set([...readConfiguredProviders(), code])];
-  try {
-    window.localStorage.setItem(REMOVED_PROVIDERS_STORAGE_KEY,
-      JSON.stringify(readRemovedProviders().filter((entry) => entry !== code)));
-    window.localStorage.setItem(
-      CONFIGURED_PROVIDERS_STORAGE_KEY,
-      JSON.stringify(next),
-    );
-  } catch {
-    return readConfiguredProviders();
+  const removed = readRemovedProviders();
+  const next = [...new Set([...readConfiguredProviders(removed), code])];
+  publish(next, removed.filter((entry) => entry !== code));
+  if (removed.includes(code) && session.has(REMOVED_PROVIDERS_STORAGE_KEY)) {
+    /* Do not migrate a stale removal back over a successful native enable. */
+    try { window.localStorage.removeItem(REMOVED_PROVIDERS_STORAGE_KEY); } catch { /* Storage denied. */ }
   }
-  window.dispatchEvent(new CustomEvent("openlimiter:providers-changed"));
   return next;
 }
 
@@ -128,16 +130,5 @@ export function unconfigureProvider(provider) {
   const code = normalized(provider);
   if (code === null) return readConfiguredProviders();
   const next = readConfiguredProviders().filter((entry) => entry !== code);
-  try {
-    window.localStorage.setItem(REMOVED_PROVIDERS_STORAGE_KEY,
-      JSON.stringify([...new Set([...readRemovedProviders(), code])]));
-    window.localStorage.setItem(
-      CONFIGURED_PROVIDERS_STORAGE_KEY,
-      JSON.stringify(next),
-    );
-  } catch {
-    return readConfiguredProviders();
-  }
-  window.dispatchEvent(new CustomEvent("openlimiter:providers-changed"));
-  return next;
+  return publish(next, [...new Set([...readRemovedProviders(), code])]);
 }

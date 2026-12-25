@@ -1,7 +1,20 @@
 import { createElement } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { DownloadChoice, detectedPlatform } from "@/components/download-choice";
 import { flush, render, type Mounted } from "./render";
+
+vi.mock("next-intl/server", async () => {
+  const { createTranslator } = await import("next-intl");
+  const messages = (await import("../messages/en.json")).default;
+  return {
+    setRequestLocale: () => undefined,
+    getTranslations: async (scope: "download" | { namespace: "meta" }) => createTranslator({
+      locale: "en", messages, namespace: typeof scope === "string" ? scope : scope.namespace,
+    }),
+  };
+});
+vi.mock("@/i18n/navigation", () => ({ Link: "a" }));
 
 const props = {
   windowsHref: "https://example.test/windows",
@@ -27,8 +40,8 @@ const props = {
     share: "Share this page",
     copy: "Copy link",
     copied: "Link copied",
-    source: "View source on GitHub",
-    sourceHref: "https://example.test/source",
+    onPhone: "On your phone",
+    onPhoneHref: "#phone-install",
   },
 };
 
@@ -58,6 +71,23 @@ afterEach(() => {
 });
 
 describe("download choice", () => {
+  it("renders one camera target on the server and both paths in each phone card", async () => {
+    const { default: DownloadPage } = await import("@/app/[locale]/download/page");
+    const page = await DownloadPage({ params: Promise.resolve({ locale: "en" }) });
+    const html = document.createElement("div");
+    html.innerHTML = renderToStaticMarkup(page);
+    const section = html.querySelector('section[aria-labelledby="phone-install"]')!;
+    expect(section.querySelectorAll("svg[role=img]")).toHaveLength(1);
+    expect(section.querySelector("svg")?.getAttribute("aria-label")).toContain("https://openlimiter.com/app");
+    expect(section.querySelector("script")).toBeNull();
+    for (const id of ["iphone", "android"]) {
+      const links = [...section.querySelectorAll(`#${id} a`)];
+      expect(links.map((link) => link.getAttribute("href"))).toEqual(["/app", "/app/pair"]);
+      expect(links[0]?.textContent).toMatch(/sign in/iu);
+      expect(links[1]?.textContent).toMatch(/code.*Pro/iu);
+    }
+  });
+
   it("distinguishes mobile, desktop and unknown platform signals", () => {
     expect(detectedPlatform({ platform: "MacIntel", userAgent: "Mozilla/5.0", maxTouchPoints: 5 })).toBe("mobile");
     expect(detectedPlatform({ platform: "Linux x86_64", userAgent: "Mozilla/5.0 Android", maxTouchPoints: 0 })).toBe("mobile");
@@ -112,7 +142,7 @@ describe("download choice", () => {
     mounted = render(createElement(DownloadChoice, props));
     expect(mounted.container.querySelectorAll("article")).toHaveLength(0);
     expect(mounted.container.querySelector("#mobile h2")?.textContent).toBe(props.mobile.title);
-    expect(mounted.container.querySelector(`a[href="${props.mobile.sourceHref}"]`)?.textContent).toContain(props.mobile.source);
+    expect(mounted.container.querySelector(`#mobile a[href="${props.mobile.onPhoneHref}"]`)?.textContent).toBe(props.mobile.onPhone);
     const button = mounted.container.querySelector<HTMLButtonElement>("#mobile button");
     expect(button?.textContent).toBe(props.mobile.share);
     button?.click();

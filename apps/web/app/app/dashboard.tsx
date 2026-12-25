@@ -1,17 +1,12 @@
 "use client";
 
 import Link from "next/link";
-import type { Session, SupabaseClient } from "@supabase/supabase-js";
-import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import {
-  buildProviderAccountRows,
-  dashboardView,
-  parseQuotaText,
-  sampleSnapshots,
-  type ProviderDirectoryRow,
-  type ProviderFailure,
-  type Snapshot,
-} from "./engine";
+import type { Session, SupabaseClient } from "@/lib/account-sdk";
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { useProviderRows } from "./use-provider-rows";
+import type { ProviderDirectoryRow } from "./engine/generated/ui/provider-connect";
+import type { Snapshot } from "./engine/generated/core/types";
+import { normalizeReadings } from "./engine/readings";
 import { InstallControl, type InstallControlHandle } from "./install";
 import {
   BackGlyph,
@@ -19,44 +14,57 @@ import {
   DemoBanner,
   HeaderStrip,
   Panel,
-  ProviderDirectory,
   ProviderRows,
-  observationAgeMinutes,
+  useObservationLabel,
   SettingsMenu,
   SkeletonRows,
 } from "./pieces";
-import { BarsEmpty, ConnectList } from "./connect";
-import { Onboarding } from "./onboarding";
-import { HeaderTrial, ProLockCard, TrialWizard } from "./trial";
 import PhoneButton, { type PhoneButtonHandle } from "./phone-button";
 import { SignInCard } from "@/components/sign-in-card";
 import { ThemeToggle } from "@/components/theme-toggle";
 import { SectionPanel } from "@/components/ui";
 import { NotificationBell, type AlertScope } from "./notification-bell";
 import {
+  ALERTS_DEEP_LINK_PARAM,
   CONFIGURATION_DEEP_LINK_PARAM,
   ONBOARDED_METADATA_KEY,
   TRIAL_DEEP_LINK_PARAM,
   hasOnboarded,
   openingView,
+  browserOnboarded,
+  profileOnboarded,
   rememberOnboarded,
+  wantsAlerts,
   wantsConfiguration,
   wantsTrial,
   type AccountProfile,
   type FlagStore,
   type HubView,
 } from "@/lib/onboarding";
-import { CloudMeterPanel, CloudSpendRows } from "./cloud-meter-panel";
 import { SyncedSpendRows } from "./synced-spend-rows";
 import { clearIntent, pendingIntent, rememberIntent } from "@/lib/pending-intent";
-import { proAccessState } from "@/lib/pro";
-import { offersTrial } from "@/lib/pro-trial";
-import { createAccountSessionRuntime } from "@/lib/session-runtime";
+import { callProFunction, proAccessState } from "@/lib/pro";
+import { locksPro, offersTrial } from "@/lib/pro-trial";
+import type { AccountSessionRuntime } from "@/lib/session-runtime";
+import { clearAccountBars, openingAccountState } from "@/lib/account-bars";
+import { returningToAccount } from "@/lib/account-storage";
+import { localePath } from "@/i18n/routing";
+import { useAccountStart } from "./use-account-start";
 import { getDevPreviewSnapshots } from "./dev-preview";
 import { useTranslations } from "next-intl";
 import { snapshotsFromSyncedUsage, visibleQuotaSnapshots } from "./live-usage";
-import { providerMeterOverride } from "./language";
 import { useClaudeMeterCopy } from "./use-claude-meter-copy";
+
+const Onboarding = lazy(() => import("./onboarding").then(m => ({ default: m.Onboarding })));
+const BarsEmpty = lazy(() => import("./connect").then(m => ({ default: m.BarsEmpty })));
+const ProviderDirectory = lazy(() => import("./connect").then(m => ({ default: m.ProviderDirectory })));
+const ConnectList = lazy(() => import("./connect").then(m => ({ default: m.ConnectList })));
+const CloudMeterPanel = lazy(() => import("./cloud-meter-panel").then(m => ({ default: m.CloudMeterPanel })));
+const CloudSpendRows = lazy(() => import("./cloud-meter-panel").then(m => ({ default: m.CloudSpendRows })));
+const HeaderTrial = lazy(() => import("./trial").then(m => ({ default: m.HeaderTrial })));
+const ProLockCard = lazy(() => import("./trial").then(m => ({ default: m.ProLockCard })));
+const TrialWizard = lazy(() => import("./trial").then(m => ({ default: m.TrialWizard })));
+const UsageHistory = lazy(() => import("./usage-history").then(m => ({ default: m.UsageHistory })));
 
 const IS_DEV = process.env.NODE_ENV !== "production";
 
@@ -68,10 +76,7 @@ const IS_DEV = process.env.NODE_ENV !== "production";
  * and it renders what survives. A reading that fails validation is dropped
  * rather than repaired, and a provider with nothing readable stays unknown.
  *
- * Everything happens in this tab. There is no request to any server, no
- * account, no analytics, and nothing is uploaded. The only thing that leaves
- * memory is the last reading, kept in this browser's own storage so an
- * installed copy of this page still has something to show when it reopens.
+ * The account document holds only display readings for its owner.
  *
  * LIVE AND DEMO ARE TWO STORES, NOT ONE STORE WITH A FLAG
  * ------------------------------------------------------
@@ -104,23 +109,10 @@ const MODE_KEY = "openlimiter-app-mode";
 /** How often the clock advances, which is what ages a reading to stale. */
 const TICK_MILLISECONDS = 10_000;
 
-/**
- * How long a working state stays on screen at the least.
- *
- * Validating a document is usually over inside a frame, and a placeholder that
- * appears and vanishes inside two frames is a flicker rather than feedback. So
- * the skeleton is held for this long, and no longer: a document that genuinely
- * takes more than this keeps the skeleton until it is actually finished.
- */
-const BUSY_FLOOR_MILLISECONDS = 240;
-
 /** Set on the document once this component has mounted. Clears the splash. */
 const READY_ATTR = "data-ol-ready";
 
 type Mode = "live" | "demo";
-
-/** One frozen empty list, so demo mode does not rebuild the view every tick. */
-const NO_FAILURES: readonly ProviderFailure[] = [];
 
 /**
  * This browser's own record of which accounts have been through the first run.
@@ -151,30 +143,34 @@ function AccountGate({
   keepSignedIn,
   onKeepSignedInChange,
 }: {
-  client: SupabaseClient | null;
+  client: SupabaseClient | (() => Promise<SupabaseClient>) | null;
   keepSignedIn: boolean;
   onKeepSignedInChange: (next: boolean) => Promise<boolean>;
 }) {
-  const t = useTranslations("hub.trial");
+  const signIn = useTranslations("signIn");
+  const t = useTranslations("hub");
   return (
-    <section className="ol-account-gate" aria-label="Sign in">
+    <section className="ol-account-gate" aria-label={signIn("title")}>
       {client === null ? (
         <SectionPanel className="mx-auto w-full max-w-md">
-          <h1 className="text-xl font-medium tracking-tight text-heading">Sign in to OpenLimiter</h1>
+          <h1 className="text-xl font-medium tracking-tight text-heading">{signIn("title")}</h1>
           <p className="mt-1 text-sm leading-relaxed text-muted">
-            Account sign in is not configured in this deployment. Every meter in the desktop
-            app keeps working without one.
+            {signIn("unavailable")} {signIn("noAccount")}
           </p>
         </SectionPanel>
       ) : (
         <div>
-          <p className="ol-header-trial-note">{t("header.signIn")}</p>
+          <p className="ol-header-trial-note mb-4 text-center text-sm text-muted">{t("trial.header.signIn")}</p>
           <SignInCard
             client={client}
             heading="h1"
             keepSignedIn={keepSignedIn}
             onKeepSignedInChange={onKeepSignedInChange}
-          />
+          >
+            <Link href="/app/pair" className="focus-ring mt-3 flex min-h-11 items-center justify-center rounded-lg border border-hairline-strong px-4 text-center text-sm font-medium text-heading hover:border-heading">
+              {t("phonePairHint")}
+            </Link>
+          </SignInCard>
         </div>
       )}
     </section>
@@ -195,8 +191,7 @@ function loadStore(key: string): Snapshot[] {
     if (raw === null) return [];
     const parsed: unknown = JSON.parse(raw);
     if (!Array.isArray(parsed)) return [];
-    const result = parseQuotaText(JSON.stringify(parsed), new Date().toISOString());
-    return result.ok ? [...result.snapshots] : [];
+    return normalizeReadings(parsed).snapshots;
   } catch {
     return [];
   }
@@ -227,6 +222,18 @@ function saveMode(mode: Mode): void {
   }
 }
 
+/** Which place the address asks for, when it asks for one that needs an account. */
+function linkedPlace(search: string): "trial" | "alerts" | null {
+  return wantsTrial(search) ? "trial" : wantsAlerts(search) ? "alerts" : null;
+}
+
+function dropDeepLink(): void {
+  const url = new URL(window.location.href);
+  url.searchParams.delete(TRIAL_DEEP_LINK_PARAM);
+  url.searchParams.delete(ALERTS_DEEP_LINK_PARAM);
+  window.history.replaceState(null, "", url.pathname + url.search + url.hash);
+}
+
 /** The way back from a place, under the panel it belongs to. */
 function BackToBars({ label, onClick }: { label: string; onClick: () => void }) {
   return (
@@ -245,27 +252,27 @@ export function Dashboard({ lockup }: { lockup: ReactNode }) {
    *
    * Nothing in this component ever combines them. `shown` below picks one.
    */
-  const [sessionRuntime] = useState(createAccountSessionRuntime);
-  const [accountState, setAccountState] = useState(sessionRuntime.current);
-  const { live, session, syncedUsage, usageFailed, syncedSpend, cloudRows, spendFailed, cloudFailed,
+  const [accountState, setAccountState] = useState(openingAccountState);
+  const sessionRuntime = useRef<AccountSessionRuntime | null>(null);
+  const { owner, signedOut, deferred, request } = useAccountStart(
+    accountState.session === undefined && !accountState.usageFailed ? undefined : accountState.client,
+  );
+  const { syncedUsage, usageFailed, syncedSpend, cloudRows, spendFailed, cloudFailed,
     entitlement, keepSignedIn, syncEnabled, client: syncClient } = accountState;
-  const refreshSyncedUsage = sessionRuntime.refresh;
-  const refreshEntitlement = sessionRuntime.refreshEntitlement;
-  const changeKeepSignedIn = sessionRuntime.changeKeepSignedIn;
-  const [demoSnapshots, setDemoSnapshots] = useState<readonly Snapshot[]>([]);
-  const [mode, setMode] = useState<Mode>("live");
-  /**
-   * What the last document got wrong, per provider.
-   *
-   * Kept beside the readings rather than inside them, because a rejected
-   * reading is not a reading: the provider's card still shows the last good
-   * one and says that the newer document was refused. Cleared on the
-   * next successful read of that provider, and never stored, since a failure
-   * is about a document rather than about the state of a quota. It belongs to
-   * the live store only: a fixture cannot fail to parse.
-   */
-  const [failures] = useState<readonly ProviderFailure[]>([]);
-  const [now, setNow] = useState<string | null>(null);
+  // A storage event can arrive before the account client loads or reports the switch.
+  const { liveOwner } = accountState;
+  const replaced = owner !== undefined && liveOwner !== null && liveOwner !== owner;
+  useEffect(() => {
+    if (!replaced) return;
+    clearAccountBars(liveOwner);
+    setAccountState(previous => previous.liveOwner === liveOwner
+      ? { ...previous, live: [], syncedUsage: null } : previous);
+  }, [replaced, liveOwner]);
+  const session = signedOut && accountState.session === undefined ? null : accountState.session;
+  const live = owner && liveOwner === owner ? accountState.live : [];
+  const [mode, setMode] = useState<Mode>(loadMode);
+  const [demoSnapshots, setDemoSnapshots] = useState<readonly Snapshot[]>(() => mode === "demo" ? loadStore(DEMO_KEY) : []);
+  const [now, setNow] = useState(() => new Date().toISOString());
   const [busy, setBusy] = useState(false);
   /**
    * Which of the hub's views is on screen.
@@ -276,34 +283,28 @@ export function Dashboard({ lockup }: { lockup: ReactNode }) {
    * reached from the header, rather than tabs sitting above the product.
    */
   const [view, setView] = useState<HubView>("bars");
-  const [trialStartedNotice, setTrialStartedNotice] = useState(false);
   const [selectedProvider, setSelectedProvider] = useState<ProviderDirectoryRow | null>(null);
-  /**
-   * The plan, as the server last reported it.
-   *
-   * Undefined is "not asked yet" and null is "asked, and there is no row",
-   * which are two different screens: the first draws nothing, the second is a
-   * brand new account and is exactly who the trial is for. Only an explicit
-   * start action begins a trial. See lib/pro-trial.ts.
-   */
-  /** The deep link the desktop tray opens, consumed once and then forgotten. */
-  const [deepLinkTrial, setDeepLinkTrial] = useState(false);
+  /** The deep link the desktop tray or an alert opens, consumed once and then forgotten. */
+  const [deepLink, setDeepLink] = useState<"trial" | "alerts" | null>(null);
+  const [alertsRequested, setAlertsRequested] = useState(false);
+  const alertsOpened = useCallback(() => setAlertsRequested(false), []);
   /** The deep link the OpenRouter callback returns on, consumed the same way. */
   const [deepLinkConfiguration, setDeepLinkConfiguration] = useState(false);
-  const busyTimer = useRef<number | null>(null);
+  const [retry, setRetry] = useState(0);
   const t = useTranslations("hub");
-  const readingsT = useTranslations("hub");
+  const updatedLabel = useObservationLabel(now);
   const claudeMeterCopy = useClaudeMeterCopy();
   /** The account the opening view was decided for, so a token refresh cannot
       throw somebody out of the screen they are reading. */
   const decidedFor = useRef<string | null>(null);
   const demo = mode === "demo";
+  /** Whether a link or a provider opened this page, and whether it is going on to the page that asked. */
+  const [returning] = useState(returningToAccount);
+  const [leaving, setLeaving] = useState(false);
 
-  const [mounted, setMounted] = useState(false);
   const [isDevPreview, setIsDevPreview] = useState(false);
 
   useEffect(() => {
-    setMounted(true);
     if (IS_DEV && typeof window !== "undefined") {
       const params = new URLSearchParams(window.location.search);
       if (params.get("preview") === "1" || window.location.search.includes("preview=1")) {
@@ -311,15 +312,15 @@ export function Dashboard({ lockup }: { lockup: ReactNode }) {
       }
     }
 
-    /* The tray opens /app?trial=1. The parameter is read once and taken out of
-       the address bar straight away, so a reload is a reload rather than a
-       second wizard, and a shared link is just the hub. */
-    if (wantsTrial(window.location.search)) {
-      setDeepLinkTrial(true);
-      const remembered = rememberIntent({ kind: "trial" });
-      const url = new URL(window.location.href);
-      url.searchParams.delete(TRIAL_DEEP_LINK_PARAM);
-      if (remembered) window.history.replaceState(null, "", url.pathname + url.search + url.hash);
+    /* The tray opens /app?trial=1 and an alert opens /app?view=alerts. The
+       parameter is read once and taken out of the address bar straight away, so
+       a reload is a reload rather than a second wizard, and a shared link is
+       just the hub. It stays there when only this page remembers the request,
+       because the address is then what carries it through a sign in. */
+    const linked = linkedPlace(window.location.search);
+    if (linked !== null) {
+      setDeepLink(linked);
+      if (rememberIntent({ kind: linked })) dropDeepLink();
     }
 
     /* The OpenRouter callback opens /app?configuration=1 once the key is
@@ -332,27 +333,42 @@ export function Dashboard({ lockup }: { lockup: ReactNode }) {
       window.history.replaceState(null, "", url.pathname + url.search + url.hash);
     }
 
-    const storedDemo = loadStore(DEMO_KEY);
-    const storedMode = loadMode();
-    setDemoSnapshots(storedDemo);
-    setMode(storedMode);
-    setNow(new Date().toISOString());
-
     /* The launch splash waits on this and nothing else. */
     document.documentElement.setAttribute(READY_ATTR, "1");
     const timer = window.setInterval(() => {
       setNow(new Date().toISOString());
     }, TICK_MILLISECONDS);
-    return () => {
-      window.clearInterval(timer);
-      if (busyTimer.current !== null) window.clearTimeout(busyTimer.current);
-    };
+    return () => window.clearInterval(timer);
   }, [isDevPreview]);
 
+  /* A sign in begun on another page ends there. Opening the hub any other way forgets that page. */
   useEffect(() => {
-    if (!mounted || session === undefined || session === null || deepLinkTrial) return;
-    if (pendingIntent(session.user.id)?.kind === "trial") setDeepLinkTrial(true);
-  }, [deepLinkTrial, mounted, session]);
+    if (returning && !session) return;
+    const intent = pendingIntent(session?.user.id);
+    if (intent?.kind !== "return") return;
+    clearIntent();
+    if (!returning) return;
+    setLeaving(true);
+    window.location.replace(localePath(intent.locale, intent.path));
+  }, [returning, session]);
+
+  useEffect(() => {
+    if (session === undefined || session === null || deepLink) return;
+    const kind = pendingIntent(session.user.id)?.kind;
+    if (kind === "trial" || kind === "alerts") setDeepLink(kind);
+  }, [deepLink, session]);
+
+  /* A pressed notification focuses this window instead of opening a second one. */
+  useEffect(() => {
+    const pressed = (event: MessageEvent) => {
+      if (event.data?.type !== "notificationclick" || typeof event.data.url !== "string") return;
+      if (!wantsAlerts(new URL(event.data.url, window.location.origin).search)) return;
+      rememberIntent({ kind: "alerts" });
+      setDeepLink("alerts");
+    };
+    navigator.serviceWorker?.addEventListener("message", pressed);
+    return () => navigator.serviceWorker?.removeEventListener("message", pressed);
+  }, []);
 
   /**
    * Where a signed in reader lands, decided once per account.
@@ -374,11 +390,26 @@ export function Dashboard({ lockup }: { lockup: ReactNode }) {
   }, []);
 
   useEffect(() => {
-    const unsubscribe = sessionRuntime.subscribe(setAccountState);
-    sessionRuntime.start();
-    setAccountState(sessionRuntime.current());
-    return () => { unsubscribe(); sessionRuntime.stop(); };
-  }, [sessionRuntime]);
+    if (deferred) return;
+    let active = true;
+    let unsubscribe: (() => void) | undefined;
+    void import("@/lib/session-runtime").then(({ createAccountSessionRuntime }) => {
+      if (!active) return;
+      const runtime = createAccountSessionRuntime();
+      sessionRuntime.current = runtime;
+      unsubscribe = runtime.subscribe(setAccountState);
+      runtime.start();
+      setAccountState(runtime.current());
+    }).catch(() => {
+      if (active) setAccountState(previous => ({ ...previous, usageFailed: true }));
+    });
+    return () => {
+      active = false;
+      unsubscribe?.();
+      sessionRuntime.current?.stop();
+      sessionRuntime.current = null;
+    };
+  }, [deferred, retry]);
 
   useEffect(() => { decideOpeningView(session ?? null); }, [decideOpeningView, session]);
 
@@ -388,21 +419,17 @@ export function Dashboard({ lockup }: { lockup: ReactNode }) {
    * It waits for a session because the wizard has nothing to call without one,
    * and it waits behind the opening view rather than racing it, so somebody
    * arriving on this address lands in the wizard rather than in the wizard and
-   * then somewhere else a moment later.
+   * then somewhere else a moment later. The alerts panel waits the same way.
    */
   useEffect(() => {
-    if (!deepLinkTrial || session === null || session === undefined) return;
-    if (pendingIntent(session.user.id)?.kind !== "trial") {
-      setDeepLinkTrial(false);
-      return;
-    }
-    setDeepLinkTrial(false);
+    if (!deepLink || session === null || session === undefined) return;
+    setDeepLink(null);
+    if (pendingIntent(session.user.id)?.kind !== deepLink) return;
     clearIntent();
-    const url = new URL(window.location.href);
-    url.searchParams.delete(TRIAL_DEEP_LINK_PARAM);
-    window.history.replaceState(null, "", url.pathname + url.search + url.hash);
-    setView("trial");
-  }, [deepLinkTrial, session]);
+    dropDeepLink();
+    if (deepLink === "trial") setView("trial");
+    else setAlertsRequested(true);
+  }, [deepLink, session]);
 
   useEffect(() => {
     if (!deepLinkConfiguration || session === null || session === undefined) return;
@@ -410,23 +437,13 @@ export function Dashboard({ lockup }: { lockup: ReactNode }) {
     setView("configuration");
   }, [deepLinkConfiguration, session]);
 
-  /** Show the working state, then clear it no sooner than the floor above. */
-  const work = useCallback((run: () => void) => {
-    setBusy(true);
-    if (busyTimer.current !== null) window.clearTimeout(busyTimer.current);
-    busyTimer.current = window.setTimeout(() => {
-      run();
-      setBusy(false);
-      busyTimer.current = null;
-    }, BUSY_FLOOR_MILLISECONDS);
-  }, []);
-
   const leaveDemo = useCallback(() => {
     setMode("live");
     saveMode("live");
   }, []);
 
-  const enterDemo = useCallback(() => {
+  const enterDemo = useCallback(async () => {
+    const { sampleSnapshots } = await import("./engine");
     const samples = sampleSnapshots(new Date().toISOString());
     setDemoSnapshots(samples);
     saveStore(DEMO_KEY, samples);
@@ -435,69 +452,92 @@ export function Dashboard({ lockup }: { lockup: ReactNode }) {
     setView("bars");
   }, []);
 
-  /**
-   * Read the device again.
-   *
-   * There is no server to ask, so this re reads what this browser stored,
-   * validates it once more with the same normalizer, and advances the clock,
-   * which is what ages a reading past its own expiry. It reads whichever store
-   * the current mode is showing, and never the other one.
-   */
-  const refresh = useCallback(() => {
-    work(() => {
-      if (mode === "demo") {
-        setDemoSnapshots(loadStore(DEMO_KEY));
-      } else {
-        refreshSyncedUsage();
-      }
-      setNow(new Date().toISOString());
-    });
-  }, [mode, refreshSyncedUsage, work]);
+  const refresh = useCallback(async () => {
+    setNow(new Date().toISOString());
+    if (mode === "demo") {
+      setDemoSnapshots(loadStore(DEMO_KEY));
+      return;
+    }
+    if (!sessionRuntime.current) {
+      setRetry(value => value + 1);
+      return;
+    }
+    setBusy(true);
+    try { await sessionRuntime.current.refresh(); }
+    finally { setBusy(false); }
+  }, [mode]);
+
+  /** Write to the account's profile. True only when the auth service took it. */
+  const saveProfile = useCallback(async (data: Record<string, unknown>): Promise<boolean> => {
+    const answer = await syncClient?.auth.updateUser({ data }).catch(() => null);
+    return !!answer && !answer.error;
+  }, [syncClient]);
 
   /**
    * Finish the first run, from any of its three exits.
    *
    * Two writes, and the order is the point: this browser is told first, so the
    * flow cannot reappear while the profile write is still in flight, and the
-   * account is told second, so a second machine never repeats it. A profile
-   * write that fails changes nothing here, which is why nothing waits on it.
+   * account is told second, so a second machine never repeats it. Nothing waits
+   * on the second write, but one that fails is said on the bars and made again
+   * on the next opening.
    */
-  const finishOnboarding = useCallback(
-    (name?: string) => {
-      const user = session?.user ?? null;
-      if (user !== null) rememberOnboarded(user.id, flagStore());
-      const named = name === undefined || name === "" ? {} : { full_name: name };
-      void syncClient?.auth
-        .updateUser({ data: { ...named, [ONBOARDED_METADATA_KEY]: true } })
-        .catch(() => null);
-      setView("bars");
-    },
-    [session, syncClient],
-  );
+  const [unsavedRun, setUnsavedRun] = useState<string | null>(null);
+  const markedRun = useRef<string | null>(null);
+  const markRun = useCallback((userId: string) => {
+    markedRun.current = userId;
+    return saveProfile({ [ONBOARDED_METADATA_KEY]: true });
+  }, [saveProfile]);
+  const finishOnboarding = useCallback(() => {
+    const user = session?.user;
+    setView("bars");
+    if (!user) return;
+    rememberOnboarded(user.id, flagStore());
+    void markRun(user.id).then((saved) => setUnsavedRun(saved ? null : user.id));
+  }, [markRun, session]);
 
-  /** The name from the first screen, saved on its own so Later loses nothing. */
-  const saveProfileName = useCallback(
-    (name: string) => {
-      if (name === "") return;
-      void syncClient?.auth.updateUser({ data: { full_name: name } }).catch(() => null);
-    },
-    [syncClient],
-  );
+  useEffect(() => {
+    const user = session?.user;
+    if (!syncClient || !user || markedRun.current === user.id || profileOnboarded(user) ||
+      !browserOnboarded(user.id, flagStore())) return;
+    void markRun(user.id);
+  }, [markRun, session, syncClient]);
+
+  /**
+   * The account whose server can answer for its history.
+   *
+   * A server from before 3.0 does not know the action, and then the menu never
+   * offers the place. So the smallest question is asked once per account, and
+   * any other answer, a refusal included, is for the screen itself to explain.
+   */
+  const [historyOwner, setHistoryOwner] = useState<string | null>(null);
+  const accountId = session?.user.id;
+  useEffect(() => {
+    if (!syncClient || !accountId) return;
+    let active = true;
+    void callProFunction(syncClient, "pro-service", { action: "history_daily", days: 1, time_zone: "UTC" })
+      .then((answer) => { if (active && (answer.ok || answer.code !== "unknown action")) setHistoryOwner(accountId); });
+    return () => { active = false; };
+  }, [syncClient, accountId]);
+  const historyUnsupported = useCallback(() => {
+    setHistoryOwner(null);
+    setView("bars");
+  }, []);
 
   const syncedSnapshots = useMemo(
-    () => (syncedUsage?.ok === true && now !== null
+    () => (syncedUsage?.ok === true
       ? snapshotsFromSyncedUsage(
         syncedUsage.providers,
         now,
-        (count) => readingsT("accountFallback", { count }),
+        (count) => t("accountFallback", { count }),
       )
       : []),
-    [syncedUsage, now, readingsT],
+    [syncedUsage, now, t],
   );
-  const showingSync = syncEnabled && !demo && syncedUsage?.ok === true;
+  const showingSync = syncEnabled && !demo && session && syncedUsage?.ok === true;
 
   const devSnapshots = useMemo(
-    () => (isDevPreview && now !== null ? getDevPreviewSnapshots(now) : []),
+    () => (IS_DEV && isDevPreview ? getDevPreviewSnapshots(now) : []),
     [isDevPreview, now],
   );
 
@@ -510,40 +550,14 @@ export function Dashboard({ lockup }: { lockup: ReactNode }) {
         ? syncedSnapshots
         : live;
   const shown = useMemo(
-    () => now === null
-      ? []
-      : visibleQuotaSnapshots(selected, now, (count) => readingsT("accountFallback", { count })),
-    [selected, now, readingsT],
+    () => visibleQuotaSnapshots(selected, now, (count) => t("accountFallback", { count })),
+    [selected, now, t],
   );
-  const shownFailures = isDevPreview || demo || showingSync ? NO_FAILURES : failures;
-
-  /* The rendered shape of every reading. */
-  const dash = useMemo(
-    () => (now === null ? null : dashboardView(shown, now, shownFailures)),
-    [shown, now, shownFailures],
-  );
-
-  const hasReadings = shown.length > 0 || shownFailures.length > 0;
-
-  const providerRows = useMemo(
-    () =>
-      now === null
-        ? []
-        : buildProviderAccountRows(shown, now, shownFailures, {
-          demo: demo || isDevPreview,
-          accountLabel: (_accountId, count) => readingsT("accountFallback", { count }),
-          meterLabel: (code, provider) => providerMeterOverride(code, provider, claudeMeterCopy),
-          presentationText: (key, values) => readingsT(key, values),
-          updatedLabel: (observedAt) => {
-            const age = observationAgeMinutes(observedAt, now);
-            if (age === null || age < 5) return null;
-            if (age < 60) return readingsT("updatedMinutes", { count: age });
-            if (age < 1_440) return readingsT("updatedHours", { count: Math.floor(age / 60) });
-            return readingsT("updatedDays", { count: Math.floor(age / 1_440) });
-          },
-        }),
-    [shown, now, shownFailures, demo, isDevPreview, readingsT, claudeMeterCopy],
-  );
+  const hasReadings = shown.length > 0;
+  const providerRows = useProviderRows(shown, now, claudeMeterCopy, {
+    demo: demo || isDevPreview,
+    updatedLabel,
+  });
 
   const phoneControl = useRef<PhoneButtonHandle | null>(null);
   const installControl = useRef<InstallControlHandle | null>(null);
@@ -581,8 +595,8 @@ export function Dashboard({ lockup }: { lockup: ReactNode }) {
   const cardOrderScope = useMemo(
     () => demo || isDevPreview
       ? ({ kind: "demo" } as const)
-      : ({ kind: "user", id: effectiveSession?.user.id ?? "pending" } as const),
-    [demo, effectiveSession?.user.id, isDevPreview],
+      : ({ kind: "user", id: effectiveSession?.user.id ?? owner ?? "pending" } as const),
+    [demo, effectiveSession?.user.id, isDevPreview, owner],
   );
 
   /**
@@ -601,18 +615,24 @@ export function Dashboard({ lockup }: { lockup: ReactNode }) {
      an account with none is told the read failed rather than to install what
      it already runs. The poll keeps asking; the button asks now. */
   const syncFailed = syncEnabled && !demo && !isDevPreview && usageFailed;
-  const syncFailedLine = syncFailed ? (
+  const syncFailedLine = syncFailed && accountState.signInRequired && syncClient ? (
+    <div className="ol-sync-failed">
+      <p role="status">{t("syncFailed.signIn")}</p>
+      <SignInCard client={syncClient} heading="h2" keepSignedIn={keepSignedIn}
+        onKeepSignedInChange={async next => sessionRuntime.current?.changeKeepSignedIn(next) ?? false} />
+    </div>
+  ) : syncFailed ? (
     <div role="status" className="ol-sync-failed">
       <p>{t("syncFailed.line")}</p>
-      <Button tone="ghost" onClick={() => void refreshSyncedUsage()} className="flex-none">
+      <Button tone="ghost" onClick={refresh} disabled={busy} className="flex-none">
         {t("syncFailed.retry")}
       </Button>
     </div>
   ) : null;
 
   const barsPanel = (interactive: boolean) => {
-    const addAccount = interactive ? () => setView("connect") : undefined;
-    if (busy || dash === null || awaitingFirstRead) {
+    const addAccount = interactive && effectiveSession ? () => setView("connect") : undefined;
+    if (awaitingFirstRead && !hasReadings) {
       return (
         <div className="ol-home-stack">
           <SkeletonRows />
@@ -638,7 +658,7 @@ export function Dashboard({ lockup }: { lockup: ReactNode }) {
     }
     return (
       <div className="ol-home-stack">
-        {syncFailedLine ?? <BarsEmpty />}
+        {syncFailedLine ?? <Suspense fallback={<SkeletonRows />}><BarsEmpty /></Suspense>}
         {addAccount !== undefined && (
           <ProviderRows
             rows={[]}
@@ -649,8 +669,12 @@ export function Dashboard({ lockup }: { lockup: ReactNode }) {
     );
   };
 
-  if (!mounted || effectiveSession === undefined) {
+  if (leaving || (replaced && session) || (effectiveSession === undefined && (!hasReadings || demo) && !usageFailed)) {
     return <div className="ol-dashboard"><SkeletonRows /></div>;
+  }
+
+  if (effectiveSession === undefined && usageFailed && !hasReadings) {
+    return <div className="ol-dashboard">{syncFailedLine}</div>;
   }
 
   if (effectiveSession === null) {
@@ -664,9 +688,12 @@ export function Dashboard({ lockup }: { lockup: ReactNode }) {
           actions={<ThemeToggle className="h-9 w-9" />}
         />
         <AccountGate
-          client={syncClient}
+          client={syncClient ?? (signedOut && !usageFailed ? request : null)}
           keepSignedIn={keepSignedIn}
-          onKeepSignedInChange={changeKeepSignedIn}
+          onKeepSignedInChange={async (next) => {
+            if (deferred) await request();
+            return sessionRuntime.current?.changeKeepSignedIn(next) ?? false;
+          }}
         />
       </div>
     );
@@ -678,58 +705,66 @@ export function Dashboard({ lockup }: { lockup: ReactNode }) {
 
       <HeaderStrip
         lockup={lockup}
-        busy={busy}
+        busy={busy || (!effectiveSession && !usageFailed)}
         onRefresh={refresh}
         accent={
-          syncClient !== null ? (
-            <HeaderTrial
-              key={effectiveSession.user.id}
-              client={syncClient}
-              entitlement={entitlement}
-              onStarted={(next) => {
-                sessionRuntime.acceptEntitlement(session?.user.id, next);
-                refreshEntitlement();
-              }}
-            />
+          syncClient !== null && effectiveSession && (canStartTrial || planState === "trial") ? (
+            <Suspense fallback={null}>
+              <HeaderTrial
+                key={effectiveSession.user.id}
+                client={syncClient}
+                entitlement={entitlement}
+                onStarted={(next) => {
+                  sessionRuntime.current?.acceptEntitlement(session?.user.id, next);
+                  void sessionRuntime.current?.refreshEntitlement();
+                }}
+              />
+            </Suspense>
           ) : null
         }
-        actions={
+        actions={!effectiveSession ? (
+          <>
+            <span aria-hidden="true" className="invisible w-11" />
+            <span aria-hidden="true" className="invisible w-11" />
+          </>
+        ) : (
           <>
             {syncClient !== null && (
               <NotificationBell
+                key={effectiveSession.user.id}
+                session={effectiveSession}
                 client={syncClient}
+                onInstall={(returnFocus) => installControl.current?.activate(returnFocus)}
                 scopes={alertScopes}
                 trialOffered={canStartTrial}
                 onStartTrial={() => setView("trial")}
+                requested={alertsRequested}
+                onRequested={alertsOpened}
               />
             )}
             <SettingsMenu
-              accountEmail={effectiveSession.user.email ?? "Signed in"}
+              accountEmail={effectiveSession.user.email ?? t("controls.signedIn")}
               syncEnabled={syncEnabled}
               onSyncChange={(enabled) => {
-                sessionRuntime.setSyncEnabled(enabled);
+                sessionRuntime.current?.setSyncEnabled(enabled);
               }}
               showSettings={view !== "onboarding"}
               settingsSelected={view === "configuration"}
               onSettings={() => setView(view === "configuration" ? "bars" : "configuration")}
+              historySelected={view === "history"}
+              onHistory={accountId && historyOwner === accountId && view !== "onboarding" && !demo && !isDevPreview
+                ? () => setView(view === "history" ? "bars" : "history") : undefined}
               onPhone={(returnFocus) => phoneControl.current?.open(returnFocus)}
               onInstall={(returnFocus) => installControl.current?.activate(returnFocus)}
-              onCheckUpdate={() => {
-                if (navigator.serviceWorker === undefined) return;
-                void navigator.serviceWorker.getRegistrations().then(async (registrations) => {
-                  await Promise.all(registrations.map((registration) => registration.update()));
-                  window.location.reload();
-                });
-              }}
               onLogout={() => {
-                void sessionRuntime.logout();
+                void sessionRuntime.current?.logout();
               }}
               onOpen={() => phoneControl.current?.close()}
               installed={installInstalled}
               triggerRef={menuTrigger}
             />
           </>
-        }
+        )}
       />
 
       <PhoneButton ref={phoneControl} showButton={false} />
@@ -740,62 +775,92 @@ export function Dashboard({ lockup }: { lockup: ReactNode }) {
       />
 
       <p role="status" aria-live="polite" className="sr-only">
-        {busy ? "Reading." : "Ready."}
+        {t(busy ? "controls.reading" : "controls.ready")}
       </p>
 
-      {view === "onboarding" && (
+      {view === "onboarding" && effectiveSession && (
         <div className="ol-panel">
-          <Onboarding
-            profile={effectiveSession.user as AccountProfile}
-            bars={barsPanel(false)}
-            onSaveName={saveProfileName}
-            onFinish={finishOnboarding}
-          />
+          <Suspense fallback={<SkeletonRows />}>
+            <Onboarding
+              profile={effectiveSession.user as AccountProfile}
+              bars={barsPanel(false)}
+              onSaveName={(name) => saveProfile({ full_name: name })}
+              onFinish={finishOnboarding}
+            />
+          </Suspense>
         </div>
       )}
 
       {view === "bars" && (
         <div className="ol-panel ol-home-stack">
-          {trialStartedNotice && <p className="ol-trial-success" role="status">{t("trial.done.lead")}</p>}
+          {unsavedRun !== null && unsavedRun === session?.user.id && (
+            <p role="status" className="ol-sync-failed">{t("onboarding.notSaved")}</p>
+          )}
           {barsPanel(true)}
           {!demo && syncEnabled && <>
-            <CloudSpendRows rows={cloudRows} now={now ?? new Date().toISOString()} failed={cloudFailed} />
-            <SyncedSpendRows sources={syncedSpend} now={now ?? new Date().toISOString()} failed={spendFailed} />
+            {cloudRows.length > 0 && <Suspense fallback={null}>
+              <CloudSpendRows rows={cloudRows} now={now} failed={cloudFailed} />
+            </Suspense>}
+            <SyncedSpendRows sources={syncedSpend} now={now} failed={spendFailed} />
           </>}
           {/* Every locked Pro surface in one card: what is not here yet, or
               what stopped. It draws nothing at all for a running trial or a
               paid plan, and nothing while the plan is still being read. */}
-          {entitlement !== undefined && (
-            <ProLockCard
-              client={syncClient}
-              entitlement={entitlement}
-              onStartTrial={() => setView("trial")}
-            />
+          {entitlement !== undefined && planState && (canStartTrial || locksPro(planState)) && (
+            <Suspense fallback={null}>
+              <ProLockCard
+                client={syncClient}
+                entitlement={entitlement}
+                onStartTrial={() => setView("trial")}
+              />
+            </Suspense>
           )}
         </div>
       )}
 
-      {view === "trial" && syncClient !== null && (
+      {view === "trial" && syncClient !== null && effectiveSession && (
         <div className="ol-panel">
-          <TrialWizard
-            client={syncClient}
-            onStarted={(next) => {
-              /* The hub redraws from what the call returned rather than from a
-                 reload, and asks again anyway so the device list and the
-                 features come from the server rather than from this branch. */
-              setTrialStartedNotice(true);
-              sessionRuntime.acceptEntitlement(session?.user.id, next);
-              refreshEntitlement();
-            }}
-            onClose={() => setView("bars")}
-          />
+          <Suspense fallback={<SkeletonRows />}>
+            <TrialWizard
+              key={effectiveSession.user.id}
+              session={effectiveSession}
+              client={syncClient}
+              onStarted={(next) => {
+                /* The hub redraws from what the call returned rather than from a
+                   reload, and asks again anyway so the device list and the
+                   features come from the server rather than from this branch. */
+                sessionRuntime.current?.acceptEntitlement(session?.user.id, next);
+                void sessionRuntime.current?.refreshEntitlement();
+              }}
+              onClose={() => setView("bars")}
+            />
+          </Suspense>
+        </div>
+      )}
+
+      {view === "history" && syncClient !== null && accountId && (
+        <div className="ol-panel">
+          <Suspense fallback={<SkeletonRows />}>
+            {/* One screen for each account and plan: neither keeps the other's answer. */}
+            <UsageHistory
+              key={`${accountId} ${planState}`}
+              client={syncClient}
+              now={now}
+              shown={shown}
+              revision={syncedUsage}
+              trialOffered={canStartTrial}
+              onStartTrial={() => setView("trial")}
+              onUnsupported={historyUnsupported}
+            />
+          </Suspense>
+          <BackToBars label={t("backToBars")} onClick={() => setView("bars")} />
         </div>
       )}
 
       {view === "connect" && (
         <div className="ol-panel">
           <Panel title={t("connect.title")} description={t("connect.lead")} demo={demo}>
-            <ConnectList />
+            <Suspense fallback={<SkeletonRows />}><ConnectList /></Suspense>
           </Panel>
           <BackToBars label={t("backToBars")} onClick={() => setView("bars")} />
         </div>
@@ -828,18 +893,22 @@ export function Dashboard({ lockup }: { lockup: ReactNode }) {
               </li>
             </ul>
           </Panel>
-          <CloudMeterPanel client={syncClient} onStartTrial={() => setView("trial")} />
+          <Suspense fallback={<SkeletonRows />}>
+            <CloudMeterPanel client={syncClient} onStartTrial={() => setView("trial")} />
+          </Suspense>
           <Panel title={t("providers.title")} demo={demo}>
-            <ProviderDirectory
-              onConnect={setSelectedProvider}
-              onManual={setSelectedProvider}
-              onEnterDemo={enterDemo}
-            />
+            <Suspense fallback={<SkeletonRows />}>
+              <ProviderDirectory
+                onConnect={setSelectedProvider}
+                onManual={setSelectedProvider}
+                onEnterDemo={enterDemo}
+              />
+            </Suspense>
             {selectedProvider !== null && (
               <section className="ol-connect-prompt" aria-live="polite">
                 <div>
                   <span className="ol-directory-access" data-access={selectedProvider.access}>
-                    {selectedProvider.accessLabel}
+                    {t(`directory.${selectedProvider.access}`)}
                   </span>
                   <strong>{selectedProvider.displayName}</strong>
                 </div>
@@ -865,7 +934,6 @@ export function Dashboard({ lockup }: { lockup: ReactNode }) {
           <BackToBars label={t("backToBars")} onClick={() => setView("bars")} />
         </div>
       )}
-
     </div>
   );
 }

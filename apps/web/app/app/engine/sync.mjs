@@ -61,6 +61,7 @@ const MIRROR = {
       "policy.ts",
       "provider-presentation.ts",
       "contracts/claude-presentation.json",
+      "contracts/meter-schedules.json",
       "schedule.ts",
       "acquire/antigravity-meters.ts",
     ],
@@ -78,6 +79,7 @@ const MIRROR = {
       "gemini-cli.ts",
       "grok.ts",
       "kimi.ts",
+      "tool-logins.ts",
       "manual.ts",
       "opencode.ts",
       "openrouter.ts",
@@ -207,7 +209,17 @@ function build() {
   );
   const registry = readFileSync(path.join(REPOSITORY, "provider_specs", "provider-specs.json"), "utf8");
   manifest["provider_specs/provider-specs.json"] = hash(registry);
-  written.set("provider-specs.json", registry);
+  /* Every app page downloads this file, the phone's too, so it carries only
+     the fields GeneratedProviderSpec in packages/ui names. */
+  const { schema, providers } = JSON.parse(registry);
+  written.set("provider-specs.json", JSON.stringify({
+    schema,
+    providers: providers.map(({ id, displayName, authModes, honesty, support, directory }) => ({
+      id, displayName, authModes, directory,
+      honesty: honesty && { connectorId: honesty.connectorId },
+      support: support && { reader: support.reader },
+    })),
+  }, null, 2) + "\n");
   written.set(
     "MANIFEST.json",
     JSON.stringify({ generatedBy: "app/app/engine/sync.mjs", sources: manifest }, null, 2) + "\n",

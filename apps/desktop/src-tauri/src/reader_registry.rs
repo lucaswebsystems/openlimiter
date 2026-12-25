@@ -1,4 +1,6 @@
+use std::collections::BTreeMap;
 use std::fmt;
+use std::sync::LazyLock;
 
 use serde::{Deserialize, Serialize};
 
@@ -42,6 +44,12 @@ pub enum ProviderId {
     Grok,
     Kimi,
     Cursor,
+    Hermes,
+    Commandcode,
+    Copilot,
+    Amp,
+    Kiro,
+    Crush,
 }
 
 impl ProviderId {
@@ -51,27 +59,39 @@ impl ProviderId {
     variant at a time, so they are dead code outside a test build and are
     marked as such rather than deleted: the sweep is the security property. */
     #[cfg_attr(not(test), allow(dead_code))]
-    pub const ALL: [ProviderId; 6] = [
+    pub const ALL: [ProviderId; 12] = [
         ProviderId::Openrouter,
         ProviderId::Codex,
         ProviderId::Opencode,
         ProviderId::Grok,
         ProviderId::Kimi,
         ProviderId::Cursor,
+        ProviderId::Hermes,
+        ProviderId::Commandcode,
+        ProviderId::Copilot,
+        ProviderId::Amp,
+        ProviderId::Kiro,
+        ProviderId::Crush,
     ];
 
     /// Providers whose current collection path is an HTTP reader.
-    pub const HTTP_READER_PROVIDERS: [ProviderId; 6] = [
+    pub const HTTP_READER_PROVIDERS: [ProviderId; 12] = [
         ProviderId::Openrouter,
         ProviderId::Codex,
         ProviderId::Opencode,
         ProviderId::Grok,
         ProviderId::Kimi,
         ProviderId::Cursor,
+        ProviderId::Hermes,
+        ProviderId::Commandcode,
+        ProviderId::Copilot,
+        ProviderId::Amp,
+        ProviderId::Kiro,
+        ProviderId::Crush,
     ];
 
     /// Providers whose bounded cache rows may be uploaded to account sync.
-    pub const SYNC_ELIGIBLE: [ProviderId; 7] = [
+    pub const SYNC_ELIGIBLE: [ProviderId; 13] = [
         ProviderId::Openrouter,
         ProviderId::Codex,
         ProviderId::Antigravity,
@@ -79,6 +99,12 @@ impl ProviderId {
         ProviderId::Grok,
         ProviderId::Kimi,
         ProviderId::Cursor,
+        ProviderId::Hermes,
+        ProviderId::Commandcode,
+        ProviderId::Copilot,
+        ProviderId::Amp,
+        ProviderId::Kiro,
+        ProviderId::Crush,
     ];
 
     /// The uppercase provider code the TypeScript engine speaks, so a record
@@ -93,6 +119,12 @@ impl ProviderId {
             ProviderId::Grok => "GROK",
             ProviderId::Kimi => "KIMI",
             ProviderId::Cursor => "CURSOR",
+            ProviderId::Hermes => "HERMES",
+            ProviderId::Commandcode => "COMMANDCODE",
+            ProviderId::Copilot => "COPILOT",
+            ProviderId::Amp => "AMP",
+            ProviderId::Kiro => "KIRO",
+            ProviderId::Crush => "CRUSH",
         }
     }
 }
@@ -111,6 +143,12 @@ pub enum ReaderId {
     GrokUsage,
     KimiUsage,
     CursorUsage,
+    HermesAccount,
+    CommandcodeCredits,
+    CopilotUser,
+    AmpBalance,
+    KiroUsageLimits,
+    CrushCredits,
 }
 
 /// A source's scheduling shape, without pretending every source has a timer.
@@ -142,7 +180,7 @@ pub enum CollectionSource {
 }
 
 impl CollectionSource {
-    pub const fn schedule_policy(self) -> SchedulePolicy {
+    pub fn schedule_policy(self) -> SchedulePolicy {
         match self {
             CollectionSource::ClaudeStatusline => SchedulePolicy::EventDriven,
             CollectionSource::Reader(reader) => SchedulePolicy::Interval {
@@ -158,7 +196,7 @@ impl ReaderId {
     variant at a time, so they are dead code outside a test build and are
     marked as such rather than deleted: the sweep is the security property. */
     #[cfg_attr(not(test), allow(dead_code))]
-    pub const ALL: [ReaderId; 7] = [
+    pub const ALL: [ReaderId; 13] = [
         ReaderId::OpenrouterKey,
         ReaderId::OpenrouterCredits,
         ReaderId::CodexUsage,
@@ -166,6 +204,12 @@ impl ReaderId {
         ReaderId::GrokUsage,
         ReaderId::KimiUsage,
         ReaderId::CursorUsage,
+        ReaderId::HermesAccount,
+        ReaderId::CommandcodeCredits,
+        ReaderId::CopilotUser,
+        ReaderId::AmpBalance,
+        ReaderId::KiroUsageLimits,
+        ReaderId::CrushCredits,
     ];
 
     /// Which provider this reader belongs to, so a record's reader and its
@@ -180,24 +224,86 @@ impl ReaderId {
             ReaderId::GrokUsage => ProviderId::Grok,
             ReaderId::KimiUsage => ProviderId::Kimi,
             ReaderId::CursorUsage => ProviderId::Cursor,
+            ReaderId::HermesAccount => ProviderId::Hermes,
+            ReaderId::CommandcodeCredits => ProviderId::Commandcode,
+            ReaderId::CopilotUser => ProviderId::Copilot,
+            ReaderId::AmpBalance => ProviderId::Amp,
+            ReaderId::KiroUsageLimits => ProviderId::Kiro,
+            ReaderId::CrushCredits => ProviderId::Crush,
         }
     }
 
-    /// The trusted background cadence for this reader, in seconds. Local
-    /// Claude observations do not have a `ReaderId` or a connection record at
-    /// all: they arrive through the statusline event.
-    pub const fn base_seconds(self) -> u64 {
-        match self {
-            ReaderId::OpenrouterKey
-            | ReaderId::OpenrouterCredits
-            | ReaderId::CodexUsage
-            | ReaderId::GrokUsage
-            | ReaderId::KimiUsage
-            | ReaderId::OpencodeUsage
-            | ReaderId::CursorUsage => 300,
-            ReaderId::AntigravityQuota => 600,
-        }
+    pub fn base_seconds(self) -> u64 {
+        let meter = match self {
+            ReaderId::OpenrouterCredits => "ACCOUNT_BALANCE",
+            ReaderId::OpenrouterKey => "KEY_LIMIT",
+            ReaderId::CodexUsage | ReaderId::AntigravityQuota | ReaderId::OpencodeUsage
+            | ReaderId::GrokUsage | ReaderId::KimiUsage | ReaderId::CursorUsage
+            | ReaderId::HermesAccount | ReaderId::CommandcodeCredits
+            | ReaderId::CopilotUser | ReaderId::AmpBalance
+            | ReaderId::KiroUsageLimits | ReaderId::CrushCredits => "",
+        };
+        desktop_seconds(self.provider().code(), meter)
     }
+}
+
+#[derive(Deserialize)]
+struct ProviderSchedule {
+    desktop: u64,
+    cli: u64,
+    meters: BTreeMap<String, u64>,
+}
+
+#[derive(Deserialize)]
+struct LoginMeter {
+    provider: String,
+    meter: String,
+    unit: String,
+}
+
+#[derive(Deserialize)]
+struct Schedules {
+    native: u64,
+    fallback: u64,
+    freshness: BTreeMap<u64, u64>,
+    providers: BTreeMap<String, ProviderSchedule>,
+    #[serde(rename = "loginNames")]
+    login_names: BTreeMap<String, String>,
+    #[serde(rename = "loginMeters")]
+    login_meters: BTreeMap<String, LoginMeter>,
+}
+
+static SCHEDULES: LazyLock<Schedules> = LazyLock::new(|| {
+    serde_json::from_str(include_str!("../../../../packages/core/src/contracts/meter-schedules.json"))
+        .expect("generated meter schedules")
+});
+
+pub(crate) fn login_tool_name(code: &str) -> Option<&'static str> {
+    SCHEDULES.login_names.get(code).map(String::as_str)
+}
+
+pub(crate) fn login_meter_unit(provider: &str, meter: &str) -> Option<&'static str> {
+    SCHEDULES
+        .login_meters
+        .values()
+        .find(|row| row.provider == provider && row.meter == meter)
+        .map(|row| row.unit.as_str())
+}
+
+pub(crate) fn desktop_seconds(provider: &str, meter: &str) -> u64 {
+    let schedule = &SCHEDULES.providers[provider];
+    schedule.meters.get(meter).copied().unwrap_or(schedule.desktop)
+}
+
+pub(crate) fn freshness_seconds(provider: &str, meter: &str, writer: &str, source: &str) -> u64 {
+    if source == "native_payload" {
+        return SCHEDULES.native;
+    }
+    let Some(schedule) = SCHEDULES.providers.get(provider) else {
+        return SCHEDULES.fallback;
+    };
+    let seconds = if writer == "desktop" { desktop_seconds(provider, meter) } else { schedule.cli };
+    SCHEDULES.freshness[&seconds]
 }
 
 /// Largest key shaped secret accepted, in bytes. Real provider keys and access
@@ -225,6 +331,18 @@ pub enum CredentialKind {
     KimiSession,
     CursorSession,
     OpencodeApiKey,
+    /// Hermes's Nous Portal access token, read from Hermes's own login file.
+    HermesSession,
+    /// The API key Command Code's CLI saved.
+    CommandcodeApiKey,
+    /// The GitHub Copilot OAuth token the Copilot sign in saved in `apps.json`.
+    CopilotSession,
+    /// The API key the Amp CLI saved in its `secrets.json`.
+    AmpApiKey,
+    /// The access token the Kiro CLI saved in its `data.sqlite3`.
+    KiroSession,
+    /// The Charm Hyper token Crush saved in `crush.json`.
+    CrushSession,
 }
 
 impl CredentialKind {
@@ -233,7 +351,7 @@ impl CredentialKind {
     variant at a time, so they are dead code outside a test build and are
     marked as such rather than deleted: the sweep is the security property. */
     #[cfg_attr(not(test), allow(dead_code))]
-    pub const ALL: [CredentialKind; 7] = [
+    pub const ALL: [CredentialKind; 13] = [
         CredentialKind::OpenrouterInferenceKey,
         CredentialKind::OpenrouterManagementKey,
         CredentialKind::CodexSession,
@@ -241,6 +359,12 @@ impl CredentialKind {
         CredentialKind::GrokSession,
         CredentialKind::KimiSession,
         CredentialKind::CursorSession,
+        CredentialKind::HermesSession,
+        CredentialKind::CommandcodeApiKey,
+        CredentialKind::CopilotSession,
+        CredentialKind::AmpApiKey,
+        CredentialKind::KiroSession,
+        CredentialKind::CrushSession,
     ];
 
     /// The largest secret of this kind that will be accepted, in bytes.
@@ -260,7 +384,13 @@ impl CredentialKind {
             | CredentialKind::CodexSession
             | CredentialKind::AntigravitySession
             | CredentialKind::GrokSession
-            | CredentialKind::KimiSession => MAX_KEY_SECRET_BYTES,
+            | CredentialKind::KimiSession
+            | CredentialKind::HermesSession
+            | CredentialKind::CommandcodeApiKey
+            | CredentialKind::CopilotSession
+            | CredentialKind::AmpApiKey
+            | CredentialKind::KiroSession
+            | CredentialKind::CrushSession => MAX_KEY_SECRET_BYTES,
         }
     }
 
@@ -279,6 +409,12 @@ impl CredentialKind {
             CredentialKind::GrokSession => ProviderId::Grok,
             CredentialKind::KimiSession => ProviderId::Kimi,
             CredentialKind::CursorSession => ProviderId::Cursor,
+            CredentialKind::HermesSession => ProviderId::Hermes,
+            CredentialKind::CommandcodeApiKey => ProviderId::Commandcode,
+            CredentialKind::CopilotSession => ProviderId::Copilot,
+            CredentialKind::AmpApiKey => ProviderId::Amp,
+            CredentialKind::KiroSession => ProviderId::Kiro,
+            CredentialKind::CrushSession => ProviderId::Crush,
         }
     }
 }
@@ -309,6 +445,14 @@ pub enum AuthApplication {
     /// the OpenLimiter identity. This scheme is used only by the two constant
     /// Code Assist quota addresses in `net.rs`.
     GeminiCliBearer,
+    /// `Authorization: token <secret>`, GitHub's OAuth token scheme, with the
+    /// OpenLimiter identity. Used only by the constant Copilot quota address,
+    /// and with no editor or plugin header: no request claims to be an editor.
+    GithubTokenAuthorization,
+    /// A bearer token plus the CodeWhisperer JSON protocol header and target
+    /// for the constant Kiro usage limits address. Its body is built only by
+    /// `net.rs`, from one validated profile.
+    KiroUsageBearer,
 }
 
 /// Everything a probe needs, and nothing it could be talked out of.
@@ -342,7 +486,7 @@ impl fmt::Display for RouteError {
 /// The only function in the process that turns identity into an address.
 ///
 /// Exhaustive with no wildcard arm: the provider is matched, and inside each
-/// arm every credential kind is named, so the fifteen wrong pairings are
+/// arm every credential kind is named, so every wrong pairing is
 /// refused by a match arm somebody wrote rather than by a default nobody read.
 /// Adding a provider or a credential kind fails the build here first.
 pub const fn reader_route(
@@ -368,7 +512,13 @@ pub const fn reader_route(
             | CredentialKind::OpencodeApiKey
             | CredentialKind::GrokSession
             | CredentialKind::KimiSession
-            | CredentialKind::CursorSession => mismatch,
+            | CredentialKind::CursorSession
+            | CredentialKind::HermesSession
+            | CredentialKind::CommandcodeApiKey
+            | CredentialKind::CopilotSession
+            | CredentialKind::AmpApiKey
+            | CredentialKind::KiroSession
+            | CredentialKind::CrushSession => mismatch,
         },
         ProviderId::Codex => match credential {
             CredentialKind::CodexSession => Ok(ReaderRoute {
@@ -383,7 +533,13 @@ pub const fn reader_route(
             | CredentialKind::OpencodeApiKey
             | CredentialKind::GrokSession
             | CredentialKind::KimiSession
-            | CredentialKind::CursorSession => mismatch,
+            | CredentialKind::CursorSession
+            | CredentialKind::HermesSession
+            | CredentialKind::CommandcodeApiKey
+            | CredentialKind::CopilotSession
+            | CredentialKind::AmpApiKey
+            | CredentialKind::KiroSession
+            | CredentialKind::CrushSession => mismatch,
         },
         ProviderId::Antigravity => mismatch,
         ProviderId::Opencode => match credential {
@@ -399,7 +555,13 @@ pub const fn reader_route(
             | CredentialKind::AntigravitySession
             | CredentialKind::GrokSession
             | CredentialKind::KimiSession
-            | CredentialKind::CursorSession => mismatch,
+            | CredentialKind::CursorSession
+            | CredentialKind::HermesSession
+            | CredentialKind::CommandcodeApiKey
+            | CredentialKind::CopilotSession
+            | CredentialKind::AmpApiKey
+            | CredentialKind::KiroSession
+            | CredentialKind::CrushSession => mismatch,
         },
         ProviderId::Grok => match credential {
             CredentialKind::GrokSession => Ok(ReaderRoute {
@@ -414,7 +576,13 @@ pub const fn reader_route(
             | CredentialKind::OpencodeBrowserSession
             | CredentialKind::OpencodeApiKey
             | CredentialKind::KimiSession
-            | CredentialKind::CursorSession => mismatch,
+            | CredentialKind::CursorSession
+            | CredentialKind::HermesSession
+            | CredentialKind::CommandcodeApiKey
+            | CredentialKind::CopilotSession
+            | CredentialKind::AmpApiKey
+            | CredentialKind::KiroSession
+            | CredentialKind::CrushSession => mismatch,
         },
         ProviderId::Kimi => match credential {
             CredentialKind::KimiSession => Ok(ReaderRoute {
@@ -429,7 +597,13 @@ pub const fn reader_route(
             | CredentialKind::OpencodeBrowserSession
             | CredentialKind::OpencodeApiKey
             | CredentialKind::GrokSession
-            | CredentialKind::CursorSession => mismatch,
+            | CredentialKind::CursorSession
+            | CredentialKind::HermesSession
+            | CredentialKind::CommandcodeApiKey
+            | CredentialKind::CopilotSession
+            | CredentialKind::AmpApiKey
+            | CredentialKind::KiroSession
+            | CredentialKind::CrushSession => mismatch,
         },
         ProviderId::Cursor => match credential {
             CredentialKind::CursorSession => Ok(ReaderRoute {
@@ -444,7 +618,139 @@ pub const fn reader_route(
             | CredentialKind::OpencodeBrowserSession
             | CredentialKind::OpencodeApiKey
             | CredentialKind::GrokSession
-            | CredentialKind::KimiSession => mismatch,
+            | CredentialKind::KimiSession
+            | CredentialKind::HermesSession
+            | CredentialKind::CommandcodeApiKey
+            | CredentialKind::CopilotSession
+            | CredentialKind::AmpApiKey
+            | CredentialKind::KiroSession
+            | CredentialKind::CrushSession => mismatch,
+        },
+        ProviderId::Hermes => match credential {
+            CredentialKind::HermesSession => Ok(ReaderRoute {
+                reader_id: ReaderId::HermesAccount,
+                endpoint: Some(ProviderEndpoint::HermesAccount),
+                auth: AuthApplication::BearerAuthorization,
+            }),
+            CredentialKind::OpenrouterInferenceKey
+            | CredentialKind::OpenrouterManagementKey
+            | CredentialKind::CodexSession
+            | CredentialKind::AntigravitySession
+            | CredentialKind::OpencodeBrowserSession
+            | CredentialKind::OpencodeApiKey
+            | CredentialKind::GrokSession
+            | CredentialKind::KimiSession
+            | CredentialKind::CursorSession
+            | CredentialKind::CommandcodeApiKey
+            | CredentialKind::CopilotSession
+            | CredentialKind::AmpApiKey
+            | CredentialKind::KiroSession
+            | CredentialKind::CrushSession => mismatch,
+        },
+        ProviderId::Commandcode => match credential {
+            CredentialKind::CommandcodeApiKey => Ok(ReaderRoute {
+                reader_id: ReaderId::CommandcodeCredits,
+                endpoint: Some(ProviderEndpoint::CommandcodeCredits),
+                auth: AuthApplication::BearerAuthorization,
+            }),
+            CredentialKind::OpenrouterInferenceKey
+            | CredentialKind::OpenrouterManagementKey
+            | CredentialKind::CodexSession
+            | CredentialKind::AntigravitySession
+            | CredentialKind::OpencodeBrowserSession
+            | CredentialKind::OpencodeApiKey
+            | CredentialKind::GrokSession
+            | CredentialKind::KimiSession
+            | CredentialKind::CursorSession
+            | CredentialKind::HermesSession
+            | CredentialKind::CopilotSession
+            | CredentialKind::AmpApiKey
+            | CredentialKind::KiroSession
+            | CredentialKind::CrushSession => mismatch,
+        },
+        ProviderId::Copilot => match credential {
+            CredentialKind::CopilotSession => Ok(ReaderRoute {
+                reader_id: ReaderId::CopilotUser,
+                endpoint: Some(ProviderEndpoint::CopilotUser),
+                auth: AuthApplication::GithubTokenAuthorization,
+            }),
+            CredentialKind::OpenrouterInferenceKey
+            | CredentialKind::OpenrouterManagementKey
+            | CredentialKind::CodexSession
+            | CredentialKind::AntigravitySession
+            | CredentialKind::OpencodeBrowserSession
+            | CredentialKind::OpencodeApiKey
+            | CredentialKind::GrokSession
+            | CredentialKind::KimiSession
+            | CredentialKind::CursorSession
+            | CredentialKind::HermesSession
+            | CredentialKind::CommandcodeApiKey
+            | CredentialKind::AmpApiKey
+            | CredentialKind::KiroSession
+            | CredentialKind::CrushSession => mismatch,
+        },
+        ProviderId::Amp => match credential {
+            CredentialKind::AmpApiKey => Ok(ReaderRoute {
+                reader_id: ReaderId::AmpBalance,
+                endpoint: Some(ProviderEndpoint::AmpBalance),
+                auth: AuthApplication::BearerAuthorization,
+            }),
+            CredentialKind::OpenrouterInferenceKey
+            | CredentialKind::OpenrouterManagementKey
+            | CredentialKind::CodexSession
+            | CredentialKind::AntigravitySession
+            | CredentialKind::OpencodeBrowserSession
+            | CredentialKind::OpencodeApiKey
+            | CredentialKind::GrokSession
+            | CredentialKind::KimiSession
+            | CredentialKind::CursorSession
+            | CredentialKind::HermesSession
+            | CredentialKind::CommandcodeApiKey
+            | CredentialKind::CopilotSession
+            | CredentialKind::KiroSession
+            | CredentialKind::CrushSession => mismatch,
+        },
+        ProviderId::Kiro => match credential {
+            CredentialKind::KiroSession => Ok(ReaderRoute {
+                reader_id: ReaderId::KiroUsageLimits,
+                endpoint: Some(ProviderEndpoint::KiroUsageLimits),
+                auth: AuthApplication::KiroUsageBearer,
+            }),
+            CredentialKind::OpenrouterInferenceKey
+            | CredentialKind::OpenrouterManagementKey
+            | CredentialKind::CodexSession
+            | CredentialKind::AntigravitySession
+            | CredentialKind::OpencodeBrowserSession
+            | CredentialKind::OpencodeApiKey
+            | CredentialKind::GrokSession
+            | CredentialKind::KimiSession
+            | CredentialKind::CursorSession
+            | CredentialKind::HermesSession
+            | CredentialKind::CommandcodeApiKey
+            | CredentialKind::CopilotSession
+            | CredentialKind::AmpApiKey
+            | CredentialKind::CrushSession => mismatch,
+        },
+        ProviderId::Crush => match credential {
+            CredentialKind::CrushSession => Ok(ReaderRoute {
+                reader_id: ReaderId::CrushCredits,
+                endpoint: Some(ProviderEndpoint::CrushCredits),
+                auth: AuthApplication::BearerAuthorization,
+            }),
+            CredentialKind::OpenrouterInferenceKey
+            | CredentialKind::OpenrouterManagementKey
+            | CredentialKind::CodexSession
+            | CredentialKind::AntigravitySession
+            | CredentialKind::OpencodeBrowserSession
+            | CredentialKind::OpencodeApiKey
+            | CredentialKind::GrokSession
+            | CredentialKind::KimiSession
+            | CredentialKind::CursorSession
+            | CredentialKind::HermesSession
+            | CredentialKind::CommandcodeApiKey
+            | CredentialKind::CopilotSession
+            | CredentialKind::AmpApiKey
+            | CredentialKind::KiroSession => mismatch,
         },
     }
 }
@@ -455,8 +761,8 @@ mod tests {
 
     #[test]
     fn every_provider_and_credential_pairing_is_decided() {
-        /* Twenty pairings, and each one has exactly one right answer: five
-        route, fifteen are refused. A pairing that neither routed nor was
+        /* Every pairing has exactly one right answer: it routes or it is
+        refused. A pairing that neither routed nor was
         refused would mean a wildcard arm had crept in. */
         let mut routed = 0usize;
         let mut refused = 0usize;
@@ -581,6 +887,12 @@ mod tests {
             (ProviderId::Codex, "CODEX"),
             (ProviderId::Antigravity, "ANTIGRAVITY"),
             (ProviderId::Opencode, "OPENCODE"),
+            (ProviderId::Hermes, "HERMES"),
+            (ProviderId::Commandcode, "COMMANDCODE"),
+            (ProviderId::Copilot, "COPILOT"),
+            (ProviderId::Amp, "AMP"),
+            (ProviderId::Kiro, "KIRO"),
+            (ProviderId::Crush, "CRUSH"),
         ];
         for (provider, code) in pairs {
             assert_eq!(provider.code(), code);
@@ -593,10 +905,16 @@ mod tests {
     fn every_reader_has_the_frozen_cadence() {
         let expected = [
             (ReaderId::OpenrouterKey, 300),
-            (ReaderId::OpenrouterCredits, 300),
+            (ReaderId::OpenrouterCredits, 900),
             (ReaderId::CodexUsage, 300),
             (ReaderId::AntigravityQuota, 600),
             (ReaderId::OpencodeUsage, 300),
+            (ReaderId::HermesAccount, 300),
+            (ReaderId::CommandcodeCredits, 300),
+            (ReaderId::CopilotUser, 300),
+            (ReaderId::AmpBalance, 300),
+            (ReaderId::KiroUsageLimits, 300),
+            (ReaderId::CrushCredits, 300),
         ];
         for (reader, seconds) in expected {
             assert_eq!(reader.base_seconds(), seconds);

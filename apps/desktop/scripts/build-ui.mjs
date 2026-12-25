@@ -4,8 +4,8 @@
  *   node apps/desktop/scripts/build-ui.mjs
  *
  * The window runs the engine that is already built. This script copies the
- * compiled JavaScript out of packages/core, packages/connectors and
- * packages/adapters into ui/dist/engine, rewrites the one bare import
+ * compiled JavaScript out of packages/core, packages/ui and
+ * packages/cli into ui/dist/engine, rewrites the one bare import
  * specifier a bundler would normally resolve, and copies the files the
  * window itself is made of. There is no bundler, no transpiler, and no third
  * party dependency anywhere in the result.
@@ -20,9 +20,6 @@
  *   core/index.js is the package barrel, which re-exports cache.js. A barrel
  *   written here takes its place, exporting exactly the same surface minus
  *   that one module.
- *
- * The Claude adapter also omits its Node only hosted cache helper. Its pure
- * context and statusline renderers remain the code the command line tool runs.
  */
 import {
   copyFileSync,
@@ -34,6 +31,7 @@ import {
 } from "node:fs";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import { checkImportGraph } from "./import-graph.mjs";
 import { rewriteJsonImports } from "./ui-modules.mjs";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
@@ -68,28 +66,6 @@ const COPY = {
       "schedule.js",
       "acquire/antigravity-meters.js",
     ],
-  },
-  connectors: {
-    from: path.join(REPOSITORY, "packages", "connectors", "dist"),
-    files: [
-      "shared.js",
-      "antigravity.js",
-      "claude.js",
-      "codex.js",
-      "contract-gate.js",
-      "fixtures.js",
-      "gemini-cli.js",
-      "grok.js",
-      "kimi.js",
-      "manual.js",
-      "opencode.js",
-      "openrouter.js",
-      "index.js",
-    ],
-  },
-  adapters: {
-    from: path.join(REPOSITORY, "packages", "adapters", "dist"),
-    files: ["claude-code.js"],
   },
   ui: {
     from: path.join(REPOSITORY, "packages", "ui", "dist"),
@@ -146,27 +122,6 @@ function assertBuilt() {
       process.exit(1);
     }
   }
-}
-
-function browserSafeAdapter(source) {
-  if (!source.includes('from "node:path"')) return source;
-
-  let browser = source
-    .replace(/\breadJsonFileSafely,\s*/u, "")
-    .replace(/\bresolveStateDirectory,\s*/u, "")
-    .replace(/import path from "node:path";\s*/u, "");
-  const hostedStart = browser.indexOf("const HOSTED_CONTEXT_FILE_NAME");
-  const pureStart = browser.indexOf("function validInstant", hostedStart);
-  if (hostedStart < 0 || pureStart < 0) {
-    throw new Error("The Claude adapter cache boundary changed.");
-  }
-  browser = browser.slice(0, hostedStart) + browser.slice(pureStart);
-
-  const cacheStart = browser.indexOf("export async function agentContextFromCache");
-  if (cacheStart < 0) {
-    throw new Error("The Claude adapter cache export changed.");
-  }
-  return browser.slice(0, cacheStart);
 }
 
 /* Resolve against the original module, before relocation into engine changes
@@ -229,10 +184,9 @@ for (const [name, spec] of Object.entries(COPY)) {
       /from "@openlimiter\/core"/gu,
       'from "../core/index.js"',
     );
-    const browserSource = name === "adapters" ? browserSafeAdapter(rewritten) : rewritten;
     const output = path.join(target, file);
     mkdirSync(path.dirname(output), { recursive: true });
-    writeFileSync(output, browserJsonImports(browserSource, path.join(spec.from, file), output), "utf8");
+    writeFileSync(output, browserJsonImports(rewritten, path.join(spec.from, file), output), "utf8");
   }
 }
 
@@ -275,7 +229,6 @@ const WINDOW_FILES = [
   "app.js",
   "tabs.js",
   "agents.js",
-  "agents.css",
   "agents.en.js",
   "whats-new.js",
   "whats-new.css",
@@ -287,9 +240,8 @@ const WINDOW_FILES = [
   /* The failure card, built out of nodes because every value on it came off a
      file this window did not write. */
   "failure-rows.js",
-  /* The signature meter, the four screens built on the connection and
-     entitlement contract, and the tray popover, which is its own document
-     because Rust gives it its own window. */
+  /* The signature meter and the four screens built on the connection and
+     entitlement contract. */
   "home-refresh.js",
   "header-popovers.js",
   "surfaces.css",
@@ -304,11 +256,8 @@ const WINDOW_FILES = [
   /* The sign in's own vocabulary: every sentence the sheet and the first run
      card can say, in a module that imports nothing. */
   "sign-in-states.js",
+  "email-code.js",
   "qr.js",
-  "tray.html",
-  "tray.css",
-  "tray.js",
-  "tray-countdown.js",
 ];
 
 for (const file of WINDOW_FILES) {
@@ -316,8 +265,8 @@ for (const file of WINDOW_FILES) {
   const output = path.join(DIST, file);
   if (file.endsWith(".js")) {
     const browserSource = readFileSync(source, "utf8").replace(
-      /from "\.\.\/\.\.\/\.\.\/packages\/core\/dist\/provider-presentation\.js"/gu,
-      'from "./engine/core/provider-presentation.js"',
+      /from "\.\.\/\.\.\/\.\.\/packages\/core\/dist\/(provider-presentation|format)\.js"/gu,
+      'from "./engine/core/$1.js"',
     );
     writeFileSync(output, browserJsonImports(browserSource, source, output), "utf8");
   } else if (file.endsWith(".html")) {
@@ -339,6 +288,18 @@ for (const file of WINDOW_FILES) {
 emitJsonModule(path.join(DESKTOP, "ui", "whats-new.en.json"));
 writeFileSync(path.join(DIST, "whats-new-data.js"),
   `export { default as catalog } from "./whats-new.en.json.js";\nexport const version = ${JSON.stringify(version)};\n`, "utf8");
+
+/* Each module names the next ones only once it has arrived, so the browser
+   would fetch them one level after another. Naming all of them in the page
+   lets it fetch them together. */
+for (const file of WINDOW_FILES.filter((name) => name.endsWith(".html"))) {
+  const page = path.join(DIST, file);
+  const links = [...checkImportGraph(DIST, [file])]
+    .map((module) => path.relative(DIST, module).split(path.sep).join("/"))
+    .filter((module) => module !== file && !module.includes(".inline-"))
+    .map((module) => `<link rel="modulepreload" href="./${module}" />\n`);
+  writeFileSync(page, readFileSync(page, "utf8").replace("</head>", `${links.join("")}</head>`), "utf8");
+}
 
 /* The two provider marks the sign in draws. Google's G is served as the file
    Google publishes, in its own four colours; the GitHub mark is the file the

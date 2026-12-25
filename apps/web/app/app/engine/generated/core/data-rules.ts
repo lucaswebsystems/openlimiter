@@ -5,8 +5,9 @@
  * Only import specifiers were rewritten. Edit the package instead, then run
  * the script again.
  */
+import schedules from "./contracts/meter-schedules.json" with { type: "json" };
 import type { Snapshot } from "./types";
-import { providerMeterPresentation } from "./provider-presentation";
+import { loginMeterUnit, providerMeterPresentation } from "./provider-presentation";
 
 export const RETENTION_MILLISECONDS = 7 * 86_400_000;
 const CLAUDE_WEEK_SECONDS = 604_800;
@@ -23,25 +24,19 @@ export function isSnapshotDisplayEligible(row: Snapshot): boolean {
   return (row.window.durationSeconds ?? CLAUDE_WEEK_SECONDS) === CLAUDE_WEEK_SECONDS;
 }
 
-/**
- * How long a Claude reading a poll wrote stays fresh, from either writer: the
- * five minute cadence (cadence.ts), the desktop jitter of up to a fifth of it
- * (request_policy.rs jittered_account_delay), one collector tick of sixty
- * seconds that comes late, two requests of the whole fifteen second timeout
- * (a reading is stamped when its request starts, and the next deadline counts
- * from completion), and a fifteen second margin: 465 seconds.
- * Rust twin: data_rules::CLAUDE_FRESHNESS_SECONDS.
- */
-export const CLAUDE_FRESHNESS_SECONDS = 300 + 300 / 5 + 60 + 2 * 15 + 15;
+const providers: Readonly<Record<string, {
+  desktop: number; cli: number; meters: Readonly<Record<string, number>>
+}>> = schedules.providers;
+const freshness: Readonly<Record<number, number>> = schedules.freshness;
+export const CLAUDE_FRESHNESS_SECONDS = freshness[schedules.providers.CLAUDE.desktop] ?? schedules.fallback;
 
-/** Rust twin: data_rules::freshness_policy. Poll jitter plus bounded request latency. */
-export function freshnessPolicy(input: { sourceClass: string; observedAt: string; now: string; provider?: string; writer?: string }) {
-  const desktopIntervals: Readonly<Record<string, number>> = { CLAUDE: 900, GEMINI_CLI: 900, ANTIGRAVITY: 600, CODEX: 300, CURSOR: 300, GROK: 300, KIMI: 300, OPENROUTER: 300, OPENCODE: 300 };
-  const interval = input.sourceClass === "native_payload" ? 60
-    : input.writer === "desktop" ? desktopIntervals[input.provider ?? ""] ?? 900 : 900;
-  const ttlSeconds = input.provider === "CLAUDE" && input.sourceClass !== "native_payload"
-    ? CLAUDE_FRESHNESS_SECONDS
-    : interval * 1.2 + 60;
+/** Rust twin: reader_registry::freshness_seconds. */
+export function freshnessPolicy(input: { sourceClass: string; observedAt: string; now: string; provider?: string; meter?: string; writer?: string }) {
+  const schedule = providers[input.provider ?? ""];
+  const seconds = input.writer === "desktop"
+    ? schedule?.meters?.[input.meter ?? ""] ?? schedule?.desktop : schedule?.cli;
+  const ttlSeconds = input.sourceClass === "native_payload" ? schedules.native
+    : seconds === undefined ? schedules.fallback : freshness[seconds] ?? schedules.fallback;
   const observed = Date.parse(input.observedAt);
   const now = Date.parse(input.now);
   const deadline = observed + ttlSeconds * 1000;
@@ -85,12 +80,18 @@ export function fixKind(reason: string): FixKind {
   return "reconnect";
 }
 
+// A tool can state the quota it measured without saying when the period turns over.
+export function hasUsageWindow(row: Snapshot): boolean {
+  return row.window.kind !== "unknown" || (row.kind === "quota_percent" && row.unit === "PERCENT" &&
+    loginMeterUnit(row.provider, row.meter) === "percent_used");
+}
+
 export function displayReason(row: Snapshot, now: string): string | null {
   if (row.availability !== undefined) return row.availability;
   const boundedSpend = row.usedAmount !== undefined && Number.isFinite(row.usedAmount) && row.usedAmount >= 0 &&
     row.limitAmount !== undefined && Number.isFinite(row.limitAmount) && row.limitAmount > 0 &&
     row.currency === "USD"; // spend past its cap is still a real reading
-  if (row.window.kind === "unknown" && !boundedSpend || row.kind === "runtime_info" || row.meter === "ACQUISITION") return "placeholder";
+  if (!hasUsageWindow(row) && !boundedSpend || row.kind === "runtime_info" || row.meter === "ACQUISITION") return "placeholder";
   if (!Number.isFinite(row.value) || row.value < 0 || (row.unit === "PERCENT" && row.value > 100)) return "quota_unavailable";
   if (freshnessPolicy({ ...row, sourceClass: row.source, now }).availability !== "fresh") return "stale";
   return null;
@@ -127,7 +128,8 @@ export function projectSnapshots(rows: readonly Snapshot[], now: string, active?
   for (const row of rows) {
     if (!isSnapshotDisplayEligible(row)) continue;
     const presentation = providerMeterPresentation(row.provider, row.meter);
-    if (presentation?.visible === false) continue;
+    if (presentation?.visible === false &&
+      !(row.provider === "CURSOR" && row.labels.verification !== "UNVERIFIED")) continue;
     const accounts = active?.get(row.provider);
     /* An anonymous status line row cannot be attributed, so it is never shown;
        its fix is a fresh Claude sign in that writes the account down. */

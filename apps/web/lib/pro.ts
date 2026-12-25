@@ -1,5 +1,4 @@
-import type { SupabaseClient } from "@supabase/supabase-js";
-import { cleanCliCode, validateCliCode } from "./cli-login";
+import type { SupabaseClient } from "@/lib/account-sdk";
 
 /**
  * The Pro account layer, as the website talks to it.
@@ -95,6 +94,18 @@ export type ProFailure = "unauthenticated" | "alreadySubscribed" | "rateLimited"
 
 export type ProResult<T> = { ok: true; value: T } | { ok: false; reason: ProFailure };
 
+/** The word a refusal carries in its body, and the wait it asks for, when a server sent them. */
+async function refusalOf(error: unknown): Promise<{ code: string | null; retryAfter: number | null }> {
+  const context = record(error)?.context as { json?: unknown } | null | undefined;
+  try {
+    const body = typeof context?.json === "function" ? record(await context.json()) : null;
+    const wait = Number(body?.retry_after);
+    return { code: text(body?.error), retryAfter: wait > 0 && Number.isFinite(wait) ? wait : null };
+  } catch {
+    return { code: null, retryAfter: null };
+  }
+}
+
 function statusOf(error: unknown): number | null {
   if (error === null || typeof error !== "object") return null;
   const context = (error as Record<string, unknown>).context;
@@ -115,23 +126,25 @@ export function failureForStatus(status: number | null): ProFailure {
  *
  * The trial and the offer classify a refusal differently from the portal: a
  * 409 is "you already had your trial" on one path and "you are already paying"
- * on another, and a 503 is a kill switch rather than a broken service. So the
- * transport hands back the number and each caller decides what it means,
- * instead of two modules each holding their own copy of this function.
+ * on another, and a 503 is a kill switch or a broken service depending on the
+ * word in its body. So the transport hands back both and each caller decides
+ * what they mean, instead of two modules each holding their own copy of this
+ * function.
  */
 export async function callProFunction<T>(
   client: SupabaseClient,
   fn: string,
   body: Record<string, unknown>,
-): Promise<{ ok: true; value: T } | { ok: false; status: number | null }> {
+  init?: { headers?: Record<string, string>; timeout?: number },
+): Promise<{ ok: true; value: T } | { ok: false; status: number | null; code: string | null; retryAfter: number | null }> {
   try {
-    const response = await client.functions.invoke<T>(fn, { body });
+    const response = await client.functions.invoke<T>(fn, { ...init, body });
     if (response.error !== null || response.data === null || response.data === undefined) {
-      return { ok: false, status: statusOf(response.error) };
+      return { ok: false, status: statusOf(response.error), ...await refusalOf(response.error) };
     }
     return { ok: true, value: response.data };
   } catch {
-    return { ok: false, status: null };
+    return { ok: false, status: null, code: null, retryAfter: null };
   }
 }
 
@@ -279,25 +292,10 @@ export async function readExpiredProSummary(
     : { ok: true, value: summary };
 }
 
-/** A Stripe Checkout session for one interval. The caller redirects to `url`. */
-export async function startProCheckout(
-  client: SupabaseClient,
-  interval: ProBillingInterval,
-): Promise<ProResult<string>> {
-  const result = await call<Record<string, unknown>>(client, "create-checkout", { interval });
-  if (!result.ok) return result;
-  const url = text(result.value.url);
-  return url === null ? { ok: false, reason: "unavailable" } : { ok: true, value: url };
-}
-
-/** A Stripe Customer Portal session. The caller redirects to `url`. */
-export async function openProBilling(client: SupabaseClient): Promise<ProResult<string>> {
-  const result = await call<Record<string, unknown>>(client, "customer-portal", {
-    action: "manage",
-  });
-  if (!result.ok) return result;
-  const url = text(result.value.url);
-  return url === null ? { ok: false, reason: "unavailable" } : { ok: true, value: url };
+/** A previous render cannot tell us who is signed in after a wait. */
+export async function currentProSession(client: SupabaseClient) {
+  const result = await client.auth.getSession().catch(() => null);
+  return result && !result.error ? result.data.session : null;
 }
 
 /** Revoke one device grant. The device's next hosted read returns 401. */
@@ -310,52 +308,6 @@ export async function revokeProDevice(
     device_id: deviceId,
   });
   return result.ok ? { ok: true, value: result.value.revoked === true } : result;
-}
-
-/**
- * Where a sign in comes back to.
- *
- * The origin and the path of the page that started it, and nothing else. It
- * used to be the current address with everything after a question mark cut
- * off, which reads as the same thing and is not: a fragment survives that cut,
- * so `/pro#anything` would have been handed to the identity provider as the
- * address to return to and would have come back attached to the session. A
- * fragment never reaches a server, so nothing upstream would ever have seen it
- * either.
- *
- * Building the URL out of the two parts that are the page removes the question
- * entirely. There is no query to strip, no fragment to forget, and no crafted
- * link that can steer where a completed sign in lands.
- */
-function safeRedirectPath(pathname: string): string {
-  if (
-    !pathname.startsWith("/") ||
-    pathname.startsWith("//") ||
-    pathname.includes("\\") ||
-    /^[A-Za-z][A-Za-z0-9+.-]*:/u.test(pathname)
-  ) {
-    return "/app";
-  }
-  return pathname;
-}
-
-export function authRedirectUrl(
-  pathname: string = window.location.pathname,
-  search: string = window.location.search,
-): string {
-  const origin = window.location.origin;
-  const url = new URL(origin);
-  url.pathname = safeRedirectPath(pathname);
-  if (url.origin !== origin) return `${origin}/app`;
-  const params = new URLSearchParams(search);
-  const rawCode = params.get("code");
-  const code = rawCode === null ? "" : cleanCliCode(rawCode);
-  const boundedCode = code.length <= 64 ? code : "";
-  if (url.pathname === "/app/cli" && validateCliCode(boundedCode).valid) {
-    url.searchParams.set("code", boundedCode);
-  }
-  if (url.pathname === "/app" && params.get("trial") === "1") url.searchParams.set("trial", "1");
-  return url.href;
 }
 
 /* ------------------------------------------------------------ pure decisions */
@@ -423,4 +375,10 @@ export type ProCheckoutOutcome = "success" | "cancel" | null;
 export function proCheckoutOutcome(search: string): ProCheckoutOutcome {
   const value = new URLSearchParams(search).get("checkout");
   return value === "success" || value === "cancel" ? value : null;
+}
+
+/** The plan somebody had chosen before they signed in, read from a location search string. */
+export function proChosenPlan(search: string): ProBillingInterval | null {
+  const value = new URLSearchParams(search).get("plan");
+  return value === "month" || value === "year" ? value : null;
 }

@@ -22,6 +22,8 @@ const CONNECT_TIMEOUT_SECONDS: u64 = 5;
 const TOTAL_TIMEOUT_SECONDS: u64 = 15;
 const MAX_RESPONSE_BYTES: usize = 1_048_576;
 const AUTOMATIC_POLL_FLOOR_SECONDS: i64 = 15 * 60;
+/// What one ordinary round of reading may leave on the wrong side of midnight.
+const MONTH_EDGE_SECONDS: i64 = 2 * AUTOMATIC_POLL_FLOOR_SECONDS;
 const MANUAL_POLL_FLOOR_SECONDS: i64 = 60;
 const MAX_BACKOFF_SECONDS: i64 = 6 * 60 * 60;
 const MAX_PAGES: usize = 32;
@@ -301,6 +303,8 @@ struct ApiSpendDocument {
     version: u8,
     sources: Vec<ApiSpendSource>,
     samples: Vec<ApiSpendSample>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    retired_credential_ids: Vec<String>,
 }
 
 impl Default for ApiSpendDocument {
@@ -309,6 +313,7 @@ impl Default for ApiSpendDocument {
             version: STATE_VERSION,
             sources: Vec::new(),
             samples: Vec::new(),
+            retired_credential_ids: Vec::new(),
         }
     }
 }
@@ -521,6 +526,7 @@ fn month_bounds(now: i64) -> Result<(i64, i64, String), ApiSpendFailure> {
 fn validate_document(document: &ApiSpendDocument) -> Result<(), ApiSpendFailure> {
     if document.version != STATE_VERSION
         || document.sources.len() > MAX_SOURCES
+        || document.retired_credential_ids.len() > MAX_SOURCES
         || document.samples.len() > MAX_SAMPLES
     {
         return Err(ApiSpendFailure::Storage);
@@ -528,11 +534,11 @@ fn validate_document(document: &ApiSpendDocument) -> Result<(), ApiSpendFailure>
     let mut ids = HashSet::new();
     let mut credential_ids = HashSet::new();
     for source in &document.sources {
+        let credential = uuid::Uuid::parse_str(&source.credential_id).map_err(|_| ApiSpendFailure::Storage)?;
         if uuid::Uuid::parse_str(&source.id).is_err()
             || !ids.insert(source.id.as_str())
-            || uuid::Uuid::parse_str(&source.credential_id).is_err()
             || source.credential_id == source.id
-            || !credential_ids.insert(source.credential_id.as_str())
+            || !credential_ids.insert(credential)
             || normalized_label(&source.key_label).as_deref() != Ok(source.key_label.as_str())
             || source
                 .budget_usd
@@ -544,6 +550,12 @@ fn validate_document(document: &ApiSpendDocument) -> Result<(), ApiSpendFailure>
             || parse_timestamp(&source.created_at).is_err()
             || parse_timestamp(&source.updated_at).is_err()
         {
+            return Err(ApiSpendFailure::Storage);
+        }
+    }
+    for id in &document.retired_credential_ids {
+        let credential = uuid::Uuid::parse_str(id).map_err(|_| ApiSpendFailure::Storage)?;
+        if !credential_ids.insert(credential) {
             return Err(ApiSpendFailure::Storage);
         }
     }
@@ -921,7 +933,7 @@ fn save_source_core(
         .store_secret(&credential_id, &secret)
         .map_err(|_| ApiSpendFailure::KeyringUnavailable)?;
     let now_text = timestamp(now)?;
-    let replaced_credential = if let Some(index) = replacing {
+    if let Some(index) = replacing {
         let source = &mut document.sources[index];
         let previous = std::mem::replace(&mut source.credential_id, credential_id.clone());
         source.key_label = key_label;
@@ -950,7 +962,7 @@ fn save_source_core(
         new key's first good reading. */
         let id = source.id.clone();
         document.samples.retain(|sample| sample.source_id != id);
-        Some(previous)
+        document.retired_credential_ids.push(previous);
     } else {
         document.sources.push(ApiSpendSource {
             id: uuid::Uuid::new_v4().to_string(),
@@ -976,17 +988,12 @@ fn save_source_core(
             last_counter_at: None,
             counter_gap: false,
         });
-        None
-    };
+    }
     if let Err(error) = save_at(path, &document) {
         let _ = store.delete_secret(&credential_id);
         return Err(error);
     }
-    if let Some(previous) = replaced_credential {
-        /* The state no longer names the old key. A keyring that refuses this
-        delete leaves an entry nothing reads, never a source on the old key. */
-        let _ = store.delete_secret(&previous);
-    }
+    cleanup_retired_credentials(path, &mut document, store);
     snapshot(&document, now)
 }
 
@@ -1705,7 +1712,7 @@ fn openrouter_spend(
         return reset_baseline(source, true);
     }
 
-    if (last_time <= month_start && month_start - last_time <= 24 * 60 * 60)
+    if (last_time <= month_start && month_start - last_time <= MONTH_EDGE_SECONDS)
         || source.counter_baseline_usd.is_none()
         || source.counter_baseline_at.is_none()
     {
@@ -1726,7 +1733,7 @@ fn openrouter_spend(
         .map(parse_timestamp)
         .transpose()?
         .ok_or(ApiSpendFailure::Storage)?;
-    if lifetime < baseline || baseline_at < month_start - 24 * 60 * 60 {
+    if lifetime < baseline || baseline_at < month_start - MONTH_EDGE_SECONDS {
         return reset_baseline(source, true);
     }
     let completeness = if source.counter_gap {
@@ -1747,6 +1754,7 @@ async fn refresh_core(
     store: &dyn SecretStore,
     input: RefreshApiSpendInput,
     now: i64,
+    saved: &mut bool,
 ) -> Result<ApiSpendSnapshot, ApiSpendFailure> {
     if uuid::Uuid::parse_str(&input.source_id).is_err() {
         return Err(ApiSpendFailure::InvalidInput);
@@ -1779,16 +1787,19 @@ async fn refresh_core(
     let source = document.sources[index].clone();
     let (month_start, end, _) = month_bounds(now)?;
     let fetched = fetch_provider(&source, store, month_start, end).await;
-    let parsed = match fetched {
-        Ok(value) => value,
+    let result = match fetched {
+        Ok(value) => {
+            record_observation(&mut document, index, value, now)?;
+            Ok(())
+        }
         Err(failure) => {
             mark_failure(&mut document.sources[index], failure, now);
-            save_at(path, &document)?;
-            return Err(failure.kind);
+            Err(failure.kind)
         }
     };
-    record_observation(&mut document, index, parsed, now)?;
     save_at(path, &document)?;
+    *saved = true;
+    result?;
     snapshot(&document, now)
 }
 
@@ -1881,9 +1892,20 @@ fn record_observation(
     Ok(())
 }
 
+// Only a durable retirement authorizes deletion. If saving the shorter
+// list fails, the next start can safely retry an already absent entry.
+fn cleanup_retired_credentials(path: &Path, document: &mut ApiSpendDocument, store: &dyn SecretStore) {
+    let before = document.retired_credential_ids.len();
+    document.retired_credential_ids.retain(|id| matches!(store.delete_secret(id), Err(CredentialError::Store)));
+    if document.retired_credential_ids.len() != before {
+        let _ = save_at(path, document);
+    }
+}
+
 fn remove_source_core(
     path: &Path,
     store: &dyn SecretStore,
+    account: &dyn SecretStore,
     input: RemoveApiSpendSourceInput,
     now: i64,
 ) -> Result<ApiSpendSnapshot, ApiSpendFailure> {
@@ -1891,32 +1913,20 @@ fn remove_source_core(
         return Err(ApiSpendFailure::InvalidInput);
     }
     let mut document = load_at(path)?;
-    if !document
+    let index = document
         .sources
         .iter()
-        .any(|source| source.id == input.source_id)
-    {
-        return Err(ApiSpendFailure::NotFound);
-    }
-    let credential_id = document
-        .sources
-        .iter()
-        .find(|source| source.id == input.source_id)
-        .map(|source| source.credential_id.clone())
+        .position(|source| source.id == input.source_id)
         .ok_or(ApiSpendFailure::NotFound)?;
-    match store.delete_secret(&credential_id) {
-        Ok(()) | Err(CredentialError::NotFound) => {}
-        Err(CredentialError::Store) => return Err(ApiSpendFailure::KeyringUnavailable),
-    }
-    document
-        .sources
-        .retain(|source| source.id != input.source_id);
+    document.retired_credential_ids.push(document.sources.remove(index).credential_id);
     if input.delete_samples {
         document
             .samples
             .retain(|sample| sample.source_id != input.source_id);
     }
     save_at(path, &document)?;
+    cleanup_retired_credentials(path, &mut document, store);
+    crate::account::discard_desktop_pending(account).map_err(|_| ApiSpendFailure::KeyringUnavailable)?;
     snapshot(&document, now)
 }
 
@@ -1961,7 +1971,7 @@ fn due_source_ids(document: &ApiSpendDocument, now: i64) -> Vec<String> {
         .collect()
 }
 
-async fn refresh_due_sources(app: &AppHandle) {
+pub(crate) async fn refresh_due_sources(app: &AppHandle<impl tauri::Runtime>, keyring: &dyn SecretStore) {
     let due = {
         let state = app.state::<ApiSpendState>();
         let _guard = state.gate.lock().await;
@@ -1974,23 +1984,27 @@ async fn refresh_due_sources(app: &AppHandle) {
         due_source_ids(&document, now)
     };
 
+    let mut saved = false;
     for source_id in due {
         let state = app.state::<ApiSpendState>();
-        let keyring = app.state::<ApiSpendKeyringStore>();
         let _guard = state.gate.lock().await;
         let (Ok(path), Ok(now)) = (state_path(), now_seconds()) else {
             continue;
         };
         let _ = refresh_core(
             &path,
-            &*keyring,
+            keyring,
             RefreshApiSpendInput {
                 source_id,
                 manual: false,
             },
             now,
+            &mut saved,
         )
         .await;
+    }
+    if saved {
+        crate::desktop_view::spend_changed(app);
     }
 }
 
@@ -1998,11 +2012,19 @@ async fn refresh_due_sources(app: &AppHandle) {
 /// cadence so webview suspension cannot create gaps or bypass the fixed floor.
 pub fn spawn_polling(app: AppHandle) {
     tauri::async_runtime::spawn(async move {
+        let keyring = app.state::<ApiSpendKeyringStore>();
+        if let Ok(path) = state_path() {
+            let state = app.state::<ApiSpendState>();
+            let _guard = state.gate.lock().await;
+            if let Ok(mut document) = load_at(&path) {
+                cleanup_retired_credentials(&path, &mut document, keyring.inner());
+            }
+        }
         let mut interval = tokio::time::interval(Duration::from_secs(60));
         interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         loop {
             interval.tick().await;
-            refresh_due_sources(&app).await;
+            refresh_due_sources(&app, keyring.inner()).await;
         }
     });
 }
@@ -2032,7 +2054,7 @@ pub async fn api_spend_refresh(
     keyring: State<'_, ApiSpendKeyringStore>,
 ) -> Result<ApiSpendSnapshot, ApiSpendFailure> {
     let _guard = state.gate.lock().await;
-    refresh_core(&state_path()?, &*keyring, input, now_seconds()?).await
+    refresh_core(&state_path()?, &*keyring, input, now_seconds()?, &mut false).await
 }
 
 #[tauri::command]
@@ -2040,9 +2062,17 @@ pub async fn api_spend_remove_source(
     input: RemoveApiSpendSourceInput,
     state: State<'_, ApiSpendState>,
     keyring: State<'_, ApiSpendKeyringStore>,
+    account: State<'_, crate::credentials::KeyringStore>,
 ) -> Result<ApiSpendSnapshot, ApiSpendFailure> {
     let _guard = state.gate.lock().await;
-    remove_source_core(&state_path()?, &*keyring, input, now_seconds()?)
+    let _sending = crate::account::SPEND_SEND.lock().await;
+    let path = state_path()?;
+    crate::cli_config::with_lock(path.parent().ok_or(ApiSpendFailure::Storage)?, |held| {
+        if !held.owned() {
+            return Err(ApiSpendFailure::Storage);
+        }
+        remove_source_core(&path, keyring.inner(), account.inner(), input, now_seconds()?)
+    }).map_err(|_| ApiSpendFailure::Storage)?
 }
 
 #[tauri::command]
@@ -2257,20 +2287,57 @@ mod tests {
         ));
     }
 
+    struct FailingStore;
+    impl SecretStore for FailingStore {
+        fn store_secret(&self, _: &str, _: &str) -> Result<(), CredentialError> {
+            Err(CredentialError::Store)
+        }
+        fn read_secret(&self, _: &str) -> Result<Zeroizing<String>, CredentialError> {
+            Err(CredentialError::Store)
+        }
+        fn delete_secret(&self, _: &str) -> Result<(), CredentialError> {
+            Err(CredentialError::Store)
+        }
+    }
+
+    #[test]
+    fn retirement_cannot_delete_a_current_key() {
+        let mut document = openrouter_document();
+        let active = document.sources[0].credential_id.clone();
+        document.retired_credential_ids.push(active);
+        assert_eq!(validate_document(&document), Err(ApiSpendFailure::Storage));
+    }
+
+    #[test]
+    fn a_refused_key_deletion_leaves_a_retry_without_a_source() {
+        let directory = TempDir::new();
+        let path = directory.path().join(STATE_FILE_NAME);
+        let document = openrouter_document();
+        save_at(&path, &document).unwrap();
+        let source = &document.sources[0];
+        let input = RemoveApiSpendSourceInput { source_id: source.id.clone(), delete_samples: true };
+        let account = InMemorySecrets::new();
+        let cursor = "openlimiter-sync-cursor";
+        account.store_secret(cursor, &json!({
+            "version": 1, "device_id": uuid::Uuid::new_v4().to_string(),
+            "sequence": 3, "pending_event_id": uuid::Uuid::new_v4().to_string(), "pending_sequence": 4,
+        }).to_string()).unwrap();
+        let removed = remove_source_core(&path, &FailingStore, &account, input, SEPTEMBER_START).unwrap();
+        let settled: Value = serde_json::from_str(&account.read_secret(cursor).unwrap()).unwrap();
+        assert_eq!(settled["sequence"], 3);
+        assert!(settled["pending_event_id"].is_null());
+        assert!(!serde_json::to_string(&removed).unwrap().contains(&source.credential_id));
+        let mut restarted = load_at(&path).unwrap();
+        assert!(restarted.sources.is_empty(), "keyring refusal kept the source active");
+        let store = InMemorySecrets::new();
+        store.store_secret(&source.credential_id, "stored").unwrap();
+        cleanup_retired_credentials(&path, &mut restarted, &store);
+        assert_eq!(store.stored_count(), 0);
+        assert!(load_at(&path).unwrap().retired_credential_ids.is_empty());
+    }
+
     #[test]
     fn keyring_failure_aborts_save_without_a_plaintext_state_file() {
-        struct FailingStore;
-        impl SecretStore for FailingStore {
-            fn store_secret(&self, _: &str, _: &str) -> Result<(), CredentialError> {
-                Err(CredentialError::Store)
-            }
-            fn read_secret(&self, _: &str) -> Result<Zeroizing<String>, CredentialError> {
-                Err(CredentialError::Store)
-            }
-            fn delete_secret(&self, _: &str) -> Result<(), CredentialError> {
-                Err(CredentialError::Store)
-            }
-        }
         let directory = TempDir::new();
         let path = directory.path().join(STATE_FILE_NAME);
         let result = save_source_core(
@@ -2325,6 +2392,7 @@ mod tests {
         remove_source_core(
             &path,
             &store,
+            &InMemorySecrets::new(),
             RemoveApiSpendSourceInput {
                 source_id: id,
                 delete_samples: true,
@@ -2336,11 +2404,35 @@ mod tests {
     }
 
     #[test]
+    fn failed_removal_save_keeps_the_credential() {
+        let directory = TempDir::new();
+        let path = directory.path().join(STATE_FILE_NAME);
+        let store = InMemorySecrets::new();
+        let mut document = openrouter_document();
+        let source = &document.sources[0];
+        store.store_secret(&source.credential_id, "stored").unwrap();
+        // A legacy file can be readable but too large to save.
+        document.samples[0].key_label = "x".repeat(MAX_RESPONSE_BYTES);
+        std::fs::write(&path, serde_json::to_vec(&document).unwrap()).unwrap();
+        assert!(load_at(&path).is_ok());
+        let input = RemoveApiSpendSourceInput { source_id: source.id.clone(), delete_samples: false };
+        let result = remove_source_core(&path, &store, &InMemorySecrets::new(), input, SEPTEMBER_START);
+        assert!(matches!(result, Err(ApiSpendFailure::Storage)));
+        assert!(store.read_secret(&source.credential_id).is_ok(), "save failure lost the key");
+    }
+
+    #[test]
     fn openrouter_never_infers_across_a_gap() {
         let month_start = 1_777_593_600;
         let mut source = source(ApiSpendProvider::Openrouter);
         source.last_counter_usd = Some("20".to_string());
         source.last_counter_at = Some(timestamp(month_start - 60).expect("timestamp"));
+        let mut read_all_night = source.clone();
+        assert_eq!(
+            openrouter_spend(&mut read_all_night, Decimal::from(25), month_start, month_start + 60).unwrap(),
+            (Decimal::from(5), "complete")
+        );
+        source.last_counter_at = Some(timestamp(month_start - MONTH_EDGE_SECONDS - 1).expect("timestamp"));
         let (spend, completeness) = openrouter_spend(
             &mut source,
             Decimal::from(25),
@@ -2348,9 +2440,11 @@ mod tests {
             month_start + 60,
         )
         .expect("delta");
-        assert_eq!(spend, Decimal::from(5));
-        assert_eq!(completeness, "complete");
-        source.last_counter_at = Some(timestamp(month_start + 60).expect("timestamp"));
+        assert_eq!((spend, completeness), (Decimal::ZERO, "period_incomplete"));
+        assert_eq!(
+            openrouter_spend(&mut source, Decimal::from(28), month_start, month_start + 120).unwrap(),
+            (Decimal::from(3), "period_incomplete")
+        );
         let (_, completeness) = openrouter_spend(
             &mut source,
             Decimal::from(30),

@@ -5,8 +5,6 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
 use crate::cache_write::{CacheWriteError, CacheWriter};
-use crate::fsx;
-use crate::state::AUTHORITATIVE_CACHE_FILE_NAME;
 pub use crate::native_time::{
     epoch_ms_from_rfc3339, future_epoch_seconds, future_rfc3339, iso_from_epoch_ms,
 };
@@ -28,6 +26,12 @@ pub(crate) const PROVIDER_CODES: &[&str] = &[
     "GROK",
     "KIMI",
     "CURSOR",
+    "HERMES",
+    "COMMANDCODE",
+    "COPILOT",
+    "AMP",
+    "KIRO",
+    "CRUSH",
     "MANUAL",
 ];
 const VERIFICATIONS: &[&str] = &["UNVERIFIED", "VERIFIED_FIXTURES", "VERIFIED_LIVE"];
@@ -341,6 +345,18 @@ pub(crate) fn normalize_snapshot(mut row: Snapshot) -> Option<Snapshot> {
      */
     let amounts_ok = match (&row.used_amount, &row.limit_amount, &row.currency) {
         (None, None, None) => true,
+        /* A money balance a tool states with no total beside it carries its
+        currency alone: the value is the amount. TypeScript twin:
+        `statedBalanceCurrency` in normalizer.ts. */
+        (None, None, Some(currency)) => {
+            row.kind.as_deref() == Some("money_balance")
+                && row.unit == "CREDITS"
+                && matches!(
+                    crate::reader_registry::login_meter_unit(&row.provider, &row.meter),
+                    Some("currency" | "credits_or_currency")
+                )
+                && ["USD", "CNY"].contains(&currency.as_str())
+        }
         (Some(used), Some(limit), Some(currency)) => {
             used.is_finite()
                 && limit.is_finite()
@@ -478,10 +494,43 @@ fn account_matches(existing: Option<&str>, target: Option<&str>) -> bool {
     existing == target
 }
 
+pub(crate) type SavedAliases = BTreeMap<String, crate::poll_identity::PollIdentity>;
+
+// Resolve both sides before comparing drift times. A legacy row must never
+// escape a suppression written under the login, or vice versa.
+fn resolve_saved_ids(
+    rows: &mut Vec<Snapshot>,
+    suppressions: &mut [Suppression],
+    aliases: &SavedAliases,
+) -> bool {
+    let mut changed = false;
+    let mut resolve = |provider: &str, account: &mut Option<String>| {
+        let Some(id) = account.as_mut() else { return };
+        if let Some(login) = aliases.get(id).filter(|login| login.provider_id().code() == provider) {
+            *id = login.account_id().into();
+            changed = true;
+        }
+    };
+    for row in rows.iter_mut() {
+        resolve(&row.provider, &mut row.account_id);
+    }
+    for entry in suppressions {
+        resolve(&entry.provider, &mut entry.account_id);
+    }
+    if changed {
+        let mut seen = std::collections::BTreeSet::new();
+        rows.sort_by(|a, b| b.observed_at.cmp(&a.observed_at));
+        rows.retain(|row| !aliases.values().any(|login| login.provider_id().code() == row.provider
+            && row.account_id.as_deref() == Some(login.account_id())) || seen.insert(identity(row)));
+    }
+    changed
+}
+
 /// Read only display access to the same validated cache rows used by native writers.
 /// A suppression withdraws a reading until that identity has a newer observation.
-pub(crate) fn surface_snapshots(text: Option<&str>) -> Result<Vec<Snapshot>, CacheWriteError> {
-    let (rows, suppressions) = read_document_for_surface(text, true)?;
+pub(crate) fn surface_snapshots(text: Option<&str>, aliases: &SavedAliases) -> Result<Vec<Snapshot>, CacheWriteError> {
+    let (mut rows, mut suppressions) = read_document_for_surface(text, true)?;
+    resolve_saved_ids(&mut rows, &mut suppressions, aliases);
     Ok(rows
         .into_iter()
         .filter(crate::data_rules::display_eligible)
@@ -495,8 +544,9 @@ pub(crate) fn surface_snapshots(text: Option<&str>) -> Result<Vec<Snapshot>, Cac
         .collect())
 }
 
+#[cfg(test)]
 pub(crate) fn display_snapshots(text: Option<&str>) -> Vec<Snapshot> {
-    surface_snapshots(text).unwrap_or_default()
+    surface_snapshots(text, &SavedAliases::new()).unwrap_or_default()
 }
 
 fn identity(row: &Snapshot) -> String {
@@ -524,7 +574,7 @@ fn fold(
     account_id: Option<&str>,
     report: &CacheReport,
 ) -> Result<String, CacheWriteError> {
-    fold_read(text, provider, account_id, report, None)
+    fold_read(text, provider, account_id, report, None, &[])
 }
 
 /// `fold` for a Claude poll read observed at `read_at`, whose session and
@@ -539,8 +589,15 @@ fn fold_read(
     account_id: Option<&str>,
     report: &CacheReport,
     read_at: Option<u64>,
+    retired: &[&str],
 ) -> Result<String, CacheWriteError> {
     let (mut rows, mut suppressions) = read_document(text)?;
+    // Retire the old key and its drift marker in the same cache generation.
+    let keep = |code: &str, id: Option<&str>| {
+        code != provider || id == account_id || id.is_none_or(|id| !retired.contains(&id))
+    };
+    rows.retain(|row| keep(&row.provider, row.account_id.as_deref()));
+    suppressions.retain(|row| keep(&row.provider, row.account_id.as_deref()));
     match report {
         CacheReport::Success(incoming) => {
             let partial = !incoming.is_empty()
@@ -800,6 +857,35 @@ pub fn write_report_with(
     report: CacheReport,
     weekly_complete: bool,
 ) -> Result<(), CacheWriteError> {
+    commit_report(writer, provider, account_id, report, weekly_complete, &[])
+}
+
+pub(crate) fn write_saved_report(
+    writer: &CacheWriter,
+    transaction: &crate::connections::LockedConnectionTransaction<'_>,
+    secrets: &impl crate::credentials::SecretStore,
+    account_id: &str,
+    report: CacheReport,
+    previous: Option<&str>,
+) -> Result<(), CacheWriteError> {
+    let current = transaction.current();
+    let retired: Vec<_> = transaction.records().iter()
+        .filter(|record| record.provider_id == current.provider_id &&
+            (record.id == current.id || crate::poll_identity::resolve_connection(record, secrets).account_id() == account_id))
+        .map(|record| record.id.as_str())
+        .chain(previous)
+        .collect();
+    commit_report(writer, current.provider_id.code(), Some(account_id), report, false, &retired)
+}
+
+fn commit_report(
+    writer: &CacheWriter,
+    provider: &str,
+    account_id: Option<&str>,
+    report: CacheReport,
+    weekly_complete: bool,
+    retired: &[&str],
+) -> Result<(), CacheWriteError> {
     /* The session row joins the weeklies in the authoritative file, where a
     legacy status line payload cannot overwrite it (2.1.7). TypeScript twin:
     cli.ts refreshCommand persist. */
@@ -848,7 +934,7 @@ pub fn write_report_with(
         .map(|observed| (provider, account_id, observed));
     for round in 0..2 {
         let begun = writer.begin()?;
-        let text = match fold_read(begun.text.as_deref(), provider, account_id, &main_report, read_at) {
+        let text = match fold_read(begun.text.as_deref(), provider, account_id, &main_report, read_at, retired) {
             Ok(text) => text,
             Err(error) => {
                 writer.abort(begun.generation);
@@ -868,94 +954,34 @@ pub fn write_report_with(
     Err(CacheWriteError::Busy)
 }
 
-/// Remove one stored connection's readings without touching drift suppressions
-/// or any other cache row. The account id is the connection identity stamped by
-/// the collector, so two accounts for one provider remain independent here.
+/// Purge a single identity, including rows this build cannot interpret.
 pub fn purge_connection_rows(
     writer: &CacheWriter,
     provider: &str,
     account_id: &str,
 ) -> Result<usize, CacheWriteError> {
-    for round in 0..2 {
-        let (begun, opaque_removed) = writer.begin_retaining(|row| {
-            row["provider"] != provider || row["accountId"] != account_id
-        })?;
-        let mut document: Value = match begun.text.as_deref() {
-            None => serde_json::json!({"version": 3, "snapshots": []}),
-            Some(text) => match serde_json::from_str(text) {
-                Ok(document) => document,
-                Err(_) => {
-                    writer.abort(begun.generation);
-                    return Err(CacheWriteError::NotJson);
-                }
-            }
-        };
-        if document
-            .get("version")
-            .is_some_and(|version| !matches!(version.as_u64(), Some(1 | 2 | 3)))
-        {
-            writer.abort(begun.generation);
-            return Err(CacheWriteError::NotJson);
-        }
-        let Some(rows) = document.get_mut("snapshots").and_then(Value::as_array_mut) else {
-            writer.abort(begun.generation);
-            return Err(CacheWriteError::NotJson);
-        };
-        let keep = |row: &Value| row["provider"] != provider || row["accountId"] != account_id;
-        let before = rows.len();
-        rows.retain(keep);
-        let removed = before - rows.len() + opaque_removed;
-        let mut authoritative = writer
-            .directory()
-            .ok()
-            .and_then(|directory| fsx::bounded_read(&directory.join(AUTHORITATIVE_CACHE_FILE_NAME)))
-            .and_then(|raw| serde_json::from_str::<Value>(&raw).ok())
-            .unwrap_or_default();
-        let authoritative_removed = authoritative.get_mut("snapshots").and_then(Value::as_array_mut)
-            .map_or(0, |rows| {
-                let before = rows.len();
-                rows.retain(keep);
-                before - rows.len()
-            });
-        if removed == 0 && authoritative_removed == 0 {
-            writer.abort(begun.generation);
-            return Ok(0);
-        }
-        let text = match serde_json::to_string(&document) {
-            Ok(text) => text,
-            Err(_) => {
-                writer.abort(begun.generation);
-                return Err(CacheWriteError::Io);
-            }
-        };
-        let result = if authoritative_removed == 0 {
-            writer.commit(&text, begun.generation)
-        } else {
-            writer.commit_with_authoritative_replacement(&text, &authoritative, begun.generation)
-        };
-        match result {
-            Ok(()) => return Ok(removed + authoritative_removed),
-            Err(CacheWriteError::Busy | CacheWriteError::StaleGeneration) if round == 0 => {}
-            Err(error) => return Err(error),
-        }
-    }
-    Err(CacheWriteError::Busy)
+    writer.purge(|row| row["provider"] == provider && row["accountId"] == account_id)
 }
 
-pub fn prune_cache(writer: &CacheWriter, now: u64) -> Result<usize, CacheWriteError> {
-    CacheWriter::retry_stale(|| prune_cache_once(writer, now))
+pub fn prune_cache(writer: &CacheWriter, now: u64, aliases: &SavedAliases) -> Result<usize, CacheWriteError> {
+    let removed = crate::cache_write::removed_accounts(writer.directory()?)?;
+    let purged = if removed.is_empty() { 0 } else {
+        writer.purge(|row| !crate::cache_write::keep_row(&removed, row))?
+    };
+    CacheWriter::retry_stale(|| prune_cache_once(writer, now, aliases)).map(|count| count + purged)
 }
 
-fn prune_cache_once(writer: &CacheWriter, now: u64) -> Result<usize, CacheWriteError> {
+fn prune_cache_once(writer: &CacheWriter, now: u64, aliases: &SavedAliases) -> Result<usize, CacheWriteError> {
     let (begun, opaque_removed) = writer.begin_retaining(|row| {
         row["observedAt"].as_str().and_then(epoch_ms_from_rfc3339)
             .is_some_and(|at| at >= now.saturating_sub(crate::data_rules::RETENTION_MS))
     })?;
     let result = (|| {
-        let (mut rows, suppressions) = read_document_for_surface(begun.text.as_deref(), true)?;
+        let (mut rows, mut suppressions) = read_document_for_surface(begun.text.as_deref(), true)?;
         let before = rows.len();
+        let migrated = resolve_saved_ids(&mut rows, &mut suppressions, aliases);
         rows.retain(|row| crate::data_rules::retained(row, now));
-        if rows.len() == before && opaque_removed == 0 {
+        if !migrated && rows.len() == before && opaque_removed == 0 {
             writer.abort(begun.generation);
             return Ok(0);
         }

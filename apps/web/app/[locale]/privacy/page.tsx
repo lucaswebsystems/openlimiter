@@ -244,7 +244,7 @@ export default async function PrivacyPage({ params }: LocaleParams) {
         </Section>
 
         <Section title={t("rights.title")}>
-          <P>{t("rights.body")}</P>
+          <P>{t.rich("rights.body", { account: (chunks) => <DocLink href="/pro">{chunks}</DocLink> })}</P>
           <Bullets
             items={[
               t("rights.bullets.export"),

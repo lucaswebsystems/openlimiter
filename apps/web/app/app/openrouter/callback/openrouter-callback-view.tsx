@@ -3,11 +3,11 @@
 import Link from "next/link";
 import { useTranslations } from "next-intl";
 import { type ReactNode, useEffect, useMemo, useRef, useState } from "react";
-import type { Session, SupabaseClient } from "@supabase/supabase-js";
+import type { Session, SupabaseClient } from "@/lib/account-sdk";
 import { BrandLockup } from "@/components/brand";
 import { createAccountClient, readKeepSignedIn, resumeAccountClient, stopAccountClient } from "@/lib/account-client";
 import { stripQueryParams } from "@/lib/browser-history";
-import { storeCloudKey } from "@/lib/cloud-meter";
+import { listCloudKeys, storeCloudKey } from "@/lib/cloud-meter";
 import { CONFIGURATION_DEEP_LINK_PARAM } from "@/lib/onboarding";
 import {
   exchangeOpenRouterCode,
@@ -44,7 +44,7 @@ function Card({ title, children }: { title: string; children: ReactNode }) {
   );
 }
 
-type Phase = "exchanging" | "success" | "error";
+type Phase = "exchanging" | "success" | "error" | "unconfirmed";
 
 export interface OpenRouterCallbackProps {
   client?: SupabaseClient | null;
@@ -58,6 +58,7 @@ export function OpenRouterCallbackView({
   search,
 }: OpenRouterCallbackProps) {
   const t = useTranslations("hub.cloud.callback");
+  const cloud = useTranslations("hub.cloud");
   const syncClient = useMemo(() => propClient !== undefined ? propClient : createAccountClient(readKeepSignedIn()), [propClient]);
   const [session, setSession] = useState<Session | null | undefined>(propSession);
   const [phase, setPhase] = useState<Phase>("exchanging");
@@ -115,12 +116,15 @@ export function OpenRouterCallbackView({
         setPhase("error");
         return;
       }
-      const verifier = nonce === null ? null : takeOpenRouterVerifier(nonce);
-      if (code === null || verifier === null) {
+      const request = nonce === null ? null : takeOpenRouterVerifier(nonce);
+      if (code === null || request === null || request.userId !== session.user.id) {
         setPhase("error");
         return;
       }
-      const exchange = await exchangeOpenRouterCode(code, verifier);
+      /* What is stored now, so a lost answer can be checked against it later. */
+      const [exchange, known] = await Promise.all([
+        exchangeOpenRouterCode(code, request.verifier), listCloudKeys(syncClient),
+      ]);
       if (!exchange.ok) {
         setPhase("error");
         return;
@@ -129,8 +133,8 @@ export function OpenRouterCallbackView({
         provider: "openrouter",
         label: "OpenRouter",
         key: exchange.key,
-      });
-      setPhase(stored.ok ? "success" : "error");
+      }, known.ok ? known.value : null, request.userId);
+      setPhase(stored.ok ? "success" : stored.reason === "unconfirmed" ? "unconfirmed" : "error");
     })();
   }, [callback, session, syncClient]);
 
@@ -154,9 +158,9 @@ export function OpenRouterCallbackView({
         </Card>
       ) : phase === "exchanging" && <Card title={t("title")}>{t("body")}</Card>}
       {phase === "success" && <Card title={t("successTitle")}>{t("successBody")}</Card>}
-      {phase === "error" && (
-        <Card title={t("errorTitle")}>
-          <p>{t("errorBody")}</p>
+      {(phase === "error" || phase === "unconfirmed") && (
+        <Card title={t(phase === "error" ? "errorTitle" : "unconfirmedTitle")}>
+          <p>{phase === "error" ? t("errorBody") : cloud("unconfirmed")}</p>
           <p>
             <Link
               href={`/app?${CONFIGURATION_DEEP_LINK_PARAM}=1`}

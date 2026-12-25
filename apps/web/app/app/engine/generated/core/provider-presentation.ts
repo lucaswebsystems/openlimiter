@@ -5,6 +5,7 @@
  * Only import specifiers were rewritten. Edit the package instead, then run
  * the script again.
  */
+import schedules from "./contracts/meter-schedules.json" with { type: "json" };
 import contract from "./contracts/claude-presentation.json" with { type: "json" };
 
 /**
@@ -234,6 +235,7 @@ export type ProviderMeterLabelKey =
   | "opencodeFiveHour"
   | "opencodeWeekly"
   | "opencodeMonthly"
+  | keyof typeof schedules.loginMeters
   | "cursorLegacyHidden";
 
 export interface ProviderMeterPresentation {
@@ -264,6 +266,17 @@ const presentation = (
   displayAvailability,
 });
 
+export const LOGIN_TOOL_NAMES = Object.freeze(schedules.loginNames);
+
+export function loginMeterUnit(provider: string, meter: string): string | undefined {
+  return Object.values(schedules.loginMeters).find(row => row.provider === provider && row.meter === meter)?.unit;
+}
+
+export function isLoginMoneyBalance(provider: string, meter: string): boolean {
+  const unit = loginMeterUnit(provider, meter);
+  return unit === "currency" || unit === "credits_or_currency";
+}
+
 const FIXED_PRESENTATION: Readonly<Record<string, ProviderMeterPresentation>> = Object.freeze({
   "CODEX:MONTHLY_CREDIT_LIMIT": presentation(
     "codexMonthlyCreditLimit", "Monthly credit limit", "Monthly", 40,
@@ -283,6 +296,11 @@ const FIXED_PRESENTATION: Readonly<Record<string, ProviderMeterPresentation>> = 
   "OPENCODE:FIVE_HOUR": presentation("opencodeFiveHour", "5 hour limit", "5h", 10),
   "OPENCODE:SEVEN_DAY": presentation("opencodeWeekly", "Weekly limit", "7d", 20),
   "OPENCODE:MONTHLY": presentation("opencodeMonthly", "Monthly limit", "Monthly", 30),
+  ...Object.fromEntries((Object.keys(schedules.loginMeters) as (keyof typeof schedules.loginMeters)[]).map(key => {
+    const row = schedules.loginMeters[key];
+    return [row.provider + ":" + row.meter, presentation(key, row.label, row.compact, row.order,
+      row.unit === "percent_used" ? "used" : "balance")];
+  })),
   "CURSOR:AUTO": presentation("cursorLegacyHidden", "", "", 90, "used", false),
   "CURSOR:API": presentation("cursorLegacyHidden", "", "", 90, "used", false),
   "CURSOR:INCLUDED": presentation("cursorLegacyHidden", "", "", 90, "used", false),
@@ -377,7 +395,7 @@ export function providerMeterLabel(
     );
   }
   const found = providerMeterPresentation(provider, code);
-  if (found === null) return null;
+  if (found === null || !found.visible) return null;
   const localized = copy[found.labelKey];
   const repeated = provider.toUpperCase() === "KIMI"
     ? code.toUpperCase().match(/^(?:WEEKLY|FIVE_HOUR|FIVE_MINUTE|DAILY|SEVEN_DAY)_([1-9]\d*)$/u)

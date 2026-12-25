@@ -1,6 +1,8 @@
 import { createElement } from "react";
+import { readFileSync } from "node:fs";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { Dashboard } from "@/app/app/dashboard";
+import { snapshotsFromSyncedUsage } from "@/app/app/live-usage";
 import { ONBOARDED_METADATA_KEY, onboardedStorageKey } from "@/lib/onboarding";
 import { pendingIntent, rememberIntent } from "@/lib/pending-intent";
 import { all, byText, flush, messages, render, type Mounted } from "./render";
@@ -58,6 +60,9 @@ vi.mock("next-intl", async () => {
    have. Neither decides anything the hub is tested on here. */
 vi.mock("@/app/app/notification-bell", () => ({ NotificationBell: () => null }));
 vi.mock("@/app/app/install", () => ({ InstallControl: () => null }));
+vi.mock("@/lib/pro", async (original) => ({
+  ...await original<typeof import("@/lib/pro")>(), SUPABASE_URL: "https://app.test",
+}));
 
 vi.mock("@/lib/synced-usage", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/lib/synced-usage")>();
@@ -98,7 +103,8 @@ let built: FakeClient[] = [];
 let order: string[] = [];
 let moveSucceeds = true;
 let currentSession: unknown = null;
-let updateUserFails = false;
+/** "throws" is no network. "answers" is the auth service returning an error, which does not throw. */
+let updateUserFails: false | "throws" | "answers" = false;
 let currentRead: () => Promise<unknown> = async () => ({ ok: false, reason: "signed_out" });
 let currentSpend: () => Promise<unknown> = async () => ({ ok: true, sources: [] });
 let currentEntitlement: unknown = null;
@@ -141,9 +147,12 @@ function makeClient(keep: boolean): unknown {
       client.starts += 1;
       order.push("start");
     },
+    dispose: async () => { order.push("dispose"); },
     updateUser: async (data: Record<string, unknown>) => {
-      client.updates.push(data);
-      if (updateUserFails) throw new Error("offline");
+      // The real client sends this as JSON, so what cannot be sent fails here too.
+      client.updates.push(JSON.parse(JSON.stringify(data)));
+      if (updateUserFails === "throws") throw new Error("offline");
+      if (updateUserFails === "answers") return { data: { user: null }, error: { status: 503 } };
       return { data: {}, error: null };
     },
     signOut: async () => ({ error: null }),
@@ -227,6 +236,36 @@ function press(node: Element | null): void {
 }
 
 describe("which view a session lands on", () => {
+  it("gives a finger full targets on the theme control and sign in switch", async () => {
+    const style = document.createElement("style");
+    // This document has no pointer, so the rule for a finger is read as if it had one.
+    const css = readFileSync("app/app/theme.css", "utf8");
+    expect(css).toContain("@media (pointer: coarse)");
+    style.textContent = css.replaceAll("@media (pointer: coarse)", "@media screen");
+    document.head.append(style);
+    try {
+      const view = await open();
+      view.container.className = "ol-shell";
+      for (const selector of [".ol-commandbar button", '[role="switch"]']) {
+        const css = getComputedStyle(view.container.querySelector(selector)!);
+        expect(css.minWidth, selector).toBe("var(--ol-control-height-touch)");
+        expect(css.minHeight, selector).toBe("var(--ol-control-height-touch)");
+      }
+    } finally { style.remove(); }
+  });
+
+  it("keeps the trial note apart and offers Pro pairing inside the sign in card", async () => {
+    currentSession = null;
+    const view = await open();
+    const gate = view.container.querySelector(".ol-account-gate")!;
+    const card = gate.querySelector(".bg-surface")!;
+    const link = card.querySelector('a[href="/app/pair"]')!;
+    expect(link.textContent).toMatch(/code.*Pro/iu);
+    expect(card.querySelector("button")!.compareDocumentPosition(link) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(gate.querySelector(".ol-header-trial-note")?.classList.contains("mb-4")).toBe(true);
+    expect(gate.querySelector(".ol-header-trial-note")?.textContent).toMatch(/sign in for free/iu);
+  });
+
   it("closes the phone dialog before reopening the account menu", async () => {
     currentSession = signedIn({ [ONBOARDED_METADATA_KEY]: true });
     const view = await open();
@@ -249,11 +288,11 @@ describe("which view a session lands on", () => {
     await flush(4);
     expect(spend).toHaveBeenCalled();
     // One desktop source: the row names the provider and period, never an account.
-    expect(view.container.textContent).toContain("Desktop sync: OPENROUTER, 2026-09-01");
+    expect(view.container.textContent).toContain("Desktop sync: OpenRouter, Sep 1, 2026");
     expect(view.container.textContent).not.toContain("personal");
-    expect(view.container.textContent).toContain(new Intl.NumberFormat(undefined, { style: "currency", currency: "JPY" }).format(1250));
-    expect(view.container.textContent).toContain("2026-09-01");
-    expect(view.container.textContent).toContain("2026-09-30");
+    expect(view.container.textContent).toContain(new Intl.NumberFormat("en", { style: "currency", currency: "JPY" }).format(1250));
+    expect(view.container.textContent).toContain("Sep 1, 2026");
+    expect(view.container.textContent).toContain("Sep 30, 2026");
   });
   it("19 and 20: loads both spend sources with quota on initial read, polling, focus and manual sync", async () => {
     vi.useFakeTimers({ now: Date.parse("2026-09-08T12:00:00Z") });
@@ -266,11 +305,11 @@ describe("which view a session lands on", () => {
     const cloud = vi.spyOn(cloudMeter, "listCloudKeys").mockImplementation(async () => ({ ok: true, value: [{ id: "cloud", provider: "xai", label: "Cloud account", lastStatus: "ok", amount: minor / 100, currency: "USD", observedAt: "2026-09-08T12:00:00Z" }] }));
     const view = await open();
     await flush(6);
-    expect(view.container.textContent).toContain("Desktop sync: OPENROUTER, 2026-09-01");
-    expect(view.container.textContent).toContain("2026-09-01");
-    expect(view.container.textContent).toContain("2026-09-30");
+    expect(view.container.textContent).toContain("Desktop sync: OpenRouter, Sep 1, 2026");
+    expect(view.container.textContent).toContain("Sep 1, 2026");
+    expect(view.container.textContent).toContain("Sep 30, 2026");
     expect(view.container.textContent).toContain("Cloud account");
-    const currency = (value: number) => new Intl.NumberFormat(undefined, { style: "currency", currency: "USD" }).format(value);
+    const currency = (value: number) => new Intl.NumberFormat("en", { style: "currency", currency: "USD" }).format(value);
     expect(view.container.textContent).toContain(currency(12.34));
     const count = quota.mock.calls.length;
     minor = 4567;
@@ -285,7 +324,9 @@ describe("which view a session lands on", () => {
     await flush(4);
     expect(view.container.textContent).toContain(currency(89.01));
     minor = 2345;
+    const before = quota.mock.calls.length;
     press(view.container.querySelector('button[aria-label="Sync"]'));
+    expect(quota).toHaveBeenCalledTimes(before + 1);
     await view.run(async () => { await vi.advanceTimersByTimeAsync(250); });
     await flush(4);
     expect(view.container.textContent).toContain(currency(23.45));
@@ -338,14 +379,30 @@ describe("what the first run writes when it ends", () => {
     await flush();
 
     expect(window.localStorage.getItem(onboardedStorageKey("user-1"))).toBe("true");
-    expect(built[0]?.updates.at(-1)).toMatchObject({
-      data: { [ONBOARDED_METADATA_KEY]: true },
-    });
+    expect(built[0]?.updates).toEqual([{ data: { [ONBOARDED_METADATA_KEY]: true } }]);
     expect(view.container.textContent).toContain(hub.empty.desktop.title);
+    expect(view.container.textContent).not.toContain(hub.onboarding.notSaved);
   });
 
-  it("still finishes when the profile write fails, and does not run again", async () => {
-    updateUserFails = true;
+  it.each(["throws", "answers"] as const)("does not move past a name that was not saved (%s)", async (failure) => {
+    updateUserFails = failure;
+    currentSession = signedIn();
+    const view = await open();
+    const next = () => byText(view.container, "button", hub.onboarding.profile.continue);
+    press(next());
+    await flush();
+    expect(heading(view)).toBe(hub.onboarding.profile.title);
+    expect(view.container.querySelector('[role="alert"]')?.textContent).toBe(hub.onboarding.profile.failed);
+
+    updateUserFails = false;
+    press(next());
+    await flush();
+    expect(heading(view)).toBe(hub.connect.title);
+    expect(built[0]?.updates.at(-1)).toEqual({ data: { full_name: "Ada Lovelace" } });
+  });
+
+  it.each(["throws", "answers"] as const)("says that the finished run was not saved, and saves it on the next opening (%s)", async (failure) => {
+    updateUserFails = failure;
     currentSession = signedIn();
     const view = await open();
 
@@ -356,6 +413,13 @@ describe("what the first run writes when it ends", () => {
        what stops the flow reappearing in front of the same person. */
     expect(window.localStorage.getItem(onboardedStorageKey("user-1"))).toBe("true");
     expect(view.container.textContent).toContain(hub.empty.desktop.title);
+    expect(view.container.textContent).toContain(hub.onboarding.notSaved);
+
+    view.unmount();
+    updateUserFails = false;
+    const again = await open();
+    expect(built.at(-1)?.updates).toEqual([{ data: { [ONBOARDED_METADATA_KEY]: true } }]);
+    expect(again.container.textContent).not.toContain(hub.onboarding.notSaved);
   });
 });
 
@@ -393,6 +457,30 @@ describe("a read that fails after a good one", () => {
   });
   const codexRow = (view: Mounted) => view.container.querySelector(".ol-provider-row-list .ol-provider-card");
 
+  it("updates the same provider card after opening from a saved reading", async () => {
+    currentSession = signedIn({ [ONBOARDED_METADATA_KEY]: true });
+    localStorage.setItem("sb-app-auth-token", JSON.stringify({ user: { id: "user-1" }, access_token: "access", refresh_token: "refresh" }));
+    const snapshots = snapshotsFromSyncedUsage(rows().providers, new Date().toISOString());
+    localStorage.setItem("openlimiter-app-live", JSON.stringify({ owner: "user-1", snapshots }));
+    let finish!: (value: unknown) => void;
+    currentRead = () => new Promise(resolve => { finish = resolve; });
+    const view = await open();
+    const card = view.container.querySelector("openlimiter-provider-row");
+    const value = () => card?.shadowRoot?.querySelector('[role="progressbar"]')?.getAttribute("aria-valuenow");
+    expect(value()).toBe("20");
+    const answer = rows();
+    answer.providers[0]!.windows[0]!.percentage = 40;
+    await view.run(async () => { finish(answer); });
+    expect(view.container.querySelector("openlimiter-provider-row")).toBe(card);
+    expect(value()).toBe("40");
+    view.run(() => {
+      localStorage.setItem("sb-app-auth-token", JSON.stringify({ user: { id: "other" }, access_token: "access", refresh_token: "refresh" }));
+      window.dispatchEvent(new StorageEvent("storage", { key: "sb-app-auth-token" }));
+    });
+    expect(view.container.querySelector("openlimiter-provider-row")).toBeNull();
+    expect(localStorage.getItem("openlimiter-app-live")).toBeNull();
+  });
+
   it("keeps the last good rows, says the read failed, and the retry clears it", async () => {
     currentRead = async () => rows();
     currentSession = signedIn({ [ONBOARDED_METADATA_KEY]: true });
@@ -414,6 +502,20 @@ describe("a read that fails after a good one", () => {
     await flush(3);
     expect(codexRow(view)).not.toBeNull();
     expect(view.container.textContent).not.toContain(hub.syncFailed.line);
+  });
+
+  it("keeps the last bars and asks for a sign in after the renewed token was refused", async () => {
+    currentRead = async () => rows();
+    currentSession = signedIn({ [ONBOARDED_METADATA_KEY]: true });
+    const view = await open();
+    currentRead = async () => ({ ok: false, reason: "unauthorized" });
+    await view.run(async () => {
+      window.dispatchEvent(new Event("focus"));
+      await flush(3);
+    });
+    expect(codexRow(view)).not.toBeNull();
+    expect(view.container.textContent).toContain("Sign in again");
+    expect(view.container.textContent).not.toContain(hub.empty.desktop.title);
   });
 });
 
@@ -468,18 +570,13 @@ describe("account bound reads", () => {
 
   it("drops a late response from the previous account", async () => {
     currentSession = signedIn({ [ONBOARDED_METADATA_KEY]: true }, "user-1");
-    let readCalls = 0;
     let resolveA: ((value: unknown) => void) | null = null;
     let resolveB: ((value: unknown) => void) | null = null;
     let spendMinor = 100;
-    currentRead = () => {
-      readCalls += 1;
-      if (readCalls === 1) return Promise.resolve({ ok: false, reason: "signed_out" });
-      return new Promise((resolve) => {
-        if (resolveA === null) resolveA = resolve;
-        else resolveB = resolve;
-      });
-    };
+    currentRead = () => new Promise((resolve) => {
+      if (resolveA === null) resolveA = resolve;
+      else resolveB = resolve;
+    });
     currentSpend = async () => ({
       ok: true,
       sources: [{
@@ -506,14 +603,14 @@ describe("account bound reads", () => {
       resolveA?.({ ok: true, providers: [] });
       await flush(2);
     });
-    expect(view.container.textContent).not.toContain(new Intl.NumberFormat(undefined, { style: "currency", currency: "USD" }).format(1));
+    expect(view.container.textContent).not.toContain(new Intl.NumberFormat("en", { style: "currency", currency: "USD" }).format(1));
 
     await view.run(async () => {
       resolveB?.({ ok: true, providers: [] });
       await flush(3);
     });
-    expect(view.container.textContent).toContain("Desktop sync: OPENROUTER, 2026-09-01");
-    expect(view.container.textContent).toContain(new Intl.NumberFormat(undefined, { style: "currency", currency: "USD" }).format(2));
+    expect(view.container.textContent).toContain("Desktop sync: OpenRouter, Sep 1, 2026");
+    expect(view.container.textContent).toContain(new Intl.NumberFormat("en", { style: "currency", currency: "USD" }).format(2));
   });
 
   it("removes the previous plan when the new account plan read fails", async () => {
@@ -567,6 +664,7 @@ describe("moving the session switch", () => {
     /* One client refreshing, never two: the first is stopped and its listener
        dropped before a single key is touched. */
     expect(order.slice(0, 3)).toEqual(["stop", "unsubscribe", "move"]);
+    expect(order).toContain("dispose");
     expect(built[0]?.stops).toBe(1);
     expect(built[0]?.starts).toBe(0);
     expect(built[0]?.unsubscribes).toBeGreaterThanOrEqual(1);
@@ -591,6 +689,7 @@ describe("moving the session switch", () => {
        refreshing and listening again, exactly as it was a moment earlier. */
     expect(built).toHaveLength(1);
     expect(built[0]?.starts).toBe(1);
+    expect(order).not.toContain("dispose");
     expect(built[0]?.listens).toBe(listensBefore + 1);
     expect(window.localStorage.getItem("openlimiter-keep-signed-in")).toBeNull();
     expect(

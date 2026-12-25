@@ -16,6 +16,7 @@
  * change (a block added, removed or moved elsewhere) until it ends.
  */
 import { providerName, say } from "./names.js";
+import { pressedInside } from "./header-popovers.js";
 
 /** Sent by Rust to every surface after the order was written. */
 export const ORDER_CHANGED_EVENT = "provider-order-changed";
@@ -113,9 +114,9 @@ export function createOrderStore({ read, write, listen = null }) {
     state = next;
     notify();
   };
-  const load = async () => {
-    const result = await read();
-    if (result?.ok && validOrder(result.value)) set(result.value);
+  const load = async (published) => {
+    const result = validOrder(published) ? { ok: true, value: published } : await read();
+    if (result?.ok && validOrder(result.value) && (generation === 0 || result.value.revision > state.revision)) set(result.value);
     return state;
   };
   /* After a save that did not land: the record on disk (drawn by notify). */
@@ -251,12 +252,12 @@ export function reorderList(doc, mount, { store, render, hold = () => {}, scroll
   };
 
   /* The surface's model, drawn from the order as the copy holds it now. */
-  function draw(model) {
+  function draw(model, adopt = true) {
     const active = drag ?? menu ?? press;
     const stamp = { revision: store.state.revision, generation: store.generation };
     if (active === null) {
       show(model, stamp);
-      void store.adopt(model.map((provider) => provider.code));
+      if (adopt) void store.adopt(model.map((provider) => provider.code));
       return;
     }
     latest = { model, stamp };
@@ -621,7 +622,7 @@ export function reorderList(doc, mount, { store, render, hold = () => {}, scroll
     }
   });
   const outside = (event) => {
-    if (menu && !menu.element.contains(event.target) && !menu.grip.contains(event.target)) closeMenu();
+    if (menu && !pressedInside(event, menu.element, menu.grip)) closeMenu();
   };
   const hidden = () => {
     if (doc.visibilityState === "hidden") cancel();

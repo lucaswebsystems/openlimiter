@@ -1,4 +1,4 @@
-use std::collections::HashSet;
+use crate::provider_detection::program;
 use std::fmt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -7,8 +7,6 @@ use std::time::{Duration, Instant};
 
 use regex::Regex;
 use serde::{Deserialize, Serialize};
-#[cfg(test)]
-use sha2::{Digest as _, Sha256};
 use zeroize::Zeroizing;
 
 use crate::fsx;
@@ -23,12 +21,6 @@ pub const CLAUDE_INSTALL_COMMAND: &str = concat!(
 const CLI_CONFIG_ENV: &str = "OPENLIMITER_CLI_PATH";
 const STATUSLINE_WRAPPER_FLAG: &str = "OPENLIMITER_CLAUDE_STATUSLINE_WRAPPER";
 const CLI_PROBE_TIMEOUT_SECONDS: u64 = 10;
-#[cfg(test)]
-const SETTINGS_TEMP_MARKER: &str = "openlimiter";
-#[cfg(test)]
-const CONNECTION_STATE_FILE: &str = "claude-connect-state.json";
-#[cfg(test)]
-const CONNECTION_STATE_VERSION: u8 = 1;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -68,45 +60,16 @@ pub struct ClaudeConnectInput {
     pub configured_cli_path: Option<String>,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
-#[serde(tag = "kind", rename_all = "snake_case")]
-#[cfg(test)]
-pub enum ClaudeApplyOutcome {
-    Applied,
-    AlreadyApplied,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
-#[serde(tag = "kind", rename_all = "snake_case")]
-#[cfg(test)]
-pub enum ClaudeDisconnectOutcome {
-    RestoredExact,
-    RemovedOwnedEntries,
-    NothingToRemove,
-}
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ClaudeConnectError {
-    #[cfg(test)]
-    CleanPreflightRequired,
     SettingsUnreadable,
-    #[cfg(test)]
-    Storage,
 }
 
 impl fmt::Display for ClaudeConnectError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         let sentence = match self {
-            #[cfg(test)]
-            ClaudeConnectError::CleanPreflightRequired => {
-                "Claude Code needs a clean connection check before this change."
-            }
             ClaudeConnectError::SettingsUnreadable => {
                 "Claude Code settings are not readable in a supported shape."
-            }
-            #[cfg(test)]
-            ClaudeConnectError::Storage => {
-                "Claude Code settings could not be backed up or changed."
             }
         };
         formatter.write_str(sentence)
@@ -180,27 +143,7 @@ fn suppress_probe_window(command: &mut Command) {
 fn suppress_probe_window(_command: &mut Command) {}
 
 fn regular_absolute(candidate: &Path) -> Option<PathBuf> {
-    let absolute = std::fs::canonicalize(candidate).ok()?;
-    if !absolute.is_absolute() || !absolute.metadata().ok()?.is_file() {
-        return None;
-    }
-    let usable = without_verbatim_prefix(absolute);
-    if !usable.is_absolute() {
-        return None;
-    }
-    usable.to_str()?;
-    Some(usable)
-}
-
-fn canonical_directory(candidate: &Path) -> Option<PathBuf> {
-    if candidate.as_os_str().is_empty() || !candidate.is_absolute() {
-        return None;
-    }
-    let absolute = std::fs::canonicalize(candidate).ok()?;
-    if !absolute.is_absolute() || !absolute.metadata().ok()?.is_dir() {
-        return None;
-    }
-    let usable = without_verbatim_prefix(absolute);
+    let usable = without_verbatim_prefix(program::executable(candidate)?);
     if !usable.is_absolute() {
         return None;
     }
@@ -233,50 +176,29 @@ impl CliRuntime for SystemCliRuntime {
                 }
             }
         }
-        let mut candidates = Vec::new();
-        let current_directory = std::env::current_dir()
-            .ok()
-            .and_then(|directory| canonical_directory(&directory));
-        if let (Some(path), Some(current_directory)) = (std::env::var_os("PATH"), current_directory)
-        {
-            for directory in std::env::split_paths(&path) {
-                let Some(directory) = canonical_directory(&directory) else {
-                    continue;
-                };
-                if directory == current_directory {
-                    continue;
-                }
-                for name in executable_names() {
-                    candidates.push(directory.join(name));
-                }
-            }
-        }
+        let started_in = std::env::current_dir().and_then(std::fs::canonicalize).ok();
+        let mut folders: Vec<_> = program::person_path()
+            .iter()
+            .flat_map(std::env::split_paths)
+            .filter(|folder| std::fs::canonicalize(folder).ok() != started_in)
+            .collect();
         if cfg!(windows) {
             if let Some(app_data) = std::env::var_os("APPDATA") {
-                for name in executable_names() {
-                    candidates.push(PathBuf::from(&app_data).join("npm").join(name));
-                }
+                folders.push(PathBuf::from(app_data).join("npm"));
             }
         } else {
-            for directory in ["/usr/local/bin", "/opt/homebrew/bin"] {
-                candidates.push(PathBuf::from(directory).join("openlimiter"));
-            }
+            folders.extend(["/usr/local/bin", "/opt/homebrew/bin"].map(PathBuf::from));
             if let Some(home) = crate::state::home() {
-                candidates.push(home.join(".npm-global").join("bin").join("openlimiter"));
+                folders.push(home.join(".npm-global").join("bin"));
             }
         }
-        let mut seen = HashSet::new();
-        candidates.into_iter().find_map(|candidate| {
-            let path = regular_absolute(&candidate)?;
-            if seen.insert(path.clone()) {
-                Some(path)
-            } else {
-                None
-            }
+        folders.iter().find_map(|folder| {
+            executable_names().iter().find_map(|name| regular_absolute(&folder.join(name)))
         })
     }
 
     fn probe(&self, path: &Path) -> bool {
+        let Some(path) = regular_absolute(path) else { return false };
         let mut command = if cfg!(windows)
             && matches!(
                 path.extension().and_then(|value| value.to_str()),
@@ -285,15 +207,20 @@ impl CliRuntime for SystemCliRuntime {
             let Some(text) = path.to_str() else {
                 return false;
             };
+            // No Windows file name holds one of these.
             if text.chars().any(|character| {
-                character.is_control()
-                    || matches!(character, '"' | '%' | '&' | '|' | '<' | '>' | '^')
+                character.is_control() || matches!(character, '"' | '|' | '<' | '>')
             }) {
                 return false;
             }
             let mut command = Command::new(crate::windows_system_tool::tool(&["cmd.exe"]));
-            command.arg("/d").arg("/s").arg("/c");
-            push_interpreter_line(&mut command, format!("\"{text}\" statusline --probe"));
+            // `/s` removes the outer pair of quotes, so the path keeps its own
+            // and `& ^ ( )` inside it stay text. Quotes do not protect a
+            // percent sign: the empty `%cd:~,%` after it leaves no variable
+            // name to expand. The CLI's own runner quotes the same way.
+            command.args(["/d", "/e:on", "/v:off", "/s", "/c"]);
+            let text = text.replace('%', "%%cd:~,%");
+            push_interpreter_line(&mut command, format!("\"\"{text}\" statusline --probe\""));
             command
         } else {
             let mut command = Command::new(path);
@@ -301,6 +228,7 @@ impl CliRuntime for SystemCliRuntime {
             command
         };
         command
+            .env("PATH", program::search_path(program::person_path()))
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null());
@@ -334,28 +262,33 @@ impl CliRuntime for SystemCliRuntime {
 }
 
 struct SettingsRead {
-    #[cfg(test)]
-    file: PathBuf,
     text: Zeroizing<String>,
     present: bool,
 }
 
-fn settings_in_home(home: &Path) -> Result<SettingsRead, ClaudeConnectError> {
-    let directory = home.join(".claude");
+/// The folder Claude Code reads its settings from, decided the way the CLI
+/// decides it: an absolute, nonempty `CLAUDE_CONFIG_DIR` with its links
+/// followed, else `.claude` under the home.
+fn claude_directory(configured: Option<PathBuf>, home: Option<PathBuf>) -> Option<PathBuf> {
+    match configured {
+        Some(folder) => folder
+            .is_absolute()
+            .then(|| std::fs::canonicalize(&folder).unwrap_or(folder)),
+        None => home.map(|home| home.join(".claude")),
+    }
+}
+
+fn settings_in(directory: &Path) -> Result<SettingsRead, ClaudeConnectError> {
     let file = directory.join("settings.json");
-    fsx::reject_symlink(&directory).map_err(|_| ClaudeConnectError::SettingsUnreadable)?;
+    fsx::reject_symlink(directory).map_err(|_| ClaudeConnectError::SettingsUnreadable)?;
     match std::fs::symlink_metadata(&file) {
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(SettingsRead {
-            #[cfg(test)]
-            file,
             text: Zeroizing::new("{}".to_string()),
             present: false,
         }),
         Err(_) => Err(ClaudeConnectError::SettingsUnreadable),
         Ok(_) => fsx::bounded_read(&file)
             .map(|text| SettingsRead {
-                #[cfg(test)]
-                file,
                 text: Zeroizing::new(text),
                 present: true,
             })
@@ -380,40 +313,6 @@ fn quoted_command(path: &Path, verb: &str) -> Option<String> {
             .replace('`', "\\`")
     };
     Some(format!("\"{escaped}\" {verb}"))
-}
-
-#[cfg(test)]
-fn base64url_encode(text: &str) -> String {
-    const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
-    let bytes = text.as_bytes();
-    let mut output = String::with_capacity((bytes.len() * 4).div_ceil(3));
-    for chunk in bytes.chunks(3) {
-        let first = chunk[0];
-        output.push(ALPHABET[(first >> 2) as usize] as char);
-        let second = chunk.get(1).copied();
-        output.push(ALPHABET[(((first & 0b11) << 4) | second.unwrap_or(0) >> 4) as usize] as char);
-        let Some(second) = second else {
-            continue;
-        };
-        let third = chunk.get(2).copied();
-        output
-            .push(ALPHABET[(((second & 0b1111) << 2) | third.unwrap_or(0) >> 6) as usize] as char);
-        if let Some(third) = third {
-            output.push(ALPHABET[(third & 0b11_1111) as usize] as char);
-        }
-    }
-    output
-}
-
-#[cfg(test)]
-fn wrapped_statusline_command(path: &Path, original: &str) -> Option<String> {
-    if original.is_empty() || original.contains('\0') {
-        return None;
-    }
-    quoted_command(
-        path,
-        &format!("statusline --wrap {}", base64url_encode(original)),
-    )
 }
 
 fn current_wrapper_command(command: &str, cli_path: &Path) -> bool {
@@ -577,20 +476,12 @@ fn analyze_settings(text: &str, cli_path: &Path) -> SettingsAnalysis {
     }
 }
 
-struct PreparedPreflight {
-    verdict: ClaudePreflightVerdict,
-    #[cfg(test)]
-    cli_path: Option<PathBuf>,
-    #[cfg(test)]
-    settings: Option<SettingsRead>,
-}
-
 fn prepare_preflight(
-    home: Option<&Path>,
+    claude: Option<&Path>,
     configured: Option<&str>,
     runtime: &impl CliRuntime,
     wrapper_feature_enabled: bool,
-) -> PreparedPreflight {
+) -> ClaudePreflightVerdict {
     let cli_path = runtime.resolve(configured);
     let cli_working = cli_path.as_deref().is_some_and(|path| runtime.probe(path));
     let fallback_path = if cfg!(windows) {
@@ -599,7 +490,7 @@ fn prepare_preflight(
         Path::new("/openlimiter-missing")
     };
     let analysis_path = cli_path.as_deref().unwrap_or(fallback_path);
-    let settings = home.and_then(|home| settings_in_home(home).ok());
+    let settings = claude.and_then(|directory| settings_in(directory).ok());
     let settings_present = settings.as_ref().is_some_and(|value| value.present);
     let analysis = settings
         .as_ref()
@@ -633,34 +524,33 @@ fn prepare_preflight(
         .as_ref()
         .and_then(|path| path.to_str())
         .map(str::to_string);
-    PreparedPreflight {
-        verdict: ClaudePreflightVerdict {
-            kind,
-            cli_found: cli_path.is_some(),
-            cli_working,
-            settings_present,
-            settings_shape_known: analysis.shape_known,
-            foreign_status_line: analysis.foreign_status_line,
-            foreign_user_prompt_submit_hooks: analysis.foreign_user_prompt_submit_hooks,
-            cli_path: wire_path,
-            install_command: CLAUDE_INSTALL_COMMAND,
-        },
-        #[cfg(test)]
-        cli_path,
-        #[cfg(test)]
-        settings,
+    ClaudePreflightVerdict {
+        kind,
+        cli_found: cli_path.is_some(),
+        cli_working,
+        settings_present,
+        settings_shape_known: analysis.shape_known,
+        foreign_status_line: analysis.foreign_status_line,
+        foreign_user_prompt_submit_hooks: analysis.foreign_user_prompt_submit_hooks,
+        cli_path: wire_path,
+        install_command: CLAUDE_INSTALL_COMMAND,
     }
 }
 
+pub(crate) fn configured_directory() -> Option<PathBuf> {
+    claude_directory(
+        crate::state::non_empty("CLAUDE_CONFIG_DIR"),
+        crate::state::home(),
+    )
+}
+
 pub fn preflight(input: ClaudeConnectInput) -> ClaudePreflightVerdict {
-    let home = crate::state::home();
     prepare_preflight(
-        home.as_deref(),
+        configured_directory().as_deref(),
         input.configured_cli_path.as_deref(),
         &SystemCliRuntime,
         statusline_wrapper_enabled(),
     )
-    .verdict
 }
 
 pub fn unavailable_preflight() -> ClaudePreflightVerdict {
@@ -675,762 +565,6 @@ pub fn unavailable_preflight() -> ClaudePreflightVerdict {
         cli_path: None,
         install_command: CLAUDE_INSTALL_COMMAND,
     }
-}
-
-#[derive(Clone)]
-#[cfg(test)]
-struct MemberSpan {
-    key: String,
-    key_start: usize,
-    value_start: usize,
-    value_end: usize,
-}
-
-#[cfg(test)]
-struct ObjectLayout {
-    open: usize,
-    members: Vec<MemberSpan>,
-}
-
-#[derive(Clone, Copy)]
-#[cfg(test)]
-struct ValueSpan {
-    start: usize,
-    end: usize,
-}
-
-#[cfg(test)]
-struct ArrayLayout {
-    elements: Vec<ValueSpan>,
-}
-
-#[cfg(test)]
-fn skip_space(bytes: &[u8], mut at: usize) -> usize {
-    while at < bytes.len() && bytes[at].is_ascii_whitespace() {
-        at += 1;
-    }
-    at
-}
-
-#[cfg(test)]
-fn string_end(bytes: &[u8], start: usize) -> Option<usize> {
-    if bytes.get(start) != Some(&b'"') {
-        return None;
-    }
-    let mut at = start + 1;
-    while at < bytes.len() {
-        match bytes[at] {
-            b'"' => return Some(at + 1),
-            b'\\' => {
-                at += 2;
-            }
-            byte if byte < 0x20 => return None,
-            _ => at += 1,
-        }
-    }
-    None
-}
-
-#[cfg(test)]
-fn compound_end(bytes: &[u8], start: usize) -> Option<usize> {
-    let expected = match bytes.get(start)? {
-        b'{' => b'}',
-        b'[' => b']',
-        _ => return None,
-    };
-    let mut stack = vec![expected];
-    let mut at = start + 1;
-    while at < bytes.len() {
-        match bytes[at] {
-            b'"' => at = string_end(bytes, at)?,
-            b'{' => {
-                stack.push(b'}');
-                at += 1;
-            }
-            b'[' => {
-                stack.push(b']');
-                at += 1;
-            }
-            b'}' | b']' => {
-                if stack.pop()? != bytes[at] {
-                    return None;
-                }
-                at += 1;
-                if stack.is_empty() {
-                    return Some(at);
-                }
-            }
-            _ => at += 1,
-        }
-    }
-    None
-}
-
-#[cfg(test)]
-fn value_end(bytes: &[u8], start: usize) -> Option<usize> {
-    match bytes.get(start)? {
-        b'"' => string_end(bytes, start),
-        b'{' | b'[' => compound_end(bytes, start),
-        _ => {
-            let mut at = start;
-            while at < bytes.len()
-                && !bytes[at].is_ascii_whitespace()
-                && !matches!(bytes[at], b',' | b'}' | b']')
-            {
-                at += 1;
-            }
-            (at > start).then_some(at)
-        }
-    }
-}
-
-#[cfg(test)]
-fn object_layout(text: &str, start: usize) -> Option<ObjectLayout> {
-    let bytes = text.as_bytes();
-    let open = skip_space(bytes, start);
-    if bytes.get(open) != Some(&b'{') {
-        return None;
-    }
-    let mut at = skip_space(bytes, open + 1);
-    let mut members = Vec::new();
-    if bytes.get(at) == Some(&b'}') {
-        return Some(ObjectLayout { open, members });
-    }
-    loop {
-        let key_start = at;
-        let key_end = string_end(bytes, key_start)?;
-        let key: String = serde_json::from_str(&text[key_start..key_end]).ok()?;
-        at = skip_space(bytes, key_end);
-        if bytes.get(at) != Some(&b':') {
-            return None;
-        }
-        let value_start = skip_space(bytes, at + 1);
-        let end = value_end(bytes, value_start)?;
-        members.push(MemberSpan {
-            key,
-            key_start,
-            value_start,
-            value_end: end,
-        });
-        at = skip_space(bytes, end);
-        match bytes.get(at) {
-            Some(b',') => {
-                at = skip_space(bytes, at + 1);
-            }
-            Some(b'}') => {
-                return Some(ObjectLayout { open, members });
-            }
-            _ => return None,
-        }
-    }
-}
-
-#[cfg(test)]
-fn array_layout(text: &str, start: usize) -> Option<ArrayLayout> {
-    let bytes = text.as_bytes();
-    let open = skip_space(bytes, start);
-    if bytes.get(open) != Some(&b'[') {
-        return None;
-    }
-    let mut at = skip_space(bytes, open + 1);
-    let mut elements = Vec::new();
-    if bytes.get(at) == Some(&b']') {
-        return Some(ArrayLayout { elements });
-    }
-    loop {
-        let end = value_end(bytes, at)?;
-        elements.push(ValueSpan { start: at, end });
-        at = skip_space(bytes, end);
-        match bytes.get(at) {
-            Some(b',') => at = skip_space(bytes, at + 1),
-            Some(b']') => return Some(ArrayLayout { elements }),
-            _ => return None,
-        }
-    }
-}
-
-#[cfg(test)]
-fn set_object_member(text: &str, object_start: usize, key: &str, value: &str) -> Option<String> {
-    let layout = object_layout(text, object_start)?;
-    if let Some(member) = layout.members.iter().find(|member| member.key == key) {
-        let mut output = String::with_capacity(text.len() + value.len());
-        output.push_str(&text[..member.value_start]);
-        output.push_str(value);
-        output.push_str(&text[member.value_end..]);
-        return Some(output);
-    }
-    let key = serde_json::to_string(key).ok()?;
-    let insertion = format!("{key}:{value}");
-    let (at, insertion) = match layout.members.last() {
-        Some(last) => (last.value_end, format!(",{insertion}")),
-        None => (layout.open + 1, insertion),
-    };
-    let mut output = String::with_capacity(text.len() + insertion.len());
-    output.push_str(&text[..at]);
-    output.push_str(&insertion);
-    output.push_str(&text[at..]);
-    Some(output)
-}
-
-#[cfg(test)]
-fn remove_object_member(text: &str, object_start: usize, key: &str) -> Option<(String, bool)> {
-    let layout = object_layout(text, object_start)?;
-    let Some(index) = layout.members.iter().position(|member| member.key == key) else {
-        return Some((text.to_string(), false));
-    };
-    let member = &layout.members[index];
-    let (start, end) = if let Some(next) = layout.members.get(index + 1) {
-        (member.key_start, next.key_start)
-    } else if let Some(previous) = index.checked_sub(1).and_then(|at| layout.members.get(at)) {
-        (previous.value_end, member.value_end)
-    } else {
-        (member.key_start, member.value_end)
-    };
-    let mut output = String::with_capacity(text.len() - (end - start));
-    output.push_str(&text[..start]);
-    output.push_str(&text[end..]);
-    Some((output, true))
-}
-
-#[cfg(test)]
-fn remove_array_element(text: &str, array_start: usize, index: usize) -> Option<String> {
-    let layout = array_layout(text, array_start)?;
-    let element = layout.elements.get(index)?;
-    let (start, end) = if let Some(next) = layout.elements.get(index + 1) {
-        (element.start, next.start)
-    } else if let Some(previous) = index.checked_sub(1).and_then(|at| layout.elements.get(at)) {
-        (previous.end, element.end)
-    } else {
-        (element.start, element.end)
-    };
-    let mut output = String::with_capacity(text.len() - (end - start));
-    output.push_str(&text[..start]);
-    output.push_str(&text[end..]);
-    Some(output)
-}
-
-#[cfg(test)]
-fn serialized_command_value(command: &str) -> Option<String> {
-    serde_json::to_string(&serde_json::json!({
-        "type": "command",
-        "command": command,
-    }))
-    .ok()
-}
-
-#[cfg(test)]
-fn command_value(path: &Path, verb: &str) -> Option<String> {
-    serialized_command_value(&quoted_command(path, verb)?)
-}
-
-#[cfg(test)]
-fn hook_entry_value(path: &Path) -> Option<String> {
-    let command: serde_json::Value = serde_json::from_str(&command_value(path, "hook")?).ok()?;
-    serde_json::to_string(&serde_json::json!({ "hooks": [command] })).ok()
-}
-
-#[cfg(test)]
-fn apply_surgical(
-    text: &str,
-    cli_path: &Path,
-    original_statusline_command: Option<&str>,
-) -> Option<(String, bool)> {
-    let mut output = match original_statusline_command {
-        Some(original) => {
-            let wrapper =
-                serde_json::to_string(&wrapped_statusline_command(cli_path, original)?).ok()?;
-            let root = object_layout(text, 0)?;
-            let status_line = root
-                .members
-                .iter()
-                .find(|member| member.key == "statusLine")?;
-            set_object_member(text, status_line.value_start, "command", &wrapper)?
-        }
-        None => {
-            let status_line = command_value(cli_path, "statusline")?;
-            set_object_member(text, 0, "statusLine", &status_line)?
-        }
-    };
-    let hook_entry = hook_entry_value(cli_path)?;
-    let user_prompt_submit = format!("[{hook_entry}]");
-    let root = object_layout(&output, 0)?;
-    let inserted_hooks_container = root.members.iter().all(|member| member.key != "hooks");
-    if inserted_hooks_container {
-        let hooks = format!("{{\"UserPromptSubmit\":{user_prompt_submit}}}");
-        output = set_object_member(&output, 0, "hooks", &hooks)?;
-    } else {
-        let root = object_layout(&output, 0)?;
-        let hooks = root.members.iter().find(|member| member.key == "hooks")?;
-        output = set_object_member(
-            &output,
-            hooks.value_start,
-            "UserPromptSubmit",
-            &user_prompt_submit,
-        )?;
-    }
-    serde_json::from_str::<serde_json::Value>(&output).ok()?;
-    Some((output, inserted_hooks_container))
-}
-
-#[cfg(test)]
-fn exact_serialized_command_object(value: &serde_json::Value, command: &str) -> bool {
-    let Some(object) = value.as_object() else {
-        return false;
-    };
-    object.len() == 2
-        && object.get("type").and_then(serde_json::Value::as_str) == Some("command")
-        && object.get("command").and_then(serde_json::Value::as_str) == Some(command)
-}
-
-#[cfg(test)]
-fn command_object_runs(value: &serde_json::Value, command: &str) -> bool {
-    let Some(object) = value.as_object() else {
-        return false;
-    };
-    object.get("type").and_then(serde_json::Value::as_str) == Some("command")
-        && object.get("command").and_then(serde_json::Value::as_str) == Some(command)
-}
-
-#[cfg(test)]
-fn exact_current_command_object(value: &serde_json::Value, verb: &str, cli_path: &Path) -> bool {
-    quoted_command(cli_path, verb)
-        .as_deref()
-        .is_some_and(|command| exact_serialized_command_object(value, command))
-}
-
-#[cfg(test)]
-fn exact_current_hook_entry(value: &serde_json::Value, cli_path: &Path) -> bool {
-    let Some(object) = value.as_object() else {
-        return false;
-    };
-    let Some(hooks) = object.get("hooks").and_then(serde_json::Value::as_array) else {
-        return false;
-    };
-    object.len() == 1
-        && hooks.len() == 1
-        && exact_current_command_object(&hooks[0], "hook", cli_path)
-}
-
-#[cfg(test)]
-fn remove_owned_entries(
-    text: &str,
-    cli_path: &Path,
-    inserted_hooks_container: bool,
-    original_settings: Option<&str>,
-) -> Option<(String, bool)> {
-    let mut output = text.to_string();
-    let mut changed = false;
-    let root = object_layout(&output, 0)?;
-    if let Some(hooks_member) = root.members.iter().find(|member| member.key == "hooks") {
-        let hooks_layout = object_layout(&output, hooks_member.value_start)?;
-        if let Some(prompt_member) = hooks_layout
-            .members
-            .iter()
-            .find(|member| member.key == "UserPromptSubmit")
-        {
-            let array = array_layout(&output, prompt_member.value_start)?;
-            let mut owned = Vec::new();
-            for (index, span) in array.elements.iter().enumerate() {
-                let value: serde_json::Value =
-                    serde_json::from_str(&output[span.start..span.end]).ok()?;
-                if exact_current_hook_entry(&value, cli_path) {
-                    owned.push(index);
-                }
-            }
-            for index in owned.into_iter().rev() {
-                let root = object_layout(&output, 0)?;
-                let hooks = root.members.iter().find(|member| member.key == "hooks")?;
-                let hooks_layout = object_layout(&output, hooks.value_start)?;
-                let prompt = hooks_layout
-                    .members
-                    .iter()
-                    .find(|member| member.key == "UserPromptSubmit")?;
-                output = remove_array_element(&output, prompt.value_start, index)?;
-                changed = true;
-            }
-            let root = object_layout(&output, 0)?;
-            let hooks = root.members.iter().find(|member| member.key == "hooks")?;
-            let hooks_layout = object_layout(&output, hooks.value_start)?;
-            if let Some(prompt) = hooks_layout
-                .members
-                .iter()
-                .find(|member| member.key == "UserPromptSubmit")
-            {
-                if array_layout(&output, prompt.value_start)?
-                    .elements
-                    .is_empty()
-                {
-                    let (next, removed) =
-                        remove_object_member(&output, hooks.value_start, "UserPromptSubmit")?;
-                    output = next;
-                    changed |= removed;
-                }
-            }
-        }
-    }
-    if inserted_hooks_container {
-        let root = object_layout(&output, 0)?;
-        if let Some(hooks) = root.members.iter().find(|member| member.key == "hooks") {
-            if object_layout(&output, hooks.value_start)?
-                .members
-                .is_empty()
-            {
-                let (next, removed) = remove_object_member(&output, 0, "hooks")?;
-                output = next;
-                changed |= removed;
-            }
-        }
-    }
-    let root = object_layout(&output, 0)?;
-    if let Some(status) = root
-        .members
-        .iter()
-        .find(|member| member.key == "statusLine")
-    {
-        let value: serde_json::Value =
-            serde_json::from_str(&output[status.value_start..status.value_end]).ok()?;
-        if let Some(original_settings) = original_settings {
-            let original_root = object_layout(original_settings, 0)?;
-            let original = original_root
-                .members
-                .iter()
-                .find(|member| member.key == "statusLine")?;
-            let original_value = &original_settings[original.value_start..original.value_end];
-            let original_status_line = object_layout(original_settings, original.value_start)?;
-            let original_command_value = original_status_line
-                .members
-                .iter()
-                .find(|member| member.key == "command")
-                .map(|member| &original_settings[member.value_start..member.value_end])?;
-            let parsed: serde_json::Value = serde_json::from_str(original_value).ok()?;
-            let original_command = wrappable_status_line_command(&parsed, cli_path)?;
-            let expected = wrapped_statusline_command(cli_path, &original_command)?;
-            if command_object_runs(&value, &expected) {
-                output = set_object_member(
-                    &output,
-                    status.value_start,
-                    "command",
-                    original_command_value,
-                )?;
-                changed = true;
-            }
-        } else if exact_current_command_object(&value, "statusline", cli_path) {
-            let (next, removed) = remove_object_member(&output, 0, "statusLine")?;
-            output = next;
-            changed |= removed;
-        }
-    }
-    serde_json::from_str::<serde_json::Value>(&output).ok()?;
-    Some((output, changed))
-}
-
-#[derive(Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-#[cfg(test)]
-struct ClaudeConnectionState {
-    version: u8,
-    cli_path: String,
-    backup_file_name: String,
-    before_digest: String,
-    after_digest: String,
-    inserted_hooks_container: bool,
-    #[serde(default)]
-    wrapped_status_line: bool,
-}
-
-#[cfg(test)]
-fn digest_text(text: &str) -> String {
-    let digest = Sha256::digest(text.as_bytes());
-    let mut encoded = String::with_capacity(64);
-    for byte in digest {
-        use std::fmt::Write as _;
-        let _ = write!(&mut encoded, "{byte:02x}");
-    }
-    encoded
-}
-
-#[cfg(test)]
-fn valid_digest(value: &str) -> bool {
-    value.len() == 64 && value.bytes().all(|byte| byte.is_ascii_hexdigit())
-}
-
-#[cfg(test)]
-fn valid_backup_name(value: &str) -> bool {
-    value.starts_with("settings.json.openlimiter-backup-")
-        && value.ends_with(".json")
-        && !value.contains(['/', '\\'])
-}
-
-#[cfg(test)]
-fn state_file(state_directory: &Path) -> PathBuf {
-    state_directory.join(CONNECTION_STATE_FILE)
-}
-
-#[cfg(test)]
-fn read_connection_state(
-    state_directory: &Path,
-) -> Result<Option<ClaudeConnectionState>, ClaudeConnectError> {
-    let file = state_file(state_directory);
-    let Some(text) = fsx::bounded_read(&file) else {
-        return match std::fs::symlink_metadata(&file) {
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
-            _ => Err(ClaudeConnectError::Storage),
-        };
-    };
-    let state: ClaudeConnectionState =
-        serde_json::from_str(&text).map_err(|_| ClaudeConnectError::Storage)?;
-    if state.version != CONNECTION_STATE_VERSION
-        || !Path::new(&state.cli_path).is_absolute()
-        || !valid_backup_name(&state.backup_file_name)
-        || !valid_digest(&state.before_digest)
-        || !valid_digest(&state.after_digest)
-    {
-        return Err(ClaudeConnectError::Storage);
-    }
-    Ok(Some(state))
-}
-
-#[cfg(test)]
-fn write_connection_state(
-    state_directory: &Path,
-    state: &ClaudeConnectionState,
-) -> Result<(), ClaudeConnectError> {
-    fsx::ensure_private_dir(state_directory).map_err(|_| ClaudeConnectError::Storage)?;
-    let text = serde_json::to_string(state).map_err(|_| ClaudeConnectError::Storage)?;
-    fsx::atomic_write(&state_file(state_directory), &text).map_err(|_| ClaudeConnectError::Storage)
-}
-
-#[cfg(test)]
-fn remove_connection_state(state_directory: &Path) -> Result<(), ClaudeConnectError> {
-    let file = state_file(state_directory);
-    fsx::reject_symlink(&file).map_err(|_| ClaudeConnectError::Storage)?;
-    match std::fs::remove_file(file) {
-        Ok(()) => Ok(()),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
-        Err(_) => Err(ClaudeConnectError::Storage),
-    }
-}
-
-#[cfg(test)]
-fn cleanup_stale_temporaries(settings_file: &Path) -> Result<(), ClaudeConnectError> {
-    let Some(directory) = settings_file.parent() else {
-        return Err(ClaudeConnectError::Storage);
-    };
-    let prefix = format!(
-        "{}.{}.",
-        settings_file
-            .file_name()
-            .and_then(|value| value.to_str())
-            .ok_or(ClaudeConnectError::Storage)?,
-        SETTINGS_TEMP_MARKER
-    );
-    let entries = match std::fs::read_dir(directory) {
-        Ok(entries) => entries,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
-        Err(_) => return Err(ClaudeConnectError::Storage),
-    };
-    for entry in entries.flatten() {
-        let name = entry.file_name();
-        let Some(name) = name.to_str() else {
-            continue;
-        };
-        if !name.starts_with(&prefix) || !name.ends_with(".tmp") {
-            continue;
-        }
-        let path = entry.path();
-        let Ok(metadata) = std::fs::symlink_metadata(&path) else {
-            continue;
-        };
-        if metadata.is_file() && !metadata.file_type().is_symlink() {
-            std::fs::remove_file(path).map_err(|_| ClaudeConnectError::Storage)?;
-        }
-    }
-    Ok(())
-}
-
-#[cfg(test)]
-fn backup_name() -> String {
-    format!(
-        "settings.json.openlimiter-backup-{}-{}.json",
-        crate::connections::now_epoch_ms(),
-        uuid::Uuid::new_v4()
-    )
-}
-
-#[cfg(test)]
-fn backup_before_change<T>(
-    backup: impl FnOnce() -> Result<(), ClaudeConnectError>,
-    change: impl FnOnce() -> Result<T, ClaudeConnectError>,
-) -> Result<T, ClaudeConnectError> {
-    backup()?;
-    change()
-}
-
-#[cfg(test)]
-fn apply_with_runtime(
-    home: &Path,
-    state_directory: &Path,
-    input: ClaudeConnectInput,
-    runtime: &impl CliRuntime,
-    wrapper_feature_enabled: bool,
-) -> Result<ClaudeApplyOutcome, ClaudeConnectError> {
-    let prepared = prepare_preflight(
-        Some(home),
-        input.configured_cli_path.as_deref(),
-        runtime,
-        wrapper_feature_enabled,
-    );
-    let wrapped_status_line = prepared.verdict.kind == ClaudePreflightKind::WrappableStatusLine;
-    if prepared.verdict.kind != ClaudePreflightKind::Ready && !wrapped_status_line {
-        return Err(ClaudeConnectError::CleanPreflightRequired);
-    }
-    let cli_path = prepared
-        .cli_path
-        .ok_or(ClaudeConnectError::CleanPreflightRequired)?;
-    let settings = prepared
-        .settings
-        .ok_or(ClaudeConnectError::SettingsUnreadable)?;
-    cleanup_stale_temporaries(&settings.file)?;
-    if let Some(existing) = read_connection_state(state_directory)? {
-        if existing.after_digest == digest_text(&settings.text) {
-            return Ok(ClaudeApplyOutcome::AlreadyApplied);
-        }
-        return Err(ClaudeConnectError::CleanPreflightRequired);
-    }
-    let parent = settings.file.parent().ok_or(ClaudeConnectError::Storage)?;
-    fsx::ensure_private_dir(parent).map_err(|_| ClaudeConnectError::Storage)?;
-    let backup_file_name = backup_name();
-    let backup = parent.join(&backup_file_name);
-    let (after, inserted_hooks_container) = backup_before_change(
-        || fsx::atomic_write(&backup, &settings.text).map_err(|_| ClaudeConnectError::Storage),
-        || {
-            let original_statusline_command = if wrapped_status_line {
-                Some(
-                    analyze_settings(&settings.text, &cli_path)
-                        .wrappable_status_line_command
-                        .ok_or(ClaudeConnectError::CleanPreflightRequired)?,
-                )
-            } else {
-                None
-            };
-            let result = apply_surgical(
-                &settings.text,
-                &cli_path,
-                original_statusline_command
-                    .as_ref()
-                    .map(|command| command.as_str()),
-            )
-            .ok_or(ClaudeConnectError::SettingsUnreadable)?;
-            fsx::atomic_write_with_marker(&settings.file, &result.0, SETTINGS_TEMP_MARKER)
-                .map_err(|_| ClaudeConnectError::Storage)?;
-            Ok(result)
-        },
-    )?;
-    let state = ClaudeConnectionState {
-        version: CONNECTION_STATE_VERSION,
-        cli_path: cli_path
-            .to_str()
-            .ok_or(ClaudeConnectError::Storage)?
-            .to_string(),
-        backup_file_name,
-        before_digest: digest_text(&settings.text),
-        after_digest: digest_text(&after),
-        inserted_hooks_container,
-        wrapped_status_line,
-    };
-    if let Err(error) = write_connection_state(state_directory, &state) {
-        let _ = fsx::atomic_write_with_marker(&settings.file, &settings.text, SETTINGS_TEMP_MARKER);
-        return Err(error);
-    }
-    Ok(ClaudeApplyOutcome::Applied)
-}
-
-#[cfg(test)]
-pub fn apply(input: ClaudeConnectInput) -> Result<ClaudeApplyOutcome, ClaudeConnectError> {
-    let home = crate::state::home().ok_or(ClaudeConnectError::Storage)?;
-    let state_directory = crate::state::state_directory().ok_or(ClaudeConnectError::Storage)?;
-    apply_with_runtime(
-        &home,
-        &state_directory,
-        input,
-        &SystemCliRuntime,
-        statusline_wrapper_enabled(),
-    )
-}
-
-#[cfg(test)]
-fn disconnect_in(
-    home: &Path,
-    state_directory: &Path,
-) -> Result<ClaudeDisconnectOutcome, ClaudeConnectError> {
-    let Some(state) = read_connection_state(state_directory)? else {
-        return Ok(ClaudeDisconnectOutcome::NothingToRemove);
-    };
-    let settings = settings_in_home(home)?;
-    cleanup_stale_temporaries(&settings.file)?;
-    let current_digest = digest_text(&settings.text);
-    let before = if current_digest == state.after_digest || state.wrapped_status_line {
-        let backup = settings
-            .file
-            .parent()
-            .ok_or(ClaudeConnectError::Storage)?
-            .join(&state.backup_file_name);
-        let before = fsx::bounded_read(&backup).ok_or(ClaudeConnectError::Storage)?;
-        if digest_text(&before) != state.before_digest {
-            return Err(ClaudeConnectError::Storage);
-        }
-        Some(Zeroizing::new(before))
-    } else {
-        None
-    };
-    let next = if current_digest == state.after_digest {
-        let before = before.as_ref().ok_or(ClaudeConnectError::Storage)?;
-        let restored = remove_owned_entries(
-            &settings.text,
-            Path::new(&state.cli_path),
-            state.inserted_hooks_container,
-            state.wrapped_status_line.then_some(before.as_str()),
-        )
-        .ok_or(ClaudeConnectError::SettingsUnreadable)?
-        .0;
-        if restored != **before {
-            return Err(ClaudeConnectError::Storage);
-        }
-        (before.to_string(), ClaudeDisconnectOutcome::RestoredExact)
-    } else {
-        let (edited, changed) = remove_owned_entries(
-            &settings.text,
-            Path::new(&state.cli_path),
-            state.inserted_hooks_container,
-            if state.wrapped_status_line {
-                Some(before.as_ref().ok_or(ClaudeConnectError::Storage)?.as_str())
-            } else {
-                None
-            },
-        )
-        .ok_or(ClaudeConnectError::SettingsUnreadable)?;
-        (
-            edited,
-            if changed {
-                ClaudeDisconnectOutcome::RemovedOwnedEntries
-            } else {
-                ClaudeDisconnectOutcome::NothingToRemove
-            },
-        )
-    };
-    if next.0 != *settings.text {
-        fsx::atomic_write_with_marker(&settings.file, &next.0, SETTINGS_TEMP_MARKER)
-            .map_err(|_| ClaudeConnectError::Storage)?;
-    }
-    remove_connection_state(state_directory)?;
-    Ok(next.1)
-}
-
-#[cfg(test)]
-pub fn disconnect() -> Result<ClaudeDisconnectOutcome, ClaudeConnectError> {
-    let home = crate::state::home().ok_or(ClaudeConnectError::Storage)?;
-    let state_directory = crate::state::state_directory().ok_or(ClaudeConnectError::Storage)?;
-    disconnect_in(&home, &state_directory)
 }
 
 #[cfg(test)]
@@ -1528,6 +662,38 @@ mod tests {
         );
     }
 
+    /// The real interpreter and a real `.cmd`: the tool runs, it receives
+    /// exactly the probe's two words, and no part of its path is read as a
+    /// second command or a variable.
+    #[test]
+    #[cfg(windows)]
+    fn the_probe_runs_a_tool_whose_path_holds_every_character_cmd_reads() {
+        for folder in [
+            "with spaces",
+            "a&b",
+            "a b & c",
+            "%PATH%",
+            "100% real",
+            "^caret^",
+            "!PATH!",
+            "(x) 'y'",
+            "é ü 日本",
+            "a b & c %PATH% 100% ^d !e! (f) é 日本 'g'",
+        ] {
+            let dir = TempDir::new();
+            let bin = dir.path().join(folder);
+            std::fs::create_dir_all(&bin).expect("directory");
+            let file = bin.join("openlimiter.cmd");
+            std::fs::write(&file, "@echo %*> \"%~dp0arguments.txt\"\r\n@exit /b 0\r\n").expect("tool");
+            assert!(SystemCliRuntime.probe(&file), "the probe refused a tool in {folder}");
+            let received = std::fs::read_to_string(bin.join("arguments.txt")).expect("the tool ran");
+            assert_eq!(received.trim_end(), "statusline --probe", "{folder}");
+            assert_eq!(std::fs::read_dir(&bin).expect("listing").count(), 2, "{folder}");
+            std::fs::write(&file, "@exit /b 3\r\n").expect("tool");
+            assert!(!SystemCliRuntime.probe(&file), "a failing tool passed in {folder}");
+        }
+    }
+
     #[test]
     #[cfg(windows)]
     fn path_search_never_selects_a_tool_from_the_current_directory() {
@@ -1571,6 +737,28 @@ mod tests {
     }
 
     #[test]
+    fn preflight_reads_the_profile_claude_code_is_told_to_use() {
+        let dir = TempDir::new();
+        let home = dir.path().join("home");
+        let work = dir.path().join("work profile");
+        std::fs::create_dir_all(&work).expect("directory");
+        std::fs::write(
+            work.join("settings.json"),
+            r#"{"statusLine":{"type":"command","command":"other meter"}}"#,
+        )
+        .expect("settings");
+        let runtime = FakeRuntime::working(absolute_cli(&dir));
+        let foreign = |configured: Option<PathBuf>| {
+            let claude = claude_directory(configured, Some(home.clone()));
+            prepare_preflight(claude.as_deref(), None, &runtime, false).foreign_status_line
+        };
+        assert!(foreign(Some(work.clone())));
+        assert!(!foreign(None));
+        assert_eq!(claude_directory(None, Some(home.clone())), Some(home.join(".claude")));
+        assert_eq!(claude_directory(Some(PathBuf::from("relative")), Some(home)), None);
+    }
+
+    #[test]
     fn preflight_refuses_a_foreign_status_line() {
         let dir = TempDir::new();
         write_settings(
@@ -1578,7 +766,7 @@ mod tests {
             r#"{"statusLine":{"type":"command","command":"other meter"}}"#,
         );
         let runtime = FakeRuntime::working(absolute_cli(&dir));
-        let verdict = prepare_preflight(Some(dir.path()), None, &runtime, false).verdict;
+        let verdict = prepare_preflight(Some(&dir.path().join(".claude")), None, &runtime, false);
         assert_eq!(verdict.kind, ClaudePreflightKind::GuidedManual);
         assert!(verdict.cli_found);
         assert!(verdict.cli_working);
@@ -1595,7 +783,7 @@ mod tests {
             r#"{"statusLine":{"type":"command","command":"other meter"}}"#,
         );
         let runtime = FakeRuntime::working(absolute_cli(&dir));
-        let verdict = prepare_preflight(Some(dir.path()), None, &runtime, true).verdict;
+        let verdict = prepare_preflight(Some(&dir.path().join(".claude")), None, &runtime, true);
         assert_eq!(verdict.kind, ClaudePreflightKind::WrappableStatusLine);
         assert!(verdict.foreign_status_line);
         assert!(!verdict.foreign_user_prompt_submit_hooks);
@@ -1612,7 +800,7 @@ mod tests {
             ),
         );
         let runtime = FakeRuntime::working(absolute_cli(&dir));
-        let verdict = prepare_preflight(Some(dir.path()), None, &runtime, true).verdict;
+        let verdict = prepare_preflight(Some(&dir.path().join(".claude")), None, &runtime, true);
         assert_eq!(verdict.kind, ClaudePreflightKind::GuidedManual);
         assert!(verdict.foreign_status_line);
         assert!(verdict.foreign_user_prompt_submit_hooks);
@@ -1623,7 +811,7 @@ mod tests {
         let dir = TempDir::new();
         write_settings(&dir, r#"{"statusLine":{"type":"command","command":42}}"#);
         let runtime = FakeRuntime::working(absolute_cli(&dir));
-        let verdict = prepare_preflight(Some(dir.path()), None, &runtime, true).verdict;
+        let verdict = prepare_preflight(Some(&dir.path().join(".claude")), None, &runtime, true);
         assert_eq!(verdict.kind, ClaudePreflightKind::GuidedManual);
         assert!(verdict.foreign_status_line);
     }
@@ -1632,7 +820,7 @@ mod tests {
     fn enabled_flag_never_wraps_an_existing_wrapper_again() {
         let dir = TempDir::new();
         let cli = absolute_cli(&dir);
-        let wrapper = wrapped_statusline_command(&cli, "foreign status").expect("wrapper");
+        let wrapper = quoted_command(&cli, "statusline --wrap Zm9yZWlnbiBzdGF0dXM").expect("wrapper");
         let settings = serde_json::to_string(&serde_json::json!({
             "statusLine": {
                 "type": "command",
@@ -1642,7 +830,7 @@ mod tests {
         .expect("settings");
         write_settings(&dir, &settings);
         let runtime = FakeRuntime::working(cli);
-        let verdict = prepare_preflight(Some(dir.path()), None, &runtime, true).verdict;
+        let verdict = prepare_preflight(Some(&dir.path().join(".claude")), None, &runtime, true);
         assert_eq!(verdict.kind, ClaudePreflightKind::GuidedManual);
         assert!(verdict.foreign_status_line);
     }
@@ -1655,7 +843,7 @@ mod tests {
             r#"{"hooks":{"UserPromptSubmit":[{"hooks":[{"type":"command","command":"other hook"}]}]}}"#,
         );
         let runtime = FakeRuntime::working(absolute_cli(&dir));
-        let verdict = prepare_preflight(Some(dir.path()), None, &runtime, false).verdict;
+        let verdict = prepare_preflight(Some(&dir.path().join(".claude")), None, &runtime, false);
         assert_eq!(verdict.kind, ClaudePreflightKind::GuidedManual);
         assert!(!verdict.foreign_status_line);
         assert!(verdict.foreign_user_prompt_submit_hooks);
@@ -1670,7 +858,7 @@ mod tests {
             works: false,
             terminal_runtime: false,
         };
-        let verdict = prepare_preflight(Some(dir.path()), None, &runtime, false).verdict;
+        let verdict = prepare_preflight(Some(&dir.path().join(".claude")), None, &runtime, false);
         assert_eq!(verdict.kind, ClaudePreflightKind::CliMissing);
         assert!(!verdict.cli_found);
         assert!(!verdict.cli_working);
@@ -1691,7 +879,7 @@ mod tests {
                 works: false,
                 terminal_runtime: true,
             };
-            let verdict = prepare_preflight(Some(dir.path()), None, &runtime, false).verdict;
+            let verdict = prepare_preflight(Some(&dir.path().join(".claude")), None, &runtime, false);
             assert_eq!(verdict.kind, ClaudePreflightKind::Ready);
         }
     }
@@ -1724,248 +912,17 @@ mod tests {
                 "statusLine": { "type": "command", "command": command, "padding": 0 }
             });
             write_settings(&dir, &settings.to_string());
-            let verdict = prepare_preflight(Some(dir.path()), None, &runtime, false).verdict;
+            let verdict = prepare_preflight(Some(&dir.path().join(".claude")), None, &runtime, false);
             assert_eq!(verdict.foreign_status_line, foreign, "{command}");
         }
     }
 
     #[test]
-    fn apply_then_disconnect_is_byte_identical() {
-        let dir = TempDir::new();
-        let original = concat!(
-            "{\r\n",
-            "  \"canary\" : \"keep this byte for byte\",\n",
-            "  \"hooks\": { \"OtherEvent\" : [ {\"value\":1} ] },\r\n",
-            "  \"tail\" : true\n",
-            "}\r\n"
-        );
-        let file = write_settings(&dir, original);
-        let state = dir.path().join("state");
-        let cli = absolute_cli(&dir);
-        let runtime = FakeRuntime::working(cli);
-        assert_eq!(
-            apply_with_runtime(
-                dir.path(),
-                &state,
-                ClaudeConnectInput::default(),
-                &runtime,
-                false,
-            ),
-            Ok(ClaudeApplyOutcome::Applied)
-        );
-        assert_ne!(std::fs::read_to_string(&file).expect("applied"), original);
-        assert_eq!(
-            disconnect_in(dir.path(), &state),
-            Ok(ClaudeDisconnectOutcome::RestoredExact)
-        );
-        assert_eq!(std::fs::read_to_string(file).expect("restored"), original);
-    }
-
-    #[test]
-    fn wrapper_transport_encodes_every_shell_quoting_landmine() {
-        let dir = TempDir::new();
-        let cli = absolute_cli(&dir);
-        let original = r#""C:\Program Files\meter\status.cmd" "double quoted" 'single quoted' C:\Users\Name\file & 100%"#;
-        let encoded = base64url_encode(original);
-        assert_eq!(
-            encoded,
-            "IkM6XFByb2dyYW0gRmlsZXNcbWV0ZXJcc3RhdHVzLmNtZCIgImRvdWJsZSBxdW90ZWQiICdzaW5nbGUgcXVvdGVkJyBDOlxVc2Vyc1xOYW1lXGZpbGUgJiAxMDAl"
-        );
-        assert!(encoded
-            .bytes()
-            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_')));
-        let wrapped = wrapped_statusline_command(&cli, original).expect("wrapper");
-        assert!(wrapped.ends_with(&format!("statusline --wrap {encoded}")));
-        assert!(!wrapped.contains(original));
-    }
-
-    #[test]
-    fn wrapper_connect_then_disconnect_restores_the_original_command_exactly() {
-        let dir = TempDir::new();
-        let original_command = r#""C:\Program Files\meter\status.cmd" "double quoted" 'single quoted' C:\Users\Name\file & 100%"#;
-        let original_settings = serde_json::to_string(&serde_json::json!({
-            "statusLine": {
-                "type": "command",
-                "command": original_command,
-                "padding": 0
-            },
-            "keep": true
-        }))
-        .expect("settings");
-        let file = write_settings(&dir, &original_settings);
-        let state = dir.path().join("state");
-        let cli = absolute_cli(&dir);
-        let runtime = FakeRuntime::working(cli.clone());
-        assert_eq!(
-            apply_with_runtime(
-                dir.path(),
-                &state,
-                ClaudeConnectInput::default(),
-                &runtime,
-                true,
-            ),
-            Ok(ClaudeApplyOutcome::Applied)
-        );
-        let applied_text = std::fs::read_to_string(&file).expect("applied");
-        let applied: serde_json::Value = serde_json::from_str(&applied_text).expect("json");
-        assert_eq!(
-            applied["statusLine"]["command"],
-            wrapped_statusline_command(&cli, original_command).expect("wrapper command")
-        );
-        let claude = file.parent().expect("claude directory");
-        let backups: Vec<PathBuf> = std::fs::read_dir(claude)
-            .expect("backups")
-            .filter_map(Result::ok)
-            .map(|entry| entry.path())
-            .filter(|path| {
-                path.file_name()
-                    .and_then(|name| name.to_str())
-                    .is_some_and(valid_backup_name)
-            })
-            .collect();
-        assert_eq!(backups.len(), 1);
-        assert_eq!(
-            std::fs::read_to_string(&backups[0]).expect("backup"),
-            original_settings
-        );
-        assert_eq!(
-            disconnect_in(dir.path(), &state),
-            Ok(ClaudeDisconnectOutcome::RestoredExact)
-        );
-        assert_eq!(
-            std::fs::read_to_string(file).expect("restored"),
-            original_settings
-        );
-    }
-
-    #[test]
-    fn modified_disconnect_restores_only_the_original_status_line() {
-        let dir = TempDir::new();
-        let original_command = "foreign status --value exact";
-        let original_settings = serde_json::to_string(&serde_json::json!({
-            "statusLine": {
-                "type": "command",
-                "command": original_command,
-                "padding": 0
-            },
-            "keep": 1
-        }))
-        .expect("settings");
-        let file = write_settings(&dir, &original_settings);
-        let state = dir.path().join("state");
-        let cli = absolute_cli(&dir);
-        let runtime = FakeRuntime::working(cli);
-        apply_with_runtime(
-            dir.path(),
-            &state,
-            ClaudeConnectInput::default(),
-            &runtime,
-            true,
-        )
-        .expect("apply");
-        let applied = std::fs::read_to_string(&file).expect("applied");
-        let mut modified: serde_json::Value = serde_json::from_str(&applied).expect("json");
-        let root = modified.as_object_mut().expect("object");
-        root.insert("keep".to_string(), serde_json::json!(2));
-        root.insert("foreign".to_string(), serde_json::json!(true));
-        root.get_mut("statusLine")
-            .and_then(serde_json::Value::as_object_mut)
-            .expect("status line")
-            .insert("padding".to_string(), serde_json::json!(7));
-        std::fs::write(
-            &file,
-            serde_json::to_string(&modified).expect("modified settings"),
-        )
-        .expect("user edit");
-        assert_eq!(
-            disconnect_in(dir.path(), &state),
-            Ok(ClaudeDisconnectOutcome::RemovedOwnedEntries)
-        );
-        let after: serde_json::Value =
-            serde_json::from_str(&std::fs::read_to_string(file).expect("after")).expect("json");
-        assert_eq!(after["statusLine"]["command"], original_command);
-        assert_eq!(after["statusLine"]["padding"], 7);
-        assert_eq!(after["keep"], 2);
-        assert_eq!(after["foreign"], true);
-        assert!(after.get("hooks").is_none());
-    }
-
-    #[test]
-    fn backup_primitive_runs_before_any_change() {
-        use std::cell::RefCell;
-
-        let events = RefCell::new(Vec::new());
-        let value = backup_before_change(
-            || {
-                events.borrow_mut().push("backup");
-                Ok(())
-            },
-            || {
-                assert_eq!(&*events.borrow(), &["backup"]);
-                events.borrow_mut().push("change");
-                Ok(42)
-            },
-        )
-        .expect("ordered");
-        assert_eq!(value, 42);
-        assert_eq!(&*events.borrow(), &["backup", "change"]);
-    }
-
-    #[test]
-    fn apply_writes_the_absolute_cli_path_to_both_commands() {
-        let dir = TempDir::new();
-        let file = write_settings(&dir, "{}");
-        let state = dir.path().join("state");
-        let cli = absolute_cli(&dir);
-        let runtime = FakeRuntime::working(cli.clone());
-        apply_with_runtime(
-            dir.path(),
-            &state,
-            ClaudeConnectInput::default(),
-            &runtime,
-            false,
-        )
-        .expect("apply");
-        let settings: serde_json::Value =
-            serde_json::from_str(&std::fs::read_to_string(file).expect("settings")).expect("json");
-        let expected_status = quoted_command(&cli, "statusline").expect("command");
-        let expected_hook = quoted_command(&cli, "hook").expect("command");
-        assert_eq!(settings["statusLine"]["command"], expected_status);
-        assert_eq!(
-            settings["hooks"]["UserPromptSubmit"][0]["hooks"][0]["command"],
-            expected_hook
-        );
-        assert!(cli.is_absolute());
-    }
-
-    #[test]
-    fn modified_disconnect_removes_only_our_entries() {
-        let dir = TempDir::new();
-        let file = write_settings(&dir, r#"{"keep":1}"#);
-        let state = dir.path().join("state");
-        let cli = absolute_cli(&dir);
-        let runtime = FakeRuntime::working(cli);
-        apply_with_runtime(
-            dir.path(),
-            &state,
-            ClaudeConnectInput::default(),
-            &runtime,
-            false,
-        )
-        .expect("apply");
-        let applied = std::fs::read_to_string(&file).expect("applied");
-        let modified = applied.replacen("\"keep\":1", "\"keep\":2,\"newForeignKey\":true", 1);
-        std::fs::write(&file, modified).expect("user edit");
-        assert_eq!(
-            disconnect_in(dir.path(), &state),
-            Ok(ClaudeDisconnectOutcome::RemovedOwnedEntries)
-        );
-        let after: serde_json::Value =
-            serde_json::from_str(&std::fs::read_to_string(file).expect("after")).expect("json");
-        assert_eq!(after["keep"], 2);
-        assert_eq!(after["newForeignKey"], true);
-        assert!(after.get("statusLine").is_none());
-        assert!(after.get("hooks").is_none());
+    fn native_claude_setup_only_checks_settings() {
+        for verb in ["apply", "disconnect"] {
+            assert!(!include_str!("claude_connect.rs").contains(&format!("pub fn {verb}(")),
+                "native installer still exports {verb}");
+        }
     }
 
     #[test]
@@ -1976,39 +933,15 @@ mod tests {
             &format!(r#"{{"unrelatedSecret":"{SETTINGS_CANARY}"}}"#),
         );
         let runtime = FakeRuntime::working(absolute_cli(&dir));
-        let prepared = prepare_preflight(Some(dir.path()), None, &runtime, false);
-        let payload = serde_json::to_string(&prepared.verdict).expect("wire");
-        let outcomes = format!(
-            "{:?}{:?}{:?}",
-            ClaudeApplyOutcome::Applied,
-            ClaudeDisconnectOutcome::RestoredExact,
-            ClaudeConnectError::SettingsUnreadable
-        );
-        let errors = [
-            ClaudeConnectError::CleanPreflightRequired,
-            ClaudeConnectError::SettingsUnreadable,
-            ClaudeConnectError::Storage,
-        ]
-        .map(|error| error.to_string())
-        .join(" ");
-        for exported in [payload, outcomes, errors] {
+        let prepared = prepare_preflight(Some(&dir.path().join(".claude")), None, &runtime, false);
+        let payload = serde_json::to_string(&prepared).expect("wire");
+        let error = ClaudeConnectError::SettingsUnreadable;
+        for exported in [payload, format!("{error:?}"), error.to_string()] {
             assert!(!exported.contains(SETTINGS_CANARY));
         }
         let source = include_str!("claude_connect.rs");
         for forbidden in [["print", "ln!"], ["eprint", "ln!"]] {
             assert!(!source.contains(&forbidden.concat()));
         }
-    }
-
-    #[test]
-    fn a_crash_temporary_is_cleaned_while_the_real_file_stays_intact() {
-        let dir = TempDir::new();
-        let original = r#"{"real":"intact"}"#;
-        let file = write_settings(&dir, original);
-        let temporary = file.with_file_name("settings.json.openlimiter.crash.tmp");
-        std::fs::write(&temporary, r#"{"partial":true}"#).expect("temporary");
-        cleanup_stale_temporaries(&file).expect("cleanup");
-        assert!(!temporary.exists());
-        assert_eq!(std::fs::read_to_string(file).expect("real"), original);
     }
 }

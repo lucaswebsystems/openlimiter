@@ -2,7 +2,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::env;
 use std::fs;
 use std::path::{Component, Path, PathBuf};
-use std::sync::{Mutex, RwLock};
+use std::sync::{LazyLock, Mutex, RwLock};
 use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
@@ -13,10 +13,15 @@ use zeroize::Zeroizing;
 use crate::fsx;
 use crate::native_snapshot::{epoch_ms_from_rfc3339, iso_from_epoch_ms};
 
+#[path = "provider_detection/program.rs"]
+pub(crate) mod program;
+
 const MAX_PROFILE_DIRECTORIES: usize = 32;
 /// How far a walk over the application's own folders goes. The start up clean up shares it.
 pub(crate) const MAX_DIRECTORY_ENTRIES: usize = 4096;
 const MAX_MANAGED_CODEX_ACCOUNTS: usize = 32;
+// Older desktop and terminal logins keep their original marker after success.
+pub(crate) const PENDING_LOGIN_MARKER: &str = ".openlimiter-pending";
 const MAX_ACCOUNTS_PER_FILE: usize = 16;
 const MAX_TOKEN_BYTES: usize = 4_096;
 const MAX_IDENTITY_BYTES: usize = 512;
@@ -145,10 +150,16 @@ pub enum DetectedProviderId {
     Grok,
     Kimi,
     Cursor,
+    Hermes,
+    Commandcode,
+    Copilot,
+    Amp,
+    Kiro,
+    Crush,
 }
 
 impl DetectedProviderId {
-    pub const ALL: [Self; 9] = [
+    pub const ALL: [Self; 15] = [
         Self::Claude,
         Self::Codex,
         Self::Antigravity,
@@ -158,11 +169,21 @@ impl DetectedProviderId {
         Self::Grok,
         Self::Kimi,
         Self::Cursor,
+        Self::Hermes,
+        Self::Commandcode,
+        Self::Copilot,
+        Self::Amp,
+        Self::Kiro,
+        Self::Crush,
     ];
 
     /// The name in a saved document. None is a tool only a newer version knows.
     pub(crate) fn from_saved(name: &str) -> Option<Self> {
         serde_json::from_value(name.into()).ok()
+    }
+
+    pub(crate) fn legacy(self) -> bool {
+        crate::cache_write::legacy(&provider_code(self))
     }
 
     pub(crate) const fn slug(self) -> &'static str {
@@ -176,10 +197,16 @@ impl DetectedProviderId {
             Self::Grok => "grok",
             Self::Kimi => "kimi",
             Self::Cursor => "cursor",
+            Self::Hermes => "hermes",
+            Self::Commandcode => "commandcode",
+            Self::Copilot => "copilot",
+            Self::Amp => "amp",
+            Self::Kiro => "kiro",
+            Self::Crush => "crush",
         }
     }
 
-    const fn display_name(self) -> &'static str {
+    fn display_name(self) -> &'static str {
         match self {
             Self::Claude => "Claude",
             Self::Codex => "Codex",
@@ -190,6 +217,9 @@ impl DetectedProviderId {
             Self::Grok => "Grok",
             Self::Kimi => "Kimi",
             Self::Cursor => "Cursor",
+            Self::Hermes | Self::Commandcode | Self::Copilot
+            | Self::Amp | Self::Kiro | Self::Crush =>
+                crate::reader_registry::login_tool_name(&provider_code(self)).expect("login tool spec"),
         }
     }
 
@@ -203,6 +233,12 @@ impl DetectedProviderId {
                 | Self::Kimi
                 | Self::Opencode
                 | Self::Cursor
+                | Self::Hermes
+                | Self::Commandcode
+                | Self::Copilot
+                | Self::Amp
+                | Self::Kiro
+                | Self::Crush
         )
     }
 }
@@ -236,6 +272,7 @@ pub enum DetectedCollectionState {
 pub enum IdentityQuality {
     ProviderAccount,
     JwtSubject,
+    CredentialDigest,
     ProviderSingleton,
 }
 
@@ -297,6 +334,29 @@ pub enum AntigravityStatuslineState {
     Disabled,
 }
 
+/// What a person reads when a tool's saved sign in expired or was refused. The
+/// tools read by `tool_login_oauth` name their own way back; the rest keep the
+/// sentence they always had.
+pub(crate) fn reopen_message(provider: DetectedProviderId) -> String {
+    match provider {
+        DetectedProviderId::Hermes | DetectedProviderId::Commandcode
+        | DetectedProviderId::Copilot | DetectedProviderId::Amp
+        | DetectedProviderId::Kiro | DetectedProviderId::Crush =>
+            format!("Open {} once so it renews its sign in.", provider.display_name()),
+        DetectedProviderId::Claude
+        | DetectedProviderId::Codex
+        | DetectedProviderId::Antigravity
+        | DetectedProviderId::GeminiCli
+        | DetectedProviderId::Opencode
+        | DetectedProviderId::Openrouter
+        | DetectedProviderId::Grok
+        | DetectedProviderId::Kimi
+        | DetectedProviderId::Cursor => {
+            format!("Reopen {} to refresh this login.", provider.display_name())
+        }
+    }
+}
+
 fn connection_mode(provider: DetectedProviderId) -> ConnectionMode {
     match provider {
         DetectedProviderId::Claude
@@ -306,7 +366,13 @@ fn connection_mode(provider: DetectedProviderId) -> ConnectionMode {
         | DetectedProviderId::Grok
         | DetectedProviderId::Kimi
         | DetectedProviderId::Opencode
-        | DetectedProviderId::Cursor => ConnectionMode::Automatic,
+        | DetectedProviderId::Cursor
+        | DetectedProviderId::Hermes
+        | DetectedProviderId::Commandcode
+        | DetectedProviderId::Copilot
+        | DetectedProviderId::Amp
+        | DetectedProviderId::Kiro
+        | DetectedProviderId::Crush => ConnectionMode::Automatic,
         DetectedProviderId::Openrouter => ConnectionMode::ApiKey,
     }
 }
@@ -327,7 +393,13 @@ fn provider_recovery(
         | DetectedProviderId::GeminiCli
         | DetectedProviderId::Grok
         | DetectedProviderId::Kimi
-        | DetectedProviderId::Cursor => match state {
+        | DetectedProviderId::Cursor
+        | DetectedProviderId::Hermes
+        | DetectedProviderId::Commandcode
+        | DetectedProviderId::Copilot
+        | DetectedProviderId::Amp
+        | DetectedProviderId::Kiro
+        | DetectedProviderId::Crush => match state {
             ProviderPresence::InstalledLoggedOut => Some(RecoveryAction::SignInToCli),
             ProviderPresence::Absent => Some(RecoveryAction::ManualEntry),
             ProviderPresence::Present => None,
@@ -390,6 +462,7 @@ struct DiscoveryContext {
     local: Option<PathBuf>,
     application_support: Option<PathBuf>,
     xdg_config: Option<PathBuf>,
+    xdg_config_explicit: bool,
     xdg_data: Option<PathBuf>,
     claude_config_dir: Option<PathBuf>,
     codex_home: Option<PathBuf>,
@@ -425,6 +498,7 @@ impl DiscoveryContext {
             local: Some(home.join("local")),
             application_support: Some(home.join("support")),
             xdg_config: Some(home.join("config")),
+            xdg_config_explicit: true,
             xdg_data: Some(home.join("data")),
             claude_config_dir: None,
             codex_home: None,
@@ -449,8 +523,9 @@ impl DiscoveryContext {
         let application_support = home
             .as_ref()
             .map(|value| value.join("Library").join("Application Support"));
-        let xdg_config = non_empty_path("XDG_CONFIG_HOME")
-            .or_else(|| home.as_ref().map(|value| value.join(".config")));
+        let explicit_config = non_empty_path("XDG_CONFIG_HOME");
+        let xdg_config_explicit = explicit_config.is_some();
+        let xdg_config = explicit_config.or_else(|| home.as_ref().map(|value| value.join(".config")));
         let xdg_data = non_empty_path("XDG_DATA_HOME").or_else(|| {
             home.as_ref()
                 .map(|value| value.join(".local").join("share"))
@@ -469,6 +544,7 @@ impl DiscoveryContext {
             local,
             application_support,
             xdg_config,
+            xdg_config_explicit,
             xdg_data,
             claude_config_dir: non_empty_path("CLAUDE_CONFIG_DIR"),
             codex_home: non_empty_path("CODEX_HOME"),
@@ -482,7 +558,7 @@ impl DiscoveryContext {
             path_entries: Vec::new(),
             system_root: cfg!(unix).then(|| PathBuf::from("/")),
         };
-        context.path_entries = search_directories(&context, env::var_os("PATH"));
+        context.path_entries = search_directories(&context, program::person_path());
         context
     }
 }
@@ -615,7 +691,7 @@ fn candidate_paths(provider: DetectedProviderId, context: &DiscoveryContext) -> 
             );
         }
         DetectedProviderId::Codex => {
-            // The first credential for an account wins, including a repeat login.
+            // A fresh device login takes precedence among live credentials.
             push_candidate(&mut paths, context.completed_codex_home.as_deref(), &["auth.json"], Credential);
             push_candidate(
                 &mut paths,
@@ -726,6 +802,65 @@ fn candidate_paths(provider: DetectedProviderId, context: &DiscoveryContext) -> 
             );
             push_candidate(&mut paths, home, &[".grok", "auth.json"], Credential);
         }
+        DetectedProviderId::Hermes => {
+            /* Hermes keeps its home under local application data on Windows
+            and in `~/.hermes` elsewhere (`hermes_constants.py`). */
+            let (base, folder) = if context.platform == DiscoveryPlatform::Windows {
+                (context.local.as_deref(), "hermes")
+            } else {
+                (home, ".hermes")
+            };
+            push_candidate(&mut paths, base, &[folder, "auth.json"], Credential);
+            push_candidate(&mut paths, base, &[folder], Marker);
+        }
+        DetectedProviderId::Commandcode => {
+            push_candidate(&mut paths, home, &[".commandcode", "auth.json"], Credential);
+            push_candidate(&mut paths, home, &[".commandcode"], Marker);
+        }
+        DetectedProviderId::Copilot => {
+            let base = if context.platform == DiscoveryPlatform::Windows && !context.xdg_config_explicit {
+                &context.local
+            } else {
+                &context.xdg_config
+            };
+            // The reader checks for auth.db beside this path on every read.
+            push_candidate(&mut paths, base.as_deref(), &["github-copilot", "apps.json"], Credential);
+            push_candidate(&mut paths, base.as_deref(), &["github-copilot"], Marker);
+        }
+        DetectedProviderId::Amp => {
+            /* Amp keeps its data in `~/.local/share/amp` on Windows and macOS
+            and under the XDG data folder on Linux (the Amp CLI bundle). */
+            let base = if context.platform == DiscoveryPlatform::Linux {
+                context.xdg_data.clone()
+            } else {
+                home.map(|value| value.join(".local").join("share"))
+            };
+            push_candidate(&mut paths, base.as_deref(), &["amp", "secrets.json"], Credential);
+            push_candidate(&mut paths, base.as_deref(), &["amp"], Marker);
+        }
+        DetectedProviderId::Kiro => {
+            /* The Kiro CLI's state database: Application Support on macOS, the
+            XDG data folder on Linux (CodexBar `KiroUsageLimitsAPI.swift`). Its
+            Windows folder is not confirmed in any source, so none is read. */
+            let base = match context.platform {
+                DiscoveryPlatform::Macos => context.application_support.as_deref(),
+                DiscoveryPlatform::Linux => context.xdg_data.as_deref(),
+                DiscoveryPlatform::Windows => None,
+            };
+            push_candidate(&mut paths, base, &["kiro-cli", "data.sqlite3"], Credential);
+            push_candidate(&mut paths, base, &["kiro-cli"], Marker);
+        }
+        DetectedProviderId::Crush => {
+            /* Crush's global data file: local application data on Windows, the
+            XDG data folder elsewhere (`internal/config/load.go`, `GlobalConfigData`). */
+            let base = if context.platform == DiscoveryPlatform::Windows {
+                context.local.as_deref()
+            } else {
+                context.xdg_data.as_deref()
+            };
+            push_candidate(&mut paths, base, &["crush", "crush.json"], Credential);
+            push_candidate(&mut paths, base, &["crush"], Marker);
+        }
         DetectedProviderId::Kimi => {
             push_candidate(
                 &mut paths,
@@ -813,7 +948,13 @@ fn candidate_paths(provider: DetectedProviderId, context: &DiscoveryContext) -> 
                 }
                 DetectedProviderId::Grok
                 | DetectedProviderId::Kimi
-                | DetectedProviderId::Cursor => {}
+                | DetectedProviderId::Cursor
+                | DetectedProviderId::Hermes
+                | DetectedProviderId::Commandcode
+                | DetectedProviderId::Copilot
+                | DetectedProviderId::Amp
+                | DetectedProviderId::Kiro
+                | DetectedProviderId::Crush => {}
             }
         }
         DiscoveryPlatform::Macos => {
@@ -828,7 +969,13 @@ fn candidate_paths(provider: DetectedProviderId, context: &DiscoveryContext) -> 
                 DetectedProviderId::GeminiCli
                 | DetectedProviderId::Grok
                 | DetectedProviderId::Kimi
-                | DetectedProviderId::Cursor => {}
+                | DetectedProviderId::Cursor
+                | DetectedProviderId::Hermes
+                | DetectedProviderId::Commandcode
+                | DetectedProviderId::Copilot
+                | DetectedProviderId::Amp
+                | DetectedProviderId::Kiro
+                | DetectedProviderId::Crush => {}
                 DetectedProviderId::Claude
                 | DetectedProviderId::Codex
                 | DetectedProviderId::Opencode
@@ -842,7 +989,13 @@ fn candidate_paths(provider: DetectedProviderId, context: &DiscoveryContext) -> 
                         | DetectedProviderId::GeminiCli
                         | DetectedProviderId::Grok
                         | DetectedProviderId::Kimi
-                        | DetectedProviderId::Cursor => {
+                        | DetectedProviderId::Cursor
+                        | DetectedProviderId::Hermes
+                        | DetectedProviderId::Commandcode
+                        | DetectedProviderId::Copilot
+                        | DetectedProviderId::Amp
+                        | DetectedProviderId::Kiro
+                        | DetectedProviderId::Crush => {
                             unreachable!()
                         }
                     };
@@ -854,7 +1007,13 @@ fn candidate_paths(provider: DetectedProviderId, context: &DiscoveryContext) -> 
                         | DetectedProviderId::GeminiCli
                         | DetectedProviderId::Grok
                         | DetectedProviderId::Kimi
-                        | DetectedProviderId::Cursor => {
+                        | DetectedProviderId::Cursor
+                        | DetectedProviderId::Hermes
+                        | DetectedProviderId::Commandcode
+                        | DetectedProviderId::Copilot
+                        | DetectedProviderId::Amp
+                        | DetectedProviderId::Kiro
+                        | DetectedProviderId::Crush => {
                             unreachable!()
                         }
                     };
@@ -877,6 +1036,12 @@ fn candidate_paths(provider: DetectedProviderId, context: &DiscoveryContext) -> 
                     | DetectedProviderId::GeminiCli
                     | DetectedProviderId::Grok
                     | DetectedProviderId::Kimi
+                    | DetectedProviderId::Hermes
+                    | DetectedProviderId::Commandcode
+                    | DetectedProviderId::Copilot
+                    | DetectedProviderId::Amp
+                    | DetectedProviderId::Kiro
+                    | DetectedProviderId::Crush
             ) {
                 let directory = provider.slug();
                 let file = match provider {
@@ -888,7 +1053,13 @@ fn candidate_paths(provider: DetectedProviderId, context: &DiscoveryContext) -> 
                     DetectedProviderId::Openrouter => "config.json",
                     DetectedProviderId::Grok
                     | DetectedProviderId::Kimi
-                    | DetectedProviderId::Cursor => unreachable!(),
+                    | DetectedProviderId::Cursor
+                    | DetectedProviderId::Hermes
+                    | DetectedProviderId::Commandcode
+                    | DetectedProviderId::Copilot
+                    | DetectedProviderId::Amp
+                    | DetectedProviderId::Kiro
+                    | DetectedProviderId::Crush => unreachable!(),
                 };
                 push_candidate(
                     &mut paths,
@@ -952,6 +1123,11 @@ fn managed_codex_candidates(root: Option<&Path>, completed: Option<&Path>) -> Ve
             continue;
         }
         let auth = path.join("auth.json");
+        if !fs::symlink_metadata(path.join(PENDING_LOGIN_MARKER))
+            .is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound)
+        {
+            continue;
+        }
         if !fs::symlink_metadata(&auth).is_ok_and(|m| m.is_file() && m.len() > 0) || is_reparse_point(&auth) {
             continue;
         }
@@ -981,7 +1157,13 @@ fn profile_prefix(provider: DetectedProviderId) -> Option<(&'static str, &'stati
         | DetectedProviderId::Openrouter
         | DetectedProviderId::Grok
         | DetectedProviderId::Kimi
-        | DetectedProviderId::Cursor => None,
+        | DetectedProviderId::Cursor
+        | DetectedProviderId::Hermes
+        | DetectedProviderId::Commandcode
+        | DetectedProviderId::Copilot
+        | DetectedProviderId::Amp
+        | DetectedProviderId::Kiro
+        | DetectedProviderId::Crush => None,
     }
 }
 
@@ -1062,7 +1244,13 @@ fn install_root_specs(
         DetectedProviderId::Antigravity
         | DetectedProviderId::Opencode
         | DetectedProviderId::Openrouter
-        | DetectedProviderId::Cursor => &[],
+        | DetectedProviderId::Cursor
+        | DetectedProviderId::Hermes
+        | DetectedProviderId::Commandcode
+        | DetectedProviderId::Copilot
+        | DetectedProviderId::Amp
+        | DetectedProviderId::Kiro
+        | DetectedProviderId::Crush => &[],
     }
 }
 
@@ -1332,6 +1520,9 @@ fn executable_names(provider: DetectedProviderId, platform: DiscoveryPlatform) -
         DetectedProviderId::Grok => "grok",
         DetectedProviderId::Kimi => "kimi",
         DetectedProviderId::Cursor => "cursor",
+        DetectedProviderId::Hermes | DetectedProviderId::Commandcode
+        | DetectedProviderId::Copilot | DetectedProviderId::Amp
+        | DetectedProviderId::Kiro | DetectedProviderId::Crush => return Vec::new(),
     };
     if platform == DiscoveryPlatform::Windows {
         [".exe", ".cmd", ".bat"]
@@ -1469,6 +1660,9 @@ fn installed_executable(
     for directory in &context.path_entries {
         for name in &names {
             let candidate = directory.join(name);
+            if program::executable(&candidate).is_none() {
+                continue;
+            }
             // A winget link stands for its target from here on.
             let candidate = winget_link_target(context, &candidate).unwrap_or(candidate);
             if let Some(resolved) = validated_launcher(provider, context, &candidate) {
@@ -1543,7 +1737,9 @@ fn codex_native_executable(
         ] {
             for binary_directory in ["codex", "bin"] {
                 let candidate = vendor.join(binary_directory).join(executable_name);
-                if let Some(native) = validated_executable_in_roots(&candidate, &roots) {
+                if let Some(native) = validated_executable_in_roots(&candidate, &roots)
+                    .filter(|file| program::executable(file).is_some())
+                {
                     return Some(native);
                 }
             }
@@ -1658,7 +1854,13 @@ fn package_name(provider: DetectedProviderId) -> Option<&'static str> {
         DetectedProviderId::Kimi => Some("@moonshot-ai/kimi-code"),
         DetectedProviderId::Antigravity
         | DetectedProviderId::Openrouter
-        | DetectedProviderId::Cursor => None,
+        | DetectedProviderId::Cursor
+        | DetectedProviderId::Hermes
+        | DetectedProviderId::Commandcode
+        | DetectedProviderId::Copilot
+        | DetectedProviderId::Amp
+        | DetectedProviderId::Kiro
+        | DetectedProviderId::Crush => None,
     }
 }
 
@@ -1938,7 +2140,7 @@ struct ParsedCredential {
     token: Zeroizing<String>,
     provider_account_id: Option<String>,
     identity_material: String,
-    email: Option<String>,
+    label_hint: Option<String>,
     expires_at_ms: Option<u64>,
     identity_quality: IdentityQuality,
 }
@@ -1990,7 +2192,13 @@ fn token_object<'a>(
         DetectedProviderId::Openrouter => &["openrouter", "credentials"],
         DetectedProviderId::Grok => &["auth", "credentials"],
         DetectedProviderId::Kimi => &["oauth", "credentials"],
-        DetectedProviderId::Cursor => &[],
+        DetectedProviderId::Cursor
+        | DetectedProviderId::Hermes
+        | DetectedProviderId::Commandcode
+        | DetectedProviderId::Copilot
+        | DetectedProviderId::Amp
+        | DetectedProviderId::Kiro
+        | DetectedProviderId::Crush => &[],
     };
     nested_object(account, names).unwrap_or(account)
 }
@@ -2008,7 +2216,13 @@ fn access_token<'a>(
         DetectedProviderId::Openrouter => &["api_key", "apiKey", "key", "OPENROUTER_API_KEY"],
         DetectedProviderId::Grok => &["key", "access_token", "accessToken"],
         DetectedProviderId::Kimi => &["access_token", "accessToken"],
-        DetectedProviderId::Cursor => &[],
+        DetectedProviderId::Cursor
+        | DetectedProviderId::Hermes
+        | DetectedProviderId::Commandcode
+        | DetectedProviderId::Copilot
+        | DetectedProviderId::Amp
+        | DetectedProviderId::Kiro
+        | DetectedProviderId::Crush => &[],
     };
     names
         .iter()
@@ -2035,6 +2249,27 @@ fn claim_identity(claims: &Map<String, Value>) -> Option<(&str, IdentityQuality)
         .map(|value| (value, IdentityQuality::JwtSubject))
 }
 
+fn tool_identity(login: &crate::tool_logins::ToolLogin, claims: Option<&Map<String, Value>>) -> (String, IdentityQuality) {
+    // A public handle or organization cannot identify a person.
+    if let Some(claims) = claims {
+        if let Some(subject) = string_field(claims, &["sub", "user_id", "userId"]) {
+            return (subject.to_owned(), IdentityQuality::JwtSubject);
+        }
+        if let Some(id) = string_field(claims, &["account_id", "accountId"]) {
+            return (id.to_owned(), IdentityQuality::ProviderAccount);
+        }
+    }
+    if let Some(profile) = &login.provider_account_id {
+        return (profile.clone(), IdentityQuality::ProviderAccount);
+    }
+    // A token that expires is replaced by the tool itself, often every hour, so
+    // its digest would make a new account each time and fill the account limit.
+    if login.expires_at_ms.is_some() || claims.is_some_and(|claims| claims.contains_key("exp")) {
+        return (PROVIDER_SINGLETON_MATERIAL.to_owned(), IdentityQuality::ProviderSingleton);
+    }
+    (token_digest(&login.token), IdentityQuality::CredentialDigest)
+}
+
 fn token_digest(token: &str) -> String {
     let mut digest = Sha256::new();
     digest.update(token.as_bytes());
@@ -2045,9 +2280,17 @@ pub(crate) fn resolved_credential_account_id(
     provider: DetectedProviderId,
     credential: &str,
 ) -> Option<String> {
-    let claims = jwt_claims(credential)?;
-    let (material, _) = claim_identity(&claims)?;
-    Some(opaque_account_id(provider, material))
+    let claims = jwt_claims(credential);
+    if crate::reader_registry::login_tool_name(&provider_code(provider)).is_some() {
+        let login = crate::tool_logins::ToolLogin {
+            token: Zeroizing::new(credential.to_owned()),
+            account: None,
+            expires_at_ms: None,
+            provider_account_id: None,
+        };
+        return Some(opaque_account_id(provider, &tool_identity(&login, claims.as_ref()).0));
+    }
+    Some(opaque_account_id(provider, claim_identity(claims.as_ref()?)?.0))
 }
 
 const PROVIDER_SINGLETON_MATERIAL: &str = "one-active-account-without-stable-identity";
@@ -2074,8 +2317,33 @@ fn parse_credential_file(provider: DetectedProviderId, path: &Path) -> Vec<Parse
                     token: login.token,
                     provider_account_id: None,
                     identity_material,
-                    email: login.email,
+                    label_hint: login.email,
                     expires_at_ms: login.expires_at_ms,
+                    identity_quality,
+                }
+            })
+            .into_iter()
+            .collect();
+    }
+    if crate::reader_registry::login_tool_name(&provider_code(provider)).is_some() {
+        return crate::tool_logins::read(provider, path)
+            .map(|login| {
+                let claims = jwt_claims(&login.token);
+                let (identity_material, identity_quality) = match login.account.as_deref() {
+                    Some(id) if matches!(provider, DetectedProviderId::Commandcode | DetectedProviderId::Amp)
+                        && valid_identity(id) => (id.to_owned(), IdentityQuality::ProviderAccount),
+                    _ => tool_identity(&login, claims.as_ref()),
+                };
+                let token_expiry = claims.as_ref()
+                    .and_then(|value| value.get("exp"))
+                    .and_then(epoch_milliseconds);
+                let expires_at_ms = login.expires_at_ms.into_iter().chain(token_expiry).min();
+                ParsedCredential {
+                    token: login.token,
+                    provider_account_id: login.provider_account_id,
+                    identity_material,
+                    label_hint: login.account.filter(|_| provider != DetectedProviderId::Amp),
+                    expires_at_ms,
                     identity_quality,
                 }
             })
@@ -2093,7 +2361,7 @@ fn parse_credential_file(provider: DetectedProviderId, path: &Path) -> Vec<Parse
             token: Zeroizing::new(session.access_token),
             provider_account_id: Some(session.auth_id.clone()),
             identity_material: session.auth_id,
-            email: None,
+            label_hint: None,
             expires_at_ms,
             identity_quality: IdentityQuality::ProviderAccount,
         }];
@@ -2209,7 +2477,7 @@ fn parse_credential_file(provider: DetectedProviderId, path: &Path) -> Vec<Parse
             token: Zeroizing::new(token.to_string()),
             provider_account_id,
             identity_material,
-            email,
+            label_hint: email,
             expires_at_ms,
             identity_quality,
         });
@@ -2240,8 +2508,21 @@ fn masked_email(value: &str) -> Option<String> {
     Some(format!("{first}***@{domain}"))
 }
 
-fn account_label(provider: DetectedProviderId, email: Option<&str>, account_id: &str) -> String {
-    masked_email(email.unwrap_or_default()).unwrap_or_else(|| {
+/// A GitHub login masked like an email: its first character and stars.
+fn masked_github_user(value: &str) -> Option<String> {
+    let first = value.chars().next()?;
+    (value.len() <= 39 && value.bytes().all(|byte| byte.is_ascii_alphanumeric() || byte == b'-'))
+        .then(|| format!("GitHub user {first}***"))
+}
+
+fn account_label(provider: DetectedProviderId, parsed: &ParsedCredential, account_id: &str) -> String {
+    let hint = parsed.label_hint.as_deref().unwrap_or_default();
+    let label = if provider == DetectedProviderId::Copilot {
+        masked_github_user(hint)
+    } else {
+        masked_email(hint)
+    };
+    label.unwrap_or_else(|| {
         let suffix = account_id.rsplit('-').next().unwrap_or(account_id);
         let visible = suffix.get(..6).unwrap_or(suffix);
         format!("{} account {visible}", provider.display_name())
@@ -2308,11 +2589,21 @@ fn scan_enabled_inventory(
         candidates.extend(profile_candidates(provider, context.home.as_deref()));
         let mut seen = BTreeSet::new();
         candidates.retain(|entry| seen.insert(entry.path.clone()));
-        let mut installed = executable_present(provider, context);
+        // These tools have one fixed login under one marker directory. An
+        // absent directory needs no PATH search, file open or database probe.
+        let file_only = crate::reader_registry::login_tool_name(&provider_code(provider)).is_some();
+        let mut installed = if file_only {
+            candidates.iter().any(|entry| entry.kind == CandidateKind::Marker && safe_path_present(&entry.path))
+        } else {
+            executable_present(provider, context)
+        };
         let mut accounts = BTreeMap::<String, DetectedAccount>::new();
         let mut sources = Vec::new();
         for candidate in candidates {
-            if safe_path_present(&candidate.path) {
+            if file_only && (!installed || candidate.kind == CandidateKind::Marker) {
+                continue;
+            }
+            if !file_only && safe_path_present(&candidate.path) {
                 installed = true;
             }
             if candidate.kind == CandidateKind::Credential {
@@ -2338,19 +2629,19 @@ fn scan_enabled_inventory(
                 };
                 let public = DetectedAccount {
                     account_id: account_id.clone(),
-                    label: account_label(provider, parsed.email.as_deref(), &account_id),
+                    label: account_label(provider, &parsed, &account_id),
                     auth_state,
                     collection_state: DetectedCollectionState::Waiting,
                     identity_quality: parsed.identity_quality,
                     automatic_collection: provider.supports_automatic_collection(),
                     expires_at: parsed.expires_at_ms.and_then(iso_from_epoch_ms),
                     recovery: stale.then_some(RecoveryAction::ReopenCli),
-                    message: stale.then(|| {
-                        format!("Reopen {} to refresh this login.", provider.display_name())
-                    }),
+                    message: stale.then(|| reopen_message(provider)),
                 };
                 let key = (provider, account_id.clone());
-                if !accounts.contains_key(&account_id) {
+                if accounts.get(&account_id).is_none_or(|old| {
+                    old.auth_state == DetectedAuthState::Stale && !stale
+                }) {
                     accounts.insert(account_id.clone(), public);
                     credentials.insert(
                         key,
@@ -2474,11 +2765,27 @@ impl ProvisionalPolicy {
 
 pub struct DetectionStore {
     pub switches: crate::provider_switches::ProviderSwitches,
-    context: DiscoveryContext,
+    /// Made by the first scan, off the window's thread: it needs the PATH.
+    context: LazyLock<DiscoveryContext, Box<dyn FnOnce() -> DiscoveryContext + Send>>,
     inventory: RwLock<Inventory>,
     scan_gate: Mutex<Option<Instant>>,
     /// The previous run's saved policy, consulted only until this run scans.
     provisional_policy: Option<ProvisionalPolicy>,
+}
+
+/// What the window listens to. It lives here because this file is also
+/// compiled without the collector.
+pub const COLLECTOR_UPDATED_EVENT: &str = "collector-updated";
+
+// A new login can leave the published meters unchanged. Tell the window
+// when detection changes so it can request the first reading immediately.
+fn rescan_and_notify<R: tauri::Runtime>(app: &tauri::AppHandle<R>, minimum: Duration) {
+    use tauri::{Emitter, Manager};
+    let store = app.state::<DetectionStore>();
+    let previous = store.report();
+    if store.rescan_due(false, minimum).providers != previous.providers {
+        let _ = app.emit(COLLECTOR_UPDATED_EVENT, ());
+    }
 }
 
 pub fn spawn_rescans(app: tauri::AppHandle) {
@@ -2489,9 +2796,7 @@ pub fn spawn_rescans(app: tauri::AppHandle) {
             timer.tick().await;
             let app = app.clone();
             let _ = tauri::async_runtime::spawn_blocking(move || {
-                use tauri::Manager;
-                app.state::<DetectionStore>()
-                    .rescan_due(false, Duration::from_secs(300));
+                rescan_and_notify(&app, Duration::from_secs(300));
             })
             .await;
         }
@@ -2501,15 +2806,13 @@ pub fn spawn_rescans(app: tauri::AppHandle) {
 pub fn request_focus_scan(app: tauri::AppHandle) {
     // try_lock in rescan_due drops overlapping triggers, the time gate coalesces focus bursts.
     tauri::async_runtime::spawn_blocking(move || {
-        use tauri::Manager;
-        app.state::<DetectionStore>()
-            .rescan_due(false, Duration::from_secs(30));
+        rescan_and_notify(&app, Duration::from_secs(30));
     });
 }
 
 impl DetectionStore {
     pub fn scan() -> Self {
-        let context = DiscoveryContext::current();
+        let context = LazyLock::new(Box::new(DiscoveryContext::current) as Box<_>);
         let switches =
             crate::provider_switches::ProviderSwitches::at(crate::state::state_directory());
         let inventory = Inventory {
@@ -2570,6 +2873,7 @@ impl DetectionStore {
         );
         let report = self.merge_inventory(next);
         self.persist_provisional_policy();
+        self.switches.changed.notify();
         *gate = Some(Instant::now());
         report
     }
@@ -2619,10 +2923,12 @@ impl DetectionStore {
                         // Expiry still advances with the clock. A known refusal must survive rescans.
                         if account.auth_state != DetectedAuthState::Stale {
                             account.auth_state = old.auth_state;
+                            account.collection_state = old.collection_state;
+                            account.recovery = old.recovery;
+                            account.message = old.message.clone();
+                        } else if old.auth_state == DetectedAuthState::Stale {
+                            account.collection_state = old.collection_state;
                         }
-                        account.collection_state = old.collection_state;
-                        account.recovery = old.recovery;
-                        account.message = old.message.clone();
                     }
                 }
             }
@@ -2689,22 +2995,21 @@ impl DetectionStore {
         parent replacement and read a different account tree. */
         let mut context = self.context.clone();
         context.managed_codex_root = Some(resolved_root);
+        let marker = resolved_home.join(PENDING_LOGIN_MARKER);
         context.completed_codex_home = Some(resolved_home);
         let next =
             scan_enabled_inventory(&context, crate::connections::now_epoch_ms(), &self.switches);
-        let report = self.merge_inventory(next);
+        if !next.credentials.contains_key(&(DetectedProviderId::Codex, account_id.clone())) {
+            return None;
+        }
+        match fs::symlink_metadata(&marker) {
+            Ok(meta) if meta.is_file() && meta.len() == 0 && !is_reparse_point(&marker) => fs::remove_file(marker).ok()?,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            _ => return None,
+        }
+        self.merge_inventory(next);
         *gate = Some(Instant::now());
-        report
-            .providers
-            .iter()
-            .find(|provider| provider.provider_id == DetectedProviderId::Codex)
-            .is_some_and(|provider| {
-                provider
-                    .accounts
-                    .iter()
-                    .any(|account| account.account_id == account_id)
-            })
-            .then_some(account_id)
+        Some(account_id)
     }
 
     /// The version of this provider's installed client, when the installation
@@ -2744,12 +3049,13 @@ impl DetectionStore {
         self.inventory
             .read()
             .map(|inventory| {
-                inventory
-                    .credentials
-                    .keys()
-                    .filter(|(found, _)| *found == provider)
-                    .map(|(_, account)| account.clone())
-                    .collect()
+                let Some(found) = inventory.report.providers.iter().find(|p| p.provider_id == provider) else {
+                    return Vec::new();
+                };
+                // Collectors apply their account cap after skipping covered accounts.
+                let mut accounts: Vec<_> = found.accounts.iter().collect();
+                accounts.sort_by_key(|account| account.auth_state == DetectedAuthState::Stale);
+                accounts.into_iter().map(|account| account.account_id.clone()).collect()
             })
             .unwrap_or_default()
     }
@@ -2783,6 +3089,7 @@ impl DetectionStore {
         if reference.provider != provider || reference.account_id != account_id {
             return Err(DetectedCredentialError::NotFound);
         }
+        let mut failure = DetectedCredentialError::Unreadable;
         for parsed in parse_credential_source(provider, &reference.source) {
             if opaque_account_id(provider, &parsed.identity_material) != account_id {
                 continue;
@@ -2791,7 +3098,8 @@ impl DetectionStore {
                 .expires_at_ms
                 .is_some_and(|expiry| expiry <= crate::connections::now_epoch_ms())
             {
-                return Err(DetectedCredentialError::Stale);
+                failure = DetectedCredentialError::Stale;
+                continue;
             }
             return Ok(DetectedSecret {
                 credential_revision: token_digest(&parsed.token),
@@ -2799,7 +3107,7 @@ impl DetectionStore {
                 provider_account_id: parsed.provider_account_id,
             });
         }
-        Err(DetectedCredentialError::Unreadable)
+        Err(failure)
     }
 
     pub fn mark_stale(&self, provider: DetectedProviderId, account_id: &str) {
@@ -2824,10 +3132,7 @@ impl DetectionStore {
         account.auth_state = DetectedAuthState::Stale;
         account.collection_state = DetectedCollectionState::Fallback;
         account.recovery = Some(RecoveryAction::ReopenCli);
-        account.message = Some(format!(
-            "Reopen {} to refresh this login.",
-            provider.display_name()
-        ));
+        account.message = Some(reopen_message(provider));
     }
 
     pub fn mark_ready(&self, provider: DetectedProviderId, account_id: &str) {
@@ -2847,6 +3152,17 @@ impl DetectionStore {
             DetectedCollectionState::Fallback,
             Some(RecoveryAction::ManualEntry),
             Some("Automatic usage is unavailable. Statusline and manual entry remain available."),
+        );
+    }
+
+    /// Explain why there is no automatic bar for this login.
+    pub fn mark_unsupported(&self, provider: DetectedProviderId, account_id: &str, message: &str) {
+        self.update_collection(
+            provider,
+            account_id,
+            DetectedCollectionState::Fallback,
+            None,
+            Some(message),
         );
     }
 
@@ -2903,6 +3219,7 @@ impl DetectionStore {
             local: None,
             application_support: None,
             xdg_config: Some(home.join(".config")),
+            xdg_config_explicit: true,
             xdg_data: Some(home.join(".local").join("share")),
             claude_config_dir: None,
             codex_home: None,
@@ -2919,7 +3236,7 @@ impl DetectionStore {
         let inventory = scan_inventory(&context, now_ms);
         Self {
             switches: crate::provider_switches::ProviderSwitches::at(Some(home.to_path_buf())),
-            context,
+            context: context.into(),
             inventory: RwLock::new(inventory),
             scan_gate: Mutex::new(None),
             provisional_policy: None,
@@ -2998,7 +3315,7 @@ pub(crate) fn codex_runtime_for_test_home(
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::test_support::TempDir;
 
@@ -3143,6 +3460,29 @@ mod tests {
     }
 
     #[test]
+    fn a_tool_login_expiring_between_scans_keeps_its_recovery_message() {
+        let root = TempDir::new();
+        let file = root.path().join(".hermes/auth.json");
+        write(&file, r#"{"providers":{"nous":{"access_token":"fixture","expires_at":"2026-08-07T12:00:00Z"}}}"#);
+        let store = DetectionStore::for_test_home(root.path(), 1_786_104_000_000 - 1);
+        let id = DetectedProviderId::Hermes;
+        let next = scan_enabled_inventory(&store.context, 1_786_104_000_000 + 1, &store.switches);
+        let report = store.merge_inventory(next);
+        let row = &provider(&report, id).accounts[0];
+        assert_eq!(row.auth_state, DetectedAuthState::Stale);
+        assert_eq!(row.message, Some(reopen_message(id)));
+    }
+
+    #[test]
+    fn a_token_that_only_says_when_it_ends_keeps_one_account_across_renewals() {
+        let ids: Vec<_> = [1_800_000_000, 1_800_003_600].map(|exp| {
+            resolved_credential_account_id(DetectedProviderId::Hermes, &jwt(&serde_json::json!({ "exp": exp }).to_string()))
+        }).into();
+        assert!(ids[0].is_some());
+        assert_eq!(ids[0], ids[1]);
+    }
+
+    #[test]
     fn rescan_preserves_refusal_until_vendor_rotates_credentials() {
         let root = TempDir::new();
         let file = root.path().join(".codex/auth.json");
@@ -3171,6 +3511,27 @@ mod tests {
     }
 
     #[test]
+    fn changed_detection_wakes_the_window_once_without_a_reading() {
+        use tauri::Listener;
+        let root = TempDir::new();
+        let app = tauri::test::mock_builder()
+            .manage(DetectionStore::for_test_home(root.path(), 1_800_000_000_000))
+            .build(tauri::generate_context!(test = true))
+            .unwrap();
+        let (sender, receiver) = std::sync::mpsc::channel();
+        app.listen(COLLECTOR_UPDATED_EVENT, move |event| {
+            sender.send(event.payload().to_owned()).unwrap();
+        });
+        write(
+            &root.path().join(".gemini/antigravity-cli/settings.json"),
+            r#"{"statusLine":{"type":"command","command":"openlimiter statusline antigravity"}}"#,
+        );
+        rescan_and_notify(app.handle(), Duration::ZERO);
+        rescan_and_notify(app.handle(), Duration::ZERO);
+        assert_eq!(receiver.try_iter().collect::<Vec<_>>(), ["null"]);
+    }
+
+    #[test]
     fn focus_bursts_and_overlapping_scans_are_coalesced() {
         let root = TempDir::new();
         let store = DetectionStore::for_test_home(root.path(), 1_800_000_000_000);
@@ -3181,6 +3542,10 @@ mod tests {
         );
         let _gate = store.scan_gate.lock().unwrap();
         assert_eq!(store.rescan().scanned_at, before);
+    }
+
+    pub(crate) fn cursor_home(home: &Path, now_ms: u64) -> rusqlite::Connection {
+        cursor_database(&DetectionStore::for_test_home(home, now_ms).context)
     }
 
     fn cursor_database(context: &DiscoveryContext) -> rusqlite::Connection {
@@ -3269,7 +3634,7 @@ mod tests {
                 .clone();
             let detection = DetectionStore {
                 scan_gate: Mutex::new(None),
-                context,
+                context: context.into(),
                 switches: crate::provider_switches::ProviderSwitches::at(None),
                 inventory: RwLock::new(inventory),
                 provisional_policy: None,
@@ -3361,6 +3726,7 @@ mod tests {
             local: Some(home.join("local")),
             application_support: Some(home.join("Library").join("Application Support")),
             xdg_config: Some(home.join("config")),
+            xdg_config_explicit: true,
             xdg_data: Some(home.join("data")),
             claude_config_dir: None,
             codex_home: Some(home.join("codex-home")),
@@ -3416,6 +3782,24 @@ mod tests {
             base64url(br#"{"alg":"none"}"#),
             base64url(payload.as_bytes())
         )
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn program_search_skips_a_shared_bin_before_a_private_install() {
+        let dir = TempDir::new();
+        let shared = dir.path().join("bin");
+        let private = dir.path().join(".nvm").join("bin");
+        write(&shared.join("codex"), "shared");
+        write(&private.join("codex"), "private");
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&shared, fs::Permissions::from_mode(0o777)).unwrap();
+        let mut discovery = context(DiscoveryPlatform::Linux, dir.path());
+        discovery.path_entries = vec![PathBuf::from("bin"), shared, private.clone()];
+        assert_eq!(
+            installed_executable(DetectedProviderId::Codex, &discovery),
+            canonical_existing_path(&private.join("codex"))
+        );
     }
 
     #[test]
@@ -3861,8 +4245,8 @@ mod tests {
     /// asks for must exist, so the test never passes without its links.
     #[cfg(windows)]
     fn junction(link: &Path, target: &Path) -> bool {
-        std::process::Command::new("cmd")
-            .args(["/C", "mklink", "/J"])
+        std::process::Command::new(crate::windows_system_tool::tool(&["cmd.exe"]))
+            .args(["/d", "/C", "mklink", "/J"])
             .arg(link)
             .arg(target)
             .output()
@@ -4006,6 +4390,15 @@ mod tests {
     }
 
     #[test]
+    fn copilot_follows_xdg_before_the_platform_default() {
+        let dir = TempDir::new();
+        for platform in [DiscoveryPlatform::Windows, DiscoveryPlatform::Linux, DiscoveryPlatform::Macos] {
+            let paths = candidate_paths(DetectedProviderId::Copilot, &context(platform, dir.path()));
+            assert!(paths[0].path.starts_with(dir.path().join("config/github-copilot")));
+        }
+    }
+
+    #[test]
     fn file_candidates_are_unique_and_antigravity_uses_the_native_vault() {
         let dir = TempDir::new();
         for platform in [
@@ -4020,6 +4413,10 @@ mod tests {
                     assert!(candidates
                         .iter()
                         .all(|entry| entry.kind != CandidateKind::Credential));
+                } else if provider == DetectedProviderId::Kiro && platform == DiscoveryPlatform::Windows {
+                    /* No source confirms the Kiro CLI's Windows folder, so
+                    nothing there is looked at. */
+                    assert!(candidates.is_empty());
                 } else {
                     assert!(candidates
                         .iter()
@@ -4273,6 +4670,52 @@ mod tests {
             .accounts
             .iter()
             .all(|entry| entry.identity_quality == IdentityQuality::JwtSubject));
+    }
+
+    #[test]
+    fn a_live_codex_profile_replaces_an_expired_duplicate() {
+        let dir = TempDir::new();
+        for (profile, exp) in [(".codex", 1), (".codex-work", 4_000_000_000u64)] {
+            let token = jwt(&format!(r#"{{"sub":"same","exp":{exp}}}"#));
+            write(&dir.path().join(profile).join("auth.json"),
+                &format!(r#"{{"tokens":{{"access_token":"{token}"}}}}"#));
+        }
+        let store = DetectionStore::for_test_home(dir.path(), 1_800_000_000_000);
+        let codex = DetectedProviderId::Codex;
+        let ids = store.account_ids(codex);
+        assert_eq!(ids.len(), 1);
+        assert_eq!(provider(&store.report(), codex).accounts[0].auth_state, DetectedAuthState::Ready);
+        assert!(store.read_credential(codex, &ids[0]).is_ok());
+    }
+
+    #[test]
+    fn a_live_codex_profile_in_the_same_file_is_read() {
+        let dir = TempDir::new();
+        let account = |expiry: u64| serde_json::json!({
+            "tokens": {"account_id":"same", "access_token":jwt(&format!(r#"{{"exp":{expiry}}}"#))}
+        });
+        write(&dir.path().join(".codex/auth.json"),
+            &serde_json::json!({"accounts": [account(1), account(4_000_000_000)]}).to_string());
+        let store = DetectionStore::for_test_home(dir.path(), 1_800_000_000_000);
+        let codex = DetectedProviderId::Codex;
+        assert!(store.read_credential(codex, &opaque_account_id(codex, "same")).is_ok());
+    }
+
+    #[test]
+    fn codex_free_slot_prefers_live_profiles_in_stable_order() {
+        let dir = TempDir::new();
+        let codex = DetectedProviderId::Codex;
+        let mut users = ["one", "two", "three"];
+        users.sort_by_key(|user| opaque_account_id(codex, user));
+        for (i, user) in users.iter().enumerate() {
+            let exp = if i == 0 { 1 } else { 4_000_000_000u64 };
+            let token = jwt(&format!(r#"{{"sub":"{user}","exp":{exp}}}"#));
+            write(&dir.path().join(format!(".codex-{i}")).join("auth.json"),
+                &format!(r#"{{"tokens":{{"access_token":"{token}"}}}}"#));
+        }
+        let store = DetectionStore::for_test_home(dir.path(), 1_800_000_000_000);
+        let [expired, first, second] = users.map(|user| opaque_account_id(codex, user));
+        assert_eq!(store.account_ids(codex), [first, second, expired]);
     }
 
     #[test]
@@ -4844,7 +5287,7 @@ mod tests {
             .clone();
         let store = DetectionStore {
             switches: crate::provider_switches::ProviderSwitches::at(None),
-            context,
+            context: context.into(),
             inventory: RwLock::new(inventory),
             scan_gate: Mutex::new(None),
             provisional_policy: None,

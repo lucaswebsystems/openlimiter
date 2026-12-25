@@ -1,0 +1,83 @@
+{
+  "expected": {
+    "outcome": "readings",
+    "readings": [
+      {
+        "provider": "HERMES",
+        "meter": "DAILY",
+        "value": 12.34,
+        "unit": "PERCENT",
+        "window": {
+          "kind": "fixed",
+          "durationSeconds": 86400
+        },
+        "resetAt": "2026-08-07T14:00:00.000Z",
+        "precision": "exact",
+        "source": "internal_payload",
+        "kind": null,
+        "availability": null,
+        "currency": null,
+        "usedAmount": null,
+        "limitAmount": null,
+        "observedAt": "2026-08-07T12:00:00.000Z"
+      },
+      {
+        "provider": "HERMES",
+        "meter": "MONTHLY",
+        "value": 0,
+        "unit": "PERCENT",
+        "window": {
+          "kind": "fixed",
+          "durationSeconds": 2592000
+        },
+        "resetAt": "2026-08-07T14:00:00.000Z",
+        "precision": "exact",
+        "source": "internal_payload",
+        "kind": null,
+        "availability": null,
+        "currency": null,
+        "usedAmount": null,
+        "limitAmount": null,
+        "observedAt": "2026-08-07T12:00:00.000Z"
+      },
+      {
+        "provider": "HERMES",
+        "meter": "SEVEN_DAY",
+        "value": 100,
+        "unit": "PERCENT",
+        "window": {
+          "kind": "fixed",
+          "durationSeconds": 604800
+        },
+        "resetAt": "2026-08-07T14:00:00.000Z",
+        "precision": "exact",
+        "source": "internal_payload",
+        "kind": null,
+        "availability": null,
+        "currency": null,
+        "usedAmount": null,
+        "limitAmount": null,
+        "observedAt": "2026-08-07T12:00:00.000Z"
+      },
+      {
+        "provider": "HERMES",
+        "meter": "TOP_TIER",
+        "value": 50,
+        "unit": "PERCENT",
+        "window": {
+          "kind": "fixed",
+          "durationSeconds": null
+        },
+        "resetAt": "2026-08-07T14:00:00.000Z",
+        "precision": "exact",
+        "source": "internal_payload",
+        "kind": null,
+        "availability": null,
+        "currency": null,
+        "usedAmount": null,
+        "limitAmount": null,
+        "observedAt": "2026-08-07T12:00:00.000Z"
+      }
+    ]
+  }
+}

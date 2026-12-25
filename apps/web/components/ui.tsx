@@ -1,5 +1,4 @@
-import { useTranslations } from "next-intl";
-import type { ButtonHTMLAttributes, ReactNode } from "react";
+import type { ComponentProps, ReactNode } from "react";
 import { SiteLink } from "./site-link";
 import { reveal } from "@/lib/motion";
 
@@ -118,6 +117,8 @@ const buttonTone = {
      because a white label on the brand blue measures 3.75:1 and on the mark
      blue 4.8:1 (6.2:1 on its hover). */
   accent: "border-transparent bg-primary text-on-primary hover:bg-primary-hover",
+  /* The one press that cannot be taken back. */
+  danger: "border-transparent bg-band-red-fill text-canvas hover:opacity-90",
 } as const;
 
 export type ButtonTone = keyof typeof buttonTone;
@@ -130,11 +131,11 @@ export type ButtonTone = keyof typeof buttonTone;
  * the site outside the dashboard's own engine views uses this, so a filled
  * button and a ghost one line up on a row wherever they meet.
  */
-export type ButtonProps = ButtonHTMLAttributes<HTMLButtonElement> & { tone?: ButtonTone };
+export type ButtonProps = ComponentProps<"button"> & { tone?: ButtonTone };
 
 export function Button({ tone = "ghost", className = "", type = "button", children, ...rest }: ButtonProps) {
   return (
-    <button type={type} className={`${buttonBase} ${buttonTone[tone]} ${className}`} {...rest}>
+    <button type={type} className={`${buttonBase} pointer-coarse:min-h-control-touch ${buttonTone[tone]} ${className}`} {...rest}>
       {children}
     </button>
   );
@@ -330,51 +331,6 @@ export function Chip({
 }
 
 /**
- * The smallest chip on the site, and the only one that carries mono type: a
- * command, a file name or a schema key set as a real object rather than as
- * bare text drifting against a card edge. It truncates rather than wraps, so a
- * long command shortens instead of pushing a card out of shape.
- */
-export function CodeChip({ className = "", children }: { className?: string; children: ReactNode }) {
-  return (
-    <span
-      className={`inline-flex max-w-full items-center truncate rounded-md border border-hairline bg-code px-2 py-1 font-mono text-2xs leading-4 text-soft ${className}`}
-    >
-      {children}
-    </span>
-  );
-}
-
-/**
- * A leading glyph in a tinted square. One size, one radius, one tint, so every
- * icon on the site sits in the same object and a grid of them reads as a set.
- * The accent pairing measures 8.06:1 in dark and 5.23:1 in light, well past the
- * 3:1 a non text graphic has to clear.
- */
-export function IconChip({
-  tone = "accent",
-  className = "",
-  children,
-}: {
-  tone?: "accent" | "neutral";
-  className?: string;
-  children: ReactNode;
-}) {
-  const tint =
-    tone === "accent"
-      ? "border-accent-subtle bg-accent-subtle text-accent"
-      : "border-hairline bg-raised text-soft";
-  return (
-    <span
-      aria-hidden="true"
-      className={`inline-flex h-9 w-9 flex-none items-center justify-center rounded-lg border ${tint} ${className}`}
-    >
-      {children}
-    </span>
-  );
-}
-
-/**
  * A section that wants to read as one object rather than as loose cards on the
  * canvas: a raised panel with a hairline that fades in from both ends, which
  * is the one gradient on this site and is drawn from a token rather than from
@@ -399,48 +355,22 @@ export function SectionPanel({
 }
 
 /**
- * Every synthetic visual on this site carries one of these. Nothing on the page
- * is a reading from a real account.
- */
-export function DemoDataChip() {
-  const t = useTranslations("common");
-
-  return (
-    <span className="inline-flex items-center gap-1.5 rounded-full border border-hairline bg-raised px-2 py-1 font-mono text-2xs uppercase tracking-wider text-muted">
-      <span aria-hidden="true" className="h-1.5 w-1.5 rounded-full bg-accent-solid" />
-      {t("demoData")}
-    </span>
-  );
-}
-
-/**
- * The heading block that opens every section, at the reference's exact rhythm:
- * a 30 pixel medium heading, an optional status chip on the same line, a 16
- * pixel muted lead across the section wrapper, and 48 pixels of air underneath.
+ * The heading and lead that open a section.
  */
 export function SectionHeading({
   id,
   title,
   lead,
-  status,
 }: {
   id?: string;
   title: string;
   lead?: string;
-  status?: string;
 }) {
   return (
     <div className="mb-12 text-center" {...reveal}>
-      <div className="flex flex-wrap items-center justify-center gap-3">
-        <h2 id={id} className="text-3xl font-medium text-heading">
-          {title}
-        </h2>
-        {status !== undefined && (
-          <Chip tone="accent" dot className="uppercase tracking-wider">
-            {status}
-          </Chip>
-        )}
-      </div>
+      <h2 id={id} className="text-3xl font-medium text-heading">
+        {title}
+      </h2>
       {lead !== undefined && (
         <p className="mt-2 w-full text-base text-muted [text-wrap:balance]">{lead}</p>
       )}

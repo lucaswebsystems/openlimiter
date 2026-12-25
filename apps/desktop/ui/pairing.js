@@ -8,7 +8,7 @@
  * person presses rather than something that happens because a code was
  * scanned.
  *
- * Every state has a drawn shape. Signed out, idle, waiting, claimed, paired,
+ * Every state has a drawn shape. Signed out, idle, waiting, claimed, approved, paired,
  * denied, run out, and the two failures. A bare sentence where a state should
  * be is how a person ends up staring at a panel wondering whether it is
  * working, which on a screen with a countdown is the worst possible doubt.
@@ -27,7 +27,9 @@ import {
   pairingStatus,
 } from "./backend.js";
 import {
+  PHONE_ACCESS,
   SETTLED_COPY,
+  WAITING_COPY,
   claimHeadline,
   countdownText,
   decidingHeadline,
@@ -47,6 +49,10 @@ const state = {
   message: null,
   signedIn: false,
   onSignIn: null,
+  startAfterSignIn: false,
+  signInOnly: false,
+  starting: null,
+  expiresAt: 0,
 };
 
 function element(tag, className, text) {
@@ -72,19 +78,34 @@ function stopPolling() {
 
 /* ------------------------------------------------------------------ states */
 
+function phoneAccess(panel, showQr = false) {
+  if (showQr) {
+    const figure = element("div", "pair-symbol");
+    figure.append(qrElement("https://openlimiter.com/app", PHONE_ACCESS.signIn));
+    panel.append(figure);
+  }
+  panel.append(element("p", "note tight", PHONE_ACCESS.signIn), element("p", "note tight", PHONE_ACCESS.pro));
+}
+
+function resumeAfterSignIn() {
+  if (!state.startAfterSignIn) return;
+  state.startAfterSignIn = false;
+  if (!state.signedIn) return;
+  // The account sheet closed the popover. Reopen through its usual focus handler.
+  if (document.getElementById("phone-popover")?.hidden) document.getElementById("phone-button")?.click();
+  void begin();
+}
+
 function signedOutState(panel) {
   panel.append(element("strong", null, "Sign in to pair your phone"));
-  panel.append(
-    element(
-      "p",
-      "note tight",
-      "Pairing hands your phone a read only view of the meters this window already draws. It needs an account so the phone knows whose meters to show.",
-    ),
-  );
+  phoneAccess(panel);
   const actions = element("div", "button-row");
   const signIn = button("phone-sign-in", "Sign in", "primary");
   signIn.addEventListener("click", () => {
-    state.onSignIn?.();
+    if (!state.onSignIn) return;
+    state.startAfterSignIn = true;
+    state.onSignIn();
+    document.getElementById("sign-in")?.addEventListener("close", resumeAfterSignIn, { once: true });
   });
   actions.append(signIn);
   panel.append(actions);
@@ -92,15 +113,11 @@ function signedOutState(panel) {
 
 function idleState(panel) {
   panel.append(element("strong", null, "Your phone"));
-  panel.append(
-    element(
-      "p",
-      "note tight",
-      "Show a code, scan it with the phone camera, then approve the phone here. The code lasts two minutes and works once.",
-    ),
-  );
+  if (!state.starting) phoneAccess(panel, true);
+  if (state.signInOnly) return;
   const actions = element("div", "button-row");
   const start = button("phone-start", "Show a code", "primary");
+  start.disabled = state.starting !== null;
   start.addEventListener("click", () => void begin());
   actions.append(start);
   panel.append(actions);
@@ -124,13 +141,14 @@ function pendingState(panel, session) {
   );
   const actions = element("div", "button-row");
   const cancel = button("phone-cancel", "Cancel", null);
-  cancel.addEventListener("click", () => void end());
+  cancel.addEventListener("click", end);
   actions.append(cancel);
   panel.append(actions);
 }
 
 function claimedState(panel, session) {
   panel.append(element("strong", null, claimHeadline(session.deviceName)));
+  panel.append(element("p", "pair-code mono tracked", session.code));
   if (session.devicePlatform !== null && session.devicePlatform !== undefined) {
     panel.append(element("p", "note tight", "Platform: " + session.devicePlatform));
   }
@@ -166,6 +184,15 @@ function decidingState(panel, session) {
     ),
   );
   return panel;
+}
+
+/* Approved here, and the phone has not picked up its access yet. */
+function approvedState(panel, session) {
+  panel.append(element("strong", null, WAITING_COPY.title));
+  panel.append(element("p", "note tight", WAITING_COPY.sentence));
+  const countdown = element("p", "pair-countdown", countdownText(session.secondsRemaining));
+  countdown.setAttribute("role", "timer");
+  panel.append(countdown);
 }
 
 function settledState(panel, session) {
@@ -223,6 +250,10 @@ export function renderPairing() {
     decidingState(panel, session);
     return;
   }
+  if (session.phase === "approved") {
+    approvedState(panel, session);
+    return;
+  }
   if (isSettled(session.phase)) {
     settledState(panel, session);
     return;
@@ -234,44 +265,69 @@ function adopt(session) {
   state.session = session;
   state.message = null;
   if (isSettled(session.phase)) stopPolling();
+  else state.expiresAt = Date.now() + session.secondsRemaining * 1000;
   renderPairing();
 }
 
 async function poll() {
-  const result = await pairingStatus();
-  if (!result.ok) {
-    stopPolling();
-    state.message = pairingFailureSentence(result);
-    renderPairing();
+  const session = state.session;
+  /* An approved phone may have picked up its access behind a closed panel, so
+     only the service can say how that one ended. */
+  if (session.phase !== "approved" && Date.now() >= state.expiresAt) {
+    adopt({ ...session, phase: "expired", secondsRemaining: 0 });
     return;
   }
-  adopt(result.value);
+  const result = await pairingStatus();
+  if (state.session !== session || state.timer === null) return;
+  if (!result.ok) {
+    // Keep counting from the last server deadline while the service is unreachable.
+    const secondsRemaining = Math.max(0, Math.ceil((state.expiresAt - Date.now()) / 1000));
+    if (secondsRemaining === 0) adopt({ ...session, phase: "expired", secondsRemaining });
+    else {
+      state.session = { ...session, secondsRemaining };
+      renderPairing();
+    }
+    return;
+  }
+  adopt({ ...result.value, code: result.value.code ?? session.code });
 }
 
 async function begin() {
+  if (state.starting) return;
   stopPolling();
   state.message = null;
   state.session = null;
-  const result = await pairingStart();
+  const request = pairingStart();
+  state.starting = request;
+  renderPairing();
+  const result = await request;
+  if (state.starting !== request) return;
+  state.starting = null;
   if (!result.ok) {
-    state.message = pairingFailureSentence(result);
+    state.signInOnly = result.kind === "entitlement_required";
+    if (!state.signInOnly) state.message = pairingFailureSentence(result);
     renderPairing();
     return;
   }
   adopt(result.value);
-  state.timer = window.setInterval(() => void poll(), POLL_INTERVAL);
+  if (!isSettled(result.value.phase) && !document.getElementById("phone-popover")?.hidden) {
+    state.timer = window.setInterval(() => void poll(), POLL_INTERVAL);
+  }
 }
 
-async function end() {
+function end() {
   stopPolling();
-  await pairingCancel();
+  // Gone from here now, however long the service takes to hear it.
+  void pairingCancel();
   state.session = null;
   state.message = null;
   renderPairing();
 }
 
 async function decide(action) {
+  const session = state.session;
   const result = await action();
+  if (state.session !== session) return;
   if (!result.ok) {
     state.message = pairingFailureSentence(result);
     renderPairing();
@@ -284,34 +340,42 @@ async function decide(action) {
 /* ----------------------------------------------------------------- devices */
 
 let devicesMount = null;
+/* The last list the service gave this account, or null before the first. */
+let devices = null;
+let deviceRead = 0;
 
 /**
  * Every device on the account, with the one you are standing at marked.
  *
  * Revoking is the whole undo for a pairing, so it lives beside it rather than
- * three screens away in a settings panel nobody opens twice.
+ * three screens away in a settings panel nobody opens twice. `failure` is why
+ * the press that asked for this redraw did not work.
  */
-export async function renderDevices() {
+export async function renderDevices(failure = null) {
+  const read = ++deviceRead;
   const mount = devicesMount;
   if (mount === null) return;
-  mount.textContent = "";
   if (!state.signedIn) {
-    mount.append(
+    devices = null;
+    mount.replaceChildren(
       element("p", "note tight", "Sign in to see the devices on your account."),
     );
     return;
   }
   const result = await devicesList();
-  if (!result.ok) {
-    mount.append(element("p", "note tight", pairingFailureSentence(result)));
-    return;
+  if (read !== deviceRead || !state.signedIn) return;
+  if (result.ok) devices = Array.isArray(result.value?.devices) ? result.value.devices : [];
+  const sentence = failure ?? (result.ok ? null : pairingFailureSentence(result));
+  mount.replaceChildren();
+  if (sentence !== null) {
+    const note = element("p", "note tight", sentence);
+    note.setAttribute("role", "status");
+    mount.append(note);
   }
-  const devices = Array.isArray(result.value?.devices) ? result.value.devices : [];
-  if (devices.length === 0) {
+  if (devices?.length === 0) {
     mount.append(element("p", "note tight", "No device is registered yet."));
-    return;
   }
-  for (const device of devices) {
+  for (const device of devices ?? []) {
     const row = element("div", "device-row");
     const body = element("span", "device-body");
     body.append(element("strong", null, String(device.name ?? device.id ?? "device")));
@@ -328,8 +392,9 @@ export async function renderDevices() {
       revoke.addEventListener("click", () => {
         void (async () => {
           revoke.disabled = true;
-          await deviceRevoke(String(device.id ?? ""));
-          await renderDevices();
+          const result = await deviceRevoke(String(device.id ?? ""));
+          if (read !== deviceRead) return;
+          await renderDevices(result.ok ? null : "That device was not revoked. Try again.");
         })();
       });
       row.append(revoke);
@@ -349,23 +414,29 @@ export function initPairing(options) {
   renderPairing();
 }
 
-export function setPairingAccountState(signedIn) {
-  const changed = state.signedIn !== signedIn;
+export function setPairingAccountState(signedIn, switched = false) {
+  const changed = switched || state.signedIn !== signedIn;
   state.signedIn = signedIn === true;
-  if (!state.signedIn) {
+  if (changed || !state.signedIn) {
     stopPolling();
+    devices = null;
+    devicesMount?.replaceChildren();
+    state.starting = null;
     state.session = null;
     state.message = null;
+    state.signInOnly = false;
   }
   if (changed) {
     renderPairing();
-    void renderDevices();
+    if (state.signedIn && !document.getElementById("sign-in")?.open) resumeAfterSignIn();
   }
+  if (changed || state.signedIn) void renderDevices();
 }
 
 /** Closing the panel stops the poll. A hidden panel never asks anything. */
 export function pairingPanelClosed() {
   stopPolling();
+  state.signInOnly = false;
 }
 
 /** Opening it resumes one, unless the pairing already finished. */

@@ -1,12 +1,15 @@
 "use client";
 
-import { useRef, useState } from "react";
+import { lazy, Suspense, useRef, useState } from "react";
 import { useTranslations } from "next-intl";
 import { CURRENT_VERSION } from "@/lib/site";
-import { endPhoneSession } from "@/lib/phone-session";
-import { ThemeChoice } from "@/components/theme-choice";
+import { unpairPhone } from "@/lib/phone-session";
 import { InstallControl, type InstallControlHandle } from "../install";
+import { LanguageChoice } from "../language-choice";
 import { Sheet } from "../sheet";
+
+const loadTheme = () => import("@/components/theme-choice");
+const ThemeChoice = lazy(() => loadTheme().then(m => ({ default: m.ThemeChoice })));
 
 function GearGlyph() {
   return (
@@ -17,7 +20,7 @@ function GearGlyph() {
   );
 }
 
-export function PhoneSettings({ label, onUnpaired }: { label: string; onUnpaired: () => void }) {
+export function PhoneSettings({ label, onUnpaired }: { label: string; onUnpaired: (freed: boolean) => void }) {
   const t = useTranslations("hub.phoneSettings");
   const [open, setOpen] = useState(false);
   const [installed, setInstalled] = useState(false);
@@ -32,12 +35,18 @@ export function PhoneSettings({ label, onUnpaired }: { label: string; onUnpaired
         className="ol-phone-gear focus-ring"
         aria-label={t("open")}
         title={t("open")}
+        onPointerDown={() => { void loadTheme(); }}
+        onFocus={() => { void loadTheme(); }}
         onClick={() => setOpen(true)}
       ><GearGlyph /></button>
       <Sheet open={open} title={t("title")} closeLabel={t("close")} onClose={() => setOpen(false)} returnFocus={trigger.current}>
         <dl className="ol-phone-settings-list">
           <div><dt>{t("pairedAs")}</dt><dd>{label}</dd></div>
-          <div><dt>{t("theme.label")}</dt><dd><ThemeChoice /></dd></div>
+          <div><dt>{t("theme.label")}</dt><dd>
+            <Suspense fallback={<div className="ol-theme-choice min-h-control-touch" aria-busy="true" />}>
+              <ThemeChoice />
+            </Suspense>
+          </dd></div>
           <div>
             <dt>{t("install")}</dt>
             <dd>
@@ -54,13 +63,14 @@ export function PhoneSettings({ label, onUnpaired }: { label: string; onUnpaired
           </div>
           <div><dt>{t("version")}</dt><dd>{CURRENT_VERSION}</dd></div>
         </dl>
+        <div className="mt-3"><LanguageChoice /></div>
         <button
           type="button"
           className="ol-settings-unpair focus-ring"
           disabled={busy}
           onClick={() => {
             setBusy(true);
-            void endPhoneSession().finally(onUnpaired);
+            void unpairPhone().then(onUnpaired);
           }}
         >{busy ? t("unpairing") : t("unpair")}</button>
       </Sheet>

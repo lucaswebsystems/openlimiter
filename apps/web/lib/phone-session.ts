@@ -8,7 +8,7 @@
  * Later reads and renewals use those cookies without exposing either secret.
  *
  * What stays in this browser's local storage is a small, non-secret pairing
- * marker: a device label and the read token's own expiry. Neither one grants
+ * marker: a device label, id and the read token's own expiry. None grants
  * access to anything by itself. The expiry exists so the page can decide when
  * a renewal is due without asking the server on every render, and the label
  * exists so a paired screen can say something more useful than "this phone".
@@ -16,16 +16,21 @@
  * THE TWO HALVES OF THIS MODULE
  * ------------------------------
  * The wire parsing and the pure renew/read decisions (`phonePairOf`,
- * `renewPhonePair`, `readPhoneBars`, `isRevokedEpochResponse`) run on the
- * SERVER, inside the three route handlers, which are the only code that ever
- * holds the actual secrets. The browser facing helpers at the bottom
- * (`establishPhoneSession`, `requestPhoneRenewal`, `requestPhoneRead`,
- * `endPhoneSession`) run in the tab and talk to those routes over fetch,
- * carrying nothing but the local marker.
+ * `renewPhonePair`, `readPhoneBars`, `isRevokedEpochResponse`) run inside the
+ * three route handlers. Only the first handoff carries credentials in the
+ * browser. Later calls to those routes rely on the cookies.
  */
 
-import { readDeviceSnapshots, renewPhoneCredential, type HostedResponse } from "./pro-device";
-import { meterRowsOf } from "./device-snapshots";
+import { readDeviceSnapshots, renewPhoneCredential, retryablePairingResponse, type HostedResponse } from "./pro-device";
+import { readStoredBars, writeStoredBars } from "./phone-bars";
+import {
+  clearPhonePairMeta, instantSeconds, invalidatePhoneRequests, PHONE_DISABLED_KEY, PHONE_PAIR_META_KEY,
+  PHONE_PAIRING_GENERATION_KEY, PHONE_PAIRING_PENDING_KEY, phoneFlags, phoneRequestGuard, readPhonePairMeta, withPhoneCookieLock, type PhonePairMeta,
+} from "./phone-marker";
+export {
+  clearPhonePairMeta, endPhoneSession, PHONE_LAST_BARS_KEY, PHONE_PAIR_META_KEY, PHONE_PAIRING_GENERATION_KEY,
+  phoneRequestGuard, readPhonePairMeta, unpairPhone, type PhonePairMeta,
+} from "./phone-marker";
 import { PRO_PLAN_STATES, entitlementOf, type ProEntitlement } from "./pro";
 
 /** Renew once the token is this close to its end, rather than at it. */
@@ -51,16 +56,11 @@ export const PHONE_TOKEN_COOKIE = "ol-phone-token";
 /** The single use refresh credential, under the same protections. */
 export const PHONE_REFRESH_COOKIE = "ol-phone-refresh";
 
-/** The one local storage key for the non-secret pairing marker. */
-export const PHONE_PAIR_META_KEY = "openlimiter-phone-pair-meta";
-export const PHONE_LAST_BARS_KEY = "openlimiter-phone-last-bars";
-export const PHONE_PAIRING_GENERATION_KEY = "openlimiter-phone-pairing-generation";
-export const PHONE_LAST_BARS_VERSION = 1;
-const PHONE_LAST_BARS_LIMIT = 128;
-const PHONE_DISABLED_KEY = "openlimiter-phone-disabled";
-const PHONE_PAIRING_PENDING_KEY = "openlimiter-phone-pairing-pending";
+export { PHONE_LAST_BARS_VERSION } from "./phone-bars";
 const PHONE_PAIRING_OWNER_KEY = "openlimiter-phone-pairing-owner";
 const PHONE_PAIRING_LEASE_MILLISECONDS = 15_000;
+export const PHONE_READ_STARTED = "openlimiter:phone-read-started";
+const PAIRING_CHANGED = "openlimiter:phone-pairing-changed";
 
 function phoneDisabled(): boolean {
   try { return typeof window !== "undefined" && window.localStorage.getItem(PHONE_DISABLED_KEY) === "true"; }
@@ -78,34 +78,12 @@ export interface PhonePair {
   refreshExpiresAt: number;
 }
 
-/**
- * The non-secret marker this browser is allowed to keep: a label, and when
- * the current read token expires. Neither reads a meter or proves anything to
- * the server; both exist purely so this tab (and its siblings) know when to
- * ask for a renewal without a round trip on every render.
- */
-export interface PhonePairMeta {
-  label: string;
-  expiresAt: number;
-}
-
 /* ------------------------------------------------------------ wire shape */
 
 function record(value: unknown): Record<string, unknown> | null {
   return value !== null && typeof value === "object" && !Array.isArray(value)
     ? (value as Record<string, unknown>)
     : null;
-}
-
-function instantSeconds(value: unknown): number | null {
-  if (typeof value === "number" && Number.isFinite(value)) {
-    return Math.floor(value);
-  }
-  if (typeof value === "string") {
-    const parsed = Date.parse(value);
-    if (Number.isFinite(parsed)) return Math.floor(parsed / 1_000);
-  }
-  return null;
 }
 
 /**
@@ -131,26 +109,6 @@ export function phonePairOf(value: unknown): PhonePair | null {
 
 /* ---------------------------------------------------- the non-secret marker */
 
-function metaRecord(value: unknown): PhonePairMeta | null {
-  const row = record(value);
-  if (row === null) return null;
-  const label = typeof row.label === "string" ? row.label : "";
-  const expiresAt = instantSeconds(row.expiresAt);
-  if (label === "" || expiresAt === null) return null;
-  return { label, expiresAt };
-}
-
-/** The stored marker, or null when there is none or it cannot be trusted. */
-export function readPhonePairMeta(): PhonePairMeta | null {
-  if (typeof window === "undefined") return null;
-  try {
-    const raw = window.localStorage.getItem(PHONE_PAIR_META_KEY);
-    return raw === null ? null : metaRecord(JSON.parse(raw));
-  } catch {
-    return null;
-  }
-}
-
 export function writePhonePairMeta(meta: PhonePairMeta): void {
   if (typeof window === "undefined") return;
   try {
@@ -160,19 +118,6 @@ export function writePhonePairMeta(meta: PhonePairMeta): void {
     }
   } catch {
     /* A browser with storage refused keeps the marker in memory only. */
-  }
-}
-
-export function clearPhonePairMeta(): void {
-  if (typeof window === "undefined") return;
-  pendingReplacement = null;
-  try {
-    window.localStorage.removeItem(PHONE_PAIR_META_KEY);
-    window.localStorage.removeItem(PHONE_LAST_BARS_KEY);
-    window.localStorage.removeItem(PHONE_PAIRING_GENERATION_KEY);
-    window.localStorage.removeItem(PHONE_PAIRING_PENDING_KEY);
-  } catch {
-    /* Nothing to clear if storage was never available. */
   }
 }
 
@@ -301,6 +246,22 @@ export function phoneEntitlementOf(body: unknown, tokenPlan?: unknown): ProEntit
   return entitlementOf(tokenPlan) ?? undefined;
 }
 
+function phoneTokenClaims(token: string) {
+  const segments = token.split(".");
+  if (segments.length !== 3) return null;
+  try {
+    const base64 = segments[1].replace(/-/gu, "+").replace(/_/gu, "/");
+    const bytes = Uint8Array.from(atob(base64), (character) => character.charCodeAt(0));
+    return record(JSON.parse(new TextDecoder().decode(bytes)));
+  } catch { return null; }
+}
+
+// This id can veto a rotation. It never authorizes one.
+export function phoneTokenDeviceId(token: string): string | undefined {
+  const id = phoneTokenClaims(token)?.device_id;
+  return typeof id === "string" && id !== "" ? id : undefined;
+}
+
 /**
  * The plan signed into a read token, in the entitlement shape, for an answer
  * that does not report one.
@@ -313,12 +274,8 @@ export function phoneEntitlementOf(body: unknown, tokenPlan?: unknown): ProEntit
  * that is not a three part token with a known plan state and a feature list.
  */
 export function phoneTokenPlanOf(token: string): Record<string, unknown> | null {
-  const segments = token.split(".");
-  if (segments.length !== 3) return null;
   try {
-    const base64 = segments[1].replace(/-/gu, "+").replace(/_/gu, "/");
-    const bytes = Uint8Array.from(atob(base64), (character) => character.charCodeAt(0));
-    const claims = record(JSON.parse(new TextDecoder().decode(bytes)));
+    const claims = phoneTokenClaims(token);
     const state = claims?.plan_state;
     const features = claims?.features;
     if (!(PRO_PLAN_STATES as readonly unknown[]).includes(state)) return null;
@@ -381,11 +338,14 @@ export async function readPhoneBars(
 }
 
 /* ======================================================================= */
-/* Browser facing helpers. Everything below runs in the tab and never holds
-   a secret; it only calls the same-origin routes that do.                  */
+/* Browser helpers. Only the initial handoff carries credentials. */
 /* ======================================================================= */
 
-async function postJson(path: string, body?: unknown): Promise<{ status: number; body: unknown }> {
+async function postJson(path: string, body?: unknown, signal?: AbortSignal): Promise<HostedResponse> {
+  const request = new AbortController();
+  const abort = () => request.abort();
+  const timer = window.setTimeout(abort, 10_000);
+  signal?.addEventListener("abort", abort);
   try {
     const response = await fetch(path, {
       method: "POST",
@@ -393,7 +353,7 @@ async function postJson(path: string, body?: unknown): Promise<{ status: number;
       body: body === undefined ? undefined : JSON.stringify(body),
       credentials: "same-origin",
       cache: "no-store",
-      signal: AbortSignal.timeout(10_000),
+      signal: request.signal,
     });
     const text = await response.text();
     let parsed: unknown = null;
@@ -405,62 +365,91 @@ async function postJson(path: string, body?: unknown): Promise<{ status: number;
     return { status: response.status, body: parsed };
   } catch {
     return { status: 0, body: null };
+  } finally {
+    window.clearTimeout(timer);
+    signal?.removeEventListener("abort", abort);
   }
 }
 
 /**
- * Hand a freshly delivered pair to the session route, once.
+ * Keep the same replacement lease through retries and the receipt.
  *
  * This is the only place a token or a refresh credential this browser ever
  * received leaves memory for storage of any kind, and it goes straight to a
  * same-origin route that stores it as an HttpOnly cookie. The non-secret
- * marker (label, read token expiry) is written locally only after that route
+ * marker (label, device id, expiry) is written locally only after that route
  * confirms the cookies are set and the server accepts any required receipt.
  */
 export async function establishPhoneSession(
   pair: PhonePair,
   label: string,
-  receipt?: { deadline: number; confirm(current: () => boolean): Promise<boolean> },
+  attempt?: {
+    deadline: number;
+    signal: AbortSignal;
+    wait(signal: AbortSignal, offline: boolean): Promise<void>;
+    confirm?(current: () => boolean): Promise<boolean>;
+  },
 ): Promise<boolean> {
-  invalidatePhoneRequests();
-  const replacement = crypto.randomUUID();
-  pendingReplacement = replacement;
-  writePairingReplacementLease(replacement, receipt?.deadline);
-  const current = phoneRequestGuard();
-  const answer = await postJson("/app/pair/api/session", {
-    token: pair.token,
-    expires_at: pair.expiresAt,
-    refresh_credential: pair.refreshCredential,
-    refresh_expires_at: pair.refreshExpiresAt,
-  });
-  const saved = current() && answer.status === 200;
-  const confirmed = saved && (!receipt || await receipt.confirm(current).catch(() => false));
-  if (!confirmed || !current()) {
-    clearPairingReplacementLease(replacement);
-    if (pendingReplacement === replacement) pendingReplacement = null;
-    return false;
-  }
-  try { window.localStorage.removeItem(PHONE_DISABLED_KEY); } catch { /* Storage refused. */ }
-  writePhonePairMeta({ label, expiresAt: pair.expiresAt });
+  let replacement: string | undefined;
+  let unsubscribe: (() => void) | undefined;
+  const controller = new AbortController();
+  const signal = controller.signal;
+  // The receipt below clears the token before the marker is written.
+  const deviceId = phoneTokenDeviceId(pair.token);
+  const cancel = () => {
+    pair.token = "";
+    pair.refreshCredential = "";
+    controller.abort();
+  };
   try {
-    window.localStorage.setItem(PHONE_PAIRING_GENERATION_KEY, crypto.randomUUID());
-  } catch { /* The in-tab request revision still fences this replacement. */ }
-  clearPairingReplacementLease(replacement);
-  if (pendingReplacement === replacement) pendingReplacement = null;
-  return true;
-}
-
-/** End the pairing: clear both cookies server side, then the local marker. */
-export async function endPhoneSession(): Promise<void> {
-  invalidatePhoneRequests();
-  clearPhonePairMeta();
-  // Block recovery from cookies if logout happens offline or a read is still running.
-  try { window.localStorage.setItem(PHONE_DISABLED_KEY, "true"); } catch { /* Storage refused. */ }
-  try {
-    await fetch("/app/pair/api/session", { method: "DELETE", credentials: "same-origin", cache: "no-store", signal: AbortSignal.timeout(10_000) });
-  } catch {
-    /* The marker is cleared either way; a phone that cannot reach the server
-       cannot be un-paired remotely, but it can still forget locally. */
+    if (attempt && (attempt.signal.aborted || Date.now() >= attempt.deadline)) return false;
+    invalidatePhoneRequests();
+    replacement = crypto.randomUUID();
+    phoneFlags.pendingReplacement = replacement;
+    writePairingReplacementLease(replacement, attempt?.deadline);
+    window.dispatchEvent(new Event(PAIRING_CHANGED));
+    const sameRevision = phoneRequestGuard();
+    const current = () => !signal.aborted && sameRevision() && phoneFlags.pendingReplacement === replacement &&
+      (!attempt || (!attempt.signal.aborted && Date.now() < attempt.deadline));
+    unsubscribe = subscribePhonePairing(() => { if (!current()) cancel(); });
+    attempt?.signal.addEventListener("abort", cancel);
+    while (current()) {
+      if (attempt && !navigator.onLine) {
+        await attempt.wait(signal, true);
+        continue;
+      }
+      const answer = await withPhoneCookieLock(async () => {
+        if (!current()) return null;
+        return postJson("/app/pair/api/session", {
+          token: pair.token,
+          expires_at: pair.expiresAt,
+          refresh_credential: pair.refreshCredential,
+          refresh_expires_at: pair.refreshExpiresAt,
+        }, signal);
+      }, null);
+      if (!current() || answer === null) return false;
+      if (answer.status === 200 && record(answer.body)?.ok === true) break;
+      if (!attempt || !(retryablePairingResponse(answer.status) || answer.status === 200)) return false;
+      await attempt.wait(signal, !navigator.onLine);
+    }
+    if (!current()) return false;
+    if (attempt?.confirm && !await attempt.confirm(current).catch(() => false)) return false;
+    if (!current()) return false;
+    try { window.localStorage.removeItem(PHONE_DISABLED_KEY); } catch { /* Storage refused. */ }
+    writePhonePairMeta({ label, expiresAt: pair.expiresAt, deviceId });
+    try {
+      window.localStorage.setItem(PHONE_PAIRING_GENERATION_KEY, crypto.randomUUID());
+    } catch { /* The in-tab request revision still fences this replacement. */ }
+    return true;
+  } finally {
+    cancel();
+    unsubscribe?.();
+    attempt?.signal.removeEventListener("abort", cancel);
+    if (replacement !== undefined) {
+      clearPairingReplacementLease(replacement);
+      if (phoneFlags.pendingReplacement === replacement) phoneFlags.pendingReplacement = null;
+      window.dispatchEvent(new Event(PAIRING_CHANGED));
+    }
   }
 }
 
@@ -472,68 +461,62 @@ export type RenewSessionOutcome =
   | { kind: "superseded" }
   | { kind: "skipped"; expiresAt: number };
 
-/** The fixed name every tab requests the same Web Lock under. */
-const RENEW_LOCK_NAME = "openlimiter-phone-renew";
-
 async function renewOnce(): Promise<RenewSessionOutcome> {
   const pairingGeneration = currentPairingGeneration();
   const current = phoneRequestGuard();
   if (phoneDisabled()) return { kind: "unpaired" };
-  const answer = await postJson("/app/pair/api/renew");
+  const meta = readPhonePairMeta();
+  const answer = await postJson("/app/pair/api/renew", meta?.deviceId ? { device_id: meta.deviceId } : undefined);
   const invalidated = phoneRequestInvalidation(current, pairingGeneration);
   if (invalidated !== null) return { kind: invalidated };
-  if (answer.status === 403) {
+  const body = record(answer.body);
+  if (answer.status === 403 && body?.error === "revoked") {
     clearPhonePairMeta();
     return { kind: "revoked" };
   }
-  const answerBody = record(answer.body);
-  if (answer.status === 401 && answerBody?.error === "no_pair") {
+  if (answer.status === 401 && body?.error === "no_pair") {
     clearPhonePairMeta();
     return { kind: "unpaired" };
   }
-  const body = record(answer.body);
+  if (answer.status === 409) {
+    // No pairing is running, so the marker is the old one. The next read follows the cookies.
+    clearPhonePairMeta();
+    return { kind: "superseded" };
+  }
   const expiresAt = instantSeconds(body?.expires_at);
   if (answer.status !== 200 || expiresAt === null) {
     return { kind: "unavailable" };
   }
-  const meta = readPhonePairMeta();
-  writePhonePairMeta({ label: meta?.label ?? "This phone", expiresAt });
+  writePhonePairMeta({ label: meta?.label ?? "This phone", expiresAt, deviceId: meta?.deviceId });
   return { kind: "renewed", expiresAt };
 }
 
-/**
- * Ask for a renewal, serialised across every tab this account has open.
- *
- * Two tabs racing to renew is exactly the bug this fixes: without a lock, both
- * see the same stale expiry, both call the renewal route, and the server's
- * grace covers the double call but the LAST response to land in local storage
- * wins, which is a coin flip on which tab's rotated credential survives.
- *
- * Holding a Web Lock while renewing serialises the calls themselves, and
- * rereading the marker after the lock is acquired is what lets the second tab
- * notice the first one already finished: if the marker now shows a token that
- * is not due for renewal, this tab's own reason to renew is gone and it skips
- * the call entirely rather than rotating a credential that was just rotated a
- * moment ago.
- */
-let renewalFlight: Promise<RenewSessionOutcome> | null = null;
-
-let phoneGeneration = 0;
-let pendingReplacement: string | null = null;
 let fallbackPairingOwner: string | null = null;
-const PHONE_REVISION_KEY = "openlimiter-phone-session-revision";
-function storedRevision(): string | null {
-  try { return window.localStorage.getItem(PHONE_REVISION_KEY); } catch { return null; }
-}
 function storedPairingGeneration(): string | null {
   try { return window.localStorage.getItem(PHONE_PAIRING_GENERATION_KEY); } catch { return null; }
 }
-function invalidatePhoneRequests(): void {
-  phoneGeneration += 1;
-  renewalFlight = null;
-  try { window.localStorage.removeItem(PHONE_LAST_BARS_KEY); } catch { /* Storage is optional. */ }
-  try { window.localStorage.setItem(PHONE_REVISION_KEY, crypto.randomUUID()); } catch { /* Memory still fences this tab. */ }
+
+// A replacement owns the screen before it owns the cookies. Even an abandoned
+// lease must be resolved by a verified read before the cache can be shown.
+export function phoneDisplayGeneration(): string | null | undefined {
+  if (phoneFlags.pendingReplacement !== null || phoneDisabled()) return null;
+  try {
+    if (window.localStorage.getItem(PHONE_PAIRING_PENDING_KEY) !== null) return null;
+  } catch { return undefined; }
+  // Cookie recovery starts without a generation. It must still lose its
+  // mounted rows when another tab starts a replacement (null).
+  return storedPairingGeneration() ?? undefined;
 }
+
+export function subscribePhonePairing(notify: () => void): () => void {
+  window.addEventListener("storage", notify);
+  window.addEventListener(PAIRING_CHANGED, notify);
+  return () => {
+    window.removeEventListener("storage", notify);
+    window.removeEventListener(PAIRING_CHANGED, notify);
+  };
+}
+
 interface PairingReplacementLease {
   owner: string;
   replacement: string;
@@ -576,7 +559,7 @@ function clearPairingReplacementLease(replacement: string): void {
   } catch { /* Storage is optional. */ }
 }
 function discardUncertainPairingState(): void {
-  pendingReplacement = null;
+  phoneFlags.pendingReplacement = null;
   invalidatePhoneRequests();
   try {
     window.localStorage.removeItem(PHONE_PAIR_META_KEY);
@@ -585,7 +568,7 @@ function discardUncertainPairingState(): void {
   } catch { /* A verified cookie read can still recover without storage. */ }
 }
 function pairingReplacementPending(): boolean {
-  if (pendingReplacement !== null) return true;
+  if (phoneFlags.pendingReplacement !== null) return true;
   let markerPresent = false;
   try { markerPresent = window.localStorage.getItem(PHONE_PAIRING_PENDING_KEY) !== null; }
   catch { return false; }
@@ -594,11 +577,6 @@ function pairingReplacementPending(): boolean {
   if (lease !== null && lease.owner !== pairingOwner() && lease.expiresAt > Date.now()) return true;
   discardUncertainPairingState();
   return false;
-}
-function phoneRequestGuard(): () => boolean {
-  const generation = phoneGeneration;
-  const revision = storedRevision();
-  return () => generation === phoneGeneration && revision === storedRevision();
 }
 /* Every request starts under a stored generation, minted here when none exists,
    so the marker a cookie recovery writes joins it rather than looking like a
@@ -619,45 +597,29 @@ function phoneRequestInvalidation(
   if (latestPairingGeneration !== null && latestPairingGeneration !== pairingGeneration) {
     return "superseded";
   }
-  if (!current() || phoneDisabled()) return "unpaired";
+  if (phoneDisabled()) return "unpaired";
+  // A failed replacement invalidates older requests without ending the pair.
+  if (!current()) return latestPairingGeneration === null ? "unpaired" : "superseded";
   return null;
 }
 
-/** Lamport's bakery lock for browsers without Web Locks. Tickets are per tab attempt.
- * A lease outlives the bounded fetch; an expired waiter never starts a request.
- * Refused shared storage fails closed, rather than rotating without exclusion.
+/**
+ * Ask for a renewal, serialised across every tab this account has open.
+ *
+ * Two tabs racing to renew is exactly the bug this fixes: without a lock, both
+ * see the same stale expiry, both call the renewal route, and the server's
+ * grace covers the double call but the LAST response to land in local storage
+ * wins, which is a coin flip on which tab's rotated credential survives.
+ *
+ * Holding a Web Lock while renewing serialises the calls themselves, and
+ * rereading the marker after the lock is acquired is what lets the second tab
+ * notice the first one already finished: if the marker now shows a token that
+ * is not due for renewal, this tab's own reason to renew is gone and it skips
+ * the call entirely rather than rotating a credential that was just rotated a
+ * moment ago.
  */
-async function storageRenewalLock(run: () => Promise<RenewSessionOutcome>): Promise<RenewSessionOutcome> {
-  const prefix = `${RENEW_LOCK_NAME}:`;
-  const id = crypto.randomUUID();
-  const key = prefix + id;
-  const until = Date.now() + 30_000;
-  try {
-    const store = window.localStorage;
-    const entries = () => Array.from({ length: store.length }, (_, index) => store.key(index))
-      .filter((name): name is string => name !== null && name.startsWith(prefix))
-      .map((name) => ({ name, ...JSON.parse(store.getItem(name) ?? "null") as { ticket: number; until: number } }))
-      .filter((entry) => entry.until > Date.now());
-    store.setItem(key, JSON.stringify({ ticket: 0, until }));
-    const ticket = 1 + Math.max(0, ...entries().map((entry) => entry.ticket));
-    store.setItem(key, JSON.stringify({ ticket, until }));
-    if (store.getItem(key) === null) return { kind: "unavailable" };
-    while (entries().some((entry) => entry.name !== key &&
-      (entry.ticket === 0 || entry.ticket < ticket || (entry.ticket === ticket && entry.name < key)))) {
-      if (Date.now() + 10_000 >= until) return { kind: "unavailable" };
-      await new Promise((resolve) => setTimeout(resolve, 50));
-    }
-    if (Date.now() + 10_000 >= until) return { kind: "unavailable" };
-    return await run();
-  } catch {
-    return { kind: "unavailable" };
-  } finally {
-    try { window.localStorage.removeItem(key); } catch { /* Lease expires on its own. */ }
-  }
-}
-
 export function requestPhoneRenewal(force = false): Promise<RenewSessionOutcome> {
-  if (renewalFlight) return renewalFlight;
+  if (phoneFlags.renewalFlight) return phoneFlags.renewalFlight;
   if (pairingReplacementPending()) return Promise.resolve({ kind: "superseded" });
   const pairingGeneration = currentPairingGeneration();
   const current = phoneRequestGuard();
@@ -671,17 +633,15 @@ export function requestPhoneRenewal(force = false): Promise<RenewSessionOutcome>
     }
     return renewOnce();
   };
-  const request = typeof navigator !== "undefined" && navigator.locks
-    ? navigator.locks.request(RENEW_LOCK_NAME, renew)
-    : storageRenewalLock(renew);
-  const flight = Promise.resolve(request).then((answer): RenewSessionOutcome => {
+  const request = withPhoneCookieLock<RenewSessionOutcome>(renew, { kind: "unavailable" });
+  const flight = request.then((answer): RenewSessionOutcome => {
     const invalidated = phoneRequestInvalidation(current, pairingGeneration);
     return invalidated === null ? answer : { kind: invalidated };
   }).finally(() => {
-    if (renewalFlight === flight) renewalFlight = null;
+    if (phoneFlags.renewalFlight === flight) phoneFlags.renewalFlight = null;
   });
-  renewalFlight = flight;
-  return renewalFlight;
+  phoneFlags.renewalFlight = flight;
+  return phoneFlags.renewalFlight;
 }
 
 export type PhoneReadOutcome =
@@ -691,61 +651,14 @@ export type PhoneReadOutcome =
   | { kind: "superseded" }
   | { kind: "empty" };
 
-interface PhoneLastBarsRecord {
-  version: 1;
-  pairingGeneration: string;
-  rows: Array<{
-    account_id: string;
-    provider: string;
-    code: string;
-    percent: number;
-    resets_at: string | null;
-    observed_at: string;
-    stale: true;
-  }>;
-}
-
 export function writePhoneLastBars(body: unknown): void {
-  if (typeof window === "undefined" || readPhonePairMeta() === null) return;
-  const pairingGeneration = storedPairingGeneration();
-  if (pairingGeneration === null) return;
-  const rows = meterRowsOf(body)
-    .filter((row) => row.percent !== null)
-    .slice(0, PHONE_LAST_BARS_LIMIT)
-    .map((row) => ({
-      account_id: row.accountId,
-      provider: row.provider,
-      code: row.code,
-      percent: row.percent as number,
-      resets_at: row.resetsAt,
-      observed_at: row.observedAt,
-      stale: true as const,
-    }));
-  const record: PhoneLastBarsRecord = {
-    version: PHONE_LAST_BARS_VERSION,
-    pairingGeneration,
-    rows,
-  };
-  try { window.localStorage.setItem(PHONE_LAST_BARS_KEY, JSON.stringify(record)); }
-  catch { /* An offline convenience must never block a fresh reading. */ }
+  if (!readPhonePairMeta()) return;
+  const generation = phoneDisplayGeneration();
+  if (generation) writeStoredBars(generation, body);
 }
 
-export function readPhoneLastBars(): { rows: PhoneLastBarsRecord["rows"] } | null {
-  if (typeof window === "undefined" || readPhonePairMeta() === null) return null;
-  try {
-    const raw = window.localStorage.getItem(PHONE_LAST_BARS_KEY);
-    if (raw === null) return null;
-    const value = record(JSON.parse(raw));
-    const revision = storedPairingGeneration();
-    if (value?.version !== PHONE_LAST_BARS_VERSION ||
-        typeof value.pairingGeneration !== "string" ||
-        value.pairingGeneration !== revision ||
-        !Array.isArray(value.rows) || value.rows.length > PHONE_LAST_BARS_LIMIT) return null;
-    const body = { rows: value.rows };
-    const parsed = meterRowsOf(body).filter((row) => row.percent !== null);
-    if (parsed.length !== value.rows.length) return null;
-    return { rows: value.rows as PhoneLastBarsRecord["rows"] };
-  } catch { return null; }
+export function readPhoneLastBars() {
+  return readPhonePairMeta() ? readStoredBars(phoneDisplayGeneration()) : null;
 }
 
 /** Read the account's meters through the same-origin route. */
@@ -757,17 +670,16 @@ export async function requestPhoneRead(recoveredLabel = "This phone"): Promise<P
   const answer = await postJson("/app/pair/api/read");
   const invalidated = phoneRequestInvalidation(current, pairingGeneration);
   if (invalidated !== null) return { kind: invalidated };
+  const body = record(answer.body);
   if (answer.status === 401) {
-    const body = record(answer.body);
     return body?.error === "no_pair" ? { kind: "unpaired" } : { kind: "empty" };
   }
-  if (answer.status === 403) {
+  if (answer.status === 403 && body?.error === "revoked") {
     clearPhonePairMeta();
     return { kind: "revoked" };
   }
-  if (answer.status !== 200) return { kind: "empty" };
-  const body = record(answer.body);
-  const fresh = body?.body ?? null;
+  if (answer.status !== 200 || body?.body == null) return { kind: "empty" };
+  const fresh = body.body;
   if (readPhonePairMeta() === null) {
     writePhonePairMeta({
       label: recoveredLabel,
@@ -782,6 +694,7 @@ export async function requestPhoneRead(recoveredLabel = "This phone"): Promise<P
 /** Renew before reading, and recover a missing access cookie without deleting the refresh cookie. */
 export async function readCurrentPhoneBars(recoveredLabel = "This phone"): Promise<PhoneReadOutcome> {
   if (pairingReplacementPending()) return { kind: "superseded" };
+  window.dispatchEvent(new Event(PHONE_READ_STARTED));
   const pairingGeneration = currentPairingGeneration();
   const current = phoneRequestGuard();
   if (phoneDisabled()) return { kind: "unpaired" };
@@ -806,7 +719,7 @@ export async function readCurrentPhoneBars(recoveredLabel = "This phone"): Promi
   if (renewal.kind === "superseded") return renewal;
   if (renewal.kind === "revoked") return renewal;
   if (renewal.kind === "unpaired") return renewal;
-  if (renewal.kind === "unavailable") return { kind: meta === null ? "unpaired" : "empty" };
+  if (renewal.kind === "unavailable") return { kind: "empty" };
   const retried = await requestPhoneRead(recoveredLabel);
   invalidated = phoneRequestInvalidation(current, pairingGeneration);
   if (invalidated !== null) return { kind: invalidated };

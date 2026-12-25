@@ -4,7 +4,7 @@ import type { ReactNode } from "react";
 import { DocArticle } from "@/components/docs/doc-article";
 import { Bullets, Callout, Code, CodeBlock, DocLink, P, Sub, Table } from "@/components/docs/prose";
 import {
-  CAPTURED_ON,
+  capturedOn,
   configCapture,
   statuslineCapture,
   statuslineNarrowCapture,
@@ -17,7 +17,7 @@ export async function generateMetadata({ params }: LocaleParams): Promise<Metada
   return docMetadata("/docs/configuration", await pageLocale(params));
 }
 
-/** The nine statusline keys, in the order the table lists them. */
+/** The ten statusline keys, in the order the table lists them. */
 const STATUSLINE_KEYS = [
   "order",
   "meters",
@@ -26,12 +26,13 @@ const STATUSLINE_KEYS = [
   "bars",
   "color",
   "style",
+  "captions",
   "show",
   "hosts",
 ] as const;
 
 export default async function ConfigurationPage({ params }: LocaleParams) {
-  await pageLocale(params);
+  const captured = capturedOn(await pageLocale(params));
   /* Sentences come from the catalog, keyed by the anchor they render under, and
      each table row's prose by the identifier in its own first column. Paths,
      file names, configuration keys and the captured transcripts stay here. */
@@ -138,7 +139,7 @@ export default async function ConfigurationPage({ params }: LocaleParams) {
               {/* The capture date is a real value from lib/cli-capture.ts, so the
                   caption takes it as an argument rather than spelling it out. */}
               <CodeBlock
-                label={t("statusline.capturedFixturesLabel", { date: CAPTURED_ON })}
+                label={t("statusline.capturedFixturesLabel", { date: captured })}
                 code={`${statuslineCapture.command}\n${statuslineCapture.output}`}
               />
               <Sub id="statusline-keys">{t("statusline.statusline-keys.title")}</Sub>
@@ -160,7 +161,7 @@ export default async function ConfigurationPage({ params }: LocaleParams) {
               </Callout>
               <Sub id="statusline-commands">{t("statusline.statusline-commands.title")}</Sub>
               <CodeBlock
-                label={t("statusline.capturedLabel", { date: CAPTURED_ON })}
+                label={t("statusline.capturedLabel", { date: captured })}
                 code={`${configCapture.command}\n${configCapture.output}`}
               />
               <P>{t.rich("statusline.statusline-commands.oneKey", { code })}</P>
@@ -168,26 +169,26 @@ export default async function ConfigurationPage({ params }: LocaleParams) {
                 code={`openlimiter config set statusline.order codex,claude
 statusline.order=codex,claude
 
-openlimiter config set statusline.meters all
-statusline.meters=all
+openlimiter config set statusline.meters worst
+statusline.meters=worst
 
 openlimiter config set statusline.width 12
 openlimiter config: statusline.width must be a whole number from 40 to 400.
 
 openlimiter config set statusline.theme dark
-openlimiter config: unknown statusline key. Known keys: order, meters, width, rows, bars, color.`}
+openlimiter config: unknown statusline key. Known keys: order, meters, width, rows, bars, color, style, captions, show, hosts.`}
               />
               <P>{t.rich("statusline.statusline-commands.reinit", { code })}</P>
               <Sub id="statusline-stacking">{t("statusline.statusline-stacking.title")}</Sub>
               <P>{t("statusline.statusline-stacking.body")}</P>
               <CodeBlock
-                label={t("statusline.capturedFixturesLabel", { date: CAPTURED_ON })}
+                label={t("statusline.capturedFixturesLabel", { date: captured })}
                 code={`${statuslineNarrowCapture.command}\n${statuslineNarrowCapture.output}`}
               />
               <Sub id="statusline-plain">{t("statusline.statusline-plain.title")}</Sub>
               <P>{t.rich("statusline.statusline-plain.body", { code })}</P>
               <CodeBlock
-                label={t("statusline.capturedFixturesLabel", { date: CAPTURED_ON })}
+                label={t("statusline.capturedFixturesLabel", { date: captured })}
                 code={`${statuslinePlainCapture.command}\n${statuslinePlainCapture.output}`}
               />
             </>
@@ -246,14 +247,33 @@ openlimiter config: unknown statusline key. Known keys: order, meters, width, ro
               <CodeBlock
                 label={t("detection.terminalLabel")}
                 code={`openlimiter doctor
-CONNECTOR DETECTED FRESHNESS DRIFT
+CONNECTOR PAYLOAD FRESHNESS DRIFT
 claude no unknown UNVERIFIED
 openrouter no unknown UNVERIFIED
 codex no unknown UNVERIFIED
+cursor no unknown UNVERIFIED
 antigravity no unknown UNVERIFIED
+gemini_cli no unknown UNVERIFIED
 opencode no unknown UNVERIFIED
-manual yes fresh UNVERIFIED
-CACHE ok DROPPED 0`}
+grok no unknown UNVERIFIED
+kimi no unknown UNVERIFIED
+hermes no unknown UNVERIFIED
+commandcode no unknown UNVERIFIED
+copilot no unknown UNVERIFIED
+amp no unknown UNVERIFIED
+kiro no unknown UNVERIFIED
+crush no unknown UNVERIFIED
+manual no unknown UNVERIFIED
+PROVIDER DETECTED STATUS NEXT NOTE
+claude no off NONE the Anthropic poll is off, so this shows what Claude Code last reported
+codex no not_detected NONE no local login found for this provider
+cursor no not_detected NONE no local login found for this provider
+gemini_cli no not_detected NONE no local login found for this provider
+grok no not_detected NONE no local login found for this provider
+kimi no not_detected NONE no local login found for this provider
+openrouter no not_detected NONE no local login found for this provider
+CACHE missing DROPPED 0
+SESSION openlimiter-cli-session.json`}
               />
               <P>{t("detection.corrupt")}</P>
             </>

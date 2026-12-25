@@ -8,7 +8,7 @@ import {
   KimiMark,
   OpenCodeMark,
   OpenRouterMark,
-  XaiMark,
+  GrokMark,
   type ToolMarkProps,
 } from "./tool-marks";
 import { Chip, SectionHeading, VIEWPORT_BLEED } from "./ui";
@@ -100,7 +100,7 @@ function getConnectors(t: ReturnType<typeof useTranslations<"integrations">>): S
     },
     {
       name: "Grok Build",
-      Mark: XaiMark,
+      Mark: GrokMark,
       state: "today",
       tag: t("connectors.grok.tag"),
       detail: t("connectors.grok.detail"),

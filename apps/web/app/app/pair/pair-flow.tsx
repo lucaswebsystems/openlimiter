@@ -1,8 +1,8 @@
 "use client";
 
 import Link from "next/link";
-import { useTranslations } from "next-intl";
-import { type ReactNode, useEffect, useMemo, useRef, useState } from "react";
+import { useLocale, useTranslations } from "next-intl";
+import { lazy, Suspense, type ReactNode, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import {
   amountRows,
   DEVICE_FRESH_MILLISECONDS,
@@ -22,31 +22,37 @@ import {
   pairShouldPoll,
   pairStateAfterClaim,
   pairStateAfterPoll,
+  pairStateAfterRefusal,
   pairStateAfterTimeout,
   type PairState,
 } from "@/lib/pairing";
 import {
   establishPhoneSession,
-  readCurrentPhoneBars,
+  PHONE_READ_STARTED,
+  phoneDisplayGeneration,
+  phoneRequestGuard,
   readPhoneLastBars,
   readPhonePairMeta,
   phoneEntitlementOf,
   phonePairOf,
+  subscribePhonePairing,
 } from "@/lib/phone-session";
 import type { ProEntitlement } from "@/lib/pro";
-import { createPhoneSessionRuntime } from "@/lib/session-runtime";
+import { createPhoneSessionRuntime } from "@/lib/session-poll";
 import { serialPoll } from "@/lib/serial-poll";
 import { claimPairingCode, pollPairingClaim, type ClaimDevice } from "@/lib/pro-device";
-import { PROVIDER_CODES, buildProviderAccountRows, parseQuotaText } from "../engine";
+import { PROVIDER_CODES } from "../engine/generated/core/types";
+import { meterTitle, providerTitle, useProviderRows } from "../use-provider-rows";
+import { normalizeReadings } from "../engine/readings";
 import { visibleQuotaSnapshots } from "../live-usage";
 import { DollarRow, ProviderRows, SkeletonRows, observationAgeMinutes } from "../pieces";
-import { claudeMeterOverride, meterName, type ClaudeMeterCopy } from "../language";
+import type { ClaudeMeterCopy } from "../language";
 import { useClaudeMeterCopy } from "../use-claude-meter-copy";
 import { InstallControl } from "../install";
+import { runningInstalled } from "@/lib/installed";
 import { PhoneSettings } from "./phone-settings";
 import { PhoneTabs, type PhoneTab } from "./phone-tabs";
-import { ProTab } from "./pro-tab";
-import { authStorageKey, readKeepSignedIn } from "@/lib/account-client";
+import { storedAccountId } from "@/lib/account-storage";
 
 /**
  * The pairing flow, at 375 wide first, and the phone's own dashboard after.
@@ -66,6 +72,8 @@ import { authStorageKey, readKeepSignedIn } from "@/lib/account-client";
  * the one answer that ends the pairing; every other failure keeps the last
  * good bars on screen with the stale mark.
  */
+
+const ProTab = lazy(() => import("./pro-tab").then(m => ({ default: m.ProTab })));
 
 interface BrowserMeta {
   platform: string;
@@ -99,31 +107,32 @@ const BUTTON_SOLID = `${BUTTON} border-transparent bg-primary text-on-primary ho
 
 function Card({
   title,
-  tone = "neutral",
+  pairing = false,
   children,
 }: {
   title: string;
-  tone?: "neutral" | "accent";
+  pairing?: boolean;
   children: ReactNode;
 }) {
   return (
-    <section className={CARD} aria-live="polite">
-      <h1 className="flex items-center gap-2 text-lg font-medium text-heading">
+    <section className={CARD} aria-live="polite" data-ol-defer-reload={pairing ? "" : undefined}>
+      <h1 className="flex items-center justify-center gap-2 text-lg font-medium text-heading">
         <span
           aria-hidden="true"
-          className={`h-2 w-2 flex-none rounded-full ${tone === "accent" ? "bg-accent-solid" : "bg-muted"}`}
+          className={`h-2 w-2 flex-none rounded-full ${pairing ? "bg-accent-solid" : "bg-muted"}`}
         />
         {title}
       </h1>
-      <div className="mt-3 space-y-3 text-sm leading-relaxed text-muted">{children}</div>
+      <div className="mt-3 space-y-3 text-center text-sm leading-relaxed text-muted">{children}</div>
     </section>
   );
 }
 
 function CodeReadout({ code }: { code: string }) {
+  const t = useTranslations("hub");
   return (
     <p className="rounded-xl border border-hairline bg-code px-4 py-3 text-center font-mono text-xl tracking-widest text-heading">
-      <span className="sr-only">Pairing code </span>
+      <span className="sr-only">{t("pairPage.codeEntry.label")} </span>
       {code}
     </p>
   );
@@ -138,32 +147,36 @@ function CodeReadout({ code }: { code: string }) {
  * nothing in the address; the code leaves only in the claim's request body.
  */
 function CodeEntry({
-  note,
-  label,
-  action,
+  phase,
+  slotKept,
   onCode,
 }: {
-  note: string | null;
-  label: string;
-  action: string;
+  phase: "noCode" | "denied" | "expired" | "error";
+  /** This phone was just unpaired and the server did not confirm its place is free. */
+  slotKept: boolean;
   onCode: (code: string) => void;
 }) {
+  const t = useTranslations("hub");
   const [value, setValue] = useState("");
   const code = pairCodeFromFragment(`code=${value}`);
   return (
     <form
-      className={`${CARD} space-y-3`}
+      data-ol-defer-reload={value ? "" : undefined}
+      className={`${CARD} space-y-3 text-center`}
       onSubmit={(event) => {
         event.preventDefault();
         if (code !== null) onCode(code);
       }}
     >
-      {note !== null && <p className="text-sm font-medium text-heading">{note}</p>}
+      {slotKept && <p role="status" className="text-sm leading-relaxed text-heading">{t("phoneSettings.slotKept")}</p>}
+      <h1 className="text-lg font-medium text-heading">{t(`pairPage.setup.${phase}.title`)}</h1>
+      <p className="text-sm leading-relaxed text-muted">{t(`pairPage.setup.${phase}.body`)}</p>
       <label htmlFor="pair-code-entry" className="block text-sm text-muted">
-        {label}
+        {t("pairPage.codeEntry.label")}
       </label>
       <input
         id="pair-code-entry"
+        placeholder="ABCD2345"
         value={value}
         onChange={(event) => {
           setValue(event.target.value.toUpperCase().replace(/[^A-Z0-9]/gu, "").slice(0, 8));
@@ -175,16 +188,14 @@ function CodeEntry({
         className="focus-ring w-full rounded-xl border border-hairline bg-code px-4 py-3 text-center font-mono text-xl tracking-widest text-heading"
       />
       <button type="submit" disabled={code === null} className={BUTTON_SOLID}>
-        {action}
+        {t("pairPage.codeEntry.pair")}
       </button>
+      <Link href="/app" className={BUTTON_GHOST}>{t("pairPage.openDashboard")}</Link>
     </form>
   );
 }
 
 /* -------------------------------------------------------------- the bars */
-
-/** Percentage rows are drawn by the engine, so only these providers qualify. */
-const ENGINE_PROVIDERS: readonly string[] = PROVIDER_CODES;
 
 interface PhoneBarsProps {
   body: unknown;
@@ -216,9 +227,7 @@ export function PhoneBars({ body, stale, locale, staleLabel, now, freshLabel, st
   );
   const snapshots = useMemo(() => {
     const raw = rows.map(snapshotFromMeterRow).filter((row) => row !== null);
-    const parsed = parseQuotaText(JSON.stringify(raw), new Date().toISOString());
-    // Lane A eligibility hook: the shared engine result becomes the only filter when that rule lands.
-    return parsed.ok ? parsed.snapshots : [];
+    return normalizeReadings(raw).snapshots;
   }, [rows]);
   /* The filter the dashboard and the device view apply, at this phone's own
      clock, so a reading leaves at its window's reset even when no new read
@@ -231,18 +240,13 @@ export function PhoneBars({ body, stale, locale, staleLabel, now, freshLabel, st
       return expiresAt !== undefined && Date.parse(expiresAt) < Date.parse(row.expiresAt) ? { ...row, expiresAt } : row;
     });
   }, [snapshots, now, accountLabel]);
-  const money = useMemo(() => amountRows(rows, ENGINE_PROVIDERS), [rows]);
-  const providerRows = useMemo(
-    () => buildProviderAccountRows(shown, now, [], {
-      accountLabel: (_accountId, count) => accountLabel(count),
-      meterLabel: (code, provider) => claudeMeterOverride(code, provider, claudeMeterCopy),
-      updatedLabel: (observedAt) => {
-        const age = observationAgeMinutes(observedAt, now);
-        return age !== null && age >= 5 ? ageLabel(age) : null;
-      },
-    }),
-    [accountLabel, ageLabel, claudeMeterCopy, now, shown],
-  );
+  const money = useMemo(() => amountRows(rows, PROVIDER_CODES), [rows]);
+  const providerRows = useProviderRows(shown, now, claudeMeterCopy, {
+    updatedLabel: observedAt => {
+      const age = observationAgeMinutes(observedAt, now);
+      return age === null ? unknownAgeLabel : ageLabel(age);
+    },
+  });
 
   return (
     <section className="space-y-3" data-stale={stale ? "" : undefined} aria-label={stale ? staleLabel : undefined}>
@@ -262,9 +266,7 @@ export function PhoneBars({ body, stale, locale, staleLabel, now, freshLabel, st
             ))}
           </div>
         )}
-        {/* Only a finished read reaches here, so no rows means none were
-            synced yet: say so and say where they come from. */}
-        {snapshots.length === 0 && money.length === 0 && (
+        {shown.length === 0 && money.length === 0 && (
           <p className={`${CARD} text-sm text-muted`}>{emptyLabel}</p>
         )}
       </div>
@@ -273,12 +275,13 @@ export function PhoneBars({ body, stale, locale, staleLabel, now, freshLabel, st
 }
 
 function MoneyRow({ row, locale, now, offline, freshLabel, staleStateLabel, unknownAgeLabel, ageLabel, stateAnnouncement, claudeMeterCopy }: { row: MeterRow; locale: string; now: string; offline: boolean; freshLabel: string; staleStateLabel: string; unknownAgeLabel: string; ageLabel: (minutes: number) => string; stateAnnouncement: (state: string) => string; claudeMeterCopy: ClaudeMeterCopy }) {
+  const t = useTranslations("hub");
   const age = observationAgeMinutes(row.observedAt, now);
   const stale = offline || row.stale || age === null || age * 60_000 >= DEVICE_FRESH_MILLISECONDS;
   return (
     <DollarRow
-      name={`${row.provider} ${meterName(row.code, row.provider, claudeMeterCopy)}`}
-      amountText={formatAmount(row, locale) ?? "unknown"}
+      name={`${providerTitle(row.provider, t)} ${meterTitle(row.code, row.provider, claudeMeterCopy, t)}`}
+      amountText={formatAmount(row, locale) ?? t("cloud.status.unknown")}
       stale={stale}
       freshLabel={freshLabel}
       staleLabel={staleStateLabel}
@@ -290,14 +293,12 @@ function MoneyRow({ row, locale, now, offline, freshLabel, staleStateLabel, unkn
 
 /* --------------------------------------------------------- the paired page */
 
-type PairedPhase = "reading" | "renewing" | "ready" | "offline" | "revoked";
+type PairedPhase = "reading" | "ready" | "offline" | "revoked";
 
 interface PairedState {
   phase: PairedPhase;
   /** The body of the last good read, which an offline page keeps drawing. */
   bars: unknown;
-  /** Bumped to re-run the read effect after a renewal, with no secret in it. */
-  generation: number;
 }
 
 /**
@@ -323,21 +324,22 @@ function PairedPhone({
   label,
   t,
   onUnpaired,
-  initialBars,
   lockup,
 }: {
   label: string;
   t: (key: string, values?: Record<string, string | number | Date>) => string;
-  onUnpaired: () => void;
-  initialBars: unknown;
+  /** Called with `false` when the person unpaired and the place may still be taken. */
+  onUnpaired: (freed?: boolean) => void;
   lockup: ReactNode;
 }) {
-  const [state, setState] = useState<PairedState>({
-    phase: initialBars === null ? "reading" : "offline",
-    bars: initialBars,
-    generation: 0,
-  });
-  const locale = useRef("en");
+  const [state, setState] = useState<PairedState>(() => ({
+    phase: "reading",
+    bars: readPhoneLastBars(),
+  }));
+  const [runtime] = useState(createPhoneSessionRuntime);
+  const [askedAt, setAskedAt] = useState<Date | null>(null);
+  const [refreshing, setRefreshing] = useState(false);
+  const locale = useLocale();
   const claudeMeterCopy = useClaudeMeterCopy();
   const [now, setNow] = useState(() => new Date().toISOString());
   const [tab, setTab] = useState<PhoneTab>("usage");
@@ -350,19 +352,26 @@ function PairedPhone({
   unpairedRef.current = onUnpaired;
 
   useEffect(() => {
-    locale.current = navigator.language || "en";
-  }, []);
-
-  useEffect(() => {
     document.documentElement.setAttribute("data-ol-ready", "1");
-    const runtime = createPhoneSessionRuntime();
+    const onRead = () => {
+      setAskedAt(new Date());
+      setRefreshing(true);
+    };
+    window.addEventListener(PHONE_READ_STARTED, onRead);
     const unsubscribe = runtime.subscribe((answer) => {
+      setRefreshing(false);
+      setNow(new Date().toISOString());
       if (answer.kind === "revoked") {
-        setState((previous) => ({ ...previous, bars: null, phase: "revoked" }));
+        setState({ bars: null, phase: "revoked" });
+        setEntitlement(undefined);
       } else if (answer.kind === "unpaired") {
         unpairedRef.current();
+      } else if (answer.kind === "superseded") {
+        setState({ bars: null, phase: "reading" });
+        setEntitlement(undefined);
+        setAnswered(false);
       } else if (answer.kind === "fresh") {
-        setState((previous) => ({ ...previous, bars: answer.body, phase: "ready", generation: previous.generation + 1 }));
+        setState({ bars: answer.body, phase: "ready" });
         setEntitlement(phoneEntitlementOf(answer.body, answer.plan));
         setAnswered(true);
       } else if (answer.kind === "empty") {
@@ -380,17 +389,18 @@ function PairedPhone({
     return () => {
       unsubscribe();
       runtime.stop();
+      window.removeEventListener(PHONE_READ_STARTED, onRead);
       window.clearInterval(clock);
       document.removeEventListener("visibilitychange", onVisibilityChange);
     };
-  }, []);
+  }, [runtime]);
 
   return (
     <div className="ol-phone-app">
       <header className="ol-phone-header">
         {lockup}
         <div className="ol-phone-header-actions">
-          {state.phase === "offline" && <span data-stale-mark="" className="ol-stale-pill">{t("pairPage.offline.staleMark")}</span>}
+          {state.phase !== "ready" && state.bars !== null && <span data-stale-mark="" className="ol-stale-pill">{t("pairPage.offline.staleMark")}</span>}
           <PhoneSettings label={label} onUnpaired={onUnpaired} />
         </div>
       </header>
@@ -411,7 +421,7 @@ function PairedPhone({
               </Link>
             </p>
           </Card>
-        ) : state.bars === null && (state.phase === "reading" || state.phase === "renewing") ? (
+        ) : state.bars === null && state.phase === "reading" ? (
           <SkeletonRows />
         ) : state.phase === "offline" && state.bars === null ? (
           <Card title={t("pairPage.offline.title")}>
@@ -422,19 +432,41 @@ function PairedPhone({
             <InstallControl compact />
             <PhoneBars
               body={state.bars}
-              stale={state.phase === "offline"}
-              locale={locale.current}
+              stale={state.phase !== "ready"}
+              locale={locale}
               staleLabel={t("pairPage.offline.staleMark")}
               emptyLabel={t("pairPage.bars.empty")}
               now={now}
               freshLabel={t("cloud.fresh")}
               staleStateLabel={t("cloud.stale")}
               unknownAgeLabel={t("cloud.observationUnknown")}
-              ageLabel={(minutes) => t("cloud.observationAge", { minutes })}
+              ageLabel={(minutes) => minutes === 0 ? t("pairPage.justNow")
+                : minutes === 1 ? t("pairPage.oneMinute") : t("cloud.observationAge", { minutes })}
               stateAnnouncement={(value) => t("cloud.stateAnnouncement", { state: value })}
               accountLabel={(count) => t("grid.account", { count })}
               claudeMeterCopy={claudeMeterCopy}
             />
+          </div>
+        )}
+        {askedAt !== null && state.phase !== "revoked" && (
+          <div className="ol-phone-refresh">
+            <div role="status">
+              {state.phase === "offline" && state.bars !== null && <p>{t("pairPage.offline.title")}</p>}
+              <time dateTime={askedAt.toISOString()}>
+                {t("pairPage.lastAsked", { time: askedAt.toLocaleTimeString(locale, { hour: "2-digit", minute: "2-digit" }) })}
+              </time>
+            </div>
+            <button
+              type="button"
+              className="ol-control ol-control-primary focus-ring"
+              disabled={refreshing}
+              onClick={() => {
+                setRefreshing(true);
+                void runtime.refresh().finally(() => setRefreshing(false));
+              }}
+            >
+              {t(refreshing ? "pairPage.refreshing" : "pairPage.retry")}
+            </button>
           </div>
         )}
         </section>
@@ -445,7 +477,11 @@ function PairedPhone({
           tabIndex={0}
           hidden={tab !== "pro"}
         >
-          <ProTab entitlement={entitlement} reading={!answered} />
+          {tab === "pro" && (
+            <Suspense fallback={<SkeletonRows />}>
+              <ProTab entitlement={entitlement} reading={!answered} />
+            </Suspense>
+          )}
         </section>
       </main>
       <PhoneTabs active={tab} onSelect={setTab} />
@@ -483,15 +519,6 @@ function initialFragmentState(): PairState {
   return next;
 }
 
-function hasHubSession(): boolean {
-  const key = authStorageKey();
-  if (key === null) return false;
-  try {
-    const storage = readKeepSignedIn() ? window.localStorage : window.sessionStorage;
-    return storage.getItem(key) !== null;
-  } catch { return false; }
-}
-
 export function PairFlow({ lockup = null }: { lockup?: ReactNode }) {
   const t = useTranslations("hub");
   const defaultLabel = t("pairPage.defaultLabel");
@@ -502,9 +529,10 @@ export function PairFlow({ lockup = null }: { lockup?: ReactNode }) {
      never carries a token or a refresh credential, both of which live only
      as HttpOnly cookies from the moment either path succeeds. */
   const [pairedLabel, setPairedLabel] = useState<string | null>(null);
-  const [pairedBars, setPairedBars] = useState<unknown>(null);
+  const [slotKept, setSlotKept] = useState(false);
+  const displayGeneration = useSyncExternalStore(subscribePhonePairing, phoneDisplayGeneration, () => null);
   const [checkingExisting, setCheckingExisting] = useState(() => state.phase !== "claiming");
-  const attempt = useRef<{ proof: string; device: ClaimDevice } | null>(null);
+  const attempt = useRef<{ proof: string; device: ClaimDevice; current: () => boolean } | null>(null);
 
   /* A retry waits on the same proof and deadline. Only a new scan or typed
      code enters claiming again. */
@@ -517,14 +545,16 @@ export function PairFlow({ lockup = null }: { lockup?: ReactNode }) {
     let live = true;
     const claim = async () => {
       if (!attempt.current) {
+        const current = phoneRequestGuard();
         const hash = await pairHash(navigator.userAgent);
         if (!live) return;
         attempt.current = {
+          current,
           proof: newPairProof(),
           device: { ...pairDeviceMeta(browserMeta()), user_agent_hash: hash },
         };
       }
-      if (Date.now() >= deadline * 1_000) {
+      if (!attempt.current.current() || Date.now() >= deadline * 1_000) {
         setState(pairStateAfterTimeout);
         return;
       }
@@ -544,46 +574,32 @@ export function PairFlow({ lockup = null }: { lockup?: ReactNode }) {
     };
   }, [state]);
 
-  /*
-   * A returning visit, with no code in the fragment at all.
-   *
-   * The only honest way to know whether this browser is still paired is to
-   * ask: the secrets that would prove it live in cookies this component
-   * cannot read. The local marker is used only for its label and to decide
-   * whether an unreadable answer is worth showing as "offline" rather than
-   * "scan again": a marker from a previous pairing means this browser was
-   * paired before, so a transient failure reads as offline; no marker and no
-   * successful read means there is nothing to offer but a fresh scan.
-   */
+  // A scan can navigate within the current document without remounting the page.
   useEffect(() => {
-    if (state.phase !== "noCode") return;
-    let live = true;
-    void (async () => {
-      const meta = readPhonePairMeta();
-      if (meta !== null) {
-        setPairedBars(readPhoneLastBars());
-        setPairedLabel(meta.label);
-        setCheckingExisting(false);
-        return;
-      }
-      if (hasHubSession()) {
-        window.location.replace("/app");
-        return;
-      }
-      const answer = await readCurrentPhoneBars(defaultLabel);
-      if (!live) return;
-      if (answer.kind === "fresh") {
-        setPairedBars(answer.body);
-        setPairedLabel(defaultLabel);
-        setCheckingExisting(false);
-        return;
-      }
+    const scan = () => {
+      const next = initialFragmentState();
+      if (next.phase !== "claiming") return;
+      setPairedLabel(null);
       setCheckingExisting(false);
-    })();
-    return () => {
-      live = false;
+      setState(next);
     };
-  }, [state.phase, defaultLabel]);
+    window.addEventListener("hashchange", scan);
+    return () => window.removeEventListener("hashchange", scan);
+  }, []);
+
+  // The installed icon also launches here for a signed in account. A browser
+  // following the code link must still be able to enter a code.
+  useEffect(() => {
+    if (!checkingExisting || state.phase !== "noCode") return;
+    const meta = readPhonePairMeta();
+    if (!meta && runningInstalled() && storedAccountId()) {
+      window.location.replace("/app");
+      return;
+    }
+    // One read loop handles cookie recovery, retries and the explicit no_pair.
+    setPairedLabel(meta?.label ?? defaultLabel);
+    setCheckingExisting(false);
+  }, [checkingExisting, state.phase, defaultLabel]);
 
   /* A lost confirmation retries the receipt alone. The credentials stay in cookies. */
   useEffect(() => {
@@ -592,22 +608,37 @@ export function PairFlow({ lockup = null }: { lockup?: ReactNode }) {
     const deadline = state.expiresAt * 1_000;
     let waiting = state;
     let live = true;
-    let resume: (() => void) | undefined;
-    let timer: number | undefined;
+    const controller = new AbortController();
+    const expire = window.setTimeout(() => {
+      controller.abort();
+      setState(pairStateAfterTimeout);
+    }, Math.max(0, deadline - Date.now()));
+    const wait = (signal: AbortSignal, delay: number) => new Promise<void>((resolve) => {
+      const resume = () => {
+        window.clearTimeout(timer);
+        window.removeEventListener("online", resume);
+        signal.removeEventListener("abort", resume);
+        resolve();
+      };
+      const timer = window.setTimeout(resume, Math.min(delay, deadline - Date.now()));
+      window.addEventListener("online", resume);
+      signal.addEventListener("abort", resume);
+    });
     // Keep refusals in the same serial request. Restarting serialPoll would poll immediately.
-    const ask = async (receipt?: string, current?: () => boolean) => {
+    const ask = async (receipt?: string, current = attempt.current?.current) => {
       while (live && pairShouldPoll(waiting) && (!current || current())) {
+        if (!navigator.onLine) {
+          await wait(controller.signal, deadline - Date.now());
+          continue;
+        }
         const { body, status } = await pollPairingClaim(claimId, attempt.current?.proof, receipt);
-        if (!live) return null;
+        if (!live || !pairShouldPoll(waiting) || (current && !current())) return null;
         const next = pairStateAfterPoll(waiting, body, status);
         if (next.phase !== "waiting" || next.pollInterval === PAIRING_POLL_MILLISECONDS) {
           return { next, body, status };
         }
         waiting = next;
-        await new Promise<void>((resolve) => {
-          resume = resolve;
-          timer = window.setTimeout(resolve, next.pollInterval);
-        });
+        await wait(controller.signal, next.pollInterval);
       }
       return null;
     };
@@ -629,34 +660,44 @@ export function PairFlow({ lockup = null }: { lockup?: ReactNode }) {
         if (!pair) throw new Error("Invalid delivery");
         const confirm = body && typeof body === "object" &&
           "confirmation_required" in body && body.confirmation_required === true;
-        const saved = await establishPhoneSession(pair, label, confirm ? {
+        // Keep only the copy owned by the session handoff.
+        if (body && typeof body === "object") {
+          if ("token" in body) body.token = "";
+          if ("refresh_credential" in body) body.refresh_credential = "";
+        }
+        const saved = await establishPhoneSession(pair, label, {
           deadline,
-          async confirm(current) {
+          signal: controller.signal,
+          wait(signal, offline) {
+            if (offline) return wait(signal, deadline - Date.now());
+            waiting = pairStateAfterRefusal(waiting);
+            return wait(signal, waiting.pollInterval);
+          },
+          confirm: confirm ? async (current) => {
             const receipt = await pairHash(pair.token);
             pair.token = "";
             pair.refreshCredential = "";
             const result = await ask(receipt, current);
             return result?.status === 200 && result.body !== null && typeof result.body === "object" &&
               "status" in result.body && result.body.status === "delivered";
-          },
-        } : undefined);
+          } : undefined,
+        });
         if (!live) return;
+        if (Date.now() >= deadline) {
+          setState(pairStateAfterTimeout);
+          return;
+        }
         if (!saved) throw new Error("Session unavailable");
         setState(next);
         setPairedLabel(label);
       } catch {
         if (live) setState((current) => ({ ...current, phase: "error" }));
-      } finally {
-        if (pair) {
-          pair.token = "";
-          pair.refreshCredential = "";
-        }
       }
     }, PAIRING_POLL_MILLISECONDS);
     return () => {
       live = false;
-      window.clearTimeout(timer);
-      resume?.();
+      window.clearTimeout(expire);
+      controller.abort();
       poll.stop();
     };
   }, [state]);
@@ -678,16 +719,18 @@ export function PairFlow({ lockup = null }: { lockup?: ReactNode }) {
     return () => window.clearInterval(timer);
   }, [state.phase, state.expiresAt]);
 
-  if (pairedLabel !== null) {
+  const storedLabel = state.phase === "noCode" && checkingExisting && displayGeneration != null
+    ? readPhonePairMeta()?.label : undefined;
+  if (pairedLabel !== null || storedLabel !== undefined) {
     return (
       <PairedPhone
-        label={pairedLabel}
+        key={displayGeneration === null ? "replacing" : displayGeneration}
+        label={readPhonePairMeta()?.label ?? pairedLabel ?? defaultLabel}
         t={t}
-        initialBars={pairedBars}
         lockup={lockup}
-        onUnpaired={() => {
+        onUnpaired={(freed) => {
+          setSlotKept(freed === false);
           setPairedLabel(null);
-          setPairedBars(null);
           setRemaining(null);
           setCheckingExisting(false);
           setState(initialPairState(""));
@@ -700,89 +743,38 @@ export function PairFlow({ lockup = null }: { lockup?: ReactNode }) {
      reading card up rather than falling through to the error card. */
   if (checkingExisting || state.phase === "reading" || state.phase === "claiming" || state.phase === "approved") {
     return (
-      <Card title={t("pairPage.setup.reading.title")} tone="accent">
+      <Card title={t("pairPage.setup.reading.title")} pairing>
         <p>{t("pairPage.setup.reading.body")}</p>
       </Card>
     );
   }
 
-  const failed = state.phase === "expired" || state.phase === "denied" || state.phase === "error";
-  /* Every phone gets the field, not only the installed app: in app browsers,
-     scanner views and iOS home screen launches all lose the #code fragment. */
-  if (state.phase === "noCode" || failed) {
+  if (state.phase !== "waiting") {
     return (
       <CodeEntry
-        note={
-          state.phase === "expired"
-            ? t("pairPage.setup.expired.title")
-            : state.phase === "denied"
-              ? t("pairPage.setup.denied.title")
-              : state.phase === "error"
-                ? t("pairPage.setup.error.title")
-                : t("pairPage.setup.noCode.title")
-        }
-        label={t("pairPage.codeEntry.label")}
-        action={t("pairPage.codeEntry.pair")}
+        phase={state.phase}
+        slotKept={slotKept}
         onCode={(code) => {
-          /* The same claim a scanned fragment starts, from the same state. */
+          setSlotKept(false);
           setState(initialPairState(`code=${code}`));
         }}
       />
     );
   }
 
-  if (state.phase === "waiting") {
-    return (
-      <div className="space-y-4">
-        <Card title={t("pairPage.setup.waiting.title")} tone="accent">
-          <p>{t("pairPage.setup.waiting.computer")}</p>
-          {state.code !== null && <CodeReadout code={state.code} />}
-          <p>
-            {t("pairPage.setup.waiting.check")}
-            {remaining !== null && remaining > 0 && (
-              <> {t("pairPage.setup.waiting.expires", { seconds: remaining })}</>
-            )}
-          </p>
-        </Card>
-        <p className="text-center text-xs text-muted">{t("pairPage.setup.waiting.access")}</p>
-      </div>
-    );
-  }
-
-  if (state.phase === "denied") {
-    return (
-      <Card title={t("pairPage.setup.denied.title")}>
-        <p>{t("pairPage.setup.denied.body")}</p>
-        <p>
-          <Link href="/app" className={BUTTON_GHOST}>
-            {t("pairPage.openDashboard")}
-          </Link>
-        </p>
-      </Card>
-    );
-  }
-
-  if (state.phase === "expired") {
-    return (
-      <Card title={t("pairPage.setup.expired.title")}>
-        <p>{t("pairPage.setup.expired.body")}</p>
-        <p>
-          <Link href="/app" className={BUTTON_GHOST}>
-            {t("pairPage.openDashboard")}
-          </Link>
-        </p>
-      </Card>
-    );
-  }
-
   return (
-    <Card title={t("pairPage.setup.error.title")}>
-      <p>{t("pairPage.setup.error.body")}</p>
-      <p>
-        <Link href="/app" className={BUTTON_GHOST}>
-          {t("pairPage.openDashboard")}
-        </Link>
-      </p>
-    </Card>
+    <div className="space-y-4">
+      <Card title={t("pairPage.setup.waiting.title")} pairing>
+        <p>{t("pairPage.setup.waiting.computer")}</p>
+        {state.code !== null && <CodeReadout code={state.code} />}
+        <p>
+          {t("pairPage.setup.waiting.check")}
+          {remaining !== null && remaining > 0 && (
+            <> {t("pairPage.setup.waiting.expires", { seconds: remaining })}</>
+          )}
+        </p>
+      </Card>
+      <p className="text-center text-xs text-muted">{t("pairPage.setup.waiting.access")}</p>
+    </div>
   );
 }

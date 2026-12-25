@@ -1,7 +1,8 @@
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { describe, expect, it, vi } from "vitest";
-import { FunctionsFetchError, FunctionsHttpError, type SupabaseClient } from "@supabase/supabase-js";
+import { FunctionsFetchError, FunctionsHttpError } from "@supabase/functions-js";
+import type { SupabaseClient } from "@/lib/account-sdk";
 import {
   apiSpendOf,
   groupLatestSyncedUsage,
@@ -54,6 +55,41 @@ function usageRows() {
     client_version: FIXTURE.client_version,
   }));
 }
+
+it("only a newer visible reading of the same meter can retire the weekly reading", () => {
+  const now = Date.now();
+  const old = { ...usageRows()[0], provider: "CODEX", window_id: "SEVEN_DAY", resets_at: null,
+    account_id: "4689d36f-392f-4f27-9a6b-a54dc8c36565", observed_at: new Date(now - 60_000).toISOString() };
+  const current = { ...old, account_id: "codex-0123456789abcdef12345678", client_version: "3.0.0",
+    observed_at: new Date(now - 30_000).toISOString() };
+  for (const change of [{ window_id: "FIVE_HOUR" }, { resets_at: new Date(now - 1).toISOString() },
+    { observed_at: new Date(now + 60_000).toISOString() }, { observed_at: old.observed_at }]) {
+    expect(groupLatestSyncedUsage([old, { ...current, ...change }]).map(row => row.accountId), JSON.stringify(change))
+      .toContain(old.account_id);
+  }
+  expect(groupLatestSyncedUsage([old, current]).map(row => row.accountId)).toEqual([current.account_id]);
+});
+
+it("retires saved UUID rows only after the same device reports a resolved account", ({ onTestFinished }) => {
+  vi.setSystemTime(new Date("2026-09-02T12:01:00Z"));
+  onTestFinished(() => { vi.useRealTimers(); });
+  const old = { ...usageRows()[0], provider: "GROK", window_id: "MONTHLY",
+    account_id: "4689d36f-392f-4f27-9a6b-a54dc8c36565", observed_at: "2026-09-01T12:00:00Z" };
+  const current = { ...old, account_id: "grok-0123456789abcdef12345678", client_version: "3.0.0", observed_at: "2026-09-02T12:00:00Z" };
+  expect(groupLatestSyncedUsage([old, current]).map(row => row.accountId)).toEqual([current.account_id]);
+  expect(groupLatestSyncedUsage([old])).toHaveLength(1);
+  for (const [minor, last] of [[0, 4], [1, 14]]) {
+    for (let patch = 0; patch <= last; patch++) {
+      const client_version = `2.${minor}.${patch}`;
+      expect(groupLatestSyncedUsage([old, { ...current, client_version }]), client_version).toHaveLength(2);
+    }
+  }
+  expect(groupLatestSyncedUsage([old, { ...current, device_id: undefined }])).toHaveLength(2);
+  expect(groupLatestSyncedUsage([old, { ...current, device_id: "another-device" }])).toHaveLength(2);
+  expect(groupLatestSyncedUsage([old, { ...current, observed_at: "2026-08-01T12:00:00Z" }])).toHaveLength(2);
+  expect(groupLatestSyncedUsage([current, { ...current, account_id: "grok-9876543210abcdef12345678" }])).toHaveLength(2);
+  expect(groupLatestSyncedUsage([old, current].map(row => ({ ...row, provider: "OPENROUTER" })))).toHaveLength(2);
+});
 
 const SPEND_ROWS = [
   {
@@ -121,7 +157,7 @@ describe.each([
   });
 
   it.each([
-    [401, "signed_out"],
+    [401, "unauthorized"],
     [403, "unavailable"],
     [503, "unavailable"],
     [500, "unavailable"],
@@ -302,6 +338,30 @@ describe("the read path", () => {
       currency: "USD",
       kind: "money_balance",
     })]);
+  });
+
+  it("keeps every balance a tool states in money, zero included, and nothing without its currency", () => {
+    const base = usageRows()[0];
+    const money = (provider: string, amount: number) => ({
+      ...base, provider, account_id: provider.toLowerCase() + "-personal", window_id: "BALANCE",
+      used_percent: null, amount, currency: "USD",
+    });
+    const grouped = groupLatestSyncedUsage([
+      money("COPILOT", 42),
+      { ...money("CRUSH", 3), window_id: "OTHER" },
+      money("HERMES", 0),
+      money("COMMANDCODE", 15),
+      money("CRUSH", 18.25),
+      { ...money("CRUSH", 3), window_id: "OTHER", currency: undefined },
+      { ...money("CRUSH", 3), window_id: "BIG", amount: 2_000_000 },
+    ]);
+    expect(grouped.flatMap((provider) => provider.windows.map((window) =>
+      [provider.provider, window.windowName, window.amount, window.currency, window.kind])).sort())
+      .toEqual([
+        ["COMMANDCODE", "BALANCE", 15, "USD", "money_balance"],
+        ["CRUSH", "BALANCE", 18.25, "USD", "money_balance"],
+        ["HERMES", "BALANCE", 0, "USD", "money_balance"],
+      ]);
   });
 
   it("keeps the newest reading of a window when a device sent two", () => {

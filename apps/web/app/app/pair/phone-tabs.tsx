@@ -48,6 +48,8 @@ export function PhoneTabs({ active, onSelect }: {
       data-tab={tab}
       data-selected={active === tab ? "" : undefined}
       className="ol-product-tab focus-ring"
+      onPointerDown={() => { if (tab === "pro") void import("./pro-tab"); }}
+      onFocus={() => { if (tab === "pro") void import("./pro-tab"); }}
       onClick={() => onSelect(tab)}
       onKeyDown={onKeyDown}
     >{t(tab)}</button>

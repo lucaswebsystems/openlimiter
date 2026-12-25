@@ -198,34 +198,22 @@ fn title(s: &NotificationSubmission) -> String {
         .replace("{agent}", agent)
 }
 
-pub fn submit<R: tauri::Runtime>(app: &tauri::AppHandle<R>, submission: &NotificationSubmission) {
+/// Whether this notice is done with: shown, or not wanted. False when the
+/// desktop refused it.
+pub fn submit<R: tauri::Runtime>(app: &tauri::AppHandle<R>, submission: &NotificationSubmission) -> bool {
     let Ok(mut preferences) = load() else {
-        return;
+        return true;
     };
     // The frozen policy takes the caller's offset at now, including DST.
     if let Some(quiet) = &mut preferences.local.quiet_hours {
         quiet.utc_offset_minutes = (chrono::Local::now().offset().local_minus_utc() / 60) as i16;
     }
-    if permits(
+    !permits(
         submission,
         &preferences,
         chrono::Utc::now().timestamp_millis(),
-    ) {
-        deliver(app, &title(submission), preferences.sound);
-    }
+    ) || crate::notice::show(app, &title(submission), "", matches!(preferences.sound, Sound::Default))
 }
-
-#[cfg(not(test))]
-fn deliver<R: tauri::Runtime>(app: &tauri::AppHandle<R>, title: &str, sound: Sound) {
-    use tauri_plugin_notification::NotificationExt;
-    let mut toast = app.notification().builder().title(title);
-    if matches!(sound, Sound::Default) {
-        toast = toast.sound("Default");
-    }
-    let _ = toast.show();
-}
-#[cfg(test)]
-fn deliver<R: tauri::Runtime>(_: &tauri::AppHandle<R>, _: &str, _: Sound) {}
 
 #[cfg(test)]
 mod tests {

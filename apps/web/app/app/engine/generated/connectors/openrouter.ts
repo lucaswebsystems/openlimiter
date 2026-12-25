@@ -55,7 +55,8 @@ function finiteLimitWindow(limitReset: unknown, now: string): {
   } else {
     reset = new Date(Date.UTC(date.getUTCFullYear(), date.getUTCMonth() + 1, 1));
   }
-  const seconds = Math.ceil((reset.getTime() - current) / 1_000);
+  const start = limitReset === "monthly" ? Date.UTC(date.getUTCFullYear(), date.getUTCMonth(), 1) : current;
+  const seconds = Math.ceil((reset.getTime() - start) / 1_000);
   return seconds > 0 && Number.isFinite(seconds)
     ? { window: { kind: "fixed", durationSeconds: seconds }, resetAt: reset.toISOString() }
     : null;

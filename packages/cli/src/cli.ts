@@ -8,25 +8,30 @@ import {
   PROVIDER_CODES,
   acquireRefreshLock,
   clearRefreshSpawnFailure,
+  credentialRevision,
   persistAcquiredReport,
+  LOGIN_TOOL_NAMES,
+  providerMeterLabel,
+  providerMeterVisible,
+  resetPassed,
   createFetchTransport,
   readRefreshSpawnFailure,
   buildAdvice,
   canonicalJson,
-  claudeRowCounts,
   claudeSpec,
   codexSpec,
   cursorSpec,
   dedupeFailures,
   desktopHoldsCache,
   failureFromConnectorReason,
+  floorFixed,
   freshness,
   geminiCliSpec,
   grokSpec,
+  hasUsageWindow,
   isProviderDue,
   kimiSpec,
   mergeSnapshotCache,
-  mergeSnapshots,
   normalizeMeters,
   normalizeMetersReport,
   openrouterSpec,
@@ -150,50 +155,45 @@ import {
 import {
   failureLine,
   failureLines,
+  orderSnapshots,
   renderTable,
-  supportsColor
+  supportsColor,
+  supportsEighthBlocks,
+  windowName
 } from "./render.js";
 import {
+  availabilityText,
   claudeWeeklyHint,
+  compactResetDuration,
   detectTerminalColumns,
+  isBalanceSnapshot,
   isStatuslineHost,
   HOST_PROVIDER,
+  paintBand,
+  STATUSLINE_HOSTS,
   renderPlainStatusline,
   renderStatuslineLayout,
-  resolveProviderOrder,
+  statuslineProviders,
+  windowVisible,
   statuslineColor,
   statuslineUnicode,
   statuslineWide,
   statuslineWidth,
+  tenBlockBar,
   type StatuslineHost
 } from "./statusline.js";
 import { parseStatuslineSession } from "./statusline-ingest.js";
 import { readApiSpend } from "./api-spend.js";
+import type { TerminalHostContext } from "./terminal.js";
+import type { Launcher } from "./terminal-launcher.js";
 import {
-  TERMINAL_HOST_NAMES,
-  installHost,
-  repairWindowsCommand,
-  terminalHide,
-  terminalShow,
-  terminalStatusTable,
-  uninstallHost,
-  hostStatus,
-  type TerminalHostContext
-} from "./terminal.js";
-import { installLauncher } from "./terminal-launcher.js";
-import {
+  cliLogoutRequest,
   createFetchHubTransport,
   hubConfigured,
+  parseHubJson,
   type HubTransport
 } from "./hub.js";
-import {
-  DELIVERY_UNCONFIRMED_SENTENCE,
-  REVOKED_SENTENCE,
-  ensureFreshSession,
-  isAborted,
-  runDeviceLogin
-} from "./hub-auth.js";
-import { readSyncConsent, recordSyncAttempt, runSync, setSyncConsent, syncIsDue } from "./hub-sync.js";
+import { disabledProviders, readSyncConsent, recordSyncAttempt, runSync, setSyncConsent, syncIsDue } from "./hub-sync.js";
 import {
   deleteSession,
   readSession,
@@ -288,9 +288,9 @@ export interface CliDependencies {
    */
   windowsCredentialRunner?: CredentialCommandRunner;
   /**
-   * Interactive prompt choice helper.
+   * Only Enter returns an empty string. A closed input returns null.
    */
-  promptChoice?: (question: string) => Promise<string>;
+  promptChoice?: (question: string) => Promise<string | null>;
   /** True only when both terminal input and output can answer a question. */
   interactive?: boolean;
   /**
@@ -376,7 +376,6 @@ function defaults(): CliDependencies {
       throw new Error("No acquisition transport was injected");
     },
     spawnDetached: () => undefined,
-    promptChoice: async () => "",
     interactive: false,
     hubTransport: async () => {
       throw new Error("No hub transport was injected");
@@ -607,8 +606,8 @@ function withFailures(
   return [body, ...failureLines(dedupeFailures(failures), color)].join("\n");
 }
 
-async function cachedSnapshots(directory?: string, pollOn?: boolean): Promise<Snapshot[]> {
-  const cached = await readSnapshotCache(directory, pollOn);
+async function cachedSnapshots(dependencies: CliDependencies): Promise<Snapshot[]> {
+  const cached = await readSnapshotCache(dependencies.stateDirectory, undefined, [], Date.parse(dependencies.now()));
   return cached.ok ? cached.snapshots : [];
 }
 
@@ -640,10 +639,7 @@ export interface RefreshResult {
  * the human surfaces ever claim went wrong, because they are the only two this
  * code can actually tell apart.
  */
-async function refresh(
-  dependencies: CliDependencies,
-  now: string
-): Promise<RefreshResult> {
+async function refresh(dependencies: CliDependencies): Promise<RefreshResult> {
   const supplied = dependencies.payloads["manual"];
   const manual = supplied === undefined
     ? await readManualDocument(dependencies.stateDirectory)
@@ -664,7 +660,7 @@ async function refresh(
     const payload = connector.id === "manual"
       ? manual
       : dependencies.payloads[connector.id];
-    const result = await connector.read({ payload, now, environment });
+    const result = await connector.read({ payload, now: dependencies.now(), environment });
     if (result.ok) {
       const provenance = connector.id === "manual" && manualFromDisk
         ? MANUAL_PROVENANCE
@@ -686,7 +682,7 @@ async function refresh(
   const persisted = await persistSnapshots(
     report.snapshots,
     dependencies.stateDirectory,
-    now,
+    dependencies.now(),
     manualFromDisk ? manual : undefined
   );
   return { snapshots: persisted.merged, failures };
@@ -726,6 +722,22 @@ export function acquisitionSpecs(claudePoll: boolean): AcquisitionSpec[] {
     kimiSpec(parseKimiPayload),
     openrouterSpec(parseOpenrouterPayload)
   ];
+}
+
+async function findInstallation(dependencies: CliDependencies, agent: AgentId): Promise<AgentInstallation | null> {
+  if (Object.hasOwn(dependencies.detectedAgentInstallations, agent)) {
+    return dependencies.detectedAgentInstallations[agent] ?? null;
+  }
+  return detectAgentInstallation(agent, {
+    environment: dependencies.environment,
+    platform: dependencies.platform,
+    ...(agent === "codex" ? {
+      runCommand: async (executable, args, timeout) => {
+        const command = await execFileRunner(executable, args, timeout);
+        return command.ok ? { ...command, stderr: "" } : command;
+      }
+    } : {})
+  });
 }
 
 /**
@@ -785,21 +797,7 @@ function credentialReader(
           })
     });
     if (provider !== "CODEX" || !result.ok) return result;
-    const installation = Object.prototype.hasOwnProperty.call(
-      dependencies.detectedAgentInstallations,
-      "codex"
-    )
-      ? dependencies.detectedAgentInstallations.codex ?? null
-      : await detectAgentInstallation("codex", {
-          environment: dependencies.environment,
-          platform: dependencies.platform,
-          runCommand: async (executable, argumentsList, timeoutMilliseconds) => {
-            const command = await execFileRunner(executable, argumentsList, timeoutMilliseconds);
-            return command.ok
-              ? { ok: true, stdout: command.stdout, stderr: "" }
-              : command;
-          }
-        });
+    const installation = await findInstallation(dependencies, "codex");
     if (installation === null) return { ok: false, reason: "absent" };
     return {
       ok: true,
@@ -834,13 +832,13 @@ function acquisitionStamp(
  * four states a person cares about, which are "not set up here", "waiting out a
  * backoff", "set up and current" and "set up and something is wrong".
  */
-async function acquisitionStatusRow(
+function acquisitionStatusRow(
   spec: AcquisitionSpec,
   schedule: AcquisitionSchedule,
-  readCredential: (provider: AcquisitionProvider) => Promise<CredentialResult>,
+  credential: CredentialResult | null,
   snapshots: readonly Snapshot[],
   now: string
-): Promise<AcquisitionRow> {
+): AcquisitionRow {
   const entry = schedule[spec.provider];
   const nextAttemptAt = entry?.nextAttemptAt ?? null;
   /* The same sentence the round itself printed. A provider that says something
@@ -848,7 +846,7 @@ async function acquisitionStatusRow(
      quietly contradicts the command a person just ran. */
   const sentence = (outcome: NonNullable<typeof entry>["outcome"]): string =>
     spec.outcomeSentence?.[outcome] ?? ACQUISITION_OUTCOME_SENTENCE[outcome];
-  if (spec.enabled === false) {
+  if (credential === null) {
     return {
       provider: spec.provider,
       detected: false,
@@ -858,7 +856,6 @@ async function acquisitionStatusRow(
       disclosure: spec.disclosure
     };
   }
-  const credential = await readCredential(spec.credentialProvider);
   if (!credential.ok) {
     const absent = credential.reason === "absent";
     return {
@@ -910,33 +907,33 @@ const STATUSLINE_FAILURE_SENTENCE: Readonly<Record<StatuslineFailureStage, strin
   agent_context: "the last status line reading was saved, the agent context file could not be written"
 };
 
-/** The acquisition block doctor prints under the connector block. */
-async function acquisitionDoctorRows(
+async function doctorTables(
   dependencies: CliDependencies,
   snapshots: readonly Snapshot[],
-  now: string
+  environment: Readonly<Record<string, string | undefined>>
 ): Promise<string> {
   const claudePoll = await readClaudePoll(dependencies.stateDirectory);
   const schedule = await readAcquisitionSchedule(dependencies.stateDirectory);
   const readCredential = credentialReader(dependencies);
-  const rows: string[] = [];
+  const checks = [];
   for (const spec of acquisitionSpecs(claudePoll)) {
-    rows.push(acquisitionLine(
-      await acquisitionStatusRow(spec, schedule, readCredential, snapshots, now),
-      snapshots
-    ));
+    const credential = spec.enabled === false ? null : await readCredential(spec.credentialProvider);
+    checks.push({ spec, credential });
   }
   const failedAt = await readRefreshSpawnFailure(dependencies.stateDirectory);
+  const statusline = await readStatuslineFailure(dependencies.stateDirectory);
+  const now = dependencies.now();
+  const rows = checks.map(({ spec, credential }) =>
+    acquisitionLine(acquisitionStatusRow(spec, schedule, credential, snapshots, now), snapshots));
   if (failedAt !== null) {
     rows.push("REFRESH SPAWN FAILED " + failedAt +
       " the background refresh could not be started on this machine");
   }
-  const statusline = await readStatuslineFailure(dependencies.stateDirectory);
   if (statusline !== null) {
     rows.push(["STATUSLINE WRITE FAILED", statusline.at, statusline.stage, statusline.errorClass,
       STATUSLINE_FAILURE_SENTENCE[statusline.stage]].join(" "));
   }
-  return [ACQUISITION_HEADER, ...rows].join(NEWLINE);
+  return [doctorRows(snapshots, environment, now), ACQUISITION_HEADER, ...rows].join(NEWLINE);
 }
 
 /** One row of the refresh report, in the space separated grammar doctor uses. */
@@ -956,6 +953,15 @@ function acquisitionLine(
 
 const ACQUISITION_HEADER = "PROVIDER DETECTED STATUS NEXT NOTE";
 
+interface SetupRefresh {
+  credentials: ReadonlyMap<AcquisitionProvider, CredentialResult>;
+  ready: ReadonlyMap<AcquisitionProvider, Promise<void>>;
+  onCache: (snapshots: readonly Snapshot[], beforeReading?: true) => void;
+  onRow: (row: AcquisitionRow, entry: AcquisitionSchedule[ProviderCode] | undefined) => void;
+  codexOnly: boolean;
+  snapshots?: readonly Snapshot[];
+}
+
 /**
  * Run one round of acquisition and fold what it found into the cache.
  *
@@ -966,10 +972,13 @@ const ACQUISITION_HEADER = "PROVIDER DETECTED STATUS NEXT NOTE";
  * Successful reads replace observations. Expiry and rate limits record
  * availability while preserving the original observation time.
  */
-async function refreshCommand(
-  dependencies: CliDependencies,
-  now: string
-): Promise<CliResult> {
+async function refreshCommand(dependencies: CliDependencies, setup?: SetupRefresh): Promise<CliResult> {
+  // Setup syncs once, after any Codex login has supplied its new reading.
+  const afterRefresh = async (snapshots: readonly Snapshot[]): Promise<string[]> => {
+    if (!setup) return triggerSyncAfterRefresh(dependencies);
+    setup.snapshots = snapshots;
+    return [];
+  };
   const lock = await acquireRefreshLock(dependencies.stateDirectory);
   if (!lock.ok) {
     if (lock.reason === "unavailable") return fail(EXIT_FAILURE, "openlimiter refresh: the refresh did not complete.");
@@ -980,15 +989,19 @@ async function refreshCommand(
   }
   try {
     const claudePoll = await readClaudePoll(dependencies.stateDirectory);
-    const settled = await readSnapshotCache(dependencies.stateDirectory);
+    const settled = await readSnapshotCache(dependencies.stateDirectory, claudePoll, [], Date.parse(dependencies.now()));
+    if (setup && !setup.codexOnly) setup.onCache(settled.ok ? settled.snapshots : [], true);
+    const now = dependencies.now();
     /* No desktop row stands this tool down for Claude: the shared lease and its
        persisted deadline, which both processes honour, decide who asks and
        when, so a desktop that exited is taken over at its deadline. */
-    const specs = acquisitionSpecs(claudePoll).filter((spec) => spec.provider === "CLAUDE" || !desktopHoldsCache(
-      settled.ok ? settled.snapshots.filter((row) => row.provider === spec.provider) : [], now
-    ));
+    const specs = acquisitionSpecs(claudePoll)
+      .filter(spec => !setup?.codexOnly || spec.provider === "CODEX")
+      .filter(spec => spec.provider === "CLAUDE" || !desktopHoldsCache(
+        settled.ok ? settled.snapshots.filter(row => row.provider === spec.provider) : [], now
+      ));
     if (specs.length === 0) {
-      const notices = await triggerSyncAfterRefresh(dependencies, now);
+      const notices = await afterRefresh(settled.ok ? settled.snapshots : []);
       return succeed([
         ACQUISITION_HEADER,
         "SKIPPED the desktop app refreshed this cache inside the last interval",
@@ -997,7 +1010,7 @@ async function refreshCommand(
     }
     /* A round that got this far is proof a refresh can start on this machine. */
     await clearRefreshSpawnFailure(dependencies.stateDirectory);
-    const schedule = await readAcquisitionSchedule(dependencies.stateDirectory);
+    let schedule = await readAcquisitionSchedule(dependencies.stateDirectory);
     /*
      * Each provider's report is written while that provider's shared lease is
      * still held (hotfix 2.1.5 round 2 fix 3): written after the round, a
@@ -1022,30 +1035,74 @@ async function refreshCommand(
         return;
       }
       if (!report.ok) return;
-      await persistAcquiredReport(report, dependencies.stateDirectory, now);
+      await persistAcquiredReport(report, dependencies.stateDirectory, dependencies.now());
+      if (setup) {
+        // The cache honours removals, other accounts and newer desktop readings.
+        const saved = await readSnapshotCache(dependencies.stateDirectory, claudePoll, [], Date.parse(dependencies.now()));
+        if (saved.ok) setup.onCache(saved.snapshots.filter(row => row.provider === report.provider));
+      }
     };
-    const result = await runAcquisition(specs, {
-      stateDirectory: dependencies.stateDirectory ?? resolveStateDirectory(),
-      clock: () => Date.parse(dependencies.now()),
-      transport: dependencies.acquisitionTransport,
-      now,
-      schedule,
-      readCredential: credentialReader(dependencies),
-      stamp: acquisitionStamp,
-      persist
-    });
+    const readCredential: ReturnType<typeof credentialReader> = setup
+      ? async provider => setup.credentials.get(provider) ?? { ok: false, reason: "absent" }
+      : credentialReader(dependencies);
+    const rows: AcquisitionRow[] = [];
+    const started = dependencies.now();
+    const acquire = async (group: AcquisitionSpec[]): Promise<void> => {
+      const result = await runAcquisition(group, {
+        stateDirectory: dependencies.stateDirectory ?? resolveStateDirectory(),
+        clock: () => Date.parse(dependencies.now()),
+        transport: dependencies.acquisitionTransport,
+        now: started,
+        schedule,
+        readCredential,
+        stamp: acquisitionStamp,
+        persist
+      });
+      schedule = result.schedule;
+      rows.push(...result.rows);
+      if (setup) {
+        const login = setup.credentials.get(group[0]!.credentialProvider);
+        for (const row of result.rows) {
+          // A saved deadline can outlive the tool and its login.
+          if (row.status === "waiting" && !login?.ok) continue;
+          const entry = schedule[row.provider];
+          // A pending deadline can hide a refusal. Only the same login still needs replacing.
+          const refused = row.status === "waiting" && entry?.outcome === "unauthorized" &&
+            login?.ok && entry.refusalRevision === credentialRevision(login.credential.secret);
+          setup.onRow(refused ? { ...row, availability: "expired_credentials" } : row, entry);
+        }
+      }
+    };
+    if (!setup) {
+      await acquire(specs);
+    } else {
+      // Only local checks race. Each acquisition finishes under the same lock
+      // before the next provider gets the updated schedule.
+      const pending = new Map(specs.map(spec => [
+        spec.provider, setup.ready.get(spec.credentialProvider)!.then(() => spec)
+      ]));
+      while (pending.size && !lostLock && !dependencies.interruptSignal?.aborted) {
+        const spec = await Promise.race(pending.values());
+        pending.delete(spec.provider);
+        if (dependencies.interruptSignal?.aborted) break;
+        const saved = setup.credentials.get(spec.credentialProvider);
+        // An absent login with no local deadline has nothing to read or clear.
+        if (spec.enabled !== false && !schedule[spec.provider] && !saved?.ok && saved?.reason === "absent") continue;
+        await acquire([spec]);
+      }
+    }
     if (lostLock || !(await lock.stillOwned())) {
       return succeed([
         ACQUISITION_HEADER,
         "SKIPPED this refresh lost its lock before it could write"
       ].join(NEWLINE));
     }
-    await writeAcquisitionSchedule(result.schedule, dependencies.stateDirectory);
-    const merged = await cachedSnapshots(dependencies.stateDirectory);
+    await writeAcquisitionSchedule(schedule, dependencies.stateDirectory);
+    const merged = await cachedSnapshots(dependencies);
     await writeAgentContextSnapshot(
       merged,
       dependencies.stateDirectory,
-      now,
+      dependencies.now(),
       PROVIDER_CODES
     ).catch(() => undefined);
     /*
@@ -1053,10 +1110,10 @@ async function refreshCommand(
      * already runs off the status line's own path (`startRefreshBehind` spawns
      * it detached and never waits), so nothing here can add to a render.
      */
-    const notices = await triggerSyncAfterRefresh(dependencies, now);
+    const notices = await afterRefresh(merged);
     return succeed([
       ACQUISITION_HEADER,
-      ...result.rows.map((row) => acquisitionLine(row, merged)),
+      ...rows.map((row) => acquisitionLine(row, merged)),
       ...notices
     ].join(NEWLINE));
   } catch {
@@ -1076,15 +1133,16 @@ async function refreshCommand(
 async function startRefreshBehind(
   dependencies: CliDependencies,
   snapshots: readonly Snapshot[],
-  now: string
+  selected?: boolean
 ): Promise<void> {
   try {
     const directory = dependencies.stateDirectory ?? resolveStateDirectory();
-    const syncDue = await readSession(directory) !== null && await syncIsDue(directory, now);
+    const syncDue = await readSession(directory) !== null && await syncIsDue(directory, dependencies.now());
+    const claudePoll = selected ?? await readClaudePoll(directory);
     await spawnDetachedRefresh({
       snapshots: syncDue ? [] : snapshots,
-      now,
-      claudePoll: await readClaudePoll(dependencies.stateDirectory),
+      now: dependencies.now(),
+      claudePoll,
       ...(dependencies.stateDirectory === undefined
         ? {}
         : { stateDirectory: dependencies.stateDirectory }),
@@ -1179,26 +1237,25 @@ const help = [
   "",
   "statusline keys: " + STATUSLINE_KEYS.join(", ") + ".",
   "providers keys: " + PROVIDER_KEYS.join(", ") + ".",
-  "terminal hosts: " + TERMINAL_HOST_NAMES.join(", ") + ".",
+  "terminal hosts: " + STATUSLINE_HOSTS.join(", ") + ".",
   "statusline and ingest read JSON from standard input when it is piped in.",
-  "openlimiter with no arguments runs setup: sign in, connect, show bars in.",
+  "openlimiter and openlimiter setup find your tools and show your bars first.",
+  "Choose status lines by number, press Enter for the recommended lines or n for none.",
+  "The shell prompt is optional. Sign in last to sync your bars for free.",
   "login opens the device code sign in; sync uploads one round to the hub when",
   "signed in with sync on. Refresh also syncs unless you run openlimiter sync off.",
   "refresh reads the logins your provider tools already stored on this machine",
   "and asks each provider for its own usage, at most once every 15 minutes, or",
-  "about every 5 minutes for the Claude usage request once it is on. It stands",
-  "down while the desktop app is running. statusline and snapshot start it in",
-  "the background when the cache is older than a minute.",
+  "about every 5 minutes for the Claude usage request once it is on. While the",
+  "desktop app is running it leaves every provider but Claude to it. statusline",
+  "starts it in the background when the cache is older than a minute, and so",
+  "does snapshot --refresh.",
   "Exit codes: 0 success, 1 failure, 2 usage, 3 no bounded quota data."
 ].join("\n");
 
 /**
- * Parse a status line host's payload from standard input and cache it.
- *
- * This is the path that gives the tool something to meter. It performs no
- * network access at all: it validates the JSON the host already wrote to this
- * process. Unusable quota readings leave snapshots null so the caller can
- * fall back to the cache while retaining display metadata from valid JSON.
+ * Keep only this call's input in memory. Even a diagnostic write has to
+ * wait until the host has its line.
  *
  * Which parser runs, and which provenance the reading is stamped with, are
  * decided by the host. Codex names no scripting interface at all (its status
@@ -1207,17 +1264,20 @@ const help = [
  */
 async function ingestStandardInput(
   dependencies: CliDependencies,
-  now: string,
   host: StatuslineHost,
   pollOn: boolean
-): Promise<{ snapshots: Snapshot[] | null; payload: unknown } | null> {
-  if (host === "codex" || host === "shell") return null;
+): Promise<{ incoming: Snapshot[]; payload?: unknown; now: string; error?: unknown }> {
+  if (host === "codex" || host === "shell") return { incoming: [], now: dependencies.now() };
   try {
-    const accountIdBeforePayload = host === "antigravity" ? null : await captureStatuslineAccount(host === "grok" ? "GROK" : "CLAUDE", {
-      environment: dependencies.environment, homeDirectory: dependencies.homeDirectory, platform: dependencies.platform, ...(dependencies.stateDirectory ? { stateDirectory: dependencies.stateDirectory } : {}), now
+    const pollOnly = host === "claude" && pollOn;
+    const accountIdBeforePayload = host === "antigravity" || pollOnly ? null : await captureStatuslineAccount(host === "grok" ? "GROK" : "CLAUDE", {
+      environment: dependencies.environment, homeDirectory: dependencies.homeDirectory, platform: dependencies.platform,
+      ...(dependencies.stateDirectory ? { stateDirectory: dependencies.stateDirectory } : {}), now: dependencies.now()
     });
     const document = parseJsonText(await dependencies.readStandardInput());
-    if (!document.ok) return null;
+    const now = dependencies.now();
+    if (!document.ok) return { incoming: [], now };
+    if (pollOnly) return { incoming: [], payload: document.value, now };
     const accountId = host === "antigravity"
       ? antigravityStatuslineAccount(document.value)
       : accountIdBeforePayload;
@@ -1226,11 +1286,6 @@ async function ingestStandardInput(
       : host === "grok"
         ? parseGrokStatuslinePayload(document.value, now)
         : parseClaudePayload(document.value, now);
-    /* While the direct request is on it is the only source of every Claude
-       row, so Claude's payload writes nothing and draws nothing. */
-    if (host === "claude" && pollOn) {
-      return { snapshots: null, payload: document.value };
-    }
     const provenance = host === "antigravity"
       ? ANTIGRAVITY_STATUSLINE_PROVENANCE
       : host === "grok"
@@ -1246,30 +1301,12 @@ async function ingestStandardInput(
          keeps its last reading, and the next readable payload clears it. */
       const quota = host === "antigravity" ? (document.value as { quota?: unknown } | null)?.quota : undefined;
       if (typeof quota === "object" && quota !== null && !Array.isArray(quota) && Object.keys(quota).length > 0) {
-        await recordStatuslineFailure(dependencies.stateDirectory, now, "ingest", Object.assign(new Error(), { name: "SchemaDriftError" }));
+        return { incoming, payload: document.value, now, error: Object.assign(new Error(), { name: "SchemaDriftError" }) };
       }
-      return { snapshots: null, payload: document.value };
     }
-    /* The render still draws when a write fails, so each failure is kept for
-       doctor by its stage, and the next full success clears it. */
-    let merged: Snapshot[];
-    try {
-      merged = (await mergeSnapshotCache(incoming, dependencies.stateDirectory ?? resolveStateDirectory(), Date.parse(now))).merged;
-    } catch (error) {
-      await recordStatuslineFailure(dependencies.stateDirectory, now, "cache_write", error);
-      const existing = await cachedSnapshots(dependencies.stateDirectory, pollOn);
-      return { snapshots: mergeSnapshots(existing, incoming), payload: document.value };
-    }
-    try {
-      await writeAgentContextSnapshot(merged, dependencies.stateDirectory, now);
-      await clearStatuslineFailure(dependencies.stateDirectory);
-    } catch (error) {
-      await recordStatuslineFailure(dependencies.stateDirectory, now, "agent_context", error);
-    }
-    return { snapshots: merged, payload: document.value };
+    return { incoming, payload: document.value, now };
   } catch (error) {
-    await recordStatuslineFailure(dependencies.stateDirectory, now, "ingest", error);
-    return null;
+    return { incoming: [], now: dependencies.now(), error };
   }
 }
 
@@ -1302,43 +1339,42 @@ async function initCommand(dependencies: CliDependencies): Promise<CliResult> {
 
 async function snapshotCommand(
   dependencies: CliDependencies,
-  argumentsList: readonly string[],
-  now: string
+  argumentsList: readonly string[]
 ): Promise<CliResult> {
   let failures: readonly ProviderFailure[] = [];
   if (argumentsList.includes("--refresh")) {
     try {
-      failures = (await refresh(dependencies, now)).failures;
+      failures = (await refresh(dependencies)).failures;
     } catch {
       return fail(EXIT_FAILURE, "openlimiter snapshot: the cache could not be written.");
     }
   }
-  const cached = await readSnapshotCache(dependencies.stateDirectory);
+  const cached = await readSnapshotCache(dependencies.stateDirectory, undefined, [], Date.parse(dependencies.now()));
   if (!cached.ok && cached.reason !== "missing") {
     await writeAgentContextSnapshot(
       [],
       dependencies.stateDirectory,
-      now,
+      dependencies.now(),
       PROVIDER_CODES
     ).catch(() => undefined);
     return fail(EXIT_FAILURE, "openlimiter snapshot: quota state could not be read.");
   }
   const snapshots = cached.ok ? cached.snapshots : [];
   if (argumentsList.includes("--refresh")) {
-    await startRefreshBehind(dependencies, snapshots, now);
+    await startRefreshBehind(dependencies, snapshots);
   }
   try {
     await writeAgentContextSnapshot(
       snapshots,
       dependencies.stateDirectory,
-      now,
+      dependencies.now(),
       PROVIDER_CODES
     );
   } catch {
     return fail(EXIT_FAILURE, "openlimiter snapshot: agent context could not be written.");
   }
   const stdout = withFailures(
-    renderTable(snapshots, now, dependencies.colorOutput),
+    renderTable(snapshots, dependencies.now(), dependencies.colorOutput),
     failures,
     dependencies.colorOutput
   );
@@ -1352,7 +1388,7 @@ async function snapshotCommand(
 }
 
 async function exportCommand(dependencies: CliDependencies): Promise<CliResult> {
-  const cached = await readSnapshotCache(dependencies.stateDirectory);
+  const cached = await readSnapshotCache(dependencies.stateDirectory, undefined, [], Date.parse(dependencies.now()));
   if (!cached.ok && cached.reason !== "missing") {
     return fail(EXIT_FAILURE, "openlimiter export: quota state could not be read.");
   }
@@ -1389,21 +1425,19 @@ function cacheFailureCategory(
   return cached.dropped === 0 ? null : "VALIDATION_REJECTED";
 }
 
-async function doctorCommand(
-  dependencies: CliDependencies,
-  now: string
-): Promise<CliResult> {
+async function doctorCommand(dependencies: CliDependencies): Promise<CliResult> {
   const environment = await environmentWithLocalMarkers(
     dependencies.environment,
     dependencies.stateDirectory
   );
-  const cached = await readSnapshotCache(dependencies.stateDirectory);
+  const cached = await readSnapshotCache(dependencies.stateDirectory, undefined, [], Date.parse(dependencies.now()));
   const snapshots = cached.ok ? cached.snapshots : [];
   const status = cached.ok ? "ok" : cached.reason;
   const dropped = cached.ok ? cached.dropped : 0;
+  const hooks = await checkInstalledHooks(dependencies, false);
   const lines = [
-    doctorRows(snapshots, environment, now),
-    await acquisitionDoctorRows(dependencies, snapshots, now),
+    await doctorTables(dependencies, snapshots, environment),
+    ...hooks,
     "CACHE " + status + " DROPPED " + String(dropped),
     "SESSION " + SESSION_FILE_NAME
   ];
@@ -1428,8 +1462,7 @@ async function doctorCommand(
  */
 async function ingestCommand(
   dependencies: CliDependencies,
-  argumentsList: readonly string[],
-  now: string
+  argumentsList: readonly string[]
 ): Promise<CliResult> {
   const provider = flagValue(argumentsList, "--provider");
   const inline = flagValue(argumentsList, "--payload");
@@ -1440,6 +1473,7 @@ async function ingestCommand(
     return fail(EXIT_USAGE, "openlimiter ingest: the payload flag needs a value.");
   }
   const text = inline ?? await dependencies.readStandardInput();
+  const now = dependencies.now();
   if (text === null || text.trim() === "") {
     return fail(EXIT_USAGE, "openlimiter ingest: no input was supplied on standard input.");
   }
@@ -1509,75 +1543,57 @@ async function ingestCommand(
  */
 async function statuslineCommand(
   dependencies: CliDependencies,
-  argumentsList: readonly string[],
-  now: string
+  argumentsList: readonly string[]
 ): Promise<CliResult> {
   const hostFlag = flagValue(argumentsList, "--host");
   const host: StatuslineHost = hostFlag !== undefined && isStatuslineHost(hostFlag)
     ? (hostFlag.toLowerCase() as StatuslineHost)
     : "claude";
-  /* One read of the Claude request switch per render. What is ingested, the
-     cache read, the rows ingestion hands back (the unguarded main cache, write
-     failure fallback included) and the weekly hint all follow this one value,
-     so a switch flip while the render runs never draws the source it did not
-     select. */
+  // One switch and one view for the whole render, including unsaved input.
   const directory = dependencies.stateDirectory ?? resolveStateDirectory();
   const pollOn = await readClaudePoll(directory);
-  const ingested = await ingestStandardInput(dependencies, now, host, pollOn);
-  const cached = await cachedSnapshots(dependencies.stateDirectory, pollOn);
-  const snapshots = ingested?.snapshots === null || ingested === null
-    ? cached
-    : mergeSnapshots(cached, ingested.snapshots.filter((row) => claudeRowCounts(row, pollOn)));
-  /*
-   * The refresh that keeps the other providers current starts here and is never
-   * waited for. This render draws whatever the cache already holds, the child
-   * outlives this process, and the next render shows what it found. That is the
-   * whole reason a terminal person needs no background service.
-   */
-  await startRefreshBehind(dependencies, snapshots, now);
-  if (ingested?.snapshots == null) {
-    await writeAgentContextSnapshot(
-      snapshots,
-      dependencies.stateDirectory,
-      now,
-      PROVIDER_CODES
-    ).catch(() => undefined);
-  }
-  const advice = buildAdvice(snapshots, now, PROVIDER_CODES);
-  const stored = await readStatuslineConfig(dependencies.stateDirectory);
-  const config = { ...stored, width: statuslineWidth(stored.width, dependencies.terminalColumns?.() ?? null) };
-  const pollHint = host === "claude"
+  const { incoming, payload, now, error } = await ingestStandardInput(dependencies, host, pollOn);
+  const [cached, stored, disabled, apiSpend] = await Promise.all([
+    readSnapshotCache(directory, pollOn, incoming, Date.parse(now)), readStatuslineConfig(directory),
+    disabledProviders(directory), readApiSpend(directory)
+  ]);
+  const rows = cached.ok ? cached.snapshots : [];
+  const visibility = { ...stored.visibility };
+  // An unreadable list must not blank the line. Uploads refuse it on their own.
+  for (const code of disabled ?? []) visibility[code.toLowerCase()] = false;
+  const config = { ...stored, visibility, width: statuslineWidth(stored.width, dependencies.terminalColumns?.() ?? null) };
+  const providers = statuslineProviders(config);
+  const snapshots = rows.filter(row => providers.includes(row.provider) && windowVisible(row, visibility));
+  const advice = buildAdvice(snapshots, now, PROVIDER_CODES.filter(code => providers.includes(code)));
+  const pollHint = host === "claude" && visibility["7d"] !== false
     ? await claudeWeeklyHint(snapshots, now, directory, pollOn)
     : undefined;
-  if (!config.bars) {
-    return succeed(renderPlainStatusline(
-      advice,
-      snapshots,
-      now,
-      resolveProviderOrder(config.order),
-      config.meters,
-      pollHint,
-      HOST_PROVIDER[host]
-    ));
+  const line = !config.bars
+    ? renderPlainStatusline(advice, snapshots, now, providers, config.meters, pollHint, HOST_PROVIDER[host])
+    : renderStatuslineLayout({
+      advice, snapshots, now, config, apiSpend, host,
+      session: parseStatuslineSession(payload),
+      color: statuslineColor(config.color, dependencies.environment, dependencies.colorOutput, host),
+      wide: statuslineWide(dependencies.environment),
+      unicode: statuslineUnicode(dependencies.environment),
+      ...(pollHint === undefined ? {} : { pollHint })
+    });
+  await dependencies.emit(line);
+
+  // The host can stop us here. No write or refresh decides what it saw.
+  let stage: StatuslineFailureStage = "cache_write";
+  try {
+    if (error) await recordStatuslineFailure(directory, now, "ingest", error);
+    if (incoming.length) await mergeSnapshotCache(incoming, directory, Date.parse(now), "statusline");
+    stage = "agent_context";
+    await writeAgentContextSnapshot(rows, directory, now);
+    if (payload !== undefined && !error) await clearStatuslineFailure(directory);
+  } catch (failure) {
+    // Only a host that sent something can clear this record again.
+    if (payload !== undefined) await recordStatuslineFailure(directory, now, stage, failure);
   }
-  return succeed(renderStatuslineLayout({
-    advice,
-    snapshots,
-    now,
-    config,
-    session: parseStatuslineSession(ingested?.payload),
-    apiSpend: await readApiSpend(dependencies.stateDirectory ?? resolveStateDirectory()),
-    color: statuslineColor(
-      config.color,
-      dependencies.environment,
-      dependencies.colorOutput,
-      host
-    ),
-    wide: statuslineWide(dependencies.environment),
-    unicode: statuslineUnicode(dependencies.environment),
-    host,
-    ...(pollHint === undefined ? {} : { pollHint })
-  }));
+  await startRefreshBehind(dependencies, rows, pollOn);
+  return succeed("");
 }
 
 const agentAliases: Readonly<Record<string, AgentId>> = {
@@ -1600,11 +1616,11 @@ function agentArgument(value: string | undefined): AgentId | null {
 
 async function hookProtocolCommand(
   dependencies: CliDependencies,
-  argumentsList: readonly string[],
-  now: string
+  argumentsList: readonly string[]
 ): Promise<CliResult> {
   const agentFlag = flagValue(argumentsList, "--agent");
   if (agentFlag === undefined) {
+    const now = dependencies.now();
     const hostedTrust = await resolvedHostedTrust(dependencies, now);
     return succeed(await agentContextFromCache(
       dependencies.stateDirectory,
@@ -1652,6 +1668,7 @@ async function hookProtocolCommand(
     }
     const rawInput = await dependencies.readStandardInput(deadline.signal);
     if (deadline.signal.aborted) return fallback();
+    const now = dependencies.now();
     const hostedTrust = await resolvedHostedTrust(dependencies, now, deadline.signal);
     if (deadline.signal.aborted) return fallback();
     const context = await agentContextFromCache(
@@ -1694,19 +1711,14 @@ async function hooksCommand(
     );
   }
   if (action === "status") {
+    const { launcherDirectory, launcherPaths } = await import("./terminal-launcher.js");
+    const installation = await findInstallation(dependencies, agent);
     const status = await readAgentHookStatus(agent, {
-      homeDirectory: dependencies.homeDirectory
+      homeDirectory: dependencies.homeDirectory,
+      environment: dependencies.environment,
+      launcher: launcherPaths(launcherDirectory(dependencies)),
+      agentExecutable: installation?.executable ?? null
     });
-    const hasKnownInstallation = Object.prototype.hasOwnProperty.call(
-      dependencies.detectedAgentInstallations,
-      agent
-    );
-    const installation = hasKnownInstallation
-      ? dependencies.detectedAgentInstallations[agent] ?? null
-      : await detectAgentInstallation(agent, {
-          environment: dependencies.environment,
-          platform: dependencies.platform
-        });
     const gate = AGENT_COMPATIBILITY[agent];
     const compatibility = installation === null
       ? null
@@ -1716,6 +1728,9 @@ async function hooksCommand(
       "agent=" + agent,
       "installed=" + (status.installed ? "yes" : "no"),
       "config=" + location,
+      ...(status.needsRepair ? [`warning=run openlimiter hooks repair ${agent}`] : []),
+      ...(status.earlierPath === undefined ? []
+        : [`warning=an earlier install is still in ${status.earlierPath}, openlimiter hooks uninstall ${agent} removes it`]),
       ...(compatibility === "newer" && gate.minimumTestedVersion !== null
         ? [
             "warning=detected version " + installation!.version +
@@ -1724,14 +1739,36 @@ async function hooksCommand(
         : [])
     ].join("\n"));
   }
+  const result = await updateHook(dependencies, agent, action);
+  const preview = [
+    "agent=" + result.agent,
+    "action=" + result.action,
+    "changed=" + (result.changed ? "yes" : "no"),
+    "config=" + (result.configPath ?? "NONE"),
+    ...(result.earlierPath === undefined ? [] : ["earlier=" + result.earlierPath]),
+    "backup=" + (result.backupPath ?? "NONE"),
+    "version=" + (result.version ?? "NONE")
+  ].join("\n");
+  return result.supported
+    ? succeed(preview)
+    : fail(EXIT_FAILURE, "openlimiter hooks: " + result.message, preview);
+}
+
+async function updateHook(
+  dependencies: CliDependencies, agent: AgentId, action: "install" | "uninstall", repair?: Launcher
+) {
+  const { installLauncher, launcherDirectory, launcherPaths } = await import("./terminal-launcher.js");
+  const directory = launcherDirectory(dependencies);
+  const launcher = repair ?? (action === "install" ? await installLauncher(directory) : launcherPaths(directory));
   const knownInstallation = Object.prototype.hasOwnProperty.call(
     dependencies.detectedAgentInstallations,
     agent
   ) ? dependencies.detectedAgentInstallations[agent] : undefined;
-  const result = await changeAgentHook(agent, action, {
+  return changeAgentHook(agent, action, {
     homeDirectory: dependencies.homeDirectory,
-    openLimiterScript: dependencies.openLimiterScript,
-    nodeExecutable: dependencies.nodeExecutable,
+    openLimiterScript: launcher.entry,
+    nodeExecutable: launcher.node,
+    existingOnly: repair !== undefined,
     environment: dependencies.environment,
     platform: dependencies.platform,
     ...(knownInstallation === undefined
@@ -1745,17 +1782,35 @@ async function hooksCommand(
             agentMtimeMilliseconds: knownInstallation.mtimeMilliseconds
           })
   });
-  const preview = [
-    "agent=" + result.agent,
-    "action=" + result.action,
-    "changed=" + (result.changed ? "yes" : "no"),
-    "config=" + (result.configPath ?? "NONE"),
-    "backup=" + (result.backupPath ?? "NONE"),
-    "version=" + (result.version ?? "NONE")
-  ].join("\n");
-  return result.supported
-    ? succeed(preview)
-    : fail(EXIT_FAILURE, "openlimiter hooks: " + result.message, preview);
+}
+
+async function checkInstalledHooks(dependencies: CliDependencies, repair: boolean, invocation = "openlimiter"): Promise<string[]> {
+  const { installLauncher, launcherDirectory, launcherPaths } = await import("./terminal-launcher.js");
+  const directory = launcherDirectory(dependencies);
+  const launcher = launcherPaths(directory);
+  const { homeDirectory, environment } = dependencies;
+  const messages: string[] = [];
+  let runtime: Launcher | undefined;
+  for (const agent of Object.keys(AGENT_COMPATIBILITY) as AgentId[]) {
+    const gate = AGENT_COMPATIBILITY[agent].launchState;
+    if (gate !== "included" && !(gate === "experimental" && environment["OPENLIMITER_EXPERIMENTAL_OPENCODE"] === "1")) continue;
+    const known = dependencies.detectedAgentInstallations[agent];
+    const status = await readAgentHookStatus(agent, {
+      homeDirectory, environment, launcher, platform: dependencies.platform,
+      ...(known === undefined ? {} : { agentExecutable: known?.executable ?? null })
+    });
+    if (!status.installed) continue;
+    if (repair) {
+      try {
+        runtime ??= await installLauncher(directory);
+        if (!status.needsRepair || (await updateHook(dependencies, agent, "install", runtime)).supported) continue;
+      } catch {
+        // A failed repair must not prevent the remaining status lines from being installed.
+      }
+    } else if (!status.needsRepair) continue;
+    messages.push(`Hook needs repair (${agent}). Run ${invocation} hooks repair ${agent}`);
+  }
+  return messages;
 }
 
 async function explicitStatusCommand(
@@ -1965,31 +2020,10 @@ const terminalUsage = [
   "openlimiter terminal show <segment|provider|window ...>",
   "openlimiter terminal hide <segment|provider|window ...>",
   "",
-  "hosts: " + TERMINAL_HOST_NAMES.join(", ") + "."
+  "hosts: " + STATUSLINE_HOSTS.join(", ") + "."
 ].join("\n");
 
-/** The provider ids this machine has a login or a key for, right now. */
-async function detectedProviderIds(
-  dependencies: CliDependencies
-): Promise<readonly string[]> {
-  const environment = await environmentWithLocalMarkers(
-    dependencies.environment,
-    dependencies.stateDirectory
-  );
-  const detected = new Set<string>(connectors
-    .filter((connector) => connector.detect(environment))
-    .map((connector) => connector.id));
-  const reader = credentialReader(dependencies);
-  for (const provider of ACQUISITION_PROVIDERS) {
-    if ((await reader(provider)).ok) detected.add(provider.toLowerCase());
-  }
-  return [...detected];
-}
-
-function terminalContext(
-  dependencies: CliDependencies,
-  detected: readonly string[]
-): TerminalHostContext {
+function terminalContext(dependencies: CliDependencies, invocation = "openlimiter"): TerminalHostContext {
   return {
     homeDirectory: dependencies.homeDirectory,
     environment: dependencies.environment,
@@ -1997,7 +2031,7 @@ function terminalContext(
       ? {}
       : { stateDirectory: dependencies.stateDirectory }),
     platform: dependencies.platform,
-    detectedProviders: detected,
+    invocation,
     ...(dependencies.launcherTimeoutMilliseconds === undefined
       ? {}
       : { launcherTimeoutMilliseconds: dependencies.launcherTimeoutMilliseconds }),
@@ -2022,11 +2056,18 @@ async function terminalCommand(
   dependencies: CliDependencies,
   argumentsList: readonly string[]
 ): Promise<CliResult> {
+  const { TERMINAL_HOST_NAMES, installHost, uninstallHost, terminalStatusTable, terminalShow, terminalHide } =
+    await import("./terminal.js");
   const action = argumentsList[1];
-  const detected = await detectedProviderIds(dependencies);
-  const context = { ...terminalContext(dependencies, detected), wrap: argumentsList.includes("--wrap") };
+  const context = { ...terminalContext(dependencies), wrap: argumentsList.includes("--wrap") };
   const knownHost = (value: string | undefined): value is string =>
     value !== undefined && TERMINAL_HOST_NAMES.includes(value.toLowerCase());
+  const install = async (host: string): Promise<CliResult> => {
+    const warnings = await checkInstalledHooks(dependencies, true);
+    const result = await installHost(host, context);
+    const message = [result.message, ...warnings].join(NEWLINE);
+    return result.ok ? succeed(message) : fail(EXIT_FAILURE, message);
+  };
 
   if (action === "status") {
     return succeed(await terminalStatusTable(context));
@@ -2050,9 +2091,8 @@ async function terminalCommand(
           TERMINAL_HOST_NAMES.join(", ") + "."
       );
     }
-    const result = action === "install"
-      ? await installHost(host, context)
-      : await uninstallHost(host, context);
+    if (action === "install") return install(host);
+    const result = await uninstallHost(host, context);
     return result.ok ? succeed(result.message) : fail(EXIT_FAILURE, result.message);
   }
 
@@ -2080,11 +2120,10 @@ async function terminalCommand(
       );
     }
     if (knownHost(hostFlag)) {
-      const result = await installHost(hostFlag, context);
-      return result.ok ? succeed(result.message) : fail(EXIT_FAILURE, result.message);
+      return install(hostFlag);
     }
     if (argumentsList.includes("--yes")) {
-      const lines: string[] = [];
+      const lines = await checkInstalledHooks(dependencies, true);
       let allOk = true;
       for (const host of TERMINAL_HOST_NAMES) {
         const result = await installHost(host, context);
@@ -2136,6 +2175,7 @@ async function loginCommand(
   dependencies: CliDependencies,
   argumentsList: readonly string[]
 ): Promise<CliResult> {
+  const { runDeviceLogin, DELIVERY_UNCONFIRMED_SENTENCE } = await import("./hub-auth.js");
   const outcome = await runDeviceLogin({
     environment: dependencies.environment,
     transport: dependencies.hubTransport,
@@ -2170,11 +2210,35 @@ async function loginCommand(
   return fail(EXIT_FAILURE, "openlimiter login: " + outcome.message + ".");
 }
 
-/** Forget the stored session. Nothing on the hub is asked to do anything. */
 async function logoutCommand(dependencies: CliDependencies): Promise<CliResult> {
   const directory = dependencies.stateDirectory ?? resolveStateDirectory();
-  await withSessionLock(directory, owned => deleteSession(directory, owned));
-  return succeed("Signed out.");
+  const session = await withSessionLock(directory, async owned => {
+    const saved = await readSession(directory, owned).catch(() => null);
+    await deleteSession(directory, owned);
+    return saved;
+  });
+  if (!session) return succeed("Signed out.");
+
+  // Release the session lock before waiting for the hub. A new login has its own grant.
+  const request = cliLogoutRequest(dependencies.environment, session.deviceId, session.refreshCredential);
+  if (request) {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 2500);
+    try {
+      const reply = await Promise.race([
+        dependencies.hubTransport(request, controller.signal),
+        new Promise<null>(resolve => controller.signal.addEventListener("abort", () => resolve(null), { once: true }))
+      ]);
+      if (reply?.status === 200 && parseHubJson(reply.body)?.["status"] === "revoked") {
+        return succeed("Signed out.");
+      }
+    } catch {
+      // The session is already gone. Do not print transport errors or credentials.
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+  return succeed("Signed out here. Remove this terminal under Devices: https://openlimiter.com/pro");
 }
 
 /** Print who is signed in, or say plainly that nobody is. */
@@ -2212,7 +2276,7 @@ const SYNC_SAVE_FAILED = "Could not save the sync setting.";
  * is refreshed first, and a hub side revocation ends the session rather than
  * being treated as an ordinary network failure.
  */
-async function syncCommand(dependencies: CliDependencies, now: string, args: readonly string[] = []): Promise<CliResult> {
+async function syncCommand(dependencies: CliDependencies, args: readonly string[] = []): Promise<CliResult> {
   const directory = dependencies.stateDirectory ?? resolveStateDirectory();
   if (args.length !== 0) {
     if (args.length !== 1 || (args[0] !== "on" && args[0] !== "off")) return fail(EXIT_USAGE, "openlimiter sync [on|off]");
@@ -2224,17 +2288,18 @@ async function syncCommand(dependencies: CliDependencies, now: string, args: rea
       return fail(EXIT_FAILURE, SYNC_SAVE_FAILED);
     }
   }
-  return await withSessionLock(directory, owned => syncCommandLocked(dependencies, now, owned));
+  return await withSessionLock(directory, owned => syncCommandLocked(dependencies, owned));
 }
 
-async function syncCommandLocked(dependencies: CliDependencies, now: string, owned: () => Promise<boolean>): Promise<CliResult> {
+async function syncCommandLocked(dependencies: CliDependencies, owned: () => Promise<boolean>): Promise<CliResult> {
+  const { ensureFreshSession, REVOKED_SENTENCE } = await import("./hub-auth.js");
   const directory = dependencies.stateDirectory ?? resolveStateDirectory();
   const session = await readSession(directory, owned);
   const choice = await readSyncConsent(directory);
   if (choice === false) return succeed(SYNC_OFF);
   if (choice === undefined) return fail(EXIT_FAILURE, SYNC_UNKNOWN);
   if (choice === null) return fail(EXIT_FAILURE, SYNC_UNREADABLE);
-  await recordSyncAttempt(directory, now);
+  await recordSyncAttempt(directory, dependencies.now());
   if (session === null) {
     return fail(EXIT_FAILURE, "openlimiter sync: not signed in, run openlimiter login.");
   }
@@ -2242,7 +2307,7 @@ async function syncCommandLocked(dependencies: CliDependencies, now: string, own
     const latest = await readSyncConsent(directory);
     if (latest !== true) return latest;
     if (!await owned() || !await held()) return null;
-    return { renewal: ensureFreshSession(session, now, dependencies.environment, dependencies.hubTransport) };
+    return { renewal: ensureFreshSession(session, dependencies.now(), dependencies.environment, dependencies.hubTransport) };
   });
   if (started === false) return succeed(SYNC_OFF);
   if (!started) return fail(EXIT_FAILURE, started === null ? SYNC_UNREADABLE : SYNC_UNKNOWN);
@@ -2256,26 +2321,35 @@ async function syncCommandLocked(dependencies: CliDependencies, now: string, own
   }
   if (renewal.kind === "renewed") await persistSession(dependencies, renewal.session, () => sessionMatches(directory, session, owned));
   const active = renewal.session;
-  const snapshots = await cachedSnapshots(dependencies.stateDirectory);
+  const snapshots = await cachedSnapshots(dependencies);
   const result = await runSync({
     directory,
     environment: dependencies.environment,
     transport: dependencies.hubTransport,
-    now,
+    now: dependencies.now(),
+    clock: dependencies.now,
     token: active.token,
     deviceId: active.deviceId,
     snapshots,
     sessionOwned: () => sessionMatches(directory, active, owned)
   });
+  const local = "localCredits" in result && result.localCredits ? " Credits without a currency stay on this device." : "";
   if (result.kind === "accepted") {
-    return succeed(
-      "Synced: accepted, tier " + (result.tier ?? "free") + ", rows " + String(result.rows) + "."
-    );
+    const tier = "tier " + (result.tier ?? "free");
+    const skipped = Object.entries(result.skipped ?? {});
+    if (result.rows >= result.sent && skipped.length === 0) {
+      return succeed("Synced: accepted, " + tier + ", rows " + String(result.rows) + "." + local);
+    }
+    // The server gives no reason for a reading that is no newer than the one it holds.
+    const held = result.sent - result.rows - skipped.reduce((sum, [, count]) => sum + count, 0);
+    if (held > 0) skipped.unshift(["already_up_to_date", held]);
+    return succeed("Synced: " + String(result.rows) + " of " + String(result.sent) + " rows stored, " + tier +
+      ". Not stored: " + skipped.map(([reason, count]) => reason.replaceAll("_", " ") + " (" + String(count) + ")").join(", ") + "." + local);
   }
   if (result.kind === "off") return succeed(SYNC_OFF);
   if (result.kind === "unreadable") return fail(EXIT_FAILURE, SYNC_UNREADABLE);
   if (result.kind === "providers_unreadable") return fail(EXIT_FAILURE, PROVIDERS_UNREADABLE);
-  if (result.kind === "nothing_to_sync") return succeed("openlimiter sync: nothing to sync yet.");
+  if (result.kind === "nothing_to_sync") return succeed("openlimiter sync: nothing to sync yet." + local);
   if (result.kind === "revoked") {
     if (await sessionMatches(directory, active, owned)) await deleteSession(directory, owned);
     return fail(EXIT_FAILURE, REVOKED_SENTENCE);
@@ -2292,18 +2366,13 @@ async function syncCommandLocked(dependencies: CliDependencies, now: string, own
 /**
  * Renew and upload behind an acquisition round, when a session exists.
  *
- * Called only from `refreshCommand`, which already runs off the status line's
- * own path (see `startRefreshBehind`): a round started from a status line
- * spawns this whole command detached and never waits on it, so nothing here
+ * A status line starts refresh in the background and never waits, so nothing here
  * can add to the milliseconds a render takes. Report unreadable local choices
  * without failing the refresh or printing a hub error.
  */
-async function triggerSyncAfterRefresh(
-  dependencies: CliDependencies,
-  now: string
-): Promise<string[]> {
+async function triggerSyncAfterRefresh(dependencies: CliDependencies): Promise<string[]> {
   try {
-    const result = await syncCommand(dependencies, now);
+    const result = await syncCommand(dependencies);
     if (result.stderr === SYNC_UNREADABLE || result.stderr === PROVIDERS_UNREADABLE) return [result.stderr];
   } catch {
     /* A refresh that could not sync still refreshed. */
@@ -2313,100 +2382,149 @@ async function triggerSyncAfterRefresh(
 
 /* -------------------------------------------------------------- setup */
 
-const SETUP_SIGN_IN_PROMPT = "Sign in to sync your bars to the hub and your phone (free)";
+const SETUP_TOOLS = [
+  { id: "claude", provider: "CLAUDE", name: "Claude Code" },
+  { id: "codex", provider: "CODEX", name: "Codex" },
+  { id: "gemini", provider: "GEMINI_CLI", name: "Gemini CLI" },
+  { id: "antigravity", provider: "ANTIGRAVITY", name: "Antigravity" },
+  { id: "grok", provider: "GROK", name: "Grok Build" },
+  { id: "kimi", provider: "KIMI", name: "Kimi" },
+  { id: "opencode", provider: "OPENCODE", name: "OpenCode" },
+  { id: "cursor", provider: "CURSOR", name: "Cursor" }
+] as const;
 
-async function promptOrSkip(dependencies: CliDependencies, question: string): Promise<boolean> {
-  if (!dependencies.interactive) return false;
-  const answer = await dependencies.promptChoice?.(question) ?? "";
-  return !answer.trim().toLowerCase().startsWith("s");
+function setupName(provider: ProviderCode): string {
+  if (Object.hasOwn(LOGIN_TOOL_NAMES, provider)) return LOGIN_TOOL_NAMES[provider as keyof typeof LOGIN_TOOL_NAMES];
+  return SETUP_TOOLS.find(tool => tool.provider === provider)?.name ??
+    (provider === "MANUAL" ? "Manual" : "OpenRouter");
 }
 
-/** Step one: sign in, or say plainly why this machine did not. */
-async function setupSignInStep(dependencies: CliDependencies): Promise<string[]> {
-  const lines: string[] = ["1. Sign in", SETUP_SIGN_IN_PROMPT];
-  lines.forEach(dependencies.emit);
-  const add = (line: string): void => {
-    lines.push(line);
-    dependencies.emit(line);
-  };
-  const existing = await readSession(dependencies.stateDirectory);
-  if (existing !== null) {
-    add("Already signed in as " + existing.accountLabel + ".");
-    return lines;
-  }
-  if (!hubConfigured(dependencies.environment)) {
-    add("Skipped: the hub is not configured on this build.");
-    return lines;
-  }
-  const proceed = await promptOrSkip(dependencies, "Enter to sign in, S to skip: ");
-  if (!proceed) {
-    add("Skipped.");
-    return lines;
-  }
-  const outcome = await runDeviceLogin({
-    environment: dependencies.environment,
-    transport: dependencies.hubTransport,
-    sleep: dependencies.sleep,
-    emit: dependencies.emit,
-    ...(dependencies.interruptSignal === undefined ? {} : { interruptSignal: dependencies.interruptSignal }),
-    openBrowser: dependencies.openBrowser,
-    open: false,
-    storeSession: async (session) => await persistLoginSession(dependencies, session)
+function setupDuration(seconds: number): string {
+  return compactResetDuration(seconds).replace(/([dh])(?=\d)/u, "$1 ");
+}
+
+function setupBlock(provider: ProviderCode, snapshots: Snapshot[], dependencies: CliDependencies): string {
+  const { environment, platform } = dependencies;
+  const now = dependencies.now();
+  const color = supportsColor(environment, dependencies.colorOutput) && statuslineColor("auto", environment, true);
+  const unicode = supportsEighthBlocks(environment, color, platform) && statuslineUnicode(environment);
+  const rows = orderSnapshots(snapshots, now).map(({ snapshot, state }) => {
+    const { meter, accountId, accountLabel, resetAt, usedAmount, limitAmount, currency, unit, value } = snapshot;
+    const label = providerMeterLabel(provider, meter) ??
+      (meter === "FIVE_HOUR" ? "5 hour limit" : windowName(meter, provider));
+    const money = usedAmount !== undefined && limitAmount !== undefined && currency !== undefined;
+    const balance = isBalanceSnapshot(snapshot) || snapshot.kind === "money_balance";
+    let text = "";
+    let bar = "";
+    const notes: string[] = [];
+    if (resetPassed(snapshot, now)) {
+      text = "reset passed";
+    } else if (snapshot.availability !== undefined) {
+      text = availabilityText(snapshot, now);
+    } else if (state === "unknown" || snapshot.kind === "runtime_info" ||
+      (!hasUsageWindow(snapshot) && !money && !balance)) {
+      text = "unknown";
+    } else {
+      const amount = (n: number) => (currency === "CNY" ? "CNY " : "$") + floorFixed(n, 2);
+      if (money) {
+        text = balance ? amount(Math.max(0, limitAmount - usedAmount)) : amount(usedAmount) + " of " + amount(limitAmount);
+      } else if (balance && unit === "CREDITS" && (currency !== undefined || provider === "OPENROUTER")) {
+        text = amount(value);
+      } else if (balance || unit !== "PERCENT" || snapshot.kind === "spend") {
+        text = unit === "PERCENT" ? "unknown" : String(value) + " " + unit.toLowerCase();
+      } else {
+        bar = tenBlockBar(value, unicode).slice(1, -1);
+        if (color) bar = paintBand(bar, value, state, statuslineWide(environment));
+        text = Math.round(value) + "%";
+      }
+      if (state === "stale") {
+        notes.push("stale, " + setupDuration(Math.floor((Date.parse(now) - Date.parse(snapshot.observedAt)) / 1000)) + " ago");
+      }
+      if (resetAt) notes.push("resets in " + setupDuration(Math.ceil((Date.parse(resetAt) - Date.parse(now)) / 1000)));
+    }
+    return { label, accountId, accountLabel, bar, text, notes };
   });
-  if (outcome.kind === "signed_in" || outcome.kind === "delivery_refused") {
-    add(outcome.kind === "signed_in" && outcome.deliveryConfirmed
-      ? "Signed in as " + outcome.session.accountLabel + "."
-      : DELIVERY_UNCONFIRMED_SENTENCE);
-  } else if (outcome.kind === "cancelled") {
-    add("Cancelled.");
-  } else if (outcome.kind === "storage_error") {
-    add(outcome.message);
-  } else {
-    add("Could not sign in this time. Run openlimiter login later.");
+  const accounts = [...new Set(rows.map(row => row.accountId))];
+  const indent = accounts.length > 1 ? "    " : "  ";
+  const width = Math.max(...rows.map(row => row.label.length));
+  const percentWidth = Math.max(...rows.map(row => row.bar ? row.text.length : 0));
+  const lines = [setupName(provider)];
+  for (const [index, row] of rows.entries()) {
+    if (accounts.length > 1 && (!index || rows[index - 1]!.accountId !== row.accountId)) {
+      // Use the same public labels and numbered fallback as the account list.
+      const label = row.accountLabel?.trim();
+      lines.push("  " + (label && label !== row.accountId && label !== "default" && !label.includes("@")
+        ? label : "Account " + (accounts.indexOf(row.accountId) + 1)));
+    }
+    const prefix = indent + row.label.padEnd(width) + "  ";
+    let line = prefix + (row.bar ? row.bar + "  " + row.text.padStart(percentWidth) : row.text);
+    let cells = prefix.length + (row.bar ? 12 + percentWidth : row.text.length);
+    for (const [i, note] of row.notes.entries()) {
+      if (cells + 2 + note.length > 80) {
+        lines.push(line);
+        line = indent + note;
+        cells = line.length;
+      } else {
+        line += (i ? ", " : "  ") + note;
+        cells += 2 + note.length;
+      }
+    }
+    lines.push(line);
   }
-  return lines;
+  return lines.join(NEWLINE);
 }
 
-/** Which acquisition provider reads this agent's own login, when one exists. */
-const AGENT_CREDENTIAL_PROVIDER: Readonly<Partial<Record<AgentId, AcquisitionProvider>>> = {
-  claude: "CLAUDE",
-  codex: "CODEX",
-  cursor: "CURSOR",
-  gemini: "GEMINI_CLI",
-  grok: "GROK",
-  kimi: "KIMI"
-};
-
-/**
- * Agents whose device style sign in is untested on this build (decision D5):
- * shown as "verified on install" instead of a plain install nudge, and never
- * offered an interactive sign in of their own.
- */
-const UNVERIFIED_DEVICE_LOGIN_AGENTS: ReadonlySet<AgentId> = new Set(["grok", "kimi"]);
-
-type ConnectRowState = "use_current_login" | "sign_in" | "install" | "verified_on_install" | "status_line";
-
-const CONNECT_ROW_LABEL: Readonly<Record<ConnectRowState, string>> = {
-  use_current_login: "use current login",
-  sign_in: "sign in",
-  install: "install",
-  verified_on_install: "verified on install",
-  status_line: "reads its status line, wire it in step 3"
-};
-
-async function connectRowState(
-  agent: AgentId,
-  installed: AgentInstallation | null,
-  readCredential: (provider: AcquisitionProvider) => Promise<CredentialResult>
-): Promise<ConnectRowState> {
-  if (agent === "antigravity") return "status_line";
-  if (installed === null) {
-    return UNVERIFIED_DEVICE_LOGIN_AGENTS.has(agent) ? "verified_on_install" : "install";
+async function answer(dependencies: CliDependencies, question: string): Promise<string | null> {
+  if (!dependencies.interactive || !dependencies.promptChoice || dependencies.interruptSignal?.aborted) return null;
+  let input: string | null;
+  try {
+    input = await dependencies.promptChoice(question);
+  } catch {
+    input = null;
   }
-  const provider = AGENT_CREDENTIAL_PROVIDER[agent];
-  if (provider === undefined) return "sign_in";
-  const credential = await readCredential(provider);
-  return credential.ok ? "use_current_login" : "sign_in";
+  if (typeof input !== "string" || dependencies.interruptSignal?.aborted) {
+    dependencies.interactive = false;
+    return null;
+  }
+  return input === "" ? "" : input.trim().toLowerCase() || null;
+}
+
+async function confirm(dependencies: CliDependencies, question: string): Promise<boolean> {
+  const choice = await answer(dependencies, question + " Enter for yes, n for no: ");
+  return choice === "" || choice === "y" || choice === "yes";
+}
+
+async function setupSignIn(dependencies: CliDependencies, refreshed: boolean, again: string): Promise<void> {
+  let existing = await readSession(dependencies.stateDirectory);
+  if (refreshed && existing) {
+    for (const notice of await triggerSyncAfterRefresh(dependencies)) dependencies.emit(notice);
+    existing = await readSession(dependencies.stateDirectory);
+  }
+  if (dependencies.interruptSignal?.aborted || !hubConfigured(dependencies.environment)) return;
+  if (existing) {
+    dependencies.emit("Already signed in as " + existing.accountLabel + ".");
+    return;
+  }
+  if (!dependencies.interactive) {
+    dependencies.emit(`To sync your bars, run ${again} login.`);
+    return;
+  }
+  dependencies.emit("Sync uploads usage, reset times, balances, API spending and key labels to show the same bars on your phone and other computers for free.");
+  if (!await confirm(dependencies, "Sign in to OpenLimiter?")) return;
+  const login = await loginCommand(dependencies, ["login"]);
+  if (dependencies.interruptSignal?.aborted) return;
+  if (login.exitCode !== EXIT_OK) {
+    dependencies.emit(`Could not confirm sign in. Run ${again} login to try again.`);
+    return;
+  }
+  dependencies.emit(login.stdout.split(NEWLINE)[0]!);
+  const sync = await syncCommand(dependencies);
+  if (sync.exitCode === EXIT_OK) {
+    dependencies.emit(sync.stdout.startsWith("Synced: accepted") ? "Synced your bars." : sync.stdout.replace("openlimiter sync", `${again} sync`));
+  } else {
+    dependencies.emit([SYNC_UNKNOWN, SYNC_UNREADABLE, PROVIDERS_UNREADABLE].includes(sync.stderr)
+      ? sync.stderr.replace("openlimiter sync", `${again} sync`) : `Could not sync your bars. Run ${again} sync to try again.`);
+  }
 }
 
 function codexFailureSentence(reason: DeviceLoginFailure): string {
@@ -2428,7 +2546,7 @@ function codexFailureSentence(reason: DeviceLoginFailure): string {
 async function runCodexDeviceSignIn(
   dependencies: CliDependencies,
   installed: AgentInstallation
-): Promise<string> {
+): Promise<string | null> {
   if (!codexVersionIsSupported(installed.version)) {
     return "Codex: " + codexFailureSentence("too_old") + ".";
   }
@@ -2439,7 +2557,7 @@ async function runCodexDeviceSignIn(
   const runner = dependencies.codexDeviceLoginRunnerFactory(installed.executable);
   let started;
   try {
-    started = await startCodexDeviceLogin(runner, home, Date.now());
+    started = await startCodexDeviceLogin(runner, home, Date.now(), dependencies.interruptSignal);
   } catch (error) {
     const reason = error instanceof DeviceLoginError ? error.reason : "spawn";
     return "Codex: " + codexFailureSentence(reason) + ".";
@@ -2449,17 +2567,16 @@ async function runCodexDeviceSignIn(
   dependencies.emit("Codex at: " + start.verificationUrl);
   const deadline = Date.now() + LOGIN_TIMEOUT_MILLISECONDS;
   for (;;) {
-    if (isAborted(dependencies.interruptSignal)) {
+    if (dependencies.interruptSignal?.aborted) {
       session.cancel();
       return "Codex: sign in cancelled.";
     }
     const state = await session.state(Date.now());
     if (state.kind === "complete") {
-      if (!(await registerManagedCodexAccount(stateDirectory, sessionId, dependencies.now())) ||
-          !(await credentialReader(dependencies)("CODEX")).ok) {
+      if (!(await registerManagedCodexAccount(stateDirectory, sessionId, dependencies.now()))) {
         return "Codex: " + codexFailureSentence("storage") + ".";
       }
-      return "Codex: signed in.";
+      return null;
     }
     if (state.kind === "cancelled") return "Codex: sign in cancelled.";
     if (state.kind === "timed_out") return "Codex: sign in timed out.";
@@ -2474,143 +2591,304 @@ async function runCodexDeviceSignIn(
   }
 }
 
-/** Step two: detect installed agent CLIs and their logins, one row each. */
-async function setupConnectStep(dependencies: CliDependencies): Promise<string[]> {
-  const lines: string[] = ["2. Connect"];
-  dependencies.emit(lines[0]!);
-  const add = (line: string): void => {
-    lines.push(line);
-    dependencies.emit(line);
+function hostName(host: StatuslineHost): string {
+  return host === "shell" ? "Shell prompt" : SETUP_TOOLS.find(tool => tool.id === host)!.name;
+}
+
+async function chooseLines(
+  dependencies: CliDependencies,
+  choices: StatuslineHost[],
+  foreign: ReadonlySet<StatuslineHost>,
+  again: string
+): Promise<StatuslineHost[]> {
+  if (!choices.length || dependencies.interruptSignal?.aborted) return [];
+  if (!dependencies.interactive) {
+    if (choices.includes("shell")) dependencies.emit(`For bars in every terminal, run ${again} terminal install shell.`);
+    return [];
+  }
+  const recommended = choices.filter(host => host !== "shell");
+  dependencies.emit("Where should the bars appear?");
+  for (const [index, host] of choices.entries()) {
+    const change = host === "shell" ? " in every terminal you open."
+      : host === "codex" ? " status line with built in 5h and weekly limits, context, model and folder."
+      : " status line with usage bars.";
+    const replacement = foreign.has(host)
+      ? ` This saves and replaces your line. Restore it with ${again} terminal uninstall ${host}.`
+      : "";
+    dependencies.emit(`${index + 1}. ${hostName(host)}${change}${replacement}`);
+  }
+  const prompt = recommended.length ? "Enter for recommended lines (" +
+    recommended.map(host => choices.indexOf(host) + 1).join(" ") + "), numbers separated by spaces to choose, n for none: "
+    : "Enter or n for none, 1 for the shell prompt: ";
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const input = await answer(dependencies, prompt);
+    if (input === null || input === "n") return [];
+    if (input === "") return recommended;
+    const numbers = input.split(/\s+/u);
+    if (numbers.every(value => /^[1-9]\d*$/u.test(value) && Number(value) <= choices.length)) {
+      return choices.filter((_, index) => numbers.includes(String(index + 1)));
+    }
+  }
+  return [];
+}
+
+async function setupLines(
+  dependencies: CliDependencies, context: TerminalHostContext,
+  active: Set<StatuslineHost>, choices: StatuslineHost[], foreign: Set<StatuslineHost>
+): Promise<void> {
+  const { ANTIGRAVITY_CANNOT_RUN, WINDOWS_PERCENT_PATH, installHost, repairWindowsCommand } = await import("./terminal.js");
+  const { installLauncher, launcherDirectory } = await import("./terminal-launcher.js");
+  if (dependencies.interruptSignal?.aborted) return;
+  const again = context.invocation ?? "openlimiter";
+  for (const warning of await checkInstalledHooks(dependencies, true, again)) dependencies.emit(warning);
+  if (dependencies.interruptSignal?.aborted) return;
+  if ([...active].some(host => host !== "codex")) {
+    await installLauncher(launcherDirectory(context));
+  }
+  const selected = await chooseLines(dependencies, choices, foreign, again);
+  for (const host of [...active, ...selected]) {
+    if (dependencies.interruptSignal?.aborted) return;
+    const update = active.has(host);
+    const result = !update || host === "shell" ? await installHost(host, context)
+      : host === "codex" ? null : await repairWindowsCommand(host, context);
+    if (!result) continue;
+    if (!result.ok) {
+      active.delete(host);
+      dependencies.emit(result.message === ANTIGRAVITY_CANNOT_RUN || result.message === WINDOWS_PERCENT_PATH ? result.message
+        : `Could not update ${hostName(host)}. Run ${again} terminal install ${host} for details.`);
+    } else if (result.message.startsWith("Skipped ")) {
+      active.delete(host);
+      dependencies.emit(result.message);
+    } else {
+      active.add(host);
+      if (update && host !== "shell") dependencies.emit(`Updated the ${hostName(host)} status line.`);
+    }
+  }
+}
+
+async function setupCommand(dependencies: CliDependencies): Promise<CliResult> {
+  const { emit, interruptSignal } = dependencies;
+  const done = succeed("");
+  if (interruptSignal?.aborted) return done;
+  // npx leaves no openlimiter command behind, and PowerShell may refuse npx and npm by their bare names.
+  const viaNpx = dependencies.environment["npm_command"] === "exec";
+  const script = dependencies.platform === "win32" ? ".cmd" : "";
+  const again = viaNpx ? `npx${script} openlimiter@latest` : "openlimiter";
+  const installations: Partial<Record<AgentId, AgentInstallation | null>> = {};
+  const probes = new Map<AgentId, Promise<void>>();
+  for (const { id } of SETUP_TOOLS) {
+    // Cursor is a desktop session. It has no executable probe.
+    if (id === "cursor") installations[id] = dependencies.detectedAgentInstallations.cursor ?? null;
+    else probes.set(id, findInstallation(dependencies, id).catch(() => null).then(found => {
+      installations[id] = found;
+    }));
+  }
+  const local = { ...dependencies, detectedAgentInstallations: installations };
+  const read = credentialReader(local);
+  const credentials = new Map<AcquisitionProvider, CredentialResult>();
+  const ready = new Map<AcquisitionProvider, Promise<void>>();
+  for (const provider of ACQUISITION_PROVIDERS) {
+    if (provider === "ANTIGRAVITY") continue;
+    // Only Codex needs its own trusted executable to use the login.
+    const login = provider === "CODEX" ? probes.get("codex")!.then(() => read(provider)) : read(provider);
+    ready.set(provider, login.then(
+      result => { credentials.set(provider, result); },
+      () => { credentials.set(provider, { ok: false, reason: "unreadable" }); }
+    ));
+  }
+
+  const list = new Intl.ListFormat("en");
+  const printed = new Set<ProviderCode>();
+  const firstCache = Promise.withResolvers<readonly Snapshot[]>();
+  const isPresent = ({ id, provider }: typeof SETUP_TOOLS[number]) => {
+    const login = provider === "OPENCODE" ? undefined : credentials.get(provider);
+    return installations[id] || (login && (login.ok || !["absent", "keychain_not_read"].includes(login.reason)));
   };
-  const environment = await environmentWithLocalMarkers(
-    dependencies.environment,
-    dependencies.stateDirectory
-  );
-  const readCredential = credentialReader(dependencies);
-  let codexInstalled: AgentInstallation | null = null;
-  let codexNeedsSignIn = false;
-  for (const agent of CONNECT_AGENT_IDS) {
-    const installed = Object.prototype.hasOwnProperty.call(dependencies.detectedAgentInstallations, agent)
-      ? dependencies.detectedAgentInstallations[agent] ?? null
-      : await detectAgentInstallation(agent, {
-        environment,
-        platform: dependencies.platform
-      });
-    const state = await connectRowState(agent, installed, readCredential);
-    add(agent + ": " + CONNECT_ROW_LABEL[state]);
-    if (agent === "codex") {
-      codexInstalled = installed;
-      codexNeedsSignIn = state === "sign_in";
+  const show = (cache: readonly Snapshot[], beforeReading?: true): void => {
+    const visible = cache.filter(row => row.meter !== "ACQUISITION" && providerMeterVisible(row.provider, row.meter));
+    for (const [provider, snapshots] of Map.groupBy(visible, row => row.provider)) {
+      if (interruptSignal?.aborted || printed.has(provider)) continue;
+      // A tool prints once, so an old reading waits for the new one.
+      if (beforeReading && snapshots.some(row => freshness(row.observedAt, row.expiresAt, local.now()) === "stale")) continue;
+      // A past CLI request alone cannot establish that a tool is still here.
+      if (snapshots.every(row => row.writer === "cli") && !(provider === "OPENROUTER" && credentials.get(provider)?.ok) &&
+          !SETUP_TOOLS.some(tool => tool.provider === provider && isPresent(tool))) continue;
+      emit(setupBlock(provider, snapshots, local));
+      printed.add(provider);
+    }
+  };
+  const scan = Promise.all([firstCache.promise, ...probes.values(), ...ready.values()]).then(([cache]) => {
+    // Include saved CLI readings whose tool was still being detected on the first pass.
+    show(cache, true);
+    const present = SETUP_TOOLS.filter(isPresent);
+    const found: string[] = present.filter(tool => !printed.has(tool.provider)).map(tool => tool.name);
+    if (credentials.get("OPENROUTER")?.ok && !printed.has("OPENROUTER")) found.push("OpenRouter");
+    if (found.length && !interruptSignal?.aborted) emit("Found " + new Intl.ListFormat("en-GB").format(found) + ".");
+    return present;
+  });
+  const rows = new Map<ProviderCode, AcquisitionRow>();
+  const onRow: SetupRefresh["onRow"] = (row, entry) => {
+    rows.set(row.provider, row);
+    if (interruptSignal?.aborted || row.status === "off" || row.status === "not_detected" || row.status === "read") return;
+    const name = setupName(row.provider);
+    if (row.availability === "expired_credentials") {
+      emit(name + " needs a new login.");
+      return;
+    }
+    if (!entry || entry.outcome === "ok") {
+      if (row.status === "waiting" && !printed.has(row.provider)) emit(name + " is waiting for the next update.");
+      return;
+    }
+    const reason = entry.outcome === "save_failed" ? " could not save the reading on this machine."
+      : entry.outcome === "rate_limited" ? " asked us to wait."
+      : entry.outcome === "transport" || entry.outcome === "remote_error" ? " did not answer."
+      : " could not provide usage this time.";
+    // Never round a vendor's wait down to an earlier retry.
+    const delay = (Date.parse(entry.nextAttemptAt) - Date.parse(local.now())) / 1000;
+    const unit = delay >= 86400 ? 3600 : delay >= 60 ? 60 : 1;
+    const wait = delay > 0 ? " in " + setupDuration(Math.ceil(delay / unit) * unit) : "";
+    emit(`${name}${reason} Run ${again} refresh${wait}.`);
+  };
+  let refreshed = false;
+  const collect = async (codexOnly = false): Promise<void> => {
+    const onCache: SetupRefresh["onCache"] = (cache, beforeReading) => {
+      show(codexOnly ? cache.filter(row => row.provider === "CODEX") : cache, beforeReading);
+      firstCache.resolve(cache);
+    };
+    const refresh: SetupRefresh = { credentials, ready, codexOnly, onRow, onCache };
+    const result = await refreshCommand(local, refresh);
+    if (interruptSignal?.aborted) return;
+    refreshed ||= refresh.snapshots !== undefined;
+    if (result.exitCode !== EXIT_OK) emit(`Could not update usage. Run ${again} refresh to try again.`);
+    onCache(refresh.snapshots ?? await cachedSnapshots(local));
+  };
+  await collect();
+  if (interruptSignal?.aborted) return done;
+  const present = await scan;
+  const { hostStatus, STATUS_WIRED, STATUS_OWN_LINE_FOUND } = await import("./terminal.js");
+  const context = terminalContext(local, again);
+  const active = new Set<StatuslineHost>();
+  const foreign = new Set<StatuslineHost>();
+  const choices: StatuslineHost[] = [];
+  for (const host of STATUSLINE_HOSTS) {
+    if (interruptSignal?.aborted) return done;
+    const status = await hostStatus(host, context);
+    if (status === STATUS_WIRED) active.add(host);
+    else if (host === "shell" || installations[host]) {
+      choices.push(host);
+      if (status === STATUS_OWN_LINE_FOUND) foreign.add(host);
     }
   }
-  if (codexNeedsSignIn && codexInstalled !== null) {
-    const proceed = await promptOrSkip(
-      dependencies,
-      "Codex has no login yet. Sign in now? Enter to start, S to skip: "
-    );
-    if (proceed) add(await runCodexDeviceSignIn(dependencies, codexInstalled));
-  } else {
-    await promptOrSkip(dependencies, "Enter to accept: ");
+
+  if (!present.length && !credentials.get("OPENROUTER")?.ok && !printed.size) {
+    await setupLines(local, context, active, [], foreign);
+    emit("No AI tools found on this computer (" + list.format(SETUP_TOOLS.map(tool => tool.name)) + ").");
+    emit(`Install or sign in to one, then run ${again} again.`);
+    emit("You can also add a key for API balances in the desktop app.");
+    return done;
   }
-  return lines;
-}
-
-const CONNECT_AGENT_IDS: readonly AgentId[] = [
-  "claude",
-  "codex",
-  "gemini",
-  "antigravity",
-  "grok",
-  "kimi",
-  "opencode"
-];
-
-/** Step three: show the checklist and install each host the person selects. */
-async function setupShowBarsStep(dependencies: CliDependencies): Promise<string[]> {
-  const result = await terminalCommand(dependencies, ["terminal"]);
-  const lines = ["3. Show bars in", result.stdout];
-  lines.forEach(dependencies.emit);
-  const detected = await detectedProviderIds(dependencies);
-  const context = terminalContext(dependencies, detected);
-  for (const host of TERMINAL_HOST_NAMES) {
-    if (host !== "codex" && await hostStatus(host, context) === "Wired") {
-      await installLauncher(context.stateDirectory ?? path.join(context.homeDirectory, ".openlimiter"));
-      // Rewrite the managed prompt block so an old hook picks up hook fixes.
-      const shell = host === "shell" ? await installHost("shell", context) : null;
-      const repaired = host !== "shell" ? await repairWindowsCommand(host as "claude" | "antigravity" | "grok", context)
-        : shell?.ok === false ? shell : null;
-      const line = host + ": " + (repaired?.message ?? "already wired, status line runtime updated.");
-      lines.push(line);
-      dependencies.emit(line);
-      continue;
+  let codexLogin = false;
+  for (const { id, provider, name } of present) {
+    const row = rows.get(provider);
+    const hasBars = printed.has(provider);
+    const install = isStatuslineHost(id) && choices.includes(id);
+    const command = `${again} terminal install ${id}`;
+    let step = "";
+    const statusLine = id === "antigravity" ||
+      id === "claude" && (row ? row.status === "off" : !await readClaudePoll(local.stateDirectory));
+    if (statusLine) {
+      if (install || !hasBars) {
+        const action = install && local.interactive ? "Install it below, then " : `Run ${command}, then `;
+        step = `${name} gets its bar from its status line. ` +
+          (isStatuslineHost(id) && active.has(id) ? "Send" : action + "send") + " your next message or type /usage.";
+      }
+    } else if (provider === "OPENCODE") {
+      if (!hasBars) step = "OpenCode bars appear when the OpenLimiter desktop app runs on this computer. Get it at https://openlimiter.com/download";
+    } else {
+      const credential = credentials.get(provider);
+      if (credential && !credential.ok && (credential.reason === "unreadable" || credential.reason === "invalid")) {
+        step = `Could not read the ${name} login. Run ${again} doctor.`;
+      } else if (!credential?.ok || row?.availability === "expired_credentials" || row?.status === "not_detected") {
+        codexLogin ||= id === "codex";
+        step = id === "codex" || id === "grok" || id === "kimi"
+          ? `For ${name}, run ${id} login.` : `Open ${name} and sign in.`;
+      }
+      if (install && !local.interactive) step += step ? ` Then run ${command}.` : `For bars in ${name}, run ${command}.`;
     }
-    if (await promptOrSkip(dependencies, host + ": Enter to install, S to skip: ")) {
-      const installed = await terminalCommand(dependencies, ["terminal", "install", host]);
-      lines.push(installed.stdout || installed.stderr);
-      dependencies.emit(lines[lines.length - 1]!);
+    if (step) emit(step);
+  }
+  const missing = SETUP_TOOLS.filter(tool => !present.includes(tool) && !printed.has(tool.provider));
+  if (missing.length) emit("Not on this computer: " + missing.map(tool => tool.name).join(", ") + ".");
+
+  if (codexLogin && installations.codex && await confirm(local, "Sign in to Codex now?")) {
+    const failure = await runCodexDeviceSignIn(local, installations.codex);
+    if (interruptSignal?.aborted) return done;
+    if (failure) emit(failure);
+    else {
+      const credential = await read("CODEX");
+      if (!credential.ok) emit("Codex: " + codexFailureSentence("storage") + ".");
+      else {
+        emit("Codex: signed in.");
+        credentials.set("CODEX", credential);
+        await collect(true);
+        if (!printed.has("CODEX")) emit(`Codex has no bars yet. Run ${again} refresh to try again.`);
+      }
     }
   }
-  return lines;
-}
-
-/**
- * The three step first run: sign in, connect, show bars in, then the bars
- * themselves, once.
- */
-async function setupCommand(dependencies: CliDependencies, now: string): Promise<CliResult> {
-  await setupSignInStep(dependencies);
-  await setupConnectStep(dependencies);
-  const collected = await refreshCommand(dependencies, now);
-  if (collected.exitCode !== 0 && collected.stderr !== "") dependencies.emit(collected.stderr);
-  await setupShowBarsStep(dependencies);
-  const snapshots = await cachedSnapshots(dependencies.stateDirectory);
-  dependencies.emit(renderTable(snapshots, now, dependencies.colorOutput));
-  return succeed("");
+  if (interruptSignal?.aborted) return done;
+  await setupLines(local, context, active, choices, foreign);
+  if (interruptSignal?.aborted) return done;
+  await setupSignIn(local, refreshed, again);
+  if (interruptSignal?.aborted) return done;
+  const locations = [...active].map(host => host === "shell" ? "your shell prompt" : hostName(host));
+  const summary = locations.length ? "Bars are set up in " + list.format(locations) + "."
+    : printed.size ? "Your bars are shown above." : "No bars yet.";
+  emit(`${summary} Run ${again} to check again.` +
+    (viaNpx ? ` To use openlimiter as a command, run npm${script} install -g openlimiter.` : ""));
+  return done;
 }
 
 export async function runCli(
   argumentsList: readonly string[],
   overrides: Partial<CliDependencies> = {}
 ): Promise<CliResult> {
-  const setupOutput: string[] = [];
+  const capturedOutput: string[] = [];
   const hasOutputSink = overrides.emit !== undefined;
   const interactive = overrides.interactive ?? overrides.promptChoice !== undefined;
   const dependencies = {
     ...defaults(),
     ...overrides,
-    interactive,
-    ...(hasOutputSink ? {} : { emit: (line: string) => setupOutput.push(line) })
+    interactive: interactive && !(overrides.environment ?? process.env)["CI"],
+    ...(hasOutputSink ? {} : { emit: (line: string) => capturedOutput.push(line) })
   };
   const command = argumentsList[0] ?? "setup";
-  const now = dependencies.now();
   try {
-    if (command === "sync" && argumentsList[1] === "off") return await syncCommand(dependencies, now, argumentsList.slice(1));
-    /* The first 2.1.7 run moves a recorded legacy on into the one store of
-       truth, before anything reads the switch or the cache. */
-    if (["setup", "sync", "snapshot", "statusline", "config", "hook", "status", "refresh", "doctor", "export"].includes(command)) {
+    // The desktop asks only whether this program runs: answer, and read, write or start nothing.
+    if (command === "statusline" && argumentsList.includes("--probe")) return succeed(packageJson.version);
+    if (command === "setup") dependencies.emit("Looking for your AI tools");
+    if (command === "sync" && argumentsList[1] === "off") return await syncCommand(dependencies, argumentsList.slice(1));
+    // Only quota commands and the detached refresh maintain the cache.
+    if (["setup", "sync", "snapshot", "config", "hooks", "terminal", "status",
+      "refresh", "doctor", "export", "ingest", "init"].includes(command)) {
       await migrateLegacyClaudePoll(dependencies.stateDirectory).catch(() => undefined);
-    }
-    if (["snapshot", "statusline", "refresh", "status"].includes(command)) {
-      await pruneSnapshotCache(dependencies.stateDirectory, Date.parse(now)).catch(() => 0);
+      await pruneSnapshotCache(dependencies.stateDirectory, Date.parse(dependencies.now())).catch(() => 0);
     }
     if (command === "--version" || command === "-v" || command === "version") {
       return succeed(packageJson.version);
     }
-    if (command === "setup") {
-      const result = await setupCommand(dependencies, now);
-      if (hasOutputSink || setupOutput.length === 0) return result;
-      return { ...result, stdout: [setupOutput.join(NEWLINE), result.stdout].filter(Boolean).join(NEWLINE) };
+    if (command === "setup" || command === "statusline") {
+      const result = command === "setup" ? await setupCommand(dependencies)
+        : await statuslineCommand(dependencies, argumentsList);
+      if (hasOutputSink || capturedOutput.length === 0) return result;
+      return { ...result, stdout: [capturedOutput.join(NEWLINE), result.stdout].filter(Boolean).join(NEWLINE) };
     }
     if (command === "login") return await loginCommand(dependencies, argumentsList);
     if (command === "logout") return await logoutCommand(dependencies);
     if (command === "whoami") return await whoamiCommand(dependencies);
-    if (command === "sync") return await syncCommand(dependencies, now, argumentsList.slice(1));
+    if (command === "sync") return await syncCommand(dependencies, argumentsList.slice(1));
     if (command === "init") return await initCommand(dependencies);
     if (command === "snapshot") {
-      return await snapshotCommand(dependencies, argumentsList, now);
-    }
-    if (command === "statusline") {
-      return await statuslineCommand(dependencies, argumentsList, now);
+      return await snapshotCommand(dependencies, argumentsList);
     }
     if (command === "terminal") {
       return await terminalCommand(dependencies, argumentsList);
@@ -2619,7 +2897,7 @@ export async function runCli(
       return await configCommand(dependencies, argumentsList);
     }
     if (command === "hook") {
-      return await hookProtocolCommand(dependencies, argumentsList, now);
+      return await hookProtocolCommand(dependencies, argumentsList);
     }
     if (command === "event") {
       const { eventCommand } = await import("./activity/event.js");
@@ -2630,18 +2908,19 @@ export async function runCli(
     }
     if (command === "hooks") return await hooksCommand(dependencies, argumentsList);
     if (command === "status") {
-      return await explicitStatusCommand(dependencies, argumentsList, now);
+      return await explicitStatusCommand(dependencies, argumentsList, dependencies.now());
     }
-    if (command === "refresh") return await refreshCommand(dependencies, now);
-    if (command === "doctor") return await doctorCommand(dependencies, now);
+    if (command === "refresh") return await refreshCommand(dependencies);
+    if (command === "doctor") return await doctorCommand(dependencies);
     if (command === "demo") {
+      const now = dependencies.now();
       return succeed(
         renderTable(demoSnapshots(now), now, dependencies.colorOutput)
       );
     }
     if (command === "export") return await exportCommand(dependencies);
     if (command === "ingest") {
-      return await ingestCommand(dependencies, argumentsList, now);
+      return await ingestCommand(dependencies, argumentsList);
     }
     if (command === "help" || command === "--help" || command === "-h") {
       return succeed(help);

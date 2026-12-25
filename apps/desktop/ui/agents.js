@@ -106,9 +106,10 @@ export function locateSentence(result) {
  * The host owner calls this once for #agents-mount and calls the disposer on
  * teardown. Home shows the section only while a session exists, so there is
  * no empty card: `onCount` hears how many agents are listed after every read,
- * zero when activity is unavailable.
+ * zero when activity is unavailable. `listen` hears native code say an agent
+ * changed; the slow check moves the minutes along and covers a lost event.
  */
-export function mountAgents(host, { client = activityClient(), t = agentText, now = Date.now, interval = 1000, markFor = () => "", onCount = () => {} } = {}) {
+export function mountAgents(host, { client = activityClient(), t = agentText, now = Date.now, interval = 30_000, listen = async () => () => {}, markFor = () => "", onCount = () => {} } = {}) {
   const doc = host.ownerDocument;
   const card = node(doc, "div", "q-card q-agents");
   const list = node(doc, "div", "q-agent-list");
@@ -117,7 +118,10 @@ export function mountAgents(host, { client = activityClient(), t = agentText, no
   message.setAttribute("role", "status");
   card.append(list);
   host.replaceChildren(card, message);
-  let disposed = false, timer, busy = false, drawn = "";
+  let disposed = false, timer, busy = false, again = false, drawn = "", unlisten = () => {};
+  let retry = 0;
+  const panel = doc.getElementById("tab-panel-usage");
+  const hidden = () => doc.visibilityState === "hidden" || panel?.hidden || doc.documentElement?.dataset.firstRun === "pending";
   const locate = async (sessionId) => {
     try {
       const result = await client.locate(sessionId);
@@ -126,13 +130,18 @@ export function mountAgents(host, { client = activityClient(), t = agentText, no
   };
 
   async function refresh() {
-    if (disposed || busy) return;
+    clearTimeout(timer);
+    if (disposed || hidden()) return;
+    if (busy) { again = true; return; }
     busy = true;
+    let delay;
     try {
       const records = await client.sessions();
       if (disposed) return;
       if (!Array.isArray(records)) throw new Error("invalid activity records");
       const agents = agentsModel(records, now());
+      retry = 0;
+      if (agents.length) delay = interval;
       // Redraw only when a line changed, so Show app keeps focus between polls.
       const key = JSON.stringify(agents);
       if (key !== drawn) {
@@ -142,15 +151,29 @@ export function mountAgents(host, { client = activityClient(), t = agentText, no
       onCount(agents.length);
     } catch {
       if (!disposed) {
+        delay = retry = Math.min(60_000, retry * 2 || interval);
         drawn = "";
         list.replaceChildren();
         onCount(0);
       }
     } finally {
       busy = false;
-      if (!disposed) timer = setTimeout(refresh, interval);
+      if (!disposed && !hidden() && (again || delay)) timer = setTimeout(refresh, again && !retry ? 0 : delay);
+      again = false;
     }
   }
+  listen("activity-changed", refresh).then((stop) => { if (disposed) stop(); else unlisten = stop; }, () => {});
+  doc.addEventListener("visibilitychange", refresh);
+  const observer = panel && globalThis.MutationObserver && new MutationObserver(refresh);
+  observer?.observe(panel, { attributes: true, attributeFilter: ["hidden"] });
+  observer?.observe(doc.documentElement, { attributes: true, attributeFilter: ["data-first-run"] });
   void refresh();
-  return () => { disposed = true; clearTimeout(timer); host.replaceChildren(); };
+  return () => {
+    disposed = true;
+    clearTimeout(timer);
+    observer?.disconnect();
+    doc.removeEventListener("visibilitychange", refresh);
+    unlisten();
+    host.replaceChildren();
+  };
 }

@@ -137,9 +137,38 @@ describe("CLI", () => {
     const config = JSON.parse(configText) as {
       connectors: { enabled: boolean }[];
     };
-    expect(config.connectors).toHaveLength(10);
+    expect(config.connectors).toHaveLength(16);
     expect(config.connectors.every((connector) => connector.enabled)).toBe(true);
     expect(configText.includes("sk-DEMO-000")).toBe(false);
+  });
+
+  it("reads all six desktop tools from the extra cache and honors their expiry", async () => {
+    const directory = await temporaryDirectory();
+    const providers = ["HERMES", "COMMANDCODE", "COPILOT", "AMP", "KIRO", "CRUSH"];
+    const snapshots = await Promise.all(providers.map(async provider => {
+      const file = "packages/connectors/fixtures/expected/" + provider.toLowerCase() + "/full.json";
+      const row = JSON.parse(await readFile(file, "utf8")).expected.readings[0];
+      return {
+        provider, accountId: "work", meter: row.meter, unit: row.unit, value: row.value,
+        ...(row.kind ? { kind: row.kind } : {}), ...(row.currency ? { currency: row.currency } : {}),
+        source: "internal_payload", precision: "exact", writer: "desktop",
+        provenance: { sourceKind: "remote_api", observedVia: "remote_http" },
+        observedAt: FIXTURE_NOW, expiresAt: "2026-01-01T00:19:00.000Z", resetAt: null,
+        window: { kind: row.unit === "CREDITS" ? "lifetime" : "fixed" },
+        labels: { credentialOrigin: "official-local-tool", dataInterfaceStatus: "internal-endpoint",
+          automationRisk: "high", verification: "UNVERIFIED" },
+      };
+    }));
+    await writeFile(path.join(directory, "openlimiter-providers.json"), JSON.stringify({ version: 3, snapshots }));
+    for (const [elapsed, state] of [[464, "fresh"], [465, "stale"]] as const) {
+      const result = await runCli(["snapshot"], {
+        stateDirectory: directory, now: () => new Date(Date.parse(FIXTURE_NOW) + elapsed * 1000).toISOString()
+      });
+      expect(result.exitCode).toBe(0);
+      for (const provider of providers) {
+        expect(result.stdout.split("\n").find(line => line.startsWith(provider)), provider).toContain(state);
+      }
+    }
   });
 
   it("refreshes only from supplied payloads and writes a bounded cache", async () => {
@@ -576,7 +605,7 @@ describe("CLI", () => {
     for (const now of [FIXTURE_NOW, new Date(Date.parse(FIXTURE_NOW) + 60000).toISOString()]) {
       const result = await runCli(["snapshot", "--refresh"], { stateDirectory: directory, now: () => now, spawnDetached: () => undefined });
       expect(result.stdout).toContain("35.00PERCENT");
-      const cache = await readSnapshotCache(directory);
+      const cache = await readSnapshotCache(directory, undefined, [], Date.parse(now));
       const rows = cache.ok ? cache.snapshots : [];
       const { expiresAt } = freshnessPolicy({ sourceClass: "manual_entry", observedAt: edited, now });
       expect(rows).toMatchObject([{ provider: "MANUAL", observedAt: edited, expiresAt }]);
@@ -597,7 +626,7 @@ describe("CLI", () => {
       await writeFile(file, JSON.stringify({ version: 1, meters: [{ name: "MONTHLY", used_percent, reset_at: "2026-02-01T00:00:00.000Z" }] }));
       await utimes(file, new Date(at), new Date(at));
       await runCli(["snapshot", "--refresh"], { stateDirectory: directory, now: () => FIXTURE_NOW, spawnDetached: () => undefined });
-      const cache = await readSnapshotCache(directory);
+      const cache = await readSnapshotCache(directory, undefined, [], Date.parse(FIXTURE_NOW));
       return cache.ok ? cache.snapshots : [];
     };
     const first = await edit(10, "2025-12-31T12:00:00.000Z");
@@ -606,7 +635,7 @@ describe("CLI", () => {
     const latest = await edit(51, FIXTURE_NOW);
     expect(latest).toMatchObject([{ value: 51 }]);
     await persistSnapshots(first, directory, FIXTURE_NOW, earlier);
-    expect(await readSnapshotCache(directory)).toMatchObject({ snapshots: latest });
+    expect(await readSnapshotCache(directory, undefined, [], Date.parse(FIXTURE_NOW))).toMatchObject({ snapshots: latest });
   });
 
   it("corrects the refresh time left by a legacy manual reader", async () => {
@@ -1297,7 +1326,7 @@ describe("CLI", () => {
       show: [],
       hosts: {}
     });
-    expect(stored.connectors).toHaveLength(10);
+    expect(stored.connectors).toHaveLength(16);
   });
 
   it("reads back style, show and hosts, the three keys this lane added", async () => {

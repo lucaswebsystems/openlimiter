@@ -8,23 +8,23 @@ When you hold several AI coding subscriptions at once, the scarce resource stops
 
 ## Get started
 
-Bars are free and need no account. `npx openlimiter@latest`, or a permanent install with `npm install -g openlimiter` then `openlimiter`, walks the same three steps everywhere: sign in, connect, show bars in. Sign in prints a short code and a link to openlimiter.com/app/cli, so the terminal never sees a password, and any step can be skipped. The desktop app's first run connects the tools it can reach and shows bars in its own window, and signing in is optional. Its Usage, Connect Tools and Settings tabs keep readings, provider setup and desktop choices separate. The hub at https://openlimiter.com/app is account first: sign in with GitHub, Google, Microsoft, or a magic link, then connect, then bars.
+Bars are free and need no account. `npx openlimiter@latest`, or a permanent install with `npm install -g openlimiter` then `openlimiter`, finds your AI tools, prints their bars, and then asks where the bars should appear. The OpenLimiter sign in comes last: it prints a short code and a link to openlimiter.com/app/cli, so the terminal never sees a password, and any step can be skipped. The desktop app's first run connects the tools it can reach and shows bars in its own window, and signing in is optional. Its Usage, Connect Tools and Settings tabs keep readings, provider setup and desktop choices separate. The hub at https://openlimiter.com/app is account first: sign in with GitHub, Google, Microsoft, or the six digit code sent to your email, then connect, then bars.
 
 An account adds sync: the current percentage on every window, and the amount and currency of balance and API spend meters, kept current between every device you sign into. Pro adds the hosted features listed under Pro below and one theme preset, opened by a 30 day free trial with no card required. Desktop alerts are free, and local API spend tracking has no ceiling on either plan.
 
 ## Terminal
 
-Claude Code, Grok Build and the Antigravity CLI each draw bars through their own status line. Codex draws its own built in items instead, because a command is the only surface it exposes. Gemini CLI, OpenCode, Kimi and any other terminal read a shell prompt segment. `openlimiter terminal` wires whichever hosts a machine supports and `--yes` wires every one of them at once; `openlimiter terminal install <host>` and `terminal uninstall <host>` wire or restore one host by name. `openlimiter terminal show <provider>` and `terminal hide <provider>` pick which connected providers actually draw a bar. On Claude Code the line opens with the model, the effort and the context window; the folder appears only after `openlimiter terminal show dir`. Each cell reads as a tag, a ten block bar, the percentage, and the reset time. A `~` before a value marks a reading three minutes old or more, or an estimate, and a provider that cannot be measured right now is left out of the line.
+Claude Code, Grok Build and the Antigravity CLI each draw bars through their own status line. Codex draws its own built in items instead, because its status line takes no command. Gemini CLI, OpenCode, Kimi and any other terminal read a shell prompt segment. `openlimiter terminal` lists the hosts a machine supports with the command that wires each, and `--yes` wires every one of them at once; `openlimiter terminal install <host>` and `terminal uninstall <host>` wire or restore one host by name. `openlimiter terminal show <provider>` and `terminal hide <provider>` pick which connected providers actually draw a bar. On Claude Code the line opens with the model, the effort and the context window; the folder appears only after `openlimiter terminal show dir`. Each cell reads as a tag, a ten block bar, the percentage, and the time left until the reset. The line is drawn first and the reading is saved afterwards. A `~` before a value marks an estimate, or a reading that could not be refreshed in time where the terminal shows no colour, and a provider that cannot be measured right now is left out of the line.
 
 ## Connect
 
-Each provider is read from the login its own tool already stored on disk, at most once every fifteen minutes, except the direct Claude usage request below. Codex can also sign in from inside OpenLimiter, into an account it manages, never touching your own Codex configuration. Claude reads what Claude Code reports through its own status line automatically. A direct usage request to Anthropic is off until you turn it on; when on, it sends your own Claude Code login only to Anthropic, about every five minutes, and every Claude bar comes from that one source. Gemini CLI is read only, with a plain disclosure sentence in its row, because its vendor's terms bar a third party from proxying that login. Antigravity is read from its documented status line, with no credential and no network request. OpenRouter signs in with real OAuth, started from the hub; a key you already hold still works. API spend keys, separate from a subscription login, live in this device's operating system keyring by default, or, with opt in cloud metering, encrypted on the server, so the hub and the phone can show spend with no device running.
+Most providers are read with the login their own tool already stored on disk. The desktop app asks about every five minutes, and every fifteen for Gemini CLI. The terminal asks at most once every fifteen minutes, except the direct Claude usage request below. Codex can also sign in from inside OpenLimiter, into an account it manages, never touching your own Codex configuration. Claude is read from what Claude Code reports through its own status line, once that status line is set up. A direct usage request to Anthropic is off until you turn it on; when on, it sends your own Claude Code login only to Anthropic, about every five minutes, and every Claude bar comes from that one source. Gemini CLI is read only, with a plain disclosure sentence in its row, because its vendor's terms bar a third party from proxying that login. Antigravity is read from its documented status line, with no credential and no network request. OpenRouter signs in with real OAuth, started from the hub; a key you already hold still works. API spend keys, separate from a subscription login, live in this device's operating system keyring by default, or, with opt in cloud metering, encrypted on the server, so the hub and the phone can show spend with no device running.
 
 OpenLimiter never asks for a vendor password: every sign in happens on that vendor's own page, in your own browser. It never impersonates a vendor tool: every request identifies itself as OpenLimiter, never as Claude Code, Codex, or any other client. It never uploads a token: an account syncs the bounded percentages and reset times these readings produce, plus the amount and currency of balance and API spend meters, never the credential that produced them.
 
 ## Terminal sign in
 
-`openlimiter login` signs a terminal into your account by device code, approved at openlimiter.com/app/cli; `--open` also opens that link in a browser. `openlimiter sync` uploads one round of cached bars to the hub, and `refresh` already triggers this on its own after a successful round when a session exists. `openlimiter whoami` prints the signed in account and this device's id. `openlimiter logout` forgets the session on this device.
+`openlimiter login` signs a terminal into your account by device code, approved at openlimiter.com/app/cli; `--open` also opens that link in a browser. `openlimiter sync` uploads one round of cached bars to the hub, and `refresh` already triggers this on its own after a successful round when a session exists. `openlimiter sync off` stops every upload from that terminal and `openlimiter sync on` starts them again. `openlimiter whoami` prints the signed in account and this device's id. `openlimiter logout` forgets the session on this device and asks the hub to remove it.
 
 ## What ships today
 
@@ -32,8 +32,8 @@ OpenLimiter never asks for a vendor password: every sign in happens on that vend
 - Desktop tray application for Windows and Linux, with a macOS preview, built on continuous integration and attached to the GitHub release. The Windows build is unsigned: in SmartScreen, choose More info, then Run anyway. The macOS preview is ad hoc signed but not notarised: open it once, then System Settings, Privacy and Security, Open Anyway. It updates by new download.
 - Web hub at https://openlimiter.com/app, account first: sign in, connect, bars. Signed in, it shows the bounded percentages your own devices synced.
 - Progressive web app. The hub installs to a phone or desktop home screen from the browser and keeps working offline.
-- An account, with sign in through GitHub, Google, Microsoft, or a magic link sent to your email address. Sync is on from the moment you sign in. It syncs bounded quota readings and nothing else.
-- Phone access is free for current readings. Pair from the desktop, choose Pair your phone, scan the code, then add the web app to a home screen.
+- An account, with the same sign in on the web and in the desktop app: GitHub, Google, Microsoft, or a six digit code sent to your email address. Sync is on from the moment you sign in. It syncs bounded quota readings and nothing else. The account page has Your data, where you download a copy of what the hosted service holds about you or delete the account.
+- The phone. Signing in to the web app on a phone is free. Pairing by code is part of Pro: choose Pair your phone on the desktop, scan the code, then add the web app to a home screen.
 - Agent adapters that inject the bounded budget block, installed with `openlimiter hooks install <agent>`.
 
 ## Pro
@@ -63,25 +63,27 @@ Moonshot is read as a balance rather than as spend: three separate figures, avai
 
 ## Connectors
 
-Eight connectors ship in 2.1.15, plus manual entry, and the desktop app also reads Cursor as an experimental connector. None is verified against a live account yet: Codex and Cursor pass their recorded fixtures, and every other connector is marked UNVERIFIED. `openlimiter refresh` reaches the network for the six connectors that read their own login; the rest are parsers over something already local.
+Eight connectors ship in 2.1.15, plus manual entry, and Cursor is read as an experimental connector. None is verified against a live account yet: Codex and Cursor pass their recorded fixtures, and every other connector is marked UNVERIFIED. `openlimiter refresh` reaches the network for Codex, Gemini CLI, Grok, Kimi, OpenRouter and Cursor, and for Claude once its direct request is on; the rest are parsers over something already local.
 
-- `claude`: reads the Claude Code status line automatically. A direct usage request is off until you turn it on, and once on it is the source of every Claude bar. Documented status line payload; the direct request is an internal Anthropic endpoint, sent only to Anthropic with your own Claude Code login, about every five minutes, and Anthropic's policy for tools like this is unresolved. Low automation risk.
+- `claude`: reads the Claude Code status line, which carries the current session. A direct usage request is off until you turn it on, and once on it is the source of every Claude bar, the weekly ones included. Documented status line payload; the direct request is an internal Anthropic endpoint, sent only to Anthropic with your own Claude Code login, about every five minutes, and Anthropic's policy for tools like this is unresolved. Low automation risk.
 - `openrouter`: real OAuth from the hub, then a documented key and usage report. Low automation risk.
 - `codex`: reads the login the Codex CLI stored, or signs in from inside OpenLimiter, through the documented local Codex app server.
 - `antigravity`: reads the documented Antigravity CLI status line, with no credential and no network request. Low automation risk.
-- `gemini_cli`: read only, from the login the Gemini CLI stored. Internal endpoint. High automation risk.
+- `gemini_cli`: read only, from the login the Gemini CLI stored. Internal endpoint. High automation risk. Google ended this sign in for consumer plans on June 18, 2026.
 - `grok`: reads the login the Grok CLI stored, with its weekly credit window. Internal endpoint. High automation risk.
 - `kimi`: reads the login the Kimi CLI stored, with its weekly summary and five hour limit. Internal endpoint. High automation risk.
 - `opencode`: desktop only. Connects automatically from the sign in the opencode CLI saved on this computer (read only, never refreshed), or from an OpenCode API key, and reads OpenCode Go's rolling, weekly and monthly usage. Internal endpoint, undocumented. High automation risk. May break.
 - `manual`: reads numbers you write yourself. Manual entry. Never breaks, never guesses.
-- `cursor`: experimental, desktop only. Reads the existing local Cursor session in place, sent only to Cursor. Internal endpoint. High automation risk.
+- `cursor`: experimental. Reads the existing local Cursor session in place, sent only to Cursor. Internal endpoint. High automation risk.
+
+Hermes, Command Code, GitHub Copilot, Amp, Kiro and Crush are new in the desktop app and not yet confirmed with a real account, so they are not part of the list above.
 
 ## Documentation
 
-- [Getting started](https://openlimiter.com/docs): sign in, connect, and see your bars in a few minutes.
+- [Getting started](https://openlimiter.com/docs): connect, see your bars, and sign in when you want them elsewhere.
 - [Why OpenLimiter](https://openlimiter.com/docs/why-openlimiter): the problem it addresses, and why quota rather than cost.
 - [Supported providers](https://openlimiter.com/docs/providers): the eight connectors and manual entry, how you connect each one, and what it reads.
-- [Connections](https://openlimiter.com/docs/connections): what each connection state and source chip actually means.
+- [Connections](https://openlimiter.com/docs/connections): what each source word and connection state actually means.
 - [Ingestion](https://openlimiter.com/docs/ingestion): the offline paths that put quota data in front of OpenLimiter.
 - [Agent context](https://openlimiter.com/docs/agent-context): the terminal hosts, the bar grammar, and what reaches a coding agent.
 - [Configuration](https://openlimiter.com/docs/configuration): the state directory, the configuration file, the cache, and the agent settings.

@@ -1,25 +1,44 @@
+import { isLocale, type Locale } from "@/i18n/locales";
 import { cleanCliCode, validateCliCode } from "./cli-login";
 
 const KEY = "openlimiter-pending-intent";
-// Local storage also covers an email link returning in a new tab. No action is auto approved.
+// A provider return belongs to this tab. Other links can still open in another tab.
 export const INTENT_TTL_MS = 10 * 60_000;
-type Intent = { kind: "cli"; code: string } | { kind: "trial" };
+/** Every address outside the app that a sign in may come back to. Nothing else is ever followed. */
+const RETURN_PATHS = ["/pro", "/pro?plan=month", "/pro?plan=year", "/pro?data=delete"] as const;
+export type ReturnIntent = { kind: "return"; path: (typeof RETURN_PATHS)[number]; locale: Locale };
+type Intent = { kind: "cli"; code: string } | { kind: "trial" } | { kind: "alerts" } | ReturnIntent;
 type StoredIntent = Intent & { expiresAt: number; userId: string | null };
+// A full or refused storage still lets this page finish what its own link asked for.
+let memory: string | null = null;
 
-export function rememberIntent(intent: Intent, userId: string | null = null): boolean {
+function write(value: StoredIntent): boolean {
+  const text = JSON.stringify(value);
   try {
-    window.localStorage.setItem(KEY, JSON.stringify({
-      ...intent,
-      expiresAt: Date.now() + INTENT_TTL_MS,
-      userId,
-    } satisfies StoredIntent));
+    if (value.kind === "return") window.sessionStorage.setItem(KEY, text);
+    else {
+      try { window.sessionStorage.removeItem(KEY); } catch { /* Shared storage can still work. */ }
+      window.localStorage.setItem(KEY, text);
+    }
+    memory = null;
     return true;
-  } catch { return false; }
+  } catch {
+    memory = text;
+    return false;
+  }
+}
+
+/** False when the intent lives only in this page and a sign in elsewhere would lose it. */
+export function rememberIntent(intent: Intent, userId: string | null = null): boolean {
+  return write({ ...intent, expiresAt: Date.now() + INTENT_TTL_MS, userId });
 }
 
 export function pendingIntent(userId?: string | null): Intent | null {
+  let tab = memory;
+  try { tab ??= window.sessionStorage.getItem(KEY); } catch { /* Only shared links can remain. */ }
   try {
-    const value = JSON.parse(window.localStorage.getItem(KEY) ?? "null");
+    const value = JSON.parse(tab ?? window.localStorage.getItem(KEY) ?? "null");
+    if (tab === null && value?.kind === "return") return null;
     if (!value || !Number.isFinite(value.expiresAt) || value.expiresAt <= Date.now() ||
         value.expiresAt > Date.now() + INTENT_TTL_MS) {
       clearIntent();
@@ -36,10 +55,13 @@ export function pendingIntent(userId?: string | null): Intent | null {
         return null;
       }
       if (storedUserId === null && userId !== null) {
-        window.localStorage.setItem(KEY, JSON.stringify({ ...value, userId } satisfies StoredIntent));
+        write({ ...value, userId });
       }
     }
-    if (value.kind === "trial") return { kind: "trial" };
+    if (value.kind === "trial" || value.kind === "alerts") return { kind: value.kind };
+    if (value.kind === "return" && RETURN_PATHS.includes(value.path) && isLocale(value.locale)) {
+      return { kind: "return", path: value.path, locale: value.locale };
+    }
     if (value.kind === "cli" && typeof value.code === "string" && validateCliCode(value.code).valid) {
       return { kind: "cli", code: cleanCliCode(value.code) };
     }
@@ -48,5 +70,7 @@ export function pendingIntent(userId?: string | null): Intent | null {
 }
 
 export function clearIntent(): void {
+  memory = null;
+  try { window.sessionStorage.removeItem(KEY); } catch { /* Nothing persisted. */ }
   try { window.localStorage.removeItem(KEY); } catch { /* Nothing persisted. */ }
 }

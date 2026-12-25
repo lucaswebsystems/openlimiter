@@ -374,6 +374,7 @@ export async function persistSnapshots(
     incoming,
     directory ?? resolveStateDirectory(),
     Date.parse(now),
+    "normal",
     manualDocument === undefined ? undefined : async () =>
       JSON.stringify(await readManualDocument(directory)) === JSON.stringify(manualDocument)
   );

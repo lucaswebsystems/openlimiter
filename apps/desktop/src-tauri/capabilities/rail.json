@@ -1,13 +1,15 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "rail",
-  "description": "Local Rail controls, including the main window Settings toggle.",
+  "description": "Local Rail controls, including the main window Settings toggle. The edge tab hears that something changed, so it need not keep asking.",
   "windows": [
     "main",
     "rail",
     "rail-card"
   ],
   "permissions": [
-    "rail:default"
+    "rail:default",
+    "core:event:allow-listen",
+    "core:event:allow-unlisten"
   ]
 }

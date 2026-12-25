@@ -1,3 +1,0 @@
-[default]
-description = "Read the providers view model."
-permissions = ["allow-providers-catalog"]

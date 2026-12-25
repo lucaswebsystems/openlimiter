@@ -1,4 +1,4 @@
-import type { SupabaseClient } from "@supabase/supabase-js";
+import type { SupabaseClient } from "@/lib/account-sdk";
 
 /**
  * The unambiguous Base32 alphabet the CLI mints login codes from.
@@ -7,7 +7,7 @@ import type { SupabaseClient } from "@supabase/supabase-js";
 export const CLI_CODE_ALPHABET = "23456789ABCDEFGHJKLMNPQRSTUVWXYZ";
 export const CLI_CODE_LENGTH = 8;
 
-export type CliLoginAction = "approve" | "deny";
+export type CliLoginAction = "approve" | "deny" | "preview";
 export type CliLoginErrorCode = "unknown_code" | "expired" | "already_used" | "device_cap";
 
 export interface CliCodeValidation {
@@ -32,10 +32,22 @@ export function validateCliCode(code: string): CliCodeValidation {
   };
 }
 
+/** Released terminals use code. On a return from sign in that name belongs to PKCE. */
+export function terminalCode(value: string | null): string {
+  const code = cleanCliCode(value ?? "");
+  return validateCliCode(code).valid ? code : "";
+}
+
+export function cliReturnPath(params: URLSearchParams): string {
+  const code = terminalCode(params.get("user_code") ?? params.get("code"));
+  return code ? `/app/cli?user_code=${code}` : "/app/cli";
+}
+
 export interface CliLoginOutcome {
   ok: boolean;
   error?: CliLoginErrorCode | "unavailable";
   deviceLabel?: string | null;
+  createdAt?: number;
 }
 
 export function parseCliLoginResponse(data: unknown, error: unknown): CliLoginOutcome {
@@ -44,12 +56,12 @@ export function parseCliLoginResponse(data: unknown, error: unknown): CliLoginOu
   const inspectObject = (obj: unknown) => {
     if (obj && typeof obj === "object" && !Array.isArray(obj)) {
       const record = obj as Record<string, unknown>;
-      if (typeof record.device_label === "string" && record.device_label) {
-        deviceLabel = record.device_label;
-      } else if (typeof record.label === "string" && record.label) {
-        deviceLabel = record.label;
-      } else if (typeof record.device === "string" && record.device) {
-        deviceLabel = record.device;
+      const label = record.device_label ?? record.label ?? record.device;
+      if (typeof label === "string") {
+        // Apply the server's display rules even to labels saved before the rollout.
+        const clean = label.replace(/[\p{Cc}\p{Cf}\p{Cs}\p{Default_Ignorable_Code_Point}\p{Zl}\p{Zp}]/gu, "")
+          .normalize("NFC").trim();
+        deviceLabel = [...clean].slice(0, 80).join("").trimEnd() || "CLI";
       }
     }
   };
@@ -122,7 +134,15 @@ export async function callCliLogin(
         user_code: userCode,
       },
     });
-    return parseCliLoginResponse(response.data, response.error);
+    // The previous function rejects unknown actions with 400. Invalid previews return 404.
+    if (action === "preview" && response.error?.context?.status === 400) return { ok: true };
+    const outcome = parseCliLoginResponse(response.data, response.error);
+    if (action !== "preview" || !outcome.ok) return outcome;
+    const { created_at, device_label } = response.data ?? {};
+    const createdAt = typeof created_at === "string" ? Date.parse(created_at) : NaN;
+    return typeof device_label === "string" && Number.isFinite(createdAt)
+      ? { ...outcome, createdAt }
+      : { ok: false, error: "unavailable" };
   } catch {
     return { ok: false, error: "unavailable" };
   }

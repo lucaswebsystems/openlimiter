@@ -1,8 +1,10 @@
 "use client";
 
-import type { Session, SupabaseClient } from "@supabase/supabase-js";
+import type { Session, SupabaseClient } from "@/lib/account-sdk";
 import { useTranslations } from "next-intl";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import type { Locale } from "@/i18n/locales";
+import type { Removed } from "@/lib/account-rights";
 import {
   applyKeepSignedIn,
   createAccountClient,
@@ -13,26 +15,31 @@ import {
 } from "@/lib/account-client";
 import { clearIntent } from "@/lib/pending-intent";
 import {
-  openProBilling,
   proAccessState,
   proCanManageBilling,
   proCanUpgrade,
   proCheckoutOutcome,
+  proChosenPlan,
   proConfigurationReady,
   proTrialDaysLeft,
   readProAccount,
   revokeProDevice,
-  startProCheckout,
   type ProAccount,
   type ProBillingInterval,
   type ProCheckoutOutcome,
   type ProDevice,
 } from "@/lib/pro";
-import { locksPro, offersTrial } from "@/lib/pro-trial";
+import { locksPro, offersTrial, openProPayment } from "@/lib/pro-trial";
 import { PRO_MONTHLY_PRICE, PRO_YEARLY_PRICE } from "@/lib/site";
 import { SignInCard } from "./sign-in-card";
 import { Button, Chip, SectionPanel } from "./ui";
 import { ExpiredProSummary } from "./pro-expired-summary";
+
+/* A section that cannot be fetched leaves the rest of the account standing. */
+const accountData = (): Promise<typeof import("./account-data")> =>
+  import("./account-data").catch(() => ({ AccountData: () => null, AccountRemoved: () => null }));
+const AccountData = lazy(() => accountData().then((m) => ({ default: m.AccountData })));
+const AccountRemoved = lazy(() => accountData().then((m) => ({ default: m.AccountRemoved })));
 
 /**
  * The Pro portal.
@@ -88,7 +95,7 @@ export function ProPortal({
   locale,
   features,
 }: {
-  locale: string;
+  locale: Locale;
   /** What Pro adds, as a phrase from the one list (lib/pro-feature-list.ts). */
   features: string;
 }) {
@@ -109,8 +116,13 @@ export function ProPortal({
   const [action, setAction] = useState<Action>("none");
   const [actionFailed, setActionFailed] = useState(false);
   const [revoking, setRevoking] = useState<string | null>(null);
+  const [revokeFailed, setRevokeFailed] = useState<{ key: "revokeKept" | "revokeUnknown"; device: string } | null>(null);
   const [checkout, setCheckout] = useState<ProCheckoutOutcome>(null);
+  /* Chosen by the address or by a press, and carried through a sign in that leaves this page. */
+  const [plan, setPlan] = useState(() => (typeof window === "undefined" ? null : proChosenPlan(window.location.search)));
+  const [removed, setRemoved] = useState<Removed | null>(null);
   const accountRequest = useRef(0);
+  const payment = useRef<Session | null>(null);
   /** The live auth listener, so a client being replaced takes its own with it. */
   const authListener = useRef<{ unsubscribe: () => void } | null>(null);
 
@@ -133,12 +145,20 @@ export function ProPortal({
 
   /** Listen to one client, and be able to attach again after a failed move. */
   const attachAuthListener = useCallback((client: SupabaseClient) => {
-    const { data } = client.auth.onAuthStateChange((_event, next) => {
+    const { data } = client.auth.onAuthStateChange((event, next) => {
+      /* The same person with a newer token. Reading the account again here could renew it again, without end. */
+      if (event === "TOKEN_REFRESHED") return;
+      if (payment.current && payment.current.user.id !== next?.user.id) {
+        payment.current = null;
+        setAction("none");
+        setActionFailed(false);
+      }
       accountRequest.current += 1;
       setAccount(null);
       setAccountState("loading");
       setSession(next);
-      if (next === null) clearIntent();
+      /* Opening this page signed out ends nothing: a link asked for here may still be on its way. */
+      if (event === "SIGNED_OUT") clearIntent();
     });
     authListener.current = data.subscription;
   }, []);
@@ -158,6 +178,7 @@ export function ProPortal({
     attachAuthListener(supabase);
     return () => {
       live = false;
+      payment.current = null;
       accountRequest.current += 1;
       /* The switch may already have dropped it; unsubscribing twice is safe. */
       authListener.current?.unsubscribe();
@@ -189,23 +210,23 @@ export function ProPortal({
   );
 
   /** Read the account. A quiet read keeps what is on screen until it lands. */
-  const loadAccount = useCallback((quiet = false) => {
-    if (supabase === null || session === null || session === undefined) return;
+  const loadAccount = useCallback(async (quiet = false): Promise<ProAccount | null> => {
+    if (supabase === null || session === null || session === undefined) return null;
     const requestId = ++accountRequest.current;
     const userId = session.user.id;
     if (!quiet) setAccountState("loading");
-    void readProAccount(supabase).then((result) => {
-      if (requestId !== accountRequest.current || session?.user.id !== userId) return;
-      if (result.ok) {
-        setAccount(result.value);
-        setAccountState("ready");
-      } else if (!quiet) {
-        setAccountState("error");
-      }
-    });
+    const result = await readProAccount(supabase);
+    if (requestId !== accountRequest.current || session?.user.id !== userId) return null;
+    if (result.ok) {
+      setAccount(result.value);
+      setAccountState("ready");
+      return result.value;
+    }
+    if (!quiet) setAccountState("error");
+    return null;
   }, [session, supabase]);
 
-  useEffect(() => loadAccount(), [loadAccount]);
+  useEffect(() => { void loadAccount(); }, [loadAccount]);
 
   /* After a success return the account is read again, quietly, until it shows
      Pro on or a few minutes pass: the service turns Pro on once Stripe's
@@ -220,45 +241,39 @@ export function ProPortal({
         window.clearInterval(timer);
         return;
       }
-      loadAccount(true);
+      void loadAccount(true);
     }, CHECKOUT_POLL_MS);
     return () => window.clearInterval(timer);
   }, [checkout, proOn, session, loadAccount]);
   const notice = checkout === "cancel" ? "cancel" : proOn ? "confirmed" : "pending";
 
-  async function upgrade(interval: ProBillingInterval) {
-    if (supabase === null) return;
-    setAction(interval === "month" ? "month" : "year");
+  async function pay(choice: ProBillingInterval | "billing") {
+    if (!supabase || !session) return;
+    payment.current = session;
+    if (choice !== "billing") setPlan(choice);
+    setAction(choice);
     setActionFailed(false);
-    const result = await startProCheckout(supabase, interval);
-    if (result.ok) {
-      window.location.assign(result.value);
-      return;
-    }
+    const result = await openProPayment(supabase, choice, id => payment.current === session && session.user.id === id);
+    if (payment.current !== session || result === "opened") return;
     setAction("none");
-    setActionFailed(true);
-  }
-
-  async function manageBilling() {
-    if (supabase === null) return;
-    setAction("billing");
-    setActionFailed(false);
-    const result = await openProBilling(supabase);
-    if (result.ok) {
-      window.location.assign(result.value);
-      return;
-    }
-    setAction("none");
-    setActionFailed(true);
+    setActionFailed(result === "failed");
   }
 
   async function revoke(device: ProDevice) {
     if (supabase === null) return;
     setRevoking(device.deviceId);
+    setRevokeFailed(null);
     const result = await revokeProDevice(supabase, device.deviceId);
+    if (result.ok && result.value) {
+      setRevoking(null);
+      void loadAccount();
+      return;
+    }
+    /* A lost answer is not a refusal, so the device list decides what is said. */
+    const current = await loadAccount(true);
     setRevoking(null);
-    if (result.ok) loadAccount();
-    else setActionFailed(true);
+    if (current?.devices.every((row) => row.revoked || row.deviceId !== device.deviceId)) return;
+    setRevokeFailed({ key: current === null ? "revokeUnknown" : "revokeKept", device: device.label });
   }
 
   if (supabase === null) {
@@ -269,6 +284,8 @@ export function ProPortal({
       </SectionPanel>
     );
   }
+
+  if (removed !== null) return <Suspense><AccountRemoved state={removed} locale={locale} /></Suspense>;
 
   if (session === undefined) {
     return (
@@ -289,6 +306,7 @@ export function ProPortal({
           heading="h2"
           keepSignedIn={keepSignedIn}
           onKeepSignedInChange={changeKeepSignedIn}
+          returnTo={{ kind: "return", path: plan === null ? "/pro" : `/pro?plan=${plan}`, locale }}
         />
       </div>
     );
@@ -336,7 +354,7 @@ export function ProPortal({
           <div className="mt-6 rounded-xl border border-hairline bg-raised p-5">
             <p className="text-sm font-medium text-heading">{t("accountError.title")}</p>
             <p className="mt-1 text-sm leading-relaxed text-muted">{t("accountError.body")}</p>
-            <Button tone="ghost" onClick={() => loadAccount()} className="mt-4">
+            <Button tone="ghost" onClick={() => void loadAccount()} className="mt-4">
               {t("accountError.retry")}
             </Button>
           </div>
@@ -392,12 +410,14 @@ export function ProPortal({
           <h2 className="text-lg font-medium text-heading">{t("upgrade.title")}</h2>
           <p className="mt-2 text-sm leading-relaxed text-muted">{t("upgrade.body")}</p>
           <div className="mt-5 flex flex-wrap gap-3">
-            <Button tone="primary" disabled={action !== "none"} onClick={() => void upgrade("month")}>
+            <Button tone={plan === "year" ? "ghost" : "primary"} aria-current={plan === "month" || undefined}
+              disabled={action !== "none"} onClick={() => void pay("month")}>
               {action === "month"
                 ? t("working")
                 : t("upgrade.monthly", { price: PRO_MONTHLY_PRICE })}
             </Button>
-            <Button tone="ghost" disabled={action !== "none"} onClick={() => void upgrade("year")}>
+            <Button tone={plan === "year" ? "primary" : "ghost"} aria-current={plan === "year" || undefined}
+              disabled={action !== "none"} onClick={() => void pay("year")}>
               {action === "year" ? t("working") : t("upgrade.yearly", { price: PRO_YEARLY_PRICE })}
             </Button>
           </div>
@@ -414,7 +434,7 @@ export function ProPortal({
           <Button
             tone="primary"
             disabled={action !== "none"}
-            onClick={() => void manageBilling()}
+            onClick={() => void pay("billing")}
             className="mt-5"
           >
             {action === "billing" ? t("working") : t("billing.manage")}
@@ -434,6 +454,11 @@ export function ProPortal({
             </p>
           </div>
           <p className="mt-2 text-sm leading-relaxed text-muted">{t("devices.body")}</p>
+          {revokeFailed !== null && (
+            <p role="alert" className="mt-3 text-sm font-medium leading-relaxed text-heading">
+              {t(`devices.${revokeFailed.key}`, { device: revokeFailed.device })}
+            </p>
+          )}
 
           {devices.length === 0 ? (
             <p className="mt-5 rounded-xl border border-hairline bg-raised p-5 text-sm text-muted">
@@ -480,8 +505,21 @@ export function ProPortal({
         </SectionPanel>
       )}
 
+      {/* Not tied to the read above: a copy and a deletion are for every account, in any state. */}
+      <Suspense>
+        <AccountData
+          key={session.user.id}
+          client={supabase}
+          session={session}
+          locale={locale}
+          keepSignedIn={keepSignedIn}
+          onKeepSignedInChange={changeKeepSignedIn}
+          onRemoved={setRemoved}
+        />
+      </Suspense>
+
       <div className="flex justify-end">
-        <Button tone="quiet" onClick={() => { clearIntent(); void supabase.auth.signOut(); }}>
+        <Button tone="quiet" onClick={() => { clearIntent(); void supabase.auth.signOut({ scope: "local" }); }}>
           {t("signOut")}
         </Button>
       </div>

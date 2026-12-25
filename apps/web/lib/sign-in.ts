@@ -3,7 +3,7 @@
  *
  * Two surfaces draw the sign in, the dashboard gate at /app and the Pro
  * portal, and both take the same four ways in: GitHub, Google, Microsoft, or
- * a single use link sent to an email address. What this module owns is everything
+ * an email with a single use code. What this module owns is everything
  * about those three that can be decided from a status and a body rather than
  * from a live request, so it can be tested without a server and the card
  * itself stays a drawing.
@@ -23,6 +23,16 @@
  * is sent on as before, so a network hiccup here can only ever fall back to
  * the old behaviour, never invent a refusal.
  */
+
+import { SITE_URL } from "./site";
+
+/**
+ * What an email request names as its way back. Both email templates
+ * (docs/email-templates) leave the link out for exactly this address: a link
+ * signs in only the browser that asked for it, and a mail scanner that opens it
+ * uses the code up. The desktop names the same one (`CODE_EMAIL` in account.rs).
+ */
+export const CODE_EMAIL = `${SITE_URL}/app?email=code`;
 
 export type OAuthProvider = "github" | "google" | "azure";
 
@@ -55,13 +65,6 @@ export const PROVIDER_SCOPES: Readonly<Record<OAuthProvider, string | undefined>
   google: undefined,
   azure: "email",
 };
-
-/** The message key naming a provider the service has switched off. */
-export function providerOffKey(provider: OAuthProvider | undefined): string {
-  if (provider === "google") return "googleOff";
-  if (provider === "azure") return "azureOff";
-  return "githubOff";
-}
 
 /** The provider that is not this one, for a sentence pointing elsewhere. */
 export function otherProvider(provider: OAuthProvider): OAuthProvider {
@@ -98,7 +101,7 @@ export function providerSwitchedOff(answer: ProbeAnswer | null): boolean {
 }
 
 /**
- * Whether a refused link request means email sign in itself is switched off,
+ * Whether a refused email request means email sign in itself is switched off,
  * as opposed to a bad address or a rate limit. The service says so in words
  * rather than a code, so the words are what is read.
  */
@@ -112,27 +115,51 @@ export function emailSwitchedOff(message: string | null | undefined): boolean {
   );
 }
 
+/** What the auth client says about a refused email or code. Status 0 never reached the service. */
+export interface AuthRefusal {
+  message: string;
+  status?: number;
+}
+
 /**
- * Why a link did not go out: email sign in is switched off, or the mail could
- * not be sent at all, for the mail provider's daily cap or any other send
- * error. The second is said plainly with the ways in that need no mail.
+ * Why an email did not go out: no connection, asked again too soon, email sign
+ * in is switched off, or the mail could not be sent at all, for the mail
+ * provider's daily cap or any other send error. The last is said plainly with
+ * the ways in that need no mail. How long to wait stands only in the service's
+ * sentence, so it is read there, and a sentence without it gets no number.
  */
-export function emailFailureReason(message: string | null | undefined): "emailOff" | "emailFailed" {
-  return emailSwitchedOff(message) ? "emailOff" : "emailFailed";
+export function emailRefusal(
+  { message, status }: AuthRefusal,
+): { reason: "failed" | "emailOff" | "emailFailed" } | { reason: "wait"; seconds: number } {
+  if (status === 0) return { reason: "failed" };
+  const seconds = / after (\d+) second/u.exec(message)?.[1];
+  if (status === 429 && seconds !== undefined) return { reason: "wait", seconds: Math.max(1, Number(seconds)) };
+  return { reason: emailSwitchedOff(message) ? "emailOff" : "emailFailed" };
+}
+
+/** Why a code did not sign anybody in. The service gives one answer for a wrong and an expired one. */
+export function codeRefusal({ status }: AuthRefusal): "codeWrong" | "tooMany" | "failed" {
+  if (status === 429) return "tooMany";
+  return status !== undefined && status >= 400 && status < 500 ? "codeWrong" : "failed";
+}
+
+export const CODE_LENGTH = 6;
+
+/** The digits of a typed or pasted code, full width ones from a Japanese keyboard included. */
+export function codeDigits(typed: string): string {
+  return typed.normalize("NFKC").replace(/\D/gu, "");
 }
 
 /** Every state the card draws. Each one has a shape and a sentence. */
 export type SignInState =
   | { kind: "idle" }
-  | { kind: "working"; via: OAuthProvider | "email" }
-  | { kind: "sent"; email: string }
-  | {
-      kind: "error";
-      reason: "failed" | "providerOff" | "emailOff" | "emailFailed";
-      provider?: OAuthProvider;
-    };
+  | { kind: "working"; via: OAuthProvider | "email" | "code" }
+  | { kind: "resent" }
+  | { kind: "error"; reason: "failed" | "emailOff" | "emailFailed" | "codeWrong" | "tooMany" }
+  | { kind: "error"; reason: "providerOff"; provider: OAuthProvider }
+  | { kind: "error"; reason: "wait"; seconds: number };
 
-/** The two providers a failed email link points at instead. */
+/** The two providers a failed email points at instead. */
 export const EMAIL_FALLBACK_PROVIDERS: readonly OAuthProvider[] = ["github", "google"];
 
 export type StartOutcome = { ok: true } | { ok: false; reason: "failed" | "providerOff" };

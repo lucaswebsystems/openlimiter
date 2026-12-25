@@ -124,14 +124,14 @@ export function rememberOnboarded(userId: string, store: FlagStore | null): void
 }
 
 /**
- * The five things the hub can be showing.
+ * The six things the hub can be showing.
  *
  * `trial` is a place rather than a dialog, drawn on the same card the first run
  * uses, because it is the same kind of moment: a short flow with one way out
  * that lands back on the bars. It is never where a visit opens; it is reached
  * from a button, or from the deep link the desktop tray uses.
  */
-export type HubView = "onboarding" | "bars" | "connect" | "configuration" | "trial";
+export type HubView = "onboarding" | "bars" | "connect" | "configuration" | "trial" | "history";
 
 /** The address that opens the wizard straight away. The tray links to it. */
 export const TRIAL_DEEP_LINK_PARAM = "trial";
@@ -144,6 +144,13 @@ export const TRIAL_DEEP_LINK_PARAM = "trial";
  */
 export function wantsTrial(search: string): boolean {
   return new URLSearchParams(search).get(TRIAL_DEEP_LINK_PARAM) === "1";
+}
+
+/** The address every alert carries: the hub with its alerts panel open. */
+export const ALERTS_DEEP_LINK_PARAM = "view";
+
+export function wantsAlerts(search: string): boolean {
+  return new URLSearchParams(search).get(ALERTS_DEEP_LINK_PARAM) === "alerts";
 }
 
 /**

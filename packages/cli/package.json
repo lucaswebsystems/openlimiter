@@ -17,12 +17,13 @@
   },
   "files": [
     "dist",
+    "!dist/bin.js.map",
     "README.md",
     "LICENSE",
     "NOTICE"
   ],
   "scripts": {
-    "build": "tsc -p tsconfig.json",
+    "build": "tsc -p tsconfig.json && esbuild src/bin.ts --bundle --format=esm --platform=node --target=node24 --outdir=dist --log-level=warning",
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "prepack": "npm run build",
     "release:inspect": "npm pack --dry-run --json"
@@ -31,6 +32,9 @@
     "@openlimiter/adapters": "workspace:*",
     "@openlimiter/connectors": "workspace:*",
     "@openlimiter/core": "workspace:*"
+  },
+  "devDependencies": {
+    "esbuild": "0.28.2"
   },
   "repository": {
     "type": "git",

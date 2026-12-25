@@ -27,6 +27,7 @@ mod windows;
 struct RailState {
     inner: Mutex<Inner>,
     running: AtomicBool,
+    #[cfg(test)]
     snapshot_state_root: Mutex<Option<PathBuf>>,
     waker: Mutex<Option<std::sync::mpsc::SyncSender<()>>>,
 }
@@ -54,20 +55,12 @@ impl Inner {
 
 struct RailMenu<R: Runtime>(Mutex<Option<tauri::menu::MenuItem<R>>>);
 
-fn read_snapshot_cache(state: &RailState) -> Option<String> {
-    let root = state.snapshot_state_root.lock().ok()?.clone();
+#[cfg(test)]
+fn read_snapshot_cache(state: &RailState) -> Result<Option<String>, String> {
+    let root = state.snapshot_state_root.lock().map_err(|_| "cache_unreadable")?.clone();
     match root {
         Some(path) => crate::state::read_cache_at(&path),
-        None => {
-            #[cfg(test)]
-            {
-                None
-            }
-            #[cfg(not(test))]
-            {
-                crate::state::read_cache()
-            }
-        }
+        None => Ok(None),
     }
 }
 
@@ -149,11 +142,15 @@ async fn rail_snapshot<R: Runtime>(
         let now = chrono::Utc::now().timestamp_millis();
         let sessions =
             crate::activity::display_sessions(&app).map(|records| snapshot::sessions(records, now));
+        #[cfg(not(test))]
+        let projection = crate::desktop_view::current(&app)?.projection.clone();
+        // The standalone Rail tests supply their own isolated state root.
+        #[cfg(test)]
         let projection = crate::data_rules::for_app(
             &app,
-            crate::native_snapshot::display_snapshots(read_snapshot_cache(&state).as_deref()),
+            read_snapshot_cache(&state)?.as_deref(),
             now,
-        );
+        )?;
         let accounts = snapshot::accounts(projection.snapshots, now);
         let inner = state.inner.lock().map_err(|_| "Rail state unavailable")?;
         let p = &inner.preferences;
@@ -212,41 +209,6 @@ fn set_visible<R: Runtime>(app: &tauri::AppHandle<R>, visible: bool) -> Result<(
 #[tauri::command]
 fn rail_set_visible<R: Runtime>(app: tauri::AppHandle<R>, visible: bool) -> Result<(), String> {
     set_visible(&app, visible)
-}
-
-#[tauri::command]
-fn rail_set_keep_open(state: tauri::State<'_, RailState>, keep_open: bool) -> Result<(), String> {
-    if keep_open {
-        return Err("The edge panel closes when the pointer leaves".into());
-    }
-    let mut inner = state.inner.lock().map_err(|_| "Rail state unavailable")?;
-    let mut next = inner.preferences.clone();
-    next.keep_open = keep_open;
-    inner.persist(next)
-}
-
-#[tauri::command]
-fn rail_move_offset(
-    _state: tauri::State<'_, RailState>,
-    offset: f64,
-    monitor_id: Option<String>,
-) -> Result<(), String> {
-    let _ = (offset, monitor_id);
-    Err("The edge tab is fixed to the primary display".into())
-}
-
-#[tauri::command]
-fn rail_card_open(state: tauri::State<'_, RailState>, anchor: f64) -> Result<(), String> {
-    if !anchor.is_finite() || !(0.0..=placement::LENGTH).contains(&anchor) {
-        return Err("invalid Rail card anchor".into());
-    }
-    let mut inner = state.inner.lock().map_err(|_| "Rail state unavailable")?;
-    if !inner.preferences.visible || inner.behavior.suppressed {
-        return Err("Rail is hidden".into());
-    }
-    inner.behavior.card_anchor = Some(anchor);
-    inner.behavior.unfolded = true;
-    Ok(())
 }
 
 /// The panel reports its natural content height after it draws. Placement
@@ -367,6 +329,7 @@ pub fn init<R: Runtime>() -> TauriPlugin<R> {
                     card_height: placement::PANEL_HEIGHT,
                 }),
                 running: AtomicBool::new(false),
+                #[cfg(test)]
                 snapshot_state_root: Mutex::new(None),
                 waker: Mutex::new(None),
             });
@@ -384,9 +347,12 @@ pub fn init<R: Runtime>() -> TauriPlugin<R> {
                 });
             }
             tauri::RunEvent::Exit => {
-                app.state::<RailState>()
-                    .running
-                    .store(false, Ordering::Relaxed);
+                let state = app.state::<RailState>();
+                state.running.store(false, Ordering::Relaxed);
+                // Release a worker waiting with the tab switched off.
+                if let Ok(mut waker) = state.waker.lock() {
+                    waker.take();
+                };
             }
             #[cfg(target_os = "linux")]
             tauri::RunEvent::WindowEvent {
@@ -442,9 +408,6 @@ pub fn init<R: Runtime>() -> TauriPlugin<R> {
         .invoke_handler(tauri::generate_handler![
             rail_snapshot,
             rail_set_visible,
-            rail_set_keep_open,
-            rail_move_offset,
-            rail_card_open,
             rail_card_height,
             rail_card_hold,
             rail_card_close

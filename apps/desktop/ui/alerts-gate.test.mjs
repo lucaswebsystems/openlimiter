@@ -20,19 +20,15 @@ test("the header is the Update button, refresh and the phone, with no bell and n
   assert.match(html, /<nav class="tabs" role="tablist"/u);
 });
 
-test("desktop alerts are free: the native gate never consults a subscription", () => {
-  const app = read("app.js");
-  assert.match(app, /const result = await notificationGate\(\);/u);
+test("desktop alerts are free: the native engine never consults a subscription", () => {
   const rust = readFileSync(new URL("../src-tauri/src/notifications.rs", import.meta.url), "utf8");
-  assert.match(rust, /pub fn notification_gate\(\) -> NotificationGate\s*\{\s*NotificationGate \{ entitled: true \}/u);
   assert.doesNotMatch(rust, /crate::pro::|KeyringStore/u);
 });
 
-test("the operating system is asked for alerts once, when the menu with the Alerts switch opens", () => {
-  const app = read("app.js");
-  assert.match(app, /if \(!entitled \|\| permissionAsked\) return;\s*permissionAsked = true;\s*await requestAlertPermission\(\)/u);
-  assert.match(app, /onSelect: \(id\) => \{\s*if \(id === "tab-settings"\) void askAlertPermission\(\);/u);
-  /* And it is not asked during first run. */
+/* The webview's own answer says nothing about the notices Rust shows, so the
+   window asks for no permission at all (audit findings 28 and 29). */
+test("no surface asks the webview for a notification permission", () => {
+  assert.doesNotMatch(read("app.js"), /requestPermission|globalThis\.Notification|permissionAsked/u);
   assert.equal(read("first-run.js").includes("showPermission"), false);
   assert.equal(read("index.html").includes("first-run-permission"), false);
 });
@@ -123,10 +119,11 @@ test("a completed purchase shows up when the window comes back into focus", () =
   /* One signal repaints every control gated on the entitlement. */
   assert.match(
     app,
-    /window\.addEventListener\("openlimiter:pro-changed", \(\) => \{[\s\S]*?readPlan\(\)[\s\S]*?mountPlanCap\(\)[\s\S]*?renderPro\([\s\S]*?renderSettings\(/u,
+    /window\.addEventListener\("openlimiter:pro-changed", \(\) => \{[\s\S]*?mountPlanCap\(\)[\s\S]*?renderPro\([\s\S]*?renderSettings\(/u,
   );
-  /* The tray trial offer reads the validated status. */
-  assert.match(app, /const entitled = proEntitled\(pro\);\s*trialOffered = !entitled;/u);
+  // The tray now reads the validated entitlement natively.
+  assert.doesNotMatch(app, /trialOffered/u);
+  assert.match(read("../src-tauri/src/desktop_view.rs"), /pro::pro_status\(/u);
 });
 
 test("the trial says how many days are left, from the service instant", () => {

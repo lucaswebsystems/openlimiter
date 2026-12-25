@@ -95,6 +95,85 @@ test("mount renders safely, locates only on click, reports its count and carries
   assert.equal(root.children.length, 0);
 });
 
+test("the list reads when an agent changed, once more for a change during a read, and lets go at the end", async () => {
+  const doc = fakeDocument(); const root = doc.createElement("div"); const counts = [];
+  let changed, gone = 0, reads = 0, answer = [];
+  const dispose = mountAgents(root, { now, onCount: (count) => counts.push(count),
+    listen: async (name, handler) => { assert.equal(name, "activity-changed"); changed = handler; return () => { gone += 1; }; },
+    client: { sessions: async () => { reads += 1; return answer; } } });
+  try {
+    changed();
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    assert.equal(reads, 2);
+    answer = [record];
+    await changed();
+    assert.deepEqual(counts, [0, 0, 1]);
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    assert.equal(reads, 3, "nothing asks while nothing changes");
+  } finally { dispose(); }
+  assert.equal(gone, 1);
+});
+
+test("empty or hidden activity sleeps until a native change or return", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const doc = fakeDocument(["tab-panel-usage"]);
+  let changed, reads = 0, answer = [];
+  const stop = mountAgents(doc.createElement("div"), {
+    listen: async (_, fn) => { changed = fn; return () => {}; },
+    client: { sessions: async () => { reads++; return answer; } },
+  });
+  t.after(stop);
+  await settle();
+  t.mock.timers.tick(120_000);
+  await settle();
+  assert.equal(reads, 1, "empty activity polled");
+  answer = [record];
+  await changed();
+  doc.visibilityState = "hidden";
+  await doc.fire("visibilitychange");
+  await changed();
+  t.mock.timers.tick(120_000);
+  assert.equal(reads, 2, "hidden activity polled");
+  doc.visibilityState = "visible";
+  await doc.fire("visibilitychange");
+  assert.equal(reads, 3);
+  doc.byId["tab-panel-usage"].hidden = true;
+  t.mock.timers.tick(120_000);
+  assert.equal(reads, 3, "another tab is selected");
+});
+
+test("an activity failure never speeds up normal polling", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  let reads = 0;
+  const stop = mountAgents(fakeDocument().createElement("div"), { client: { sessions: async () => { reads++; throw Error(); } } });
+  t.after(stop);
+  await settle();
+  for (let i = 0; i < 120; i++) {
+    t.mock.timers.tick(1_000);
+    await settle();
+  }
+  assert.equal(reads, 3, "expected reads at zero, thirty and ninety seconds");
+});
+
+test("activity failures back off to a minute and a good read resets the delay", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  let reads = 0;
+  const stop = mountAgents(fakeDocument().createElement("div"), { interval: 1_000, client: { sessions: async () => {
+    if (++reads === 9) return [record];
+    throw Error();
+  } } });
+  t.after(stop);
+  await settle();
+  for (const seconds of [1, 2, 4, 8, 16, 32, 60, 60, 1, 1]) {
+    const before = reads;
+    t.mock.timers.tick(seconds * 1000 - 1);
+    assert.equal(reads, before);
+    t.mock.timers.tick(1);
+    await settle();
+    assert.equal(reads, before + 1, "retry after " + seconds);
+  }
+});
+
 test("no session and no activity both read as nothing to show, and late reads cannot remount", async () => {
   for (const sessions of [async () => [], async () => { throw Error(); }]) {
     const doc = fakeDocument(); const root = doc.createElement("div"); const counts = [];
@@ -112,7 +191,8 @@ test("no session and no activity both read as nothing to show, and late reads ca
 
 test("desktop shell mounts the Agents component in a section shown only while sessions exist", async () => {
   const html = read("./index.html");
-  assert.match(html, /href="\.\/agents.css"/);
+  assert.match(html, /href="\.\/quiet\.css"/u);
+  assert.doesNotMatch(html, /agents\.css/u);
   assert.match(html, /<section id="agents-section" class="q-section" aria-labelledby="agents-title" hidden>\s*<div class="q-head"><h2 id="agents-title">Agents<\/h2><\/div>\s*<div id="agents-mount"><\/div>/u);
   const usage = html.slice(html.indexOf('id="tab-panel-usage"'), html.indexOf('id="tab-panel-tools"'));
   const tools = html.slice(html.indexOf('id="tab-panel-tools"'), html.indexOf('id="tab-panel-settings"'));
@@ -127,6 +207,7 @@ test("desktop shell mounts the Agents component in a section shown only while se
   let dispose;
   let answer = [record];
   runInNewContext(wiring[0], {
+    listen: async () => () => {},
     elements: { agentsMount: host, agentsSection: section },
     officialMark: () => "",
     mountAgents: (target, options) => mountAgents(target, { ...options, now, interval: 5, client: { sessions: async () => answer } }),
@@ -146,7 +227,7 @@ test("desktop shell mounts the Agents component in a section shown only while se
 });
 
 test("the built Home includes the Agents component and its local dependencies", () => {
-  for (const file of ["agents.js", "agents.css"]) {
+  for (const file of ["agents.js", "quiet.css"]) {
     assert.equal(read(`./dist/${file}`), read(`./${file}`), `${file} must be packaged by build-ui`);
   }
   // The catalog ships as a JavaScript module: the desktop CSP blocks JSON

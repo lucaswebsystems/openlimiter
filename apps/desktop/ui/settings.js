@@ -36,7 +36,7 @@ import {
 } from "./backend.js";
 import { activityClient } from "./agents.js";
 import { say } from "./names.js";
-import { LOCK } from "./pro.js";
+import { LOCK, trialDaysRemaining } from "./pro.js";
 import { orderSettingMarkup, wireOrderSetting } from "./reorder.js";
 
 // English catalog for the menu's settings. L7 owns translations.
@@ -51,6 +51,7 @@ export const ALERTS_EN = Object.freeze({
   snoozeOff: "Off",
   snoozeUntil: "Until {time}",
   unavailable: "Alerts unavailable in this build",
+  saveFailed: "Could not save. Try again.",
 });
 
 export const MENU_EN = Object.freeze({ tools: "Tools", preset: "Theme preset", agentAlerts: "Agent alerts" });
@@ -70,6 +71,7 @@ export const CAPTIONS_EN = Object.freeze({
   short: say("terminalCaptionsShort"),
   tagged: say("terminalCaptionsTagged"),
   note: say("terminalCaptionsNote"),
+  saveFailed: "Could not save the caption setting. Try again.",
 });
 
 // English catalog for the trial control. L7 owns translations.
@@ -89,6 +91,8 @@ export const TRIAL_URL = "https://openlimiter.com/app?trial=1";
 /** Where a platform with no installer in the release manifest gets the release. */
 export const DOWNLOAD_URL = "https://openlimiter.com/download";
 
+const UPDATE_FAILED = "Update failed. Retry";
+
 /**
  * What the window says after an update check that answered: nothing new, a
  * newer version this app installs itself, or a newer version the release
@@ -103,8 +107,8 @@ export function updateView(update) {
     return { menu: out, banner: "Get " + version, title: out, href: DOWNLOAD_URL };
   }
   return {
-    menu: "Install OpenLimiter " + version,
-    banner: "Update to " + version,
+    menu: update.failed === true ? UPDATE_FAILED : "Install OpenLimiter " + version,
+    banner: update.failed === true ? UPDATE_FAILED : "Update to " + version,
     title: "OpenLimiter " + version + " is ready. Click to install; OpenLimiter restarts by itself.",
     href: null,
   };
@@ -112,14 +116,18 @@ export function updateView(update) {
 
 /**
  * The two update controls, Settings' "Check for updates" and the Update
- * button in the header, which every tab shows and scrolling never hides. A release this app installs is offered as an install, and the
- * menu checks again. A release the manifest has no installer for here
+ * button in the header, share the same offer. A release without an installer
  * (macOS) sends both controls to the download page through the app's one
  * native opener action (Astra 2.1.7, finding 2). Returns the check, which the
  * window also runs once, silently, at start.
  */
 export function wireUpdates({ menu, banner }, api = { checkForUpdate, installUpdate, openDownloadPage }) {
-  let href = null;
+  let view = null;
+  const paint = () => {
+    menu.textContent = view.menu;
+    banner.textContent = view.banner;
+    banner.title = view.title;
+  };
   const run = async (silent) => {
     if (!silent) menu.textContent = "Checking for updates";
     const result = await api.checkForUpdate();
@@ -127,35 +135,39 @@ export function wireUpdates({ menu, banner }, api = { checkForUpdate, installUpd
       if (!silent) menu.textContent = "Update check unavailable";
       return;
     }
-    const view = updateView(result.value);
-    if (view.banner === null) {
-      if (!silent) menu.textContent = view.menu;
+    const next = updateView(result.value);
+    if (next.banner === null) {
+      view = null;
+      banner.hidden = true;
+      menu.textContent = silent ? "Check for updates" : next.menu;
       return;
     }
-    href = view.href;
-    banner.textContent = view.banner;
-    banner.title = view.title;
+    view = next;
+    if (!banner.disabled) paint();
     banner.hidden = false;
-    menu.textContent = view.menu;
   };
-  menu.addEventListener("click", () => {
-    if (href !== null) void api.openDownloadPage();
-    else void run(false);
-  });
-  banner.addEventListener("click", () => {
-    if (href !== null) {
-      void api.openDownloadPage();
-      return;
-    }
-    banner.disabled = true;
-    banner.textContent = "Installing";
-    void api.installUpdate().then((result) => {
-      if (!result.ok) {
-        banner.disabled = false;
-        banner.textContent = "Update install unavailable";
-      }
-    });
-  });
+  const openPage = async () => {
+    const opened = (await api.openDownloadPage()).ok;
+    if (!view?.href) return;
+    paint();
+    menu.textContent = opened ? view.menu : "The page did not open. Visit " + DOWNLOAD_URL.replace("https://", "") + ".";
+    if (!opened) banner.textContent = "Did not open. Retry";
+  };
+  const activate = async () => {
+    if (banner.disabled) return;
+    if (!view) return run(false);
+    if (view.href) return openPage();
+    const installing = view.title;
+    menu.disabled = banner.disabled = true;
+    menu.textContent = banner.textContent = "Installing";
+    if ((await api.installUpdate()).ok) return;
+    menu.disabled = banner.disabled = false;
+    if (!view) return;
+    paint();
+    if (view.title === installing) menu.textContent = banner.textContent = UPDATE_FAILED;
+  };
+  menu.addEventListener("click", activate);
+  banner.addEventListener("click", activate);
   return run;
 }
 
@@ -179,10 +191,8 @@ export function desktopTrialState(account, result, now = Date.now()) {
   const row = value.entitlement;
   if (row === null) return { kind: "offer" };
   if (typeof row !== "object") return { kind: "hidden" };
-  const end = Date.parse(row.trial_ends_at ?? "");
-  if (row.plan_state === "trialing" && Number.isFinite(end) && end > now) {
-    return { kind: "running", days: Math.ceil((end - now) / 86_400_000) };
-  }
+  const days = trialDaysRemaining(row.trial_ends_at, now);
+  if (row.plan_state === "trialing" && days > 0) return { kind: "running", days };
   return { kind: "hidden" };
 }
 
@@ -219,10 +229,16 @@ export function createDesktopTrial(
       ? { kind: "started" } : desktopTrialState(account, result),
     busy, complete, error,
   });
-  async function refresh() {
+  async function refresh(status) {
+    if (status && (account?.signedIn !== status.signedIn || account?.email !== status.email)) {
+      account = status;
+      result = error = null;
+      complete = busy = false;
+      changed(snapshot());
+    }
     if (busy) return;
     const request = ++revision;
-    const next = await api.accountStatus();
+    const next = status ? { ok: true, value: status } : await api.accountStatus();
     const hosted = next.ok && next.value?.signedIn === true
       ? await api.proService("account_status") : null;
     if (request !== revision) return;
@@ -237,19 +253,17 @@ export function createDesktopTrial(
   async function start() {
     if (busy || complete || snapshot().state.kind !== "offer") return;
     // A focus refresh already in flight must not remove the retry button.
-    revision += 1;
+    const request = ++revision;
     busy = true;
     error = null;
     changed(snapshot());
-    try {
-      if (!(await openBrowser(TRIAL_URL)).ok) error = TRIAL_EN.unavailable;
-    } catch {
-      error = TRIAL_EN.unavailable;
-    } finally {
-      busy = false;
-      changed(snapshot());
-    }
-    if (error === null) await refresh();
+    let opened = false;
+    try { opened = (await openBrowser(TRIAL_URL)).ok; } catch { /* The browser refused. */ }
+    if (request !== revision) return;
+    busy = false;
+    if (!opened) error = TRIAL_EN.unavailable;
+    changed(snapshot());
+    if (opened) await refresh();
   }
   return { refresh, start, snapshot };
 }
@@ -270,8 +284,8 @@ function paintDesktopTrial() {
 }
 
 const desktopTrial = createDesktopTrial(undefined, paintDesktopTrial);
-export async function refreshDesktopTrial() {
-  await desktopTrial.refresh();
+export async function refreshDesktopTrial(status) {
+  await desktopTrial.refresh(status);
 }
 
 export function tickDesktopTrial() { paintDesktopTrial(); }
@@ -305,9 +319,6 @@ const SNOOZE_WINDOWS = [
   { label: "2 hours", minutes: 120 },
   { label: "12 hours", minutes: 60 * 12 },
 ];
-
-/* The tools the menu can switch, in the order the directory lists them. */
-const TOOL_SWITCHES = ["CLAUDE", "CODEX", "ANTIGRAVITY", "GEMINI_CLI", "GROK", "KIMI", "OPENCODE", "OPENROUTER", "CURSOR"];
 
 const PRESETS = [
   /* Each tile shows its own canvas, surface and accent, from theme.css,
@@ -374,7 +385,7 @@ export function snoozeUntil(minutes, now = Date.now()) {
   return new Date(now + minutes * 60_000).toISOString().replace(/\.\d+Z$/u, ".000Z");
 }
 
-const state = { settings: null, mount: null, agentAlerts: null, order: null, paintOrder: null };
+const state = { settings: null, mount: null, agentAlerts: null, order: null, paintOrder: null, read: 0 };
 
 /** The window's copy of the provider order, for the Order choice. */
 export function useOrderStore(store) {
@@ -520,7 +531,8 @@ function alertsMarkup(settings) {
         ZONES.map((zone) => '<option value="' + escapeText(zone) + '"' + (!follow && zone === settings.timeZone ? " selected" : "") + ">" + escapeText(zone) + "</option>").join("") +
         "</select></div>"
       : "") +
-    '<div class="menu-line"><label for="snooze">' + ALERTS_EN.snooze + "</label>" + snoozeMarkup(settings) + "</div>"
+    '<div class="menu-line"><label for="snooze">' + ALERTS_EN.snooze + "</label>" + snoozeMarkup(settings) + "</div>" +
+    '<p id="alerts-status" class="menu-note" role="status"></p>'
   );
 }
 
@@ -539,7 +551,8 @@ export function captionsMarkup(captions) {
   return '<div class="menu-presets terminal-captions"><span>' + CAPTIONS_EN.title + '</span><span class="preset-grid">' +
     '<button type="button" class="preset" data-caption="short" aria-pressed="' + String(captions === "short") + '">' + CAPTIONS_EN.short + '</button>' +
     '<button type="button" class="preset" data-caption="tagged" aria-pressed="' + String(captions === "tagged") + '">' + CAPTIONS_EN.tagged + '</button></span></div>' +
-    '<p class="menu-note">' + CAPTIONS_EN.note + '</p>';
+    '<p class="menu-note">' + CAPTIONS_EN.note + '</p>' +
+    '<p id="captions-status" class="menu-note" role="status"></p>';
 }
 
 function appearanceMarkup(chosen, entitled, captions) {
@@ -550,6 +563,7 @@ function appearanceMarkup(chosen, entitled, captions) {
 
 /** Settings are divided into appearance and alerts mounts, while account and Pro stay in the page. */
 export async function renderSettings(mount) {
+  const read = ++state.read;
   const ownerDocument = mount?.ownerDocument ?? globalThis.document ?? null;
   const target = mount?.appearance
     ? mount
@@ -565,6 +579,7 @@ export async function renderSettings(mount) {
     terminalCaptions(),
     agents.preferences().then((value) => ({ ok: true, value }), () => ({ ok: false })),
   ]);
+  if (read !== state.read) return;
 
   if (!settingsResult.ok && settingsResult.reason === BACKEND_ABSENT) {
     target.appearance.innerHTML = appearanceMarkup("default", false, "short");
@@ -577,7 +592,7 @@ export async function renderSettings(mount) {
     return;
   }
 
-  const settings = settingsResult.ok ? settingsResult.value : {};
+  const settings = settingsResult.ok ? settingsResult.value : state.settings ?? {};
   state.settings = settings;
   const pro = proResult.ok ? proResult.value : null;
   const entitled = pro?.theme_preset === true;
@@ -605,13 +620,23 @@ export async function renderSettings(mount) {
   await wireAutostart(target.appearance.querySelector("#autostart"));
 }
 
-async function save(patch) {
-  const next = { ...state.settings, ...patch };
-  state.settings = next;
-  const result = await setNotificationSettings(next);
-  if (result.ok && result.value !== null && typeof result.value === "object") {
-    state.settings = { ...next, ...result.value };
-  }
+/* One save at a time, each from what the one before it left saved, so two
+   quick changes both land and a refused one is not carried into the next. */
+let saving = Promise.resolve();
+let refused = false;
+
+function save(patch, redraw = false) {
+  saving = saving.then(async () => {
+    const next = { ...state.settings, ...patch };
+    const result = await setNotificationSettings(next);
+    if (result.ok) state.settings = { ...next, ...result.value };
+    /* A refusal puts every control back to what is saved. A change waiting
+       behind it was put back too, so the save after a refusal redraws. */
+    const behind = refused;
+    refused = !result.ok;
+    if (redraw || behind || refused) await renderSettings(state.mount);
+    if (refused) document.getElementById("alerts-status").textContent = ALERTS_EN.saveFailed;
+  }).catch(() => {});
 }
 
 function wire(agents) {
@@ -628,18 +653,13 @@ function wire(agents) {
       event.target.checked = !event.target.checked;
     }
   });
-  byId("alerts-enabled")?.addEventListener("change", async (event) => {
-    await save({ enabled: event.target.checked });
-    await renderSettings(state.mount);
-  });
+  byId("alerts-enabled")?.addEventListener("change", (event) => void save({ enabled: event.target.checked }, true));
   for (const key of [...THRESHOLDS.map((threshold) => threshold.key), "reset"]) {
     const node = byId("alerts-" + key);
     node?.addEventListener("change", () => void save({ [key]: node.checked }));
   }
-  byId("quiet-on")?.addEventListener("change", async (event) => {
-    await save(event.target.checked ? QUIET_DEFAULT : { quietStart: "00:00", quietEnd: "00:00" });
-    await renderSettings(state.mount);
-  });
+  byId("quiet-on")?.addEventListener("change", (event) =>
+    void save(event.target.checked ? QUIET_DEFAULT : { quietStart: "00:00", quietEnd: "00:00" }, true));
   for (const id of ["quiet-start", "quiet-end"]) {
     byId(id)?.addEventListener("change", () => void save({
       quietStart: byId("quiet-start")?.value ?? "",
@@ -677,6 +697,7 @@ function wire(agents) {
     control.addEventListener("click", async () => {
       const result = await setTerminalCaptions(control.getAttribute("data-caption"));
       if (result.ok) await renderSettings(state.mount);
+      else document.getElementById("captions-status").textContent = CAPTIONS_EN.saveFailed;
     });
   }
 }

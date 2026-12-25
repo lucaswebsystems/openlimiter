@@ -1,4 +1,6 @@
 import {
+  LOGIN_TOOL_NAMES,
+  PROVIDER_CODES,
   RETENTION_MILLISECONDS,
   freshnessPolicy,
   resetPassed,
@@ -9,21 +11,15 @@ import {
 } from "./engine/generated/core";
 import type { SyncedProviderUsage } from "@/lib/synced-usage";
 
-const CONNECTOR_PROVIDERS: Readonly<Record<string, ProviderCode | undefined>> = {
-  antigravity: "ANTIGRAVITY",
-  claude: "CLAUDE",
-  codex: "CODEX",
-  cursor: "CURSOR",
-  "gemini-cli": "GEMINI_CLI",
-  grok: "GROK",
-  kimi: "KIMI",
-  opencode: "OPENCODE",
-  openrouter: "OPENROUTER",
-};
+const supported = new Set<string>(PROVIDER_CODES.filter(code => code !== "MANUAL"));
 
 /** A numeric quota row, identified by its contract rather than its meter name. */
 export function isKnownQuotaMeter(snapshot: Snapshot): boolean {
-  if (!providerMeterVisible(snapshot.provider, snapshot.meter)) return false;
+  // The sync envelope omits verification labels. The desktop already excluded
+  // legacy Cursor meters before uploading the resolved account.
+  const syncedCursor = snapshot.provider === "CURSOR" && snapshot.provenance?.observedVia === "remote_http" &&
+    /^cursor-[a-f0-9]{24}$/u.test(snapshot.accountId ?? "");
+  if (!syncedCursor && !providerMeterVisible(snapshot.provider, snapshot.meter)) return false;
   const presentation = providerMeterPresentation(snapshot.provider, snapshot.meter);
   if (snapshot.availability !== undefined) return presentation?.displayAvailability === true;
   if (presentation?.valueSemantics === "balance") {
@@ -42,12 +38,14 @@ function safeAccountLabel(label: string | undefined, accountId: string): string 
 }
 
 function providerExpiry(snapshot: Snapshot, now: string): string {
+  if (snapshot.expiresAt === snapshot.observedAt) return snapshot.expiresAt;
   return freshnessPolicy({
     sourceClass: snapshot.source,
     observedAt: snapshot.observedAt,
     now,
     provider: snapshot.provider,
-    writer: "desktop",
+    meter: snapshot.meter,
+    writer: snapshot.writer ?? "desktop",
   }).expiresAt;
 }
 
@@ -57,41 +55,29 @@ function providerExpiry(snapshot: Snapshot, now: string): string {
  * its age) for the seven days the data rules hold a stale reading, then gone.
  * A reading whose window already reset is gone at the reset.
  */
-function heldExpiry(snapshot: Snapshot, now: string): string | null {
+export function heldReading(snapshot: Pick<Snapshot, "observedAt" | "resetAt">, now: string): boolean {
   const age = Date.parse(now) - Date.parse(snapshot.observedAt);
-  return age >= 0 && age <= RETENTION_MILLISECONDS && !resetPassed(snapshot, now)
-    ? providerExpiry(snapshot, now)
-    : null;
+  return age >= 0 && age <= RETENTION_MILLISECONDS && !resetPassed(snapshot, now);
 }
 
 /**
  * The readings the web app may draw.
  *
- * Every reading follows the shared stale rule by `heldExpiry`, with the
- * provider poll policy as its refresh horizon: Codex is seven minutes, Claude
- * seven minutes and forty five seconds, Antigravity thirteen minutes and the
- * conservative fallback nineteen minutes. Every account with a reading in
- * those seven days shows, as on the
+ * Each meter follows its own poll policy. Every account with a reading in
+ * the last seven days shows, as on the
  * desktop, so a quiet second login stays beside a current one, stale. Legacy
- * default identities lose whenever an identified account for the same
- * provider exists.
+ * default identities give way to a newer visible reading of the same meter.
  */
 export function visibleQuotaSnapshots(
   snapshots: readonly Snapshot[],
   now: string,
   fallbackLabel: (count: number) => string = (count) => `Account ${count}`,
 ): Snapshot[] {
-  const identified = new Set(
-    snapshots
-      .filter((row) => row.accountId !== undefined && row.accountId !== "default")
-      .map((row) => row.provider),
-  );
-  const eligible = snapshots.filter((snapshot) => isKnownQuotaMeter(snapshot) &&
-    !(snapshot.accountId === "default" && identified.has(snapshot.provider)));
-  const live = eligible.flatMap((snapshot) => {
-    const expiresAt = heldExpiry(snapshot, now);
-    return expiresAt === null ? [] : [{ ...snapshot, expiresAt }];
-  });
+  const eligible = snapshots.filter(row => isKnownQuotaMeter(row) && heldReading(row, now));
+  const live = eligible.filter(row => row.accountId !== "default" || !eligible.some(other =>
+    other.accountId !== undefined && other.accountId !== "default" && other.provider === row.provider &&
+    other.meter === row.meter && Date.parse(other.observedAt) > Date.parse(row.observedAt)))
+    .map(snapshot => ({ ...snapshot, expiresAt: providerExpiry(snapshot, now) }));
 
   const accounts = new Map<ProviderCode, string[]>();
   for (const snapshot of live) {
@@ -126,42 +112,48 @@ export function snapshotsFromSyncedUsage(
   now: string,
   fallbackLabel?: (count: number) => string,
 ): Snapshot[] {
-  const supported = new Set<string>(Object.keys(CONNECTOR_PROVIDERS).map((key) => CONNECTOR_PROVIDERS[key]).filter(Boolean) as string[]);
   const snapshots = providers.flatMap((provider) => {
     if (!supported.has(provider.provider)) return [];
+    const login = Object.hasOwn(LOGIN_TOOL_NAMES, provider.provider);
+    const source = login ? "internal_payload" : "documented_api";
     return provider.windows.flatMap((window): Snapshot[] => {
-      const balance = provider.provider === "OPENROUTER" && window.windowName === "ACCOUNT_BALANCE" &&
-        window.percentage === null && window.amount !== undefined && window.currency !== undefined &&
-        window.kind === "money_balance";
-      if (!balance && window.percentage === null) return [];
+      /* Every money balance the desktop synced, OpenRouter's account balance
+         and the balances a tool states with no total, carries its amount and
+         currency and no percentage. */
+      const balance = window.percentage === null && window.amount !== undefined &&
+        window.currency !== undefined && window.kind === "money_balance";
+      const value = balance ? window.amount : window.percentage;
+      if (value === null || value === undefined) return [];
       return [{
-      provider: provider.provider as ProviderCode,
-      meter: window.windowName,
-      value: balance ? window.amount ?? 0 : window.percentage ?? 0,
-      unit: balance ? "CREDITS" : "PERCENT",
-      window: { kind: balance ? "lifetime" : "rolling" },
-      resetAt: window.resetAt,
-      source: "documented_api",
-      precision: "exact",
-      observedAt: window.observedAt,
-      expiresAt: freshnessPolicy({
-        sourceClass: "documented_api",
+        provider: provider.provider as ProviderCode,
+        meter: window.windowName,
+        value,
+        unit: balance ? "CREDITS" : "PERCENT",
+        window: { kind: balance ? "lifetime" : "rolling" },
+        resetAt: window.resetAt,
+        source,
+        precision: "exact",
         observedAt: window.observedAt,
-        now,
-        provider: provider.provider,
-        writer: "desktop",
-      }).expiresAt,
-      accountId: provider.accountId,
-      ...(provider.accountLabel === null ? {} : { accountLabel: provider.accountLabel }),
-      ...(balance ? { kind: "money_balance" as const, currency: window.currency } : {}),
-      labels: {
-        credentialOrigin: "official-local-tool",
-        dataInterfaceStatus: "documented-api",
-        automationRisk: "low",
-        verification: "UNVERIFIED",
-      },
-      provenance: { sourceKind: "remote_api", observedVia: "remote_http" },
-    }];
+        // An already stale reading has no remaining fresh time.
+        expiresAt: window.stale ? window.observedAt : freshnessPolicy({
+          sourceClass: source,
+          observedAt: window.observedAt,
+          now,
+          provider: provider.provider,
+          meter: window.windowName,
+          writer: "desktop",
+        }).expiresAt,
+        accountId: provider.accountId,
+        ...(provider.accountLabel === null ? {} : { accountLabel: provider.accountLabel }),
+        ...(balance ? { kind: "money_balance" as const, currency: window.currency } : {}),
+        labels: {
+          credentialOrigin: "official-local-tool",
+          dataInterfaceStatus: login ? "internal-endpoint" : "documented-api",
+          automationRisk: login ? "high" : "low",
+          verification: "UNVERIFIED",
+        },
+        provenance: { sourceKind: "remote_api", observedVia: "remote_http" },
+      }];
     });
   });
   return visibleQuotaSnapshots(snapshots, now, fallbackLabel);

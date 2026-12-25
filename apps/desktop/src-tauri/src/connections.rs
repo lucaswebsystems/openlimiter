@@ -114,6 +114,10 @@ pub struct ConnectionRecord {
     /// access, so it belongs in this record rather than the credential store.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub codex_account_id: Option<String>,
+    /// Cache identity for readers without access to the credential store.
+    /// Released readers accept optional fields on records only.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resolved_account_id: Option<String>,
     pub masked_label: String,
     pub created_at: u64,
     /// Rust owned base collection cadence. Zero means schedule exempt.
@@ -396,6 +400,7 @@ fn migrate_legacy_record(legacy: LegacyConnectionRecord) -> Result<ConnectionRec
         credential_kind,
         account_alias: legacy.account_alias,
         codex_account_id: None,
+        resolved_account_id: None,
         masked_label: legacy.masked_label,
         created_at: legacy.created_at,
         base_seconds: route.reader_id.base_seconds(),
@@ -608,6 +613,7 @@ fn validate_document(document: &ConnectionsDocument) -> Result<(), StoreError> {
 pub struct ConnectionsStore {
     directory: Option<PathBuf>,
     guard: Mutex<()>,
+    pub(crate) changed: crate::state::ViewWake,
 }
 
 /// One connection document held behind the store's writer lock.
@@ -622,8 +628,26 @@ pub(crate) struct LockedConnectionTransaction<'a> {
 }
 
 impl LockedConnectionTransaction<'_> {
+    pub(crate) fn records(&self) -> &[ConnectionRecord] {
+        &self.document.connections
+    }
+
     pub(crate) fn current(&self) -> &ConnectionRecord {
         &self.document.connections[self.index]
+    }
+
+    pub(crate) fn remove(&mut self) -> Result<(), StoreError> {
+        let removed = self.document.connections.remove(self.index);
+        let ledger = &mut self.document.cap_migration_v1;
+        if removed.legacy_grandfathered
+            && !ledger.consumed.iter().any(|entry| entry.stable_id == removed.id)
+        {
+            ledger.consumed.push(ConsumedLegacy {
+                provider_id: removed.provider_id,
+                stable_id: removed.id,
+            });
+        }
+        self.store.save_document(&self.document)
     }
 
     pub(crate) fn save(
@@ -654,6 +678,7 @@ impl ConnectionsStore {
         Self {
             directory,
             guard: Mutex::new(()),
+            changed: Default::default(),
         }
     }
 
@@ -756,12 +781,39 @@ impl ConnectionsStore {
             serde_json::from_str(&text).map_err(|_| StoreError::Io)?;
         validate_document(&round_trip)?;
         fsx::atomic_write(&self.file()?, &text)?;
+        self.changed.notify();
         Ok(())
     }
 
     pub fn list(&self) -> Result<Vec<ConnectionRecord>, StoreError> {
         let _held = self.guard.lock().map_err(|_| StoreError::Io)?;
         Ok(self.load()?.connections)
+    }
+
+    /// An older desktop can rewrite a record without its login. Recover it
+    /// under the same lock as credential replacement, including paused records.
+    pub(crate) fn list_resolved(&self, secrets: &dyn SecretStore) -> Result<Vec<ConnectionRecord>, StoreError> {
+        let _held = self.guard.lock().map_err(|_| StoreError::Io)?;
+        let mut document = self.load()?;
+        let mut changed = false;
+        for record in &mut document.connections {
+            if record.resolved_account_id.is_some() || record.provider_id == ProviderId::Openrouter {
+                continue;
+            }
+            let secret = if record.codex_account_id.is_some() {
+                None
+            } else {
+                let Ok(secret) = secrets.read_secret(&record.id) else { continue };
+                Some(secret)
+            };
+            let login = crate::poll_identity::resolve_with_secret(record, secret.as_ref().map(|s| s.as_str()));
+            record.resolved_account_id = Some(login.account_id().into());
+            changed = true;
+        }
+        if changed {
+            self.save_document(&document)?;
+        }
+        Ok(document.connections)
     }
 
     /// Delete credentials retired by a document migration, retaining every id
@@ -851,28 +903,9 @@ impl ConnectionsStore {
         Ok(record)
     }
 
+    #[cfg(test)]
     pub fn remove(&self, id: &str) -> Result<(), StoreError> {
-        let _held = self.guard.lock().map_err(|_| StoreError::Io)?;
-        let mut document = self.load()?;
-        let index = document
-            .connections
-            .iter()
-            .position(|record| record.id == id)
-            .ok_or(StoreError::NotFound)?;
-        let removed = document.connections.remove(index);
-        if removed.legacy_grandfathered
-            && !document
-                .cap_migration_v1
-                .consumed
-                .iter()
-                .any(|entry| entry.stable_id == removed.id)
-        {
-            document.cap_migration_v1.consumed.push(ConsumedLegacy {
-                provider_id: removed.provider_id,
-                stable_id: removed.id,
-            });
-        }
-        self.save_document(&document)
+        self.with_locked_connection(id, |transaction| transaction.remove())
     }
 
     pub fn apply_plan(
@@ -1013,27 +1046,29 @@ impl ConnectionsStore {
         if paused {
             document.connections[index].pause_reason = Some(PauseReason::PausedByUser);
         } else {
+            let target = &document.connections[index];
             if !matches!(
-                document.connections[index].pause_reason,
+                target.pause_reason,
                 Some(PauseReason::PausedByUser) | Some(PauseReason::PausedByPlan)
             ) {
                 return Err(StoreError::InvalidField);
             }
+            let mut remaining = None;
             if !multi_account {
-                let cap = cap_key(&document.connections[index]);
-                let another_active =
-                    document
-                        .connections
-                        .iter()
-                        .enumerate()
-                        .any(|(other, record)| {
-                            other != index && cap_key(record) == cap && record.is_active()
-                        });
-                if another_active {
-                    return Err(StoreError::PlanCap);
+                for other in &document.connections {
+                    if !other.is_active() || cap_key(other) != cap_key(target) {
+                        continue;
+                    }
+                    if target.legacy_grandfathered || other.legacy_grandfathered
+                        || target.pause_reason != Some(PauseReason::PausedByUser)
+                    {
+                        return Err(StoreError::PlanCap);
+                    }
+                    // Leave the current login active until apply_plan swaps keepers.
+                    remaining = Some(PauseReason::PausedByPlan);
                 }
             }
-            document.connections[index].pause_reason = None;
+            document.connections[index].pause_reason = remaining;
         }
         let changed = document.connections[index].clone();
         self.save_document(&document)?;
@@ -1228,6 +1263,14 @@ pub(crate) fn validate_record(record: &ConnectionRecord) -> Result<(), StoreErro
     let valid = valid_id(&record.id)
         && routing_agrees(record)
         && codex_account_id_valid
+        && record.resolved_account_id.as_deref().is_none_or(|id| {
+            let provider = crate::poll_identity::detected_provider(record.provider_id);
+            record.provider_id != ProviderId::Openrouter
+                && id.strip_prefix(provider.slug()).and_then(|tail| tail.strip_prefix('-'))
+                    .is_some_and(|hash| hash.len() == 24 && hash.bytes().all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase()))
+                && record.codex_account_id.as_deref().is_none_or(|account|
+                    crate::provider_detection::opaque_account_id(provider, account) == id)
+        })
         && CONNECTION_STATES.contains(&record.status.as_str())
         && valid_alias(&record.account_alias)
         && valid_masked_label(&record.masked_label)
@@ -1281,6 +1324,7 @@ mod tests {
             credential_kind: CredentialKind::OpenrouterInferenceKey,
             account_alias: "personal".to_string(),
             codex_account_id: None,
+            resolved_account_id: None,
             masked_label: "sk-········cdef".to_string(),
             created_at: 1_770_000_000_000,
             base_seconds: ReaderId::OpenrouterKey.base_seconds(),
@@ -2086,6 +2130,29 @@ mod tests {
         let rows = restarted.list().unwrap();
         assert_eq!(rows.len(), 2);
         assert!(rows.iter().all(ConnectionRecord::is_active));
+    }
+
+    #[test]
+    fn free_resume_releases_only_the_user_pause_until_the_keeper_swap() {
+        let dir = TempDir::new();
+        let store = ConnectionsStore::at(Some(dir.path().to_path_buf()));
+        store.insert_for_plan(record("first"), false).unwrap();
+        store.set_user_paused("first", true, false).unwrap();
+        store.insert_for_plan(record("second"), false).unwrap();
+        let chosen = ["first".to_string()];
+        assert_eq!(store.apply_plan(false, &chosen), Err(StoreError::InvalidField));
+        let resumed = store.set_user_paused("first", false, false).expect("release the manual pause");
+        assert_eq!(resumed.pause_reason, Some(PauseReason::PausedByPlan));
+        assert!(store.get("second").unwrap().is_active());
+        assert_eq!(store.set_user_paused("first", false, false), Err(StoreError::PlanCap));
+        store.apply_plan(false, &chosen).unwrap();
+        assert!(store.get("first").unwrap().is_active());
+        assert_eq!(store.get("second").unwrap().pause_reason, Some(PauseReason::PausedByPlan));
+        assert!(store.apply_plan(true, &[]).unwrap().iter().all(ConnectionRecord::is_active));
+        store.set_user_paused("first", true, true).unwrap();
+        store.apply_plan(true, &chosen).unwrap();
+        assert_eq!(store.get("first").unwrap().pause_reason, Some(PauseReason::PausedByUser));
+        assert!(store.set_user_paused("first", false, true).unwrap().is_active());
     }
 
     #[test]

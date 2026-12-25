@@ -41,9 +41,8 @@ describe("synthetic screenshot pipeline", () => {
     expect(source).not.toContain(".ol-live-meter-card");
   });
 
-  it("measures each tab from a short viewport and sizes the desk to all Usage content", () => {
+  it("measures the window from a flat viewport and sizes the desk to all Usage content", () => {
     const source = readFileSync("../../scripts/capture-screenshots.mjs", "utf8");
-    expect(source).toContain("const tabHeight = async () => {");
     expect(source).toContain("await page.setViewportSize({ width: 1000, height: 1 });");
     expect(source).toContain('home.locator("#tab-panel-usage")');
     expect(source).not.toContain('home.locator(".q-usage")');
@@ -111,7 +110,6 @@ describe("synthetic screenshot pipeline", () => {
       for (const money of ["or bal $12.54", "oa $8.20", "an $3.10"]) expect(line).toContain(money);
       // Limits and money only, so the line keeps one row on a wide screen.
       expect(line).not.toContain("[?]");
-      // Cells are measured first, then regrouped into complete lines.
       const cells = [...dom.window.document.querySelectorAll("pre > .cell")];
       expect(cells).toHaveLength(line.split(" | ").length);
       expect(cells.every((cell) => !cell.textContent?.startsWith(" | "))).toBe(true);
@@ -122,9 +120,6 @@ describe("synthetic screenshot pipeline", () => {
         expect(styles).toContain(".band-orange{color:#bc4c00}");
         expect(styles).toContain(".band-red{color:#cf222e}");
       }
-      const styles = dom.window.document.querySelector("style")?.textContent ?? "";
-      expect(styles).toContain(".cell{display:inline-block;white-space:pre}");
-      expect(styles).toContain(".separator{white-space:pre}");
       dom.window.close();
     }
   });

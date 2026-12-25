@@ -1,11 +1,13 @@
 import { readFileSync } from "node:fs";
 import { runInNewContext } from "node:vm";
+import { LOCALES } from "@/i18n/locales";
+import { rememberLocale } from "@/lib/locale-choice";
 import { NextRequest } from "next/server";
-import type { Session, SupabaseClient } from "@supabase/supabase-js";
+import type { Session, SupabaseClient } from "@/lib/account-sdk";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createPhoneSessionRuntime, createSessionRuntime, observeAccountSession } from "@/lib/session-runtime";
 import { accountReturnDestination, authStorageKey, clearPrivateSessionState, createAccountClient } from "@/lib/account-client";
-import { endPhoneSession, establishPhoneSession, PHONE_LAST_BARS_KEY, PHONE_PAIRING_GENERATION_KEY, PHONE_PAIR_META_KEY, PHONE_REFRESH_COOKIE, PHONE_TOKEN_COOKIE, readCurrentPhoneBars, readPhonePairMeta, requestPhoneRead, requestPhoneRenewal, writePhonePairMeta } from "@/lib/phone-session";
+import { endPhoneSession, establishPhoneSession, PHONE_LAST_BARS_KEY, PHONE_PAIRING_GENERATION_KEY, PHONE_PAIR_META_KEY, PHONE_REFRESH_COOKIE, PHONE_TOKEN_COOKIE, readCurrentPhoneBars, readPhonePairMeta, requestPhoneRead, requestPhoneRenewal, unpairPhone, writePhonePairMeta } from "@/lib/phone-session";
 import { POST as renewPost } from "@/app/app/pair/api/renew/route";
 import { POST as readPost } from "@/app/app/pair/api/read/route";
 
@@ -58,6 +60,16 @@ describe("the shared visible session lifecycle", () => {
     expect(await pending).toEqual({ kind: action === "new pairing" ? "superseded" : "unpaired" });
   });
 
+  it("shares one pending phone removal", async () => {
+    const fetcher = vi.fn(async () => json({ freed: true }));
+    vi.stubGlobal("fetch", fetcher);
+    const first = endPhoneSession();
+    const second = endPhoneSession();
+    await Promise.all([first, second]);
+    expect(fetcher).toHaveBeenCalledTimes(1);
+    expect(second).toBe(first);
+  });
+
   it("invalidates a direct read even when shared storage refuses logout", async () => {
     let finish!: (response: Response) => void;
     vi.stubGlobal("fetch", vi.fn(async (_input, init) => init?.method === "DELETE"
@@ -69,19 +81,80 @@ describe("the shared visible session lifecycle", () => {
     expect(await pending).toEqual({ kind: "unpaired" });
   });
 
-  it("never restores metadata from a renewal completed after a new pairing", async () => {
+  it.each(["renew", "delete", "unpair", "renew then delete"])("keeps the replacement cookies and marker when %s answers late", async action => {
     writePhonePairMeta({ label: "Old", expiresAt: NOW / 1000 });
-    let finish!: (response: Response) => void;
-    vi.stubGlobal("fetch", vi.fn(async (input) => String(input).endsWith("renew")
-      ? new Promise<Response>((resolve) => { finish = resolve; }) : json({ ok: true })));
-    const pending = requestPhoneRenewal();
+    let finish!: () => void;
+    const jar = new Map([[PHONE_TOKEN_COOKIE, "old"], [PHONE_REFRESH_COOKIE, "old-refresh"]]);
+    vi.stubGlobal("fetch", vi.fn(async (input, init) => {
+      const renew = String(input).endsWith("renew");
+      if (renew || init?.method === "DELETE") {
+        if (renew || action !== "renew then delete") await new Promise<void>(resolve => { finish = resolve; });
+        // A browser applies Set Cookie before the caller sees the answer.
+        jar.set(PHONE_TOKEN_COOKIE, renew ? "rotated" : "");
+        jar.set(PHONE_REFRESH_COOKIE, renew ? "rotated-refresh" : "");
+        return json({ expires_at: NOW / 1000 + 100 });
+      }
+      const body = JSON.parse(init.body);
+      jar.set(PHONE_TOKEN_COOKIE, body.token);
+      jar.set(PHONE_REFRESH_COOKIE, body.refresh_credential);
+      return json({ ok: true });
+    }));
+    const pending = action === "delete" ? endPhoneSession() : action === "unpair" ? unpairPhone() : requestPhoneRenewal();
     await drain();
-    await endPhoneSession();
-    await establishPhoneSession({ token: "new", expiresAt: NOW / 1000 + 86_400,
+    const removal = action === "renew then delete" ? endPhoneSession() : null;
+    const replacement = establishPhoneSession({ token: "new", expiresAt: NOW / 1000 + 86_400,
       refreshCredential: "new-refresh", refreshExpiresAt: NOW / 1000 + 30 * 86_400 }, "Next");
-    finish(json({ expires_at: NOW / 1000 + 100 }));
-    expect(await pending).toEqual({ kind: "superseded" });
+    await drain();
+    finish();
+    await vi.advanceTimersByTimeAsync(100);
+    await removal;
+    if (action.startsWith("renew")) expect(await pending).toEqual({ kind: "superseded" });
+    else await pending;
+    expect(await replacement).toBe(true);
+    expect([...jar.values()]).toEqual(["new", "new-refresh"]);
     expect(JSON.parse(localStorage.getItem(PHONE_PAIR_META_KEY)!)).toEqual({ label: "Next", expiresAt: NOW / 1000 + 86_400 });
+  });
+
+  it("fails closed when the browser refuses the cookie lock", async () => {
+    const fetcher = vi.fn();
+    vi.stubGlobal("fetch", fetcher);
+    vi.stubGlobal("navigator", { locks: { request: vi.fn().mockRejectedValue(new Error("refused")) } });
+    await expect(requestPhoneRenewal(true)).resolves.toEqual({ kind: "unavailable" });
+    await expect(unpairPhone()).resolves.toBe(false);
+    expect(fetcher).not.toHaveBeenCalled();
+  });
+
+  it("names the paired device on each renewal even after the read cookie expires", async () => {
+    const request = vi.fn((_name: string, run: () => Promise<unknown>) => run());
+    vi.stubGlobal("navigator", { locks: { request }, onLine: true });
+    const token = "header." + Buffer.from(JSON.stringify({ device_id: "phone" })).toString("base64url") + ".signature";
+    const requests: unknown[] = [];
+    vi.stubGlobal("fetch", vi.fn(async (input, init) => {
+      if (String(input).endsWith("session")) return json({ ok: true });
+      requests.push(JSON.parse(init.body ?? "null"));
+      return json({ expires_at: NOW / 1000 + 86_400 });
+    }));
+    const pair = { token, expiresAt: NOW / 1000, refreshCredential: "refresh", refreshExpiresAt: NOW / 1000 + 86_400 };
+    // The page clears the token before it asks for the receipt.
+    await establishPhoneSession(pair, "Phone", { deadline: NOW + HOUR, signal: new AbortController().signal,
+      wait: async () => undefined, confirm: async () => { pair.token = ""; return true; } });
+    await requestPhoneRenewal();
+    await requestPhoneRenewal(true);
+    expect(requests).toEqual([{ device_id: "phone" }, { device_id: "phone" }]);
+    await unpairPhone();
+    await endPhoneSession();
+    expect(request.mock.calls.map(([name]) => name)).toEqual(Array(5).fill("openlimiter-phone-renew"));
+  });
+
+  it("follows the cookies when the marker names another phone, instead of staying empty", async () => {
+    writePhonePairMeta({ label: "Old", expiresAt: NOW / 1_000, deviceId: "old" });
+    vi.stubGlobal("fetch", vi.fn(async (input, init) => {
+      if (!String(input).endsWith("renew")) return json({ body: { meters: [] } });
+      return init.body ? json({ error: "superseded" }, 409) : json({ expires_at: NOW / 1_000 + 86_400 });
+    }));
+    expect((await readCurrentPhoneBars()).kind).toBe("superseded");
+    expect((await readCurrentPhoneBars()).kind).toBe("fresh");
+    expect((await readCurrentPhoneBars()).kind).toBe("fresh");
   });
 
   it("discards an old no_pair read after replacement without deleting the new session", async () => {
@@ -374,6 +447,7 @@ describe("account persistence and isolation", () => {
       store.setItem("openlimiter-device-session", "legacy token");
       store.setItem("openlimiter-phone-pair-meta", "private marker");
       store.setItem("unrelated", "keep");
+      store.setItem("openlimiter-web-sync-enabled", "false");
     }
     if (next) localStorage.setItem(key, JSON.stringify(next));
     const fetcher = vi.fn(async () => json({ ok: true }));
@@ -388,6 +462,7 @@ describe("account persistence and isolation", () => {
       expect(store.getItem(PHONE_PAIR_META_KEY)).toBeNull();
       expect(store.getItem(`${key}-code-verifier`)).toBeNull();
       expect(store.getItem("unrelated")).toBe("keep");
+      expect(store.getItem("openlimiter-web-sync-enabled")).toBe("false");
     }
     expect(fetcher).toHaveBeenCalledWith("/app/pair/api/session", expect.objectContaining({ method: "DELETE", cache: "no-store" }));
     expect(await readCurrentPhoneBars()).toEqual({ kind: "unpaired" });
@@ -415,7 +490,7 @@ describe("account persistence and isolation", () => {
     window.history.replaceState(null, "", destination);
     const client = createAccountClient(true)!;
     const answer = await client.auth.signInWithOAuth({ provider: "github", options: { redirectTo: `${window.location.origin}/app`, skipBrowserRedirect: true } });
-    expect(new URL(answer.data.url!).searchParams.get("redirect_to")).toBe(window.location.origin + destination);
+    expect(new URL(answer.data.url!).searchParams.get("redirect_to")).toBe(window.location.origin + destination.replace("?code=", "?user_code="));
     await client.auth.stopAutoRefresh();
   });
 
@@ -424,13 +499,13 @@ describe("account persistence and isolation", () => {
     expect(accountReturnDestination("https://app.test/app?returnTo=https://evil.test")).toBe("/app");
   });
 
-  it("keeps a CLI code supplied by pending intent after it has left the address bar", async () => {
+  it("comes back to the page it began on, whatever address a caller names", async () => {
     window.history.replaceState(null, "", "/app/cli");
     const client = createAccountClient(true)!;
     const answer = await client.auth.signInWithOAuth({ provider: "github", options: {
-      redirectTo: `${window.location.origin}/app/cli?code=ABCD2345`, skipBrowserRedirect: true,
+      redirectTo: `${window.location.origin}/pro?next=//evil.test`, skipBrowserRedirect: true,
     } });
-    expect(new URL(answer.data.url!).searchParams.get("redirect_to")).toBe(`${window.location.origin}/app/cli?code=ABCD2345`);
+    expect(new URL(answer.data.url!).searchParams.get("redirect_to")).toBe(`${window.location.origin}/app/cli`);
     await client.auth.stopAutoRefresh();
   });
 
@@ -467,6 +542,57 @@ describe("account persistence and isolation", () => {
 });
 
 describe("the actual service worker cache boundary", () => {
+  it.each([true, false])("keeps the chosen language across offline restarts with Cookie Store %s", async (cookies) => {
+    const handlers = new Map<string, (event: Record<string, unknown>) => void>();
+    const entries = new Map<string, Response>();
+    const cache = {
+      put: async (path: string, response: Response) => { entries.set(path, response); },
+      match: async (path: string) => entries.get(path)?.clone(),
+    };
+    let offline = false;
+    let choice = "de";
+    const start = () => runInNewContext(readFileSync("public/sw.js", "utf8"), {
+      self: {
+        location: new URL("https://app.test/sw.js?build=current"),
+        cookieStore: cookies ? { get: async (key: string) => key === "NEXT_LOCALE" ? { value: choice } : null } : undefined,
+        navigator: { languages: ["fr", "es-MX"] },
+        addEventListener: (name: string, handler: (event: Record<string, unknown>) => void) => handlers.set(name, handler),
+        skipWaiting: vi.fn(),
+      },
+      URL, Response, caches: { open: async () => cache, match: cache.match },
+      fetch: async (path: string, options: RequestInit) => {
+        if (offline) throw new Error("offline");
+        expect(options.credentials).toBe("omit");
+        if (path === "/app-assets.json") return Response.json(["/_next/static/chunks/view.js"]);
+        return new Response(path + '<script src="/_next/static/chunks/app/app/%5Blocale%5D/page-123.js"></script>');
+      },
+    });
+    start();
+    let install!: Promise<void>;
+    handlers.get("install")!({ waitUntil: (work: Promise<void>) => { install = work; } });
+    await install;
+    offline = true;
+    vi.stubGlobal("caches", { open: async () => cache });
+    for (const locale of [...LOCALES, null]) {
+      choice = locale ?? "invalid";
+      if (!cookies) {
+        if (locale) await rememberLocale(locale);
+        else entries.set("/app-language", Response.json({ locale: "ja", expires: 0 }));
+      }
+      start();
+      for (const path of ["", "/pair"]) {
+        let response!: Promise<Response>;
+        handlers.get("fetch")!({
+          request: { url: "https://app.test/app" + path + "?trial=1", mode: "navigate", headers: new Headers(), method: "GET" },
+          respondWith: (work: Promise<Response>) => { response = work; },
+        });
+        expect(await (await response).text()).toContain("/app/" + (locale ?? "es") + path + "<script");
+      }
+    }
+    document.cookie = "NEXT_LOCALE=; Path=/; Max-Age=0";
+    expect(entries.has("/_next/static/chunks/app/app/%5Blocale%5D/page-123.js")).toBe(true);
+  });
+
   it("installs the real shells, fails a broken asset, activates an update, and hydrates offline", async () => {
     const source = readFileSync("public/sw.js", "utf8");
     const handlers = new Map<string, (event: Record<string, unknown>) => void>();
@@ -495,7 +621,7 @@ describe("the actual service worker cache boundary", () => {
       if (offline) throw new Error("offline");
       const path = typeof input === "string" ? input : new URL(input.url).pathname;
       if (path === "/app-assets.json") return Response.json(["/_next/static/chunks/app-shell.js"]);
-      if (path === "/app" || path === "/app/pair") {
+      if (path === "/app/en" || path === "/app/en/pair") {
         return new Response('<main id="app">waiting</main><script src="/_next/static/app-shell.js"></script>', {
           headers: { "cache-control": "public, max-age=60" },
         });
@@ -517,8 +643,8 @@ describe("the actual service worker cache boundary", () => {
     let installed: Promise<void> | undefined;
     handlers.get("install")!({ waitUntil: (promise: Promise<void>) => { installed = promise; } });
     await installed;
-    expect(entries.has("/app")).toBe(true);
-    expect(entries.has("/app/pair")).toBe(true);
+    expect(entries.has("/app/en")).toBe(true);
+    expect(entries.has("/app/en/pair")).toBe(true);
     expect(entries.has("/_next/static/app-shell.js")).toBe(true);
     expect(entries.has("/_next/static/chunks/app-shell.js")).toBe(true);
     expect(entries.has("/brand/openlimiter-lockup-dark.svg")).toBe(true);
@@ -603,14 +729,14 @@ describe("the actual service worker cache boundary", () => {
     const handlers = new Map<string, (event: Record<string, unknown>) => void>();
     const pair = new Response("pair");
     const hub = new Response("hub");
-    const match = vi.fn(async (key: string) => key === "/app/pair" ? pair.clone() : hub.clone());
+    const match = vi.fn(async (key: string) => key === "/app/en/pair" ? pair.clone() : hub.clone());
     runInNewContext(readFileSync("public/sw.js", "utf8"), {
       self: { location: { href: "https://app.test/sw.js", origin: "https://app.test" }, addEventListener: (name: string, handler: (event: Record<string, unknown>) => void) => handlers.set(name, handler) },
       URL, Response, caches: { match }, fetch: vi.fn(async () => { throw new Error("offline"); }),
     });
     for (const [path, shell, text] of [
-      ["/app/pair?capture=1", "/app/pair", "pair"],
-      ["/app?trial=1", "/app", "hub"],
+      ["/app/pair?capture=1", "/app/en/pair", "pair"],
+      ["/app?trial=1", "/app/en", "hub"],
     ] as const) {
       let response: Promise<Response> | undefined;
       handlers.get("fetch")!({
@@ -618,7 +744,7 @@ describe("the actual service worker cache boundary", () => {
         respondWith: (next: Promise<Response>) => { response = next; },
       });
       expect(await (await response)?.text()).toBe(text);
-      expect(match).toHaveBeenLastCalledWith(shell);
+      expect(match).toHaveBeenLastCalledWith(shell, { cacheName: expect.stringMatching(/^openlimiter-app-/u) });
     }
   });
 });

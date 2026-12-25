@@ -10,7 +10,6 @@
     <link rel="stylesheet" href="./engine/ui/tokens.css" />
     <link rel="stylesheet" href="./app.css" />
     <link rel="stylesheet" href="./surfaces.css" />
-    <link rel="stylesheet" href="./agents.css" />
     <link rel="stylesheet" href="./quiet.css" />
     <link rel="stylesheet" href="./whats-new.css" />
     <script>
@@ -37,16 +36,17 @@
         } catch (error) {
           /* Storage refused. Dark is already the default. */
         }
-        var completed = false;
+        /* A new person sees setup at once. Someone who finished it and has no
+           tool here may still have a saved key, which only the window can read. */
+        var firstRun = "pending";
         try {
-          var configured = JSON.parse(window.localStorage.getItem("openlimiter-configured-providers-v1") || "[]");
-          completed = window.localStorage.getItem("openlimiter-first-run-complete-v1") === "complete" &&
-            Array.isArray(configured) && configured.length > 0;
+          if (window.localStorage.getItem("openlimiter-first-run-complete-v1") === "complete") {
+            firstRun = "loading";
+            var configured = JSON.parse(window.localStorage.getItem("openlimiter-configured-providers-v1") || "[]");
+            if (Array.isArray(configured) && configured.length > 0) firstRun = "complete";
+          }
         } catch (error) {}
-        document.documentElement.setAttribute(
-          "data-first-run",
-          completed ? "complete" : "pending"
-        );
+        document.documentElement.setAttribute("data-first-run", firstRun);
       })();
     </script>
   </head>
@@ -60,54 +60,38 @@
       aria-describedby="first-run-intro"
     >
       <div class="first-run-panel surface">
-        <div class="first-run-lockup" role="img" aria-label="OpenLimiter">
-          <img class="brand-lockup-light" src="./brand/openlimiter-lockup-light.svg" alt="" />
-          <img class="brand-lockup-dark" src="./brand/openlimiter-lockup-dark.svg" alt="" />
-        </div>
-        <!--
-          Two steps, named before the first one starts. A person who can see
-          where the setup ends is a person who will finish it, and there is
-          nothing here worth hiding behind a progress bar with no labels.
+        <div class="first-run-content">
+          <div class="first-run-lockup" role="img" aria-label="OpenLimiter">
+            <img class="brand-lockup-light" src="./brand/openlimiter-lockup-light.svg" alt="" />
+            <img class="brand-lockup-dark" src="./brand/openlimiter-lockup-dark.svg" alt="" />
+          </div>
+          <!--
+            Two steps, named before the first one starts. A person who can see
+            where the setup ends is a person who will finish it, and there is
+            nothing here worth hiding behind a progress bar with no labels.
 
-          Connect is the whole setup: the first bar comes before any account,
-          and the window offers the account under that bar once it lands. Bars
-          is not a screen at all: it is the window.
-        -->
-        <ol class="first-run-steps" id="first-run-steps" hidden>
-          <li data-step="connect" aria-current="step">Connect</li>
-          <li data-step="bars">Bars</li>
-        </ol>
+            Connect is the whole setup: the first bar comes before any account,
+            and the window offers the account under that bar once it lands. Bars
+            is not a screen at all: it is the window.
+          -->
+          <ol class="first-run-steps" id="first-run-steps" hidden>
+            <li data-step="connect" aria-current="step">Connect</li>
+            <li data-step="bars">Bars</li>
+          </ol>
 
-        <!--
-          Connect. A detection list that fills itself in: one row for each tool
-          this machine has, and one line naming the tools it does not. Nothing
-          here asks for an account or turns on anything a person did not see.
-          Show my bars is the only way out, and it stays on screen at any
-          window height.
-        -->
-        <div id="first-run-setup" hidden>
-          <h1 id="first-run-title" tabindex="-1">Connect your tools</h1>
-          <p id="first-run-intro" class="first-run-intro">Each login goes only to its own provider. Nothing goes to OpenLimiter unless you sign in.</p>
-          <div id="first-run-launch-note" class="first-run-launch-note" role="note" hidden>
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-              <path d="M12 3 20 6v5c0 5-3.4 8.2-8 10-4.6-1.8-8-5-8-10V6l8-3Z" />
-              <path d="M12 8v4M12 16h.01" />
-            </svg>
-            <p>
-              <strong id="first-run-launch-title"></strong>
-              <span id="first-run-launch-detail"></span>
+          <div id="first-run-setup" hidden>
+            <h1 id="first-run-title" tabindex="-1">Connect your tools</h1>
+            <p id="first-run-intro" class="first-run-intro">Each login goes only to its own provider. Nothing goes to OpenLimiter unless you sign in.</p>
+            <p id="first-run-status" class="first-run-status" role="status" aria-live="polite" aria-atomic="true">
+              Checking local tools.
             </p>
+            <div id="first-run-providers" class="first-run-providers" hidden></div>
           </div>
-          <div id="first-run-providers" class="first-run-providers" hidden></div>
-          <p id="first-run-absent" class="first-run-absent"></p>
-          <p id="first-run-status" class="first-run-status" role="status" aria-live="polite" aria-atomic="true">
-            Checking local tools.
-          </p>
-          <div class="first-run-footer">
-            <button type="button" id="first-run-continue" class="first-run-continue">
-              Show my bars
-            </button>
-          </div>
+        </div>
+        <div class="first-run-footer">
+          <button type="button" id="first-run-continue" class="first-run-continue">
+            Show my bars
+          </button>
         </div>
       </div>
     </section>
@@ -117,9 +101,9 @@
 
       Every way into an account goes through this body: the account menu, the
       phone popover and the offer under the first bar all open this sheet. Two
-      copies of a password field is two places for a bug to live, and the
-      second one is always the one that stops being fixed, so the body is one
-      set of nodes. The GitHub mark is the file in marks/, inlined on
+      copies of a code field is two places for a bug to live, and the second
+      one is always the one that stops being fixed, so the body is one set of
+      nodes. The GitHub mark is the file in marks/, inlined on
       currentColor so it takes the colour of the control it sits in; a test
       fails if the drawing and the file ever drift. The Google G is that file,
       in its own four colours, unmodified. Microsoft's four squares are four
@@ -172,18 +156,25 @@
             <form id="account-email-form" class="sign-in-email" hidden>
               <label class="sign-in-field" for="account-email">Email</label>
               <input id="account-email" class="field" type="email" autocomplete="email" required />
-              <label class="sign-in-field" for="account-password">Password</label>
-              <input id="account-password" class="field" type="password" autocomplete="current-password" minlength="8" required />
-              <div class="sign-in-email-actions">
-                <button type="submit" id="account-email-sign-in" class="filled">Sign in</button>
-                <button type="button" id="account-email-create">Create account</button>
-              </div>
-              <!-- The form's own answer lands under the form. -->
-              <p id="sign-in-email-status" class="sign-in-status" role="status" aria-live="polite">
-                <span class="sign-in-status-mark" aria-hidden="true"></span>
-                <span id="sign-in-email-status-text"></span>
-              </p>
+              <button type="submit" id="account-email-send" class="filled">Email me a code</button>
             </form>
+            <!-- The second step. A provider button above still works while the
+                 code is waited for. -->
+            <form id="account-code-form" class="sign-in-email" hidden>
+              <p id="account-code-sent" class="sign-in-sent"></p>
+              <label class="sign-in-field" for="account-code">6 digit code</label>
+              <input id="account-code" class="field sign-in-code" type="text" inputmode="numeric" autocomplete="one-time-code" spellcheck="false" aria-describedby="account-code-sent" />
+              <button type="submit" id="account-code-submit" class="filled">Sign in</button>
+            </form>
+            <!-- What either email step has to say lands under its form. -->
+            <p id="sign-in-email-status" class="sign-in-status" role="status" aria-live="polite">
+              <span class="sign-in-status-mark" aria-hidden="true"></span>
+              <span id="sign-in-email-status-text"></span>
+            </p>
+            <div id="account-code-choices" class="sign-in-choices" hidden>
+              <button type="button" id="account-code-again" class="sign-in-link">Send a new code</button>
+              <button type="button" id="account-code-other" class="sign-in-link">Use another address</button>
+            </div>
             <!-- The arrival. The body gives way to one check and the address
                  for a moment, with nothing live underneath it; the sentence
                  is announced from the status row above, which keeps its place
@@ -240,12 +231,8 @@
       </nav>
     </div>
 
-    <p id="offline-banner" class="offline-banner" hidden>Offline. Local collection is still running.</p>
-
     <main id="home">
       <div id="tab-panel-usage" role="tabpanel" aria-labelledby="tab-usage">
-        <p id="home-refresh-status" class="q-note" role="status" aria-live="polite"></p>
-        <div id="failures" class="stack" hidden></div>
         <section class="q-section" aria-labelledby="usage-title">
           <div class="q-head"><h2 id="usage-title">Usage</h2></div>
           <div class="q-card q-usage">
@@ -261,6 +248,8 @@
             </div>
           </div>
         </section>
+        <p id="home-refresh-status" class="q-note" role="status" aria-live="polite"></p>
+        <div id="failures" class="stack" hidden></div>
         <!-- The account, offered once under the first bar of a fresh install
              rather than before it. Not now settles it for good. -->
         <section id="account-offer" class="q-section" aria-labelledby="account-offer-title" hidden>
@@ -289,48 +278,21 @@
           <div class="q-card q-tools">
             <div id="tool-rows" class="q-limits" aria-label="Tools"></div>
 
-          <!-- The one setup panel a Connect opens, under the list. -->
-            <section id="claude-card" class="q-setup" aria-labelledby="claude-setup-title" tabindex="-1" hidden>
-            <div class="q-setup-header">
-              <h3 id="claude-setup-title" class="q-setup-title">Connect Claude Code</h3>
-              <button type="button" class="q-iconbtn q-setup-close" data-setup-close aria-label="Close">
-                <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" aria-hidden="true" focusable="false"><path d="m4.5 4.5 7 7M11.5 4.5l-7 7" /></svg>
-              </button>
-            </div>
-            <div id="claude-body" class="q-setup-body"></div>
-            <p id="claude-note" class="q-fstatus" role="status"></p>
-            </section>
-            <section id="antigravity-add" class="q-setup" aria-labelledby="antigravity-setup-title" tabindex="-1" hidden>
-            <div class="q-setup-header">
-              <h3 id="antigravity-setup-title" class="q-setup-title">Connect Antigravity</h3>
-              <button type="button" class="q-iconbtn q-setup-close" data-setup-close aria-label="Close">
-                <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" aria-hidden="true" focusable="false"><path d="m4.5 4.5 7 7M11.5 4.5l-7 7" /></svg>
-              </button>
-            </div>
-            <div id="antigravity-body" class="q-setup-body"></div>
-            <p id="antigravity-note" class="q-fstatus" role="status"></p>
-            </section>
-            <section id="opencode-add" class="q-setup" aria-labelledby="opencode-setup-title" tabindex="-1" hidden>
-            <div class="q-setup-header">
-              <h3 id="opencode-setup-title" class="q-setup-title">Connect OpenCode</h3>
-              <button type="button" class="q-iconbtn q-setup-close" data-setup-close aria-label="Close">
-                <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" aria-hidden="true" focusable="false"><path d="m4.5 4.5 7 7M11.5 4.5l-7 7" /></svg>
-              </button>
-            </div>
-            <div id="opencode-body" class="q-setup-body"></div>
-            <p id="opencode-note" class="q-fstatus" role="status"></p>
-            </section>
-
-            <button type="button" id="add-tool" class="q-addrow" aria-expanded="false" aria-controls="tool-catalogue">
+            <button type="button" id="add-tool" class="q-addrow" aria-haspopup="dialog">
             <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" aria-hidden="true" focusable="false"><path d="M8 3.2v9.6M3.2 8h9.6" /></svg>
             <span>Add a tool</span>
             </button>
-            <div id="tool-catalogue" class="q-limits q-catalogue" aria-label="Add a tool" hidden></div>
           </div>
         </section>
         <section class="q-section" aria-labelledby="keys-title">
           <div class="q-head"><h2 id="keys-title">API keys</h2></div>
-          <div id="key-rows" class="q-card q-keys"></div>
+          <div class="q-card">
+            <div id="key-rows" class="q-keys"></div>
+            <button type="button" id="add-key" class="q-addrow" aria-haspopup="dialog">
+              <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" aria-hidden="true" focusable="false"><path d="M8 3.2v9.6M3.2 8h9.6" /></svg>
+              <span>Add a key</span>
+            </button>
+          </div>
         </section>
       </div>
 
@@ -390,6 +352,7 @@
           </div>
         </section>
       </div>
+      <p id="offline-banner" class="offline-banner" hidden>Offline. Local collection is still running.</p>
     </main>
 
     <!-- The phone popover is the only header popover. -->

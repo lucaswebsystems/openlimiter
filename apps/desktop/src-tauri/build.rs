@@ -1,7 +1,5 @@
 #[path = "build_support/activity.rs"]
 mod activity;
-#[path = "build_support/providers.rs"]
-mod providers;
 #[path = "build_support/rail.rs"]
 mod rail;
 
@@ -15,10 +13,6 @@ fn main() {
         .plugin(
             "rail",
             tauri_build::InlinedPlugin::new().commands(rail::COMMANDS),
-        )
-        .plugin(
-            "providers",
-            tauri_build::InlinedPlugin::new().commands(providers::COMMANDS),
         );
     if std::env::var("CARGO_CFG_TARGET_ENV").as_deref() == Ok("msvc") {
         // tauri-build links its Common Controls v6 manifest into binaries only.

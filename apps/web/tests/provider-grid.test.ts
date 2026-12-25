@@ -7,7 +7,7 @@ import { all, flush, messages, render, type Mounted } from "./render";
 
 vi.mock("next-intl", async () => {
   const catalog = (await import("../messages/en.json")).default as Record<string, unknown>;
-  return { useTranslations: (namespace: string) => (key: string, values?: Record<string, unknown>) => {
+  return { useLocale: () => "en", useTranslations: (namespace: string) => (key: string, values?: Record<string, unknown>) => {
     const path = `${namespace}.${key}`.split(".");
     let node: unknown = catalog;
     for (const step of path) node = (node as Record<string, unknown>)[step];
@@ -180,6 +180,20 @@ describe("rearrangeable provider grid", () => {
     expect(style).toMatch(/--row-columns:[^;]+2rem;/u);
     expect(style).toMatch(/\.identity\s*\{[^}]*grid-template-columns:\s*var\(--row-columns\)/u);
     expect(style).toMatch(/\.window-line\s*\{[^}]*grid-template-columns:\s*var\(--row-columns\)/u);
+  });
+
+  it("gives a phone every name in full and leaves wider screens alone", async () => {
+    const layout = () => mounted?.container.querySelector("openlimiter-provider-row")?.getAttribute("data-layout");
+    mounted = render(createElement(ProviderRows, { rows: [row("CLAUDE", "Claude")] }));
+    await flush();
+    expect(layout()).toBeNull();
+    mounted.unmount();
+
+    const wide = window.matchMedia;
+    window.matchMedia = (query) => ({ ...wide(query), matches: query === "(max-width: 30rem)" });
+    mounted = render(createElement(ProviderRows, { rows: [row("CLAUDE", "Claude")] }));
+    await flush();
+    expect(layout()).toBe("stacked");
   });
 
   /* 2.1.7, plan item 7: nothing on the hub or the phone pushes toward the

@@ -10,6 +10,12 @@ vi.mock("next-intl/server", () => ({
 }));
 
 describe("2.0 site release", () => {
+  it("drops the retired home sections from the catalog", () => {
+    for (const key of ["agentContext", "runsWhere", "webApp", "cliTranscript"]) {
+      expect(en).not.toHaveProperty(key);
+    }
+  });
+
   it("uses the six aliases published by L8.2, with no version in their names", () => {
     expect(CURRENT_VERSION).toBe("2.1.15");
     const links = [primaryDownloadHref("windows"), downloadAssetHref("windows", "msi"),
@@ -50,7 +56,21 @@ describe("2.0 site release", () => {
     expect(en.pricing.pro.lead).not.toMatch(/four|five/iu);
     expect(en.integrations.connectors.claude.detail).not.toMatch(/asks nothing/u);
     expect(en.proFeatures.apiSpend).not.toContain("$100");
-    expect(en.faq.items.phoneAccess.answer).toContain("does not require Pro");
+    /* Signing in on the phone is free, pairing it by code is Pro. No page may say otherwise. */
+    expect(en.faq.items.phoneAccess.answer).toMatch(/for free.*sign in.*Pairing.*Pro/u);
+    const { sections } = en.docs.pages.roadmap;
+    for (const text of [sections.mobile.intro, sections.mobile.bullets.status, en.docs.pages.index.sections.phone.body,
+      readFileSync(new URL("../public/llms.txt", import.meta.url), "utf8")]) {
+      expect(text).toMatch(/pairing[^.]*part of Pro/iu);
+      expect(text).not.toMatch(/(?:pairing|phone access)[^.]*free (?:account|for)/iu);
+    }
+    /* The account page makes the copy in the browser and deletes the account. Email stays the second way. */
+    const { rights, retention } = en.privacy;
+    expect(rights.body).toMatch(/<account>.*by email/u);
+    expect(rights.bullets.export).toContain("we keep no copy");
+    expect(rights.bullets.delete).toMatch(/not refunded by itself.*signed out.*twenty four hours.*your own computer stays/u);
+    expect(rights.deletion).toMatch(/fifteen minutes.*By email/u);
+    expect(retention.rows.exports.howLong).toContain("We keep none");
     expect(en.docs.pages.providers.description).toContain("eight");
     expect(en.docs.pages.security.sections.reporting.address).toContain("lucas@lucaswebsystems.com");
     for (const value of JSON.stringify(en.home.release).matchAll(/:"([^"]+)"/g)) {

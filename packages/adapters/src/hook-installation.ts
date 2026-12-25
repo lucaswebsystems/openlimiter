@@ -33,6 +33,8 @@ export interface HookInstallOptions {
   projectDirectory?: string;
   openLimiterScript: string;
   nodeExecutable?: string;
+  /** Automatic repairs never opt a user into another event. */
+  existingOnly?: boolean;
   detectedVersion?: string | null;
   agentExecutable?: string;
   agentFileSize?: number;
@@ -48,46 +50,111 @@ export interface HookMutationResult {
   supported: boolean;
   configPath: string | null;
   backupPath: string | null;
+  /** The default folder's file, when an uninstall also removed an earlier install there. */
+  earlierPath?: string;
   version: string | null;
   message: string;
+}
+
+const PROFILES = {
+  claude: { variable: "CLAUDE_CONFIG_DIR", folder: ".claude" },
+  codex: { variable: "CODEX_HOME", folder: ".codex" }
+} as const;
+
+async function canonicalOverrideRoot(
+  value: string | undefined,
+  fallback: string,
+  variable: string
+): Promise<string> {
+  const root = value === undefined || value === "" ? fallback : value;
+  if (!path.isAbsolute(root)) throw new Error(`${variable} must be an absolute path.`);
+  let existing: Awaited<ReturnType<typeof lstat>> | null = null;
+  try {
+    existing = await lstat(root);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+  }
+  if (existing?.isSymbolicLink()) return await realpath(root);
+  try { return await realpath(root); }
+  catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+    // Default roots need the same canonical identity as overrides. Resolve the
+    // nearest existing ancestor when a first install has not created them yet.
+    const parentPath = path.dirname(root);
+    if (parentPath === root) throw error;
+    const parent = await canonicalOverrideRoot(parentPath, parentPath, variable);
+    return path.join(parent, path.basename(root));
+  }
+}
+
+/** The folder an agent keeps its settings in: the one its own variable names, else the default. */
+export async function agentProfileRoot(
+  agent: keyof typeof PROFILES, home: string, environment: HookInstallOptions["environment"]
+): Promise<string> {
+  const { variable, folder } = PROFILES[agent];
+  return await canonicalOverrideRoot(environment?.[variable], path.join(home, folder), variable);
 }
 
 interface AgentTarget {
   format: "antigravity" | "json" | "kimi" | "opencode";
   path: string;
+  /** No link is followed between this trusted folder and the file. */
+  scope: string;
   event?: string;
   timeout?: number;
 }
 
+type TargetOptions = Pick<HookInstallOptions, "homeDirectory" | "projectDirectory" | "environment">;
+
 function targetFor(agent: AgentId, home: string, project?: string): AgentTarget | null {
+  const scope = agent === "muse" ? project ?? home : home;
   if (agent === "muse") {
-    return { format: "json", path: project === undefined ? path.join(home, ".config", "muse", "settings.json") : path.join(project, ".muse", "hooks.json"), event: "SessionStart", timeout: 1 };
+    return { format: "json", scope, path: project === undefined ? path.join(home, ".config", "muse", "settings.json") : path.join(project, ".muse", "hooks.json"), event: "SessionStart", timeout: 1 };
   }
   if (agent === "cursor") {
-    return { format: "json", path: path.join(home, ".cursor", "hooks.json"), event: "sessionStart", timeout: 1 };
+    return { format: "json", scope, path: path.join(home, ".cursor", "hooks.json"), event: "sessionStart", timeout: 1 };
   }
   if (agent === "claude") {
-    return { format: "json", path: path.join(home, ".claude", "settings.json"), event: "UserPromptSubmit", timeout: 1 };
+    return { format: "json", scope, path: path.join(home, ".claude", "settings.json"), event: "UserPromptSubmit", timeout: 1 };
   }
   if (agent === "codex") {
-    return { format: "json", path: path.join(home, ".codex", "hooks.json"), event: "UserPromptSubmit", timeout: 1 };
+    return { format: "json", scope, path: path.join(home, ".codex", "hooks.json"), event: "UserPromptSubmit", timeout: 1 };
   }
   if (agent === "gemini") {
-    return { format: "json", path: path.join(home, ".gemini", "settings.json"), event: "BeforeAgent", timeout: 500 };
+    return { format: "json", scope, path: path.join(home, ".gemini", "settings.json"), event: "BeforeAgent", timeout: 500 };
   }
   if (agent === "antigravity") {
-    return { format: "antigravity", path: path.join(home, ".gemini", "config", "hooks.json"), timeout: 1 };
+    return { format: "antigravity", scope, path: path.join(home, ".gemini", "config", "hooks.json"), timeout: 1 };
   }
   if (agent === "kimi") {
-    return { format: "kimi", path: path.join(home, ".kimi", "config.toml"), timeout: 1 };
+    return { format: "kimi", scope, path: path.join(home, ".kimi", "config.toml"), timeout: 1 };
   }
   if (agent === "opencode") {
     return {
       format: "opencode",
+      scope,
       path: path.join(home, ".config", "opencode", "plugins", "openlimiter.js")
     };
   }
   return null;
+}
+
+/** The file of the profile in use, for install, repair, check and uninstall alike. */
+async function activeTarget(agent: AgentId, options: TargetOptions): Promise<AgentTarget | null> {
+  const target = targetFor(agent, options.homeDirectory, options.projectDirectory);
+  if (target === null || (agent !== "claude" && agent !== "codex") ||
+      !options.environment?.[PROFILES[agent].variable]) return target;
+  const root = await agentProfileRoot(agent, options.homeDirectory, options.environment);
+  // The person named this folder, so its links are resolved once. None may appear after that.
+  return { ...target, path: path.join(root, path.basename(target.path)), scope: path.parse(root).root };
+}
+
+/** Where a release that ignored the profile left its hooks, if they are still there. */
+async function earlierTarget(agent: AgentId, options: TargetOptions, active: AgentTarget): Promise<AgentTarget | null> {
+  const target = targetFor(agent, options.homeDirectory, options.projectDirectory);
+  if (target === null || target.path === active.path ||
+      await sameDirectory(path.dirname(target.path), path.dirname(active.path))) return null;
+  return (await hookStatusAt(agent, target, options)).installed ? target : null;
 }
 
 function errorCode(error: unknown): string | undefined {
@@ -408,19 +475,20 @@ function managedArgv(argv: readonly string[], agent: AgentId): boolean {
  * grammars, because the string on disk was written by whichever platform ran
  * the installation and a removal cannot assume it is the same one.
  */
-function managedHandler(value: unknown, agent: AgentId): boolean {
+function handlerArgv(value: unknown, matches: (argv: string[]) => boolean): string[] | null {
   const handler = record(value);
-  if (handler === null) return false;
+  if (handler === null) return null;
   const command = handler["command"];
-  if (typeof command !== "string" || command === "") return false;
+  if (typeof command !== "string" || command === "") return null;
+  if (handler["commandWindows"] !== undefined && handler["commandWindows"] !== command) return null;
   const args = handler["args"];
-  if (args !== undefined) {
-    return Array.isArray(args) &&
-      args.every((entry) => typeof entry === "string") &&
-      managedArgv([command, ...args as string[]], agent);
-  }
-  return [splitWindowsCommand(command), splitPosixCommand(command)]
-    .some((argv) => argv !== null && managedArgv(argv, agent));
+  const candidates = args === undefined ? [splitWindowsCommand(command), splitPosixCommand(command)] :
+    Array.isArray(args) && args.every((entry) => typeof entry === "string") ? [[command, ...args]] : [];
+  return candidates.find(argv => argv !== null && matches(argv)) ?? null;
+}
+
+function managedHandler(value: unknown, agent: AgentId): string[] | null {
+  return handlerArgv(value, argv => managedArgv(argv, agent));
 }
 
 export const ACTIVITY_HOOK_EVENTS: Readonly<Partial<Record<AgentId, readonly string[]>>> = {
@@ -442,15 +510,8 @@ function activityHandler(agent: AgentId, event: string, options: HookInstallOpti
 }
 
 /** Exact command grammar; a quoted marker or a changed Windows command is not owned. */
-function managedActivityHandler(value: unknown, agent: AgentId, event: string): boolean {
-  const handler = record(value);
-  if (!handler || typeof handler["command"] !== "string") return false;
-  if (handler["commandWindows"] !== undefined && handler["commandWindows"] !== handler["command"]) return false;
-  const command = handler["command"];
-  const args = handler["args"];
-  const candidates = args === undefined ? [splitWindowsCommand(command), splitPosixCommand(command)] :
-    Array.isArray(args) && args.every((value) => typeof value === "string") ? [[command, ...args as string[]]] : [];
-  return candidates.some((argv) => argv !== null && argv.length === 9 && absoluteArgument(argv[0]) && absoluteArgument(argv[1]) &&
+function managedActivityHandler(value: unknown, agent: AgentId, event: string): string[] | null {
+  return handlerArgv(value, argv => argv.length === 9 && absoluteArgument(argv[0]) && absoluteArgument(argv[1]) &&
     argv[2] === "event" && argv[3] === "--agent" && argv[4] === agent && argv[5] === "--event" && argv[6] === event &&
     argv[7] === "--managed-hook" && argv[8] === "openlimiter-activity-v1");
 }
@@ -464,6 +525,7 @@ function activityJson(original: string | null, agent: AgentId, action: "install"
   const lifecycle = ACTIVITY_HOOK_EVENTS[agent];
   if (!lifecycle || (original === null && action === "uninstall")) return original;
   const root = parseRoot(original);
+  if (options.existingOnly && root["hooks"] === undefined) return original;
   if (root["hooks"] !== undefined && record(root["hooks"]) === null) throw new Error("Invalid hooks object");
   if (agent === "cursor" && root["version"] !== undefined && root["version"] !== 1) throw new Error("Unknown Cursor hooks version");
   const hooks = record(root["hooks"]) ?? {};
@@ -485,7 +547,7 @@ function activityJson(original: string | null, agent: AgentId, action: "install"
       const handlers = update(group["hooks"] as unknown[]);
       return handlers.length ? [{ ...group, hooks: handlers }] : [];
     });
-    if (action === "install" && !found) {
+    if (action === "install" && !found && !options.existingOnly) {
       const budgetGroup = agent === "cursor" ? undefined : updated.map(record).find((group) =>
         group !== null && group["matcher"] === undefined && Array.isArray(group["hooks"]) &&
         (group["hooks"] as unknown[]).some((handler) => managedHandler(handler, agent)));
@@ -498,7 +560,7 @@ function activityJson(original: string | null, agent: AgentId, action: "install"
   }
   if (action === "install" || Object.keys(hooks).length > 0) root["hooks"] = hooks;
   else if (hadHooks) root["hooks"] = emptyHooks(agent);
-  if (agent === "cursor" && action === "install") root["version"] = 1;
+  if (agent === "cursor" && action === "install" && !options.existingOnly) root["version"] = 1;
   return original !== null && canonicalJson(parseRoot(original)) === canonicalJson(root) ? original : canonicalJson(root) + "\n";
 }
 
@@ -539,11 +601,14 @@ function jsonInstall(
   agent: AgentId,
   target: AgentTarget,
   command: { command: string; argv: string[] },
-  platform: NodeJS.Platform
-): string {
+  platform: NodeJS.Platform,
+  existingOnly = false
+): string | null {
   const root = parseRoot(original);
+  if (root["hooks"] !== undefined && !record(root["hooks"])) throw new Error("Invalid hooks object");
   const hooks = record(root["hooks"]) ?? {};
   const event = target.event!;
+  if (hooks[event] !== undefined && !Array.isArray(hooks[event])) throw new Error("Invalid event configuration");
   const groups = Array.isArray(hooks[event]) ? [...hooks[event] as unknown[]] : [];
   const desired = jsonHandler(agent, target, command, platform);
   let found = false;
@@ -565,7 +630,7 @@ function jsonInstall(
     }
     return handlers.length === 0 ? [] : [{ ...group, hooks: handlers }];
   });
-  if (found && !changed && original !== null) return original;
+  if (!changed && (found || existingOnly)) return original;
   if (!found) updated.push({ hooks: [desired] });
   root["hooks"] = { ...hooks, [event]: updated };
   return canonicalJson(root) + "\n";
@@ -698,6 +763,14 @@ function opencodePlugin(command: { command: string; argv: string[] }): string {
   ].join("\n");
 }
 
+function pluginArgv(text: string): string[] | null {
+  const line = /^      cmd: (\[.*\]),$/mu.exec(text);
+  if (!line) return null;
+  const argv: unknown = JSON.parse(line[1]!);
+  return Array.isArray(argv) && argv.every(arg => typeof arg === "string") &&
+    managedArgv(argv, "opencode") && text === opencodePlugin({ command: "", argv }) ? argv : null;
+}
+
 async function backup(file: string, original: string | null): Promise<string | null> {
   if (original === null) return null;
   const backupPath = file + ".openlimiter.bak";
@@ -714,7 +787,7 @@ async function mutate(
   target: AgentTarget,
   attempt = 0
 ): Promise<{ changed: boolean; backupPath: string | null }> {
-  const scope = agent === "muse" ? options.projectDirectory ?? options.homeDirectory : options.homeDirectory;
+  const { scope } = target;
   await rejectReparsePath(target.path, scope);
   if (action === "install") {
     const roots = [options.homeDirectory, scope];
@@ -727,6 +800,7 @@ async function mutate(
     await rejectReparsePath(target.path, scope);
   }
   const original = await readBounded(target.path);
+  if (options.existingOnly && original === null) return { changed: false, backupPath: null };
   const command = hookCommand(agent, version, options);
   let next: string | null;
   if (target.format === "json") {
@@ -736,7 +810,8 @@ async function mutate(
           agent,
           target,
           command,
-          options.platform ?? process.platform
+          options.platform ?? process.platform,
+          options.existingOnly
         )
       : jsonUninstall(original, agent, target);
     next = activityJson(next, agent, action, options);
@@ -749,13 +824,8 @@ async function mutate(
       ? kimiInstall(original, command.command)
       : kimiUninstall(original);
   } else {
-    if (
-      action === "install" &&
-      original !== null &&
-      !original.startsWith(OPENCODE_MARKER)
-    ) throw new Error("OpenCode plugin path is already in use");
-    next = action === "install" ? opencodePlugin(command) : original;
-    if (action === "uninstall" && original?.startsWith(OPENCODE_MARKER) === true) next = "";
+    if (original !== null && !pluginArgv(original)) throw new Error("OpenCode plugin path is already in use");
+    next = action === "install" ? opencodePlugin(command) : "";
   }
   if (next === original || (original === null && (next === null || next === ""))) {
     return { changed: false, backupPath: null };
@@ -766,16 +836,23 @@ async function mutate(
     if (attempt >= 3) throw new Error("Configuration is changing concurrently");
     return await mutate(agent, action, version, options, target, attempt + 1);
   }
-  if (
-    target.format === "opencode" &&
-    action === "uninstall" &&
-    original?.startsWith(OPENCODE_MARKER) === true
-  ) {
+  if (target.format === "opencode" && action === "uninstall") {
     await unlink(target.path);
     return { changed: true, backupPath };
   }
   if (next !== null) await writeFileAtomically(target.path, next);
   return { changed: true, backupPath };
+}
+
+/** Change the profile in use. Removing also clears what an earlier release left in the default folder. */
+async function mutateProfile(
+  agent: AgentId, action: "install" | "uninstall", version: string, options: HookInstallOptions, target: AgentTarget
+): Promise<{ changed: boolean; backupPath: string | null; earlierPath?: string }> {
+  const result = await mutate(agent, action, version, options, target);
+  const earlier = action === "uninstall" ? await earlierTarget(agent, options, target) : null;
+  if (earlier === null) return result;
+  const removed = await mutate(agent, action, version, options, earlier);
+  return { changed: true, backupPath: result.backupPath ?? removed.backupPath, earlierPath: earlier.path };
 }
 
 const executableNames: Readonly<Partial<Record<AgentId, string>>> = {
@@ -1138,7 +1215,12 @@ export async function changeAgentHook(
   action: "install" | "uninstall",
   options: HookInstallOptions
 ): Promise<HookMutationResult> {
-  const target = targetFor(agent, options.homeDirectory, options.projectDirectory);
+  let target: AgentTarget | null;
+  try {
+    target = await activeTarget(agent, options);
+  } catch (error) {
+    return unsupported(agent, action, null, null, (error as Error).message);
+  }
   if (target === null) {
     return unsupported(agent, action, null, null, "Grok Build discards hook stdout; use openlimiter status --agent-context.");
   }
@@ -1196,7 +1278,7 @@ export async function changeAgentHook(
           agentFileSize: detected.fileSize,
           agentMtimeMilliseconds: detected.mtimeMilliseconds
         };
-    const changed = await mutate(
+    const changed = await mutateProfile(
       agent,
       action,
       version ?? "unknown",
@@ -1210,11 +1292,14 @@ export async function changeAgentHook(
       supported: true,
       configPath: target.path,
       backupPath: changed.backupPath,
+      ...(changed.earlierPath === undefined ? {} : { earlierPath: changed.earlierPath }),
       version,
       message: changed.changed ? "Configuration changed atomically." : "Configuration already matched the requested state."
     };
   } catch {
-    return unsupported(agent, action, version, target, "Configuration was rejected as unreadable or unsafe.");
+    return unsupported(agent, action, version, target, target.format === "opencode"
+      ? `Left the OpenCode plugin unchanged at ${target.path}`
+      : "Configuration was rejected as unreadable or unsafe.");
   }
 }
 
@@ -1246,21 +1331,37 @@ export async function changeAgentHookFixture(
   }
 }
 
+type HookStatusOptions = TargetOptions & {
+  launcher?: { node: string; entry: string };
+  agentExecutable?: string | null;
+  platform?: NodeJS.Platform;
+};
+
 export async function readAgentHookStatus(
-  agent: AgentId,
-  options: Pick<HookInstallOptions, "homeDirectory" | "projectDirectory">
-): Promise<{ configPath: string | null; installed: boolean }> {
-  const target = targetFor(agent, options.homeDirectory, options.projectDirectory);
+  agent: AgentId, options: HookStatusOptions
+): Promise<{ configPath: string | null; installed: boolean; needsRepair?: boolean; earlierPath?: string }> {
+  // A folder that cannot be used holds no hooks; an install says why.
+  const target = await activeTarget(agent, options).catch(() => null);
   if (target === null) return { configPath: null, installed: false };
+  const status = await hookStatusAt(agent, target, options);
+  const earlier = await earlierTarget(agent, options, target);
+  return earlier === null ? status : { ...status, earlierPath: earlier.path };
+}
+
+async function hookStatusAt(
+  agent: AgentId, target: AgentTarget, options: HookStatusOptions
+): Promise<{ configPath: string; installed: boolean; needsRepair?: boolean }> {
   try {
-    await rejectReparsePath(target.path, agent === "muse" ? options.projectDirectory ?? options.homeDirectory : options.homeDirectory);
+    await rejectReparsePath(target.path, target.scope);
     const text = await readBounded(target.path);
     if (text === null) return { configPath: target.path, installed: false };
+    const commands: string[][] = [];
     let installed = false;
     if (target.format === "kimi") {
       installed = text.includes(KIMI_BEGIN) && text.includes(KIMI_END);
     } else if (target.format === "opencode") {
-      installed = text.startsWith(OPENCODE_MARKER);
+      const argv = text.startsWith(OPENCODE_MARKER) && pluginArgv(text);
+      if (argv) commands.push(argv);
     } else if (target.format === "antigravity") {
       const root = parseRoot(text);
       const definition = record(root[ANTIGRAVITY_KEY]);
@@ -1271,20 +1372,44 @@ export async function readAgentHookStatus(
     } else {
       const root = parseRoot(text);
       const hooks = record(root["hooks"]);
-      const groups = target.event === undefined ? null : hooks?.[target.event];
-      installed = Array.isArray(groups) && groups.some((candidate) => {
-        if (agent === "cursor") return managedActivityHandler(candidate, agent, target.event!);
-        const group = record(candidate);
-        return Array.isArray(group?.["hooks"]) &&
-          (group["hooks"] as unknown[]).some(
-            (entry) => managedHandler(entry, agent) || managedActivityHandler(entry, agent, target.event!)
-          );
-      });
+      for (const event of ACTIVITY_HOOK_EVENTS[agent] ?? []) {
+        const groups = hooks?.[event];
+        if (!Array.isArray(groups)) continue;
+        for (const group of groups) {
+          const entries = agent === "cursor" ? [group] : record(group)?.["hooks"];
+          if (!Array.isArray(entries)) continue;
+          for (const entry of entries) {
+            const argv = managedActivityHandler(entry, agent, event) ??
+              (event === target.event && agent !== "cursor" && agent !== "muse" && managedHandler(entry, agent));
+            if (argv) commands.push(argv);
+          }
+        }
+      }
     }
-    return {
-      configPath: target.path,
-      installed
-    };
+    const { launcher, homeDirectory } = options;
+    if (commands.length && launcher) {
+      // Compare untrusted settings as data. Only inspect our own expected files.
+      let needsRepair = commands.some(argv => argv[0] !== launcher.node || argv[1] !== launcher.entry);
+      if (!needsRepair) {
+        try {
+          await rejectExecutable(launcher.node, [homeDirectory]);
+          await rejectExecutable(launcher.entry, [homeDirectory]);
+          const pinned = commands.filter(argv => argv[2] === "hook");
+          if (pinned.length) {
+            const executable = options.agentExecutable !== undefined ? options.agentExecutable
+              : await resolvedAgentExecutable(agent, options.environment ?? process.env, options.platform ?? process.platform, "/");
+            for (const argv of pinned) {
+              if (!executable || argv[8] !== executable ||
+                !await validateAgentExecutableStamp(executable, Number(argv[10]), Number(argv[12]))) needsRepair = true;
+            }
+          }
+        } catch {
+          needsRepair = true;
+        }
+      }
+      return { configPath: target.path, installed: true, needsRepair };
+    }
+    return { configPath: target.path, installed: installed || commands.length > 0 };
   } catch {
     return { configPath: target.path, installed: false };
   }

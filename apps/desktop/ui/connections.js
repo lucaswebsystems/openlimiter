@@ -1,237 +1,78 @@
-/**
- * What the one screen's tool rows do when pressed.
- *
- * Every claim is about this exact build, verified through the backend adapter
- * before it is drawn. A connection exists only because list_connections
- * returned its record, Claude Code's setup state comes from
- * detect_local_tools and the preflight, and a key is stored only through
- * connect_provider. A build without those commands (a static serve of these
- * files) answers false from every step, and the row says that did not work.
- *
- * Two kinds of step, the two a row's button can carry:
- *
- *   connect, for a tool this window can set up itself: Claude Code's install
- *   commands, Codex's login import, a session token for Antigravity or OpenCode,
- *   and OpenRouter's key (whose field is in the key rows, owned by app.js);
- *
- *   check, for a sign in that lives in the tool itself: the person signs in
- *   or opens it there, and this asks native code to look again and read once.
- *
- * The whole collection transaction belongs to Rust. Its schedule, reads,
- * cache fold and backoff continue when this window is hidden; a
- * collector-updated event only asks for a reread.
- */
-import { CONNECTION_STATES } from "./engine/core/index.js";
-import { buildProviderDirectory } from "./engine/ui/provider-connect.js";
-import { PROVIDER_SPECS } from "./provider-specs.generated.js";
-import { configureProvider, readRemovedProviders } from "./configured-providers.js";
+/* The one tool dialog. Native code owns collection. Completion comes only
+   from the view that Usage has just read, never from an installer or save. */
 import * as backend from "./backend.js";
+import { configureProvider, isProviderConfigured, readRemovedProviders } from "./configured-providers.js";
+import { CONNECT_PROVIDERS, SCAN_FAILED, codexCountdown, loginState, runCodexSignIn } from "./first-run.js";
 import { providerCode, providerName, say } from "./names.js";
-/* This build's own version, written by build-ui.mjs from the same source as
-   the Settings version line. Every pinned command names it, never the
-   runtime stamp, so a stamp that cannot be read never takes a command away. */
+import { connectionView, limitsModel, markNode, officialMark, renderLimits, usageTrigger } from "./readings.js";
+import { KEY_CONSENT, KEYS_EN, OPENCODE_KEY, keyError, keyRows, renderKeys } from "./pro.js";
 import { version as APP_VERSION } from "./whats-new-data.js";
 
-/** The event Rust emits after a native collection pass changes observable state. */
-const COLLECTOR_UPDATED_EVENT = "collector-updated";
-
-const KNOWN_STATES = new Set(CONNECTION_STATES);
-
-// English catalog for the setup panels. L7 owns translations.
-export const SETUP_EN = Object.freeze({
-  claudeLead: "Shows your Claude Code limits here and under its prompt. Set up adds OpenLimiter's status line and prompt hook to Claude Code.",
-  replacesStatusLine: "Your own status line will be replaced. Set up keeps a backup of it.",
-  claudeStepSetUp: "Set up Claude Code",
-  claudeStepVerify: "Send any message in Claude Code, then verify",
-  antigravityLead: "Antigravity shares its limits through OpenLimiter's status line in Antigravity CLI.",
-  antigravityStepSetUp: "Set up Antigravity",
-  antigravityStepUsage: "Run /usage once in Antigravity CLI, then check again",
-  opencodeLead: "OpenLimiter reads the sign in OpenCode saved on this computer, so there is nothing to paste. It has not found one that works yet.",
-  opencodeStepSignIn: "Sign in to OpenCode in any terminal",
-  opencodeStepCheck: "Come back and check again",
-  opencodeNotYet: "Still no OpenCode sign in that works. Sign in first, or use a key below.",
-  opencodeKeyHead: "Or use an OpenCode API key",
-  opencodeKeyField: "OpenCode API key",
-  getKey: "Get a key",
+const CHECK_DELAY_MS = 5000;
+const TERMINAL = new Set(["CLAUDE", "ANTIGRAVITY"]);
+const SETUP_EN = {
+  copied: "Copied",
+  copy: "Copy",
+  copyRefused: "Copy refused, select it by hand",
   manualHead: "Run it in a terminal instead",
-  manualClaude: "Run these two commands in order, then verify.",
-  setUp: "Set up",
-  settingUp: "Setting up",
-  setUpDone: "Set up finished.",
-  setUpFailed: "Set up did not finish. Run the commands below in a terminal instead.",
-  setUpNeedsNode: "Set up needs Node.js. Install it from nodejs.org and press Set up again, or run the commands below.",
-  setUpBusy: "Set up is already running.",
-  opencodeFound: "Found your OpenCode sign in. Its bars appear in Usage.",
-  opencodeExpired: "OpenCode's saved sign in has expired or was refused. Open OpenCode once so it renews it, then check again.",
   runtimeOutdatedVersion: "Your terminal runtime is {version}, older than this app. Set up updates it.",
   runtimeMissing: "The terminal runtime is not installed yet. Set up installs it.",
-  copy: "Copy",
-  copied: "Copied",
-  copyRefused: "Copy refused, select it by hand",
-  verify: "Verify",
-  checkAgain: "Check again",
-  checking: "Checking",
-  close: "Close",
-  save: "Save",
-  stored: "Saved, checking",
-  nothing: "Nothing was pasted",
-  noBackend: "Not available in this build",
-});
-
-const session = {
-  ready: false,
-  backendPresent: null,
-  connections: [],
-  /** The last detect_local_tools answer for Claude Code, normalized. */
-  claude: null,
-  claudeProbed: false,
-  /** The preflight verdict for Claude Code's settings. */
-  claudeVerdict: null,
-  runtime: null,
-  /** The one setup panel open under the list, or null. */
-  activeSetup: null,
-  /** The host whose Set up is running, kept here because panels redraw. */
-  settingUp: null,
-  /** The host whose last Set up failed: its commands stay unfolded. */
-  setupFailed: null,
 };
+const REFUSED = new Set(["authentication", "unauthorized", "ineligible_or_revoked", "access_denied", "expired_credentials"]);
+const SAVED_OFFLINE = "Key saved. We could not reach the provider. Check your connection and try again.";
 
-/** Wired by initConnections. Nothing here runs before that. */
-let options = null;
-
-/* The setup panels under the list, by the tool each one sets up. */
-const SETUP_TARGETS = { CLAUDE: "claude-card", ANTIGRAVITY: "antigravity-add", OPENCODE: "opencode-add" };
-const setupPanels = new Map();
-
-/* The closed wire words for the remaining pasted credential. */
-const PASTED = {
-  OPENCODE: { providerId: "opencode", credentialKind: "opencode_api_key" },
-};
-
-/* ----------------------------------------------------------------- backend */
-
-async function syncConnections() {
-  const result = await backend.listConnections();
-  if (!result.ok) {
-    if (result.reason === backend.BACKEND_ABSENT) {
-      session.backendPresent = false;
-      session.connections = [];
-    }
-    return;
+function failure(result, key = null, saved = false) {
+  const reason = result?.kind ?? result?.reason;
+  if (reason === "plan_cap") return "Your plan has no room for another account. Pause one in Settings.";
+  if (reason === "paused") return "This account is paused. Resume it in Settings.";
+  if (!key && REFUSED.has(reason)) return "The login has expired or was refused. Sign in again.";
+  if (reason === "busy") return "A reading is in progress. Try again when it finishes.";
+  if (reason === "unsafe_destination") return "The provider address was blocked. Check for an app update.";
+  if (reason === "not_found") return "The saved key is missing. Add it again.";
+  if (reason === "codex_cli_not_found") return say("cliNotFound", { name: "Codex" });
+  if (reason === "codex_other_account") return "Codex is using another account. Sign in to the original account.";
+  if (reason === "codex_login_required") return "Codex needs a new login. Sign in again.";
+  if (reason === "rate_limited") return "The provider asked us to wait. Try again later.";
+  if (reason === "too_soon") return "Try again in a few minutes.";
+  if (["keyring_unavailable", "credential_store"].includes(reason)) return "Unlock the operating system key store and try again.";
+  if (["storage", "cache"].includes(reason)) return "Could not save on this computer. Check your disk space.";
+  if (["drift", "protocol", "invalid_response", "schema_drift", "empty_body", "invalid_utf8", "oversize"].includes(reason)) return "The provider changed its reply. Check for an app update.";
+  if (["network", "connect", "tls", "timeout", "network_failure", "provider_unavailable", "temporarily_unavailable"].includes(reason)) {
+    return saved ? SAVED_OFFLINE : "Could not reach the provider. Check your connection and try again.";
   }
-  session.backendPresent = true;
-  session.connections = backend.normalizeConnectionList(result.value);
-}
-
-/** The records one tool holds, as list_connections last answered. */
-export function recordsFor(code) {
-  return session.connections.filter((entry) => providerCode(entry.provider) === code);
-}
-
-/** Probe and parse once, without committing: proves a stored credential reads. */
-async function runTest(record) {
-  const result = await backend.testProvider({ connectionId: record.id });
-  if (!result.ok) return { succeeded: false, note: result.reason === backend.BACKEND_ABSENT ? SETUP_EN.noBackend : result.message };
-  const outcome = backend.normalizeCollectionOutcome(result.value);
-  await syncConnections();
-  return { succeeded: outcome.kind === "tested", note: outcome.succeeded ? null : outcome.message };
-}
-
-/** One collection read for one record, committed to the cache by Rust. */
-async function refreshNow(record) {
-  const result = await backend.refreshProvider({ connectionId: record.id });
-  await syncConnections();
-  return result.ok && backend.normalizeCollectionOutcome(result.value).kind === "cache_committed";
-}
-
-/* ---------------------------------------------------------- claude detection */
-
-/** The first defined value under any of several key spellings. */
-function pick(record, names) {
-  for (const name of names) {
-    const value = record?.[name];
-    if (value !== undefined && value !== null) return value;
+  if (key && REFUSED.has(reason)) {
+    return "Key refused. " + keyError(key.provider, "ineligible_or_revoked") + ".";
   }
-  return null;
+  if (key && reason === "invalid_input") return keyError(key.provider, reason) + ".";
+  if (reason === backend.BACKEND_ABSENT) return "This build cannot connect tools. Install the desktop app.";
+  return say("fixFailed");
 }
 
-/**
- * The detect_local_tools answer, reduced to the three facts setup needs: was
- * Claude Code found, is the statusline pointed at OpenLimiter, and did the
- * backend hand over a state of its own. Anything unreadable is null, and null
- * is drawn as not knowing rather than as either answer.
- */
-function normalizeDetection(value) {
-  let entry = null;
-  if (Array.isArray(value)) {
-    entry = value.find((item) => {
-      const name = pick(item, ["id", "tool", "name", "toolId", "tool_id"]);
-      return typeof name === "string" && /claude/iu.test(name);
-    }) ?? null;
-  } else if (value !== null && typeof value === "object") {
-    entry = pick(value, ["claudeCode", "claude_code", "claude", "CLAUDE"]) ?? value;
-  }
-  if (entry === null || typeof entry !== "object") return null;
-  const found = pick(entry, ["claude_settings_present", "claudeSettingsPresent", "installed", "present", "found", "detected"]);
-  const wired = pick(entry, ["statuslineWired", "statusline_wired", "statuslineConfigured", "statusline_configured", "wired", "configured"]);
-  const state = pick(entry, ["state", "status"]);
-  return {
-    found: typeof found === "boolean" ? found : null,
-    wired: typeof wired === "boolean" ? wired : null,
-    state: typeof state === "string" && KNOWN_STATES.has(state) ? state : null,
-  };
+function outcome(result, id) {
+  if (!result.ok) return result;
+  const read = backend.normalizeCollectionOutcome(result.value);
+  if (read.connectionId !== id) return { ok: false };
+  if (read.succeeded) return { ok: true };
+  const kind = [401, 403].includes(read.status) ? "authentication" : read.status === 429 ? "rate_limited" : read.reason;
+  return { ok: false, kind };
 }
 
-const VERDICTS = new Set(["ready", "wrappable_status_line", "cli_missing", "cli_not_working", "settings_unknown", "guided_manual"]);
-
-/** The preflight verdict, read defensively; an unreadable one is null. */
-function normalizePreflight(value) {
-  if (value === null || typeof value !== "object") return null;
-  const kind = pick(value, ["kind"]);
-  if (typeof kind !== "string" || !VERDICTS.has(kind)) return null;
-  const cliPath = pick(value, ["cli_path", "cliPath"]);
-  return {
-    kind,
-    cliPath: typeof cliPath === "string" ? cliPath : null,
-    foreignStatusLine: pick(value, ["foreign_status_line", "foreignStatusLine"]) === true,
-  };
+function keyPurpose(key) {
+  if (key.provider === "opencode") return "Reads your OpenCode limits with your API key.";
+  if (key.kind === "quota") return key.credentialKind === "openrouter_management_key"
+    ? "Reads your OpenRouter account balance with a management key."
+    : "Reads your OpenRouter key allowance with an API key.";
+  const what = ["moonshot", "deepseek"].includes(key.provider) ? "balance" : "API spend";
+  return "Reads your " + key.name + " " + what + " with your " + key.placeholder + ".";
 }
 
-async function runClaudePreflight() {
-  const result = await backend.claudeConnectPreflight();
-  session.claudeVerdict = result.ok ? normalizePreflight(result.value) : null;
-  if (!result.ok && result.reason === backend.BACKEND_ABSENT) session.backendPresent = false;
+function link(label, url) {
+  const anchor = element("a", "q-klink", label);
+  anchor.setAttribute("href", url);
+  anchor.setAttribute("target", "_blank");
+  anchor.setAttribute("rel", "noopener noreferrer");
+  return anchor;
 }
-
-async function detectClaude() {
-  const result = await backend.detectLocalTools();
-  session.claudeProbed = true;
-  if (!result.ok) {
-    if (result.reason === backend.BACKEND_ABSENT) session.backendPresent = false;
-    session.claude = null;
-    return;
-  }
-  session.backendPresent = true;
-  session.claude = normalizeDetection(result.value);
-}
-
-/**
- * Claude Code's setup state, in the core's own vocabulary: not found is
- * NOT_CONFIGURED, found but not wired is DETECTED, wired splits on whether a
- * fresh statusline reading is in the cache right now (CONNECTED) or not yet
- * (READY_TO_ENABLE). Null means detection itself was impossible.
- */
-export function claudeState() {
-  const detection = session.claude;
-  if (detection === null) return null;
-  if (detection.state !== null) return detection.state;
-  if (detection.found === null) return null;
-  if (detection.found === false) return "NOT_CONFIGURED";
-  if (detection.wired !== true) return "DETECTED";
-  return options?.hasFreshLocalClaude() ? "CONNECTED" : "READY_TO_ENABLE";
-}
-
-/* ---------------------------------------------------------------- dom kit */
 
 function element(tag, className, text) {
   const node = document.createElement(tag);
@@ -251,16 +92,6 @@ function setNote(node, text, tone) {
   if (!node) return;
   node.textContent = text;
   node.dataset.tone = tone ?? "plain";
-}
-
-/* ------------------------------------------------------------ claude setup */
-
-async function verifyClaude() {
-  await refreshRuntime();
-  await detectClaude();
-  await runClaudePreflight();
-  options?.onMetersChanged();
-  render();
 }
 
 function compareRuntimeVersions(left, right) {
@@ -296,18 +127,21 @@ function runtimeInstallCommand(host) {
    has its own installer, so the setup shows both commands, in this order. */
 const CLAUDE_HOOK_INSTALL_COMMAND = `${NPX} hooks install claude`;
 
+function selectText(block) {
+  const selection = window.getSelection?.();
+  if (!selection || !block) return;
+  const range = document.createRange();
+  range.selectNodeContents(block);
+  selection.removeAllRanges();
+  selection.addRange(range);
+}
+
 async function copyCommand(command, note, block) {
   try {
     await window.navigator.clipboard.writeText(command);
     setNote(note, SETUP_EN.copied, "ok");
   } catch {
-    const selection = window.getSelection?.();
-    if (selection !== null && selection !== undefined && block) {
-      const range = document.createRange();
-      range.selectNodeContents(block);
-      selection.removeAllRanges();
-      selection.addRange(range);
-    }
+    selectText(block);
     setNote(note, SETUP_EN.copyRefused, "bad");
   }
 }
@@ -320,100 +154,20 @@ function commandBox(command, note) {
 }
 
 /* One line, only when the terminal runtime needs Set up to install or update it. */
-function appendRuntimeGuidance(body) {
-  const state = runtimeState(session.runtime);
-  if (state === "older") body.append(element("p", "q-setup-line", SETUP_EN.runtimeOutdatedVersion.replace("{version}", session.runtime.version)));
+function appendRuntimeGuidance(body, runtime) {
+  const state = runtimeState(runtime);
+  if (state === "older") body.append(element("p", "q-setup-line", SETUP_EN.runtimeOutdatedVersion.replace("{version}", runtime.version)));
   else if (state === "missing") body.append(element("p", "q-setup-line", SETUP_EN.runtimeMissing));
 }
 
-/* One numbered step: its words, then whatever it holds, on one left edge. */
-function step(text, ...parts) {
-  const item = element("li", "q-step");
-  item.append(element("p", "q-step-text", text), ...parts);
-  return item;
-}
-
-function steps(...items) {
-  const list = element("ol", "q-steps");
-  list.append(...items);
-  return list;
-}
-
-/* The pasteable commands, folded away under the steps and opened by a failed
-   Set up, for a machine where the app cannot run them itself. */
-function manualCommands(host, commands, lead) {
-  const fold = element("details", "q-setup-alt q-manual");
-  fold.dataset.host = host;
-  fold.open = session.setupFailed === host;
-  fold.append(element("summary", "q-step-text", SETUP_EN.manualHead));
-  if (lead) fold.append(element("p", "q-setup-line", lead));
-  fold.append(...commands);
-  return fold;
-}
-
-/* The Set up button: runs the pinned installer through the backend, then
-   rereads what it changed. Its running state lives in the session, so the
-   panels redrawing every refresh never offer a second press mid run. A
-   failure unfolds the commands to run by hand. */
-function setUpButton(host, note, after) {
-  const busy = session.settingUp === host;
-  const control = button(busy ? SETUP_EN.settingUp : SETUP_EN.setUp, async () => {
-    if (session.settingUp !== null) return;
-    session.settingUp = host;
-    session.setupFailed = null;
-    setNote(note, "", "plain");
-    render();
-    const result = await backend.runTerminalSetup(host);
-    session.settingUp = null;
-    if (result.ok) {
-      setNote(note, SETUP_EN.setUpDone, "ok");
-      await after();
-      render();
-      return;
-    }
-    session.setupFailed = host;
-    const sentence = result.reason === backend.BACKEND_ABSENT ? SETUP_EN.noBackend
-      : result.message === "setup_unavailable" ? SETUP_EN.setUpNeedsNode
-      : result.message === "setup_busy" ? SETUP_EN.setUpBusy
-      : SETUP_EN.setUpFailed;
-    setNote(note, sentence, "bad");
-    render();
-  }, "q-btn q-btn-primary");
-  control.disabled = session.settingUp !== null;
-  if (busy) control.setAttribute("aria-busy", "true");
-  return control;
-}
-
-/* Claude Code: what Set up does, a warning when the preflight found a status
-   line of the person's own, two steps, and the two installer commands folded
-   underneath. Every preflight verdict gets the same panel: Set up installs
-   the runtime too, so a missing command is something it fixes. */
-function renderClaude() {
-  const body = document.getElementById("claude-body");
-  const note = document.getElementById("claude-note");
-  if (!body) return;
-  body.textContent = "";
-  const verdict = session.claudeVerdict;
-  body.append(element("p", "q-setup-lead", SETUP_EN.claudeLead));
-  if (verdict?.foreignStatusLine) body.append(element("p", "q-setup-line", SETUP_EN.replacesStatusLine));
-  appendRuntimeGuidance(body);
-  body.append(
-    steps(
-      step(SETUP_EN.claudeStepSetUp, setUpButton("claude", note, verifyClaude)),
-      step(SETUP_EN.claudeStepVerify, button(SETUP_EN.verify, () => void verifyClaude())),
-    ),
-    manualCommands("claude", [commandBox(runtimeInstallCommand("claude"), note), commandBox(CLAUDE_HOOK_INSTALL_COMMAND, note)], SETUP_EN.manualClaude),
-  );
-}
-
 /**
- * The line and update command the Usage tab's Claude card carries while the
+ * The line and update command the Usage tab shows below its bars while the
  * terminal runtime is older than this app, whose shared request schedule keeps
  * the weekly limits from being read. Null when the runtime is current, newer
  * or not installed.
  */
-export function claudeRuntimeNotice() {
-  const command = runtimeState(session.runtime) === "older" ? runtimeInstallCommand("claude") : null;
+export function claudeRuntimeNotice(runtime = null) {
+  const command = runtimeState(runtime) === "older" ? runtimeInstallCommand("claude") : null;
   if (command === null) return null;
   const notice = element("div", "q-runtime-notice");
   const note = element("p", "q-fstatus");
@@ -422,343 +176,783 @@ export function claudeRuntimeNotice() {
   return notice;
 }
 
-function renderAntigravity() {
-  const body = document.getElementById("antigravity-body");
-  const note = document.getElementById("antigravity-note");
-  if (!body) return;
-  body.textContent = "";
-  body.append(element("p", "q-setup-lead", SETUP_EN.antigravityLead));
-  appendRuntimeGuidance(body);
-  body.append(
-    steps(
-      step(SETUP_EN.antigravityStepSetUp, setUpButton("antigravity", note, async () => { await refreshRuntime(); render(); })),
-      step(SETUP_EN.antigravityStepUsage, button(SETUP_EN.checkAgain, () => void checkTool("ANTIGRAVITY"))),
-    ),
-    manualCommands("antigravity", [commandBox(runtimeInstallCommand("antigravity"), note)]),
-  );
-}
+export function initConnections({ api = backend, onMetersChanged, repaint, now = Date.now }) {
+  let view = { snapshots: [], connections: [], flags: [], detections: null };
+  let claude = null;
+  let runtime = null;
+  let current = null;
+  let dialog, body, lead, live, title;
+  let countdownTimer, checkTimer;
+  let multi = false;
+  let scanning = null;
+  let installer = null;
+  const progress = new Map();
+  const attempts = new Map();
+  const records = (code) => view.connections.filter((record) => providerCode(record.provider) === code);
+  const detect = (code) => view.detections?.providers?.find((entry) => providerCode(entry.provider_id ?? entry.provider) === code);
+  const decision = (code) => connectionView(code, { ...view, claude, progress }, view.snapshots.some((row) => row.provider === code));
+  const checksForTool = (step) => step.action?.kind === "check" && step.usage !== "signin";
+  const active = (task) => current === task && dialog?.open;
+  const primary = (label, press) => button(label, press, "q-btn q-btn-primary");
+  const line = (text) => element("p", "q-setup-line", text);
+  const stamp = () => new Date(now()).toISOString();
 
-/* OpenCode connects by itself from the sign in OpenCode saved; this panel is
-   for a machine where none works yet: sign in there, or paste a key. */
-const OPENCODE_SIGN_IN_COMMAND = "opencode auth login opencode";
-const OPENCODE_KEYS_URL = "https://opencode.ai/auth";
-
-/**
- * What a detection report says about OpenCode's login: "found" when an account
- * is current and its last read did not fail, "expired" when one exists but is
- * stale or was refused, else "none".
- */
-export function opencodeSignIn(report) {
-  const entry = Array.isArray(report?.providers)
-    ? report.providers.find((provider) => provider?.provider_id === "opencode")
-    : null;
-  const accounts = entry?.state === "present" && Array.isArray(entry.accounts) ? entry.accounts : [];
-  if (accounts.some((account) => account?.auth_state !== "stale" && account?.collection_state !== "fallback")) return "found";
-  return accounts.length > 0 ? "expired" : "none";
-}
-
-function renderOpencode() {
-  const body = document.getElementById("opencode-body");
-  const note = document.getElementById("opencode-note");
-  if (!body) return;
-  body.textContent = "";
-  const check = button(SETUP_EN.checkAgain, async () => {
-    check.disabled = true;
-    check.textContent = SETUP_EN.checking;
-    /* Found means the native scan now holds an OpenCode login, not merely
-       that the scan answered. */
-    await checkTool("OPENCODE");
-    const login = opencodeSignIn((await backend.listDetectedProviders()).value);
-    check.disabled = false;
-    check.textContent = SETUP_EN.checkAgain;
-    const sentence = { found: SETUP_EN.opencodeFound, expired: SETUP_EN.opencodeExpired, none: SETUP_EN.opencodeNotYet }[login];
-    setNote(note, sentence, login === "found" ? "ok" : "bad");
-    if (login === "found") {
-      session.activeSetup = null;
-      render();
-    }
-  }, "q-btn q-btn-primary");
-  const alt = element("div", "q-setup-alt");
-  const head = element("div", "q-setup-alt-head");
-  const link = element("a", "q-klink", SETUP_EN.getKey);
-  link.setAttribute("href", OPENCODE_KEYS_URL);
-  link.setAttribute("target", "_blank");
-  link.setAttribute("rel", "noopener noreferrer");
-  head.append(element("p", "q-step-text", SETUP_EN.opencodeKeyHead), link);
-  const field = element("div", "q-setup-field");
-  const input = element("input", "q-kfield");
-  Object.assign(input, { type: "password", autocomplete: "off", spellcheck: false, placeholder: SETUP_EN.opencodeKeyField });
-  input.setAttribute("autocapitalize", "off");
-  input.setAttribute("aria-label", SETUP_EN.opencodeKeyField);
-  const save = button(SETUP_EN.save, () => void savePasted("OPENCODE", input, note, save));
-  input.addEventListener("keydown", (event) => { if (event.key === "Enter") save.click(); });
-  field.append(input, save);
-  alt.append(head, field);
-  body.append(
-    element("p", "q-setup-lead", SETUP_EN.opencodeLead),
-    steps(
-      step(SETUP_EN.opencodeStepSignIn, commandBox(OPENCODE_SIGN_IN_COMMAND, note)),
-      step(SETUP_EN.opencodeStepCheck, check),
-    ),
-    alt,
-  );
-}
-
-/* ------------------------------------------------------------------ render */
-
-function render() {
-  if (!session.ready) return;
-  for (const [code, targetId] of Object.entries(SETUP_TARGETS)) {
-    const target = document.getElementById(targetId);
-    if (target) target.hidden = session.activeSetup !== code;
+  function announce(text = "") {
+    if (live.textContent !== text) live.textContent = text;
   }
-  renderClaude();
-  renderAntigravity();
-  renderOpencode();
-}
 
-/** Keep each setup panel immediately after the row that opens it. */
-export function placeSetupPanels(doc = globalThis.document) {
-  if (!doc?.querySelectorAll) return;
-  const groups = [...doc.querySelectorAll("#tool-rows [data-provider]")];
-  for (const [code, targetId] of Object.entries(SETUP_TARGETS)) {
-    const group = groups.find((entry) => entry.getAttribute("data-provider") === code);
-    const target = setupPanels.get(targetId) ?? doc.getElementById(targetId);
-    const parent = group?.parentElement;
-    if (!group || !target || !parent) continue;
-    const next = group.nextElementSibling;
-    if (target.parentElement === parent && next === target) continue;
-    parent.insertBefore(target, next ?? null);
+  /* Only the visible panel owns timers. Native login and collection continue. */
+  function clearPanelTimers() {
+    clearInterval(countdownTimer);
+    clearTimeout(checkTimer);
   }
-}
 
-/** Open one setup panel under the list, close any other, and focus it. */
-function openSetup(code) {
-  session.activeSetup = code;
-  render();
-  const target = document.getElementById(SETUP_TARGETS[code]);
-  target?.scrollIntoView?.({ behavior: "smooth", block: "start" });
-  (target?.querySelector?.("input, button.q-btn-primary") ?? target)?.focus?.({ preventScroll: true });
-}
-
-/**
- * Store one pasted credential and prove it reads: connect_provider, then one
- * test. The field is cleared before anything is sent. A second account of a
- * tool gets its own alias so two accounts stay apart.
- */
-async function savePasted(code, input, note, control) {
-  const secret = String(input?.value ?? "").trim();
-  if (input) input.value = "";
-  if (secret === "") {
-    setNote(note, SETUP_EN.nothing, "bad");
-    return false;
-  }
-  control.disabled = true;
-  const result = await connectCredential(code, PASTED[code], secret);
-  control.disabled = false;
-  setNote(note, result.ok ? SETUP_EN.stored : result.note, result.ok ? "ok" : "bad");
-  if (result.ok) {
-    session.activeSetup = null;
-    render();
-  }
-  return result.ok;
-}
-
-async function connectCredential(code, { providerId, credentialKind }, secret) {
-  const existing = recordsFor(code).length;
-  const connected = await backend.connectProvider({
-    providerId,
-    credentialKind,
-    accountAlias: existing === 0 ? "default" : "account " + String(existing + 1),
-    secret,
-  });
-  if (!connected.ok) {
-    if (connected.reason === backend.BACKEND_ABSENT) session.backendPresent = false;
-    return { ok: false, note: connected.reason === backend.BACKEND_ABSENT ? SETUP_EN.noBackend : connected.message };
-  }
-  await syncConnections();
-  const id = typeof connected.value === "string" ? connected.value : (backend.normalizeConnection(connected.value)?.id ?? null);
-  const record = session.connections.find((entry) => entry.id === id) ?? recordsFor(code).at(-1);
-  if (record !== undefined) {
-    const tested = await runTest(record);
-    if (!tested.succeeded && tested.note !== null) return { ok: false, note: tested.note };
-  }
-  configureProvider(providerId);
-  options?.onMetersChanged();
-  return { ok: true, note: null };
-}
-
-/* ------------------------------------------------------------------ public */
-
-/**
- * Save OpenRouter's key from its key row: the quota connection, proved with
- * one test. Answers what the key row needs to word a refusal.
- */
-export async function saveOpenrouterKey(secret, credentialKind = "openrouter_inference_key") {
-  const result = await connectCredential("OPENROUTER", { providerId: "openrouter", credentialKind }, secret);
-  return result.ok ? { ok: true } : { ok: false, kind: "ineligible_or_revoked", note: result.note };
-}
-
-/** Replace one OpenRouter key in place after native provider validation. */
-export async function replaceOpenrouterKey(recordId, secret) {
-  const result = await backend.replaceConnectionSecret(recordId, secret);
-  if (!result.ok) {
-    return { ok: false, kind: result.kind ?? null, note: result.message ?? null };
-  }
-  await syncConnections();
-  configureProvider("openrouter");
-  options?.onMetersChanged();
-  return { ok: true };
-}
-
-/**
- * The connect step. Codex imports its own login file in one press; Claude
- * Code, Antigravity and OpenCode open their setup panel under the list.
- * Resolves false when nothing could be done.
- */
-export async function connectTool(code) {
-  if (code === "CODEX") {
-    const refused = recordsFor("CODEX").find((r) => ["NEEDS_AUTH", "AUTH_EXPIRED", "ERROR"].includes(r.state));
-    if (refused) {
-      const result = await backend.repairCodexConnection(refused.id);
-      if (result.ok) {
-        const outcome = backend.normalizeCollectionOutcome(result.value);
-        if (outcome.succeeded) {
-          await syncConnections();
-          options?.onMetersChanged();
-          return true;
-        }
-        return outcome.message;
+  function open({ code, key, trigger = document.activeElement, keysOnly = false, check = false } = {}) {
+    if (dialog?.open) return;
+    clearPanelTimers();
+    const fromFirstRun = trigger?.closest?.(".first-run");
+    const fromUsage = trigger?.closest?.("#tab-panel-usage");
+    const fallback = fromFirstRun ? "first-run-continue"
+      : fromUsage ? "tab-usage" : key ? "add-key" : "add-tool";
+    dialog = element("dialog", "whats-new q-flow");
+    dialog.id = "tool-flow";
+    dialog.setAttribute("aria-labelledby", "tool-flow-title");
+    const header = element("div", "q-setup-header");
+    title = element("h2", "q-setup-title");
+    title.id = "tool-flow-title";
+    title.tabIndex = -1;
+    header.append(title, button("Close", () => dialog.close()));
+    lead = element("div");
+    body = element("div", "q-setup-body");
+    live = element("p", "q-fstatus");
+    live.setAttribute("role", "status");
+    live.setAttribute("aria-live", "polite");
+    live.setAttribute("aria-atomic", "true");
+    dialog.append(header, lead, live, body);
+    const root = dialog;
+    root.addEventListener("close", () => {
+      for (const field of root.querySelectorAll("input")) field.value = "";
+      root.remove();
+      if (root !== dialog) return;
+      clearPanelTimers();
+      current = null;
+      dialog = null;
+      let target = trigger;
+      if (trigger?.isConnected === false || trigger?.closest?.("[hidden]")) {
+        /* A new bar may have replaced the action that opened the dialog. */
+        const list = fromFirstRun ?? fromUsage ?? document.getElementById("tool-rows");
+        const row = code && list?.querySelector('[data-provider="' + code + '"]');
+        target = row?.querySelector?.("[data-action], input, .q-more, .q-grip, button") ?? document.getElementById(fallback);
       }
-      return result.reason === backend.BACKEND_ABSENT ? SETUP_EN.noBackend : result.message;
-    }
-    /* The backend imports the token from the Codex login file and discards
-       what this window sends, so the secret here is a placeholder. */
-    const result = await connectCredential("CODEX", { providerId: "codex", credentialKind: "codex_session" }, "imported from the codex login file");
-    return result.ok ? true : (result.note ?? false);
+      target?.focus?.({ preventScroll: true });
+    });
+    root.addEventListener("keydown", (event) => {
+      if (event.key !== "Tab") return;
+      const items = [...root.querySelectorAll("button:enabled, a[href], input:enabled, summary")].filter((node) => node.getClientRects().length);
+      const first = items[0], last = items.at(-1);
+      if (event.shiftKey && [first, title].includes(document.activeElement) || !event.shiftKey && document.activeElement === last) {
+        event.preventDefault();
+        (event.shiftKey ? last : first)?.focus();
+      }
+    });
+    document.body.append(root);
+    root.showModal();
+    if (code || key) choose(code ?? key.mark, key, { check });
+    else chooser(keysOnly);
   }
-  if (SETUP_TARGETS[code]) {
-    configureProvider(code);
-    if (code === "CLAUDE") {
-      await detectClaude();
-      await runClaudePreflight();
-    }
-    openSetup(code);
-    return true;
-  }
-  return checkTool(code);
-}
 
-/**
- * The check step: read again what can be read. Stored connections refresh
- * now; local tools are scanned for again (the person signed in or opened the
- * tool there, OpenLimiter never refreshes a sign in itself) and read once.
- */
-export async function checkTool(code) {
-  const records = recordsFor(code);
-  const refreshed = records.length ? (await Promise.all(records.map(refreshNow))).some(Boolean) : false;
-  const scanned = await backend.rescanDetectedProviders();
-  if (code === "CLAUDE") {
-    await detectClaude();
-    await runClaudePreflight();
-  }
-  const read = await backend.refreshHome([code]);
-  options?.onMetersChanged();
-  render();
-  return refreshed || (scanned.ok && read.ok);
-}
-
-/** Refresh one stored connection now, for the key row bound to it. */
-export async function refreshConnection(id) {
-  const ok = await refreshNow({ id });
-  options?.onMetersChanged();
-  return { ok };
-}
-
-/** Remove one stored connection and its credential. */
-export async function removeConnection(id) {
-  const result = await backend.disconnectProvider(id);
-  await syncConnections();
-  options?.onMetersChanged();
-  return result.ok ? { ok: true } : { ok: false, kind: result.kind ?? null };
-}
-
-/**
- * The catalogue behind Add a tool: every tool this build can read that is
- * not in play, each with the same one step its row would have. A tool a
- * person switched off comes back on when it is chosen here.
- */
-export function catalogueModel(inPlay) {
-  const shown = new Set(inPlay);
-  return buildProviderDirectory(PROVIDER_SPECS, { states: {} })
-    .filter((row) => row.availability === "ready" && row.connectorId !== null)
-    .map((row) => providerCode(row.connectorId))
-    .filter((code) => !shown.has(code))
-    .map((code) => ({
-      code,
-      name: providerName(code),
-      windows: [],
-      age: null,
-      note: null,
-      action: SETUP_TARGETS[code] || code === "CODEX"
-        ? { kind: "connect", label: say("connect"), title: null }
-        : { kind: "check", label: say("fixOpenAppAction"), title: say("fixToolDetail", { name: providerName(code) }) },
-      extra: [],
-    }));
-}
-
-/** Choose a tool from the catalogue: back on if it was off, then its step. */
-export async function chooseTool(code, kind) {
-  if (readRemovedProviders().includes(code)) {
-    const switched = await backend.setProviderEnabled(code, true);
-    if (!switched.ok) return false;
-  }
-  configureProvider(code);
-  return kind === "connect" ? connectTool(code) : checkTool(code);
-}
-
-/**
- * The meters just re-read the cache. Claude Code's split between ready and
- * collecting depends on that cache.
- */
-export function noteMetersRefreshed() {
-  if (session.ready) renderClaude();
-}
-
-async function bootstrap() {
-  await syncConnections();
-  await refreshRuntime();
-  if (session.backendPresent !== false) {
-    await detectClaude();
-    await runClaudePreflight();
-  }
-  render();
-  options?.onMetersChanged();
-}
-
-async function refreshRuntime() {
-  const runtime = await backend.terminalRuntimeStatus();
-  session.runtime = runtime.ok && runtime.value && typeof runtime.value === "object"
-    ? { version: typeof runtime.value.version === "string" ? runtime.value.version : null }
-    : null;
-}
-
-/** Wire the setup panels and the collector event, then read once. */
-export function initConnections(configuration) {
-  options = configuration;
-  session.ready = true;
-  for (const code of Object.keys(SETUP_TARGETS)) {
-    const panel = document.getElementById(SETUP_TARGETS[code]);
-    if (panel) setupPanels.set(SETUP_TARGETS[code], panel);
-    panel?.querySelector?.("[data-setup-close]")?.addEventListener("click", () => {
-      session.activeSetup = null;
-      render();
+  function chooser(keysOnly = false) {
+    const task = current = {};
+    multi = false;
+    let choices;
+    title.textContent = keysOnly ? "Add a key" : "Add a tool";
+    live.hidden = lead.hidden = true;
+    lead.className = "";
+    announce();
+    const search = element("input", "q-kfield");
+    search.type = "search";
+    search.placeholder = "Search tools";
+    search.setAttribute("aria-label", search.placeholder);
+    const list = element("div", "q-flow-list");
+    body.replaceChildren(search, list);
+    const draw = () => {
+      const groups = [[], [], []];
+      const query = (search.value ?? "").trim().toLowerCase();
+      const add = (index, code, name, hint, key, options) => {
+        if (!(name + " " + hint).toLowerCase().includes(query)) return;
+        const pick = button("", async () => {
+          if (!active(task) || task.busy) return;
+          if (!options?.restore) return choose(code, key, options);
+          task.busy = pick.disabled = true;
+          const result = await api.setProviderEnabled(code, true);
+          task.busy = pick.disabled = false;
+          if (!result.ok) {
+            if (active(task)) { live.hidden = false; announce(failure(result)); }
+            return;
+          }
+          configureProvider(code);
+          if (active(task)) dialog.close();
+          await api.refreshHome([code]);
+          await onMetersChanged();
+        }, "q-flow-choice");
+        pick.dataset.provider = code;
+        const words = element("span", "first-run-identity-copy");
+        words.append(element("strong", "q-pname", name), element("span", "q-setup-line", hint));
+        pick.append(markNode(document, code), words);
+        groups[index].push(pick);
+      };
+      /* One switch restores every saved reader of a tool, even on Free. */
+      const saved = new Set(view.connections.map((record) => providerCode(record.provider))
+        .filter((code) => decision(code).state === "off"));
+      for (const code of saved) add(1, code, providerName(code), say("turnBackOn"), null, { restore: true });
+      if (!keysOnly) for (const tool of CONNECT_PROVIDERS) {
+        const { code, name } = tool;
+        if (saved.has(code)) continue;
+        const step = decision(code);
+        const { state } = step;
+        if (state === "signingIn") {
+          add(0, code, name, "Show your sign in code.");
+          continue;
+        }
+        if (state === "connected" && code === "CODEX" && multi) add(0, code, name, "Sign in to another Codex account.", null, { another: true });
+        if (state === "connected" || state === "paused") continue;
+        const other = state === "missing" || state === "off";
+        const check = checksForTool(step);
+        const hint = state === "off" ? "Turn this tool back on." : check ? "Check for " + name + " on this computer."
+          : state === "signedOut" && code === "AMP" && step.note ? step.note
+          : state === "setup" || attempts.get(code)?.setupFailed ? "Set up the status line." : state === "signedOut" ? "Sign in to " + name + "."
+          : state === "waiting" ? usageTrigger(code) : "Read limits with your current login.";
+        add(other ? 1 : 0, code, name, hint, null, { check });
+      }
+      for (const key of [...keyRows(), OPENCODE_KEY]) {
+        const existing = key.kind === "spend" ? view.status?.sources?.some((source) => source.provider === key.provider)
+          : records(key.mark).some((r) => r.active !== false && (r.credentialKind === key.credentialKind ||
+            (key.mark === "OPENROUTER" && (r.readerId === "openrouter_credits") === (key.credentialKind === "openrouter_management_key"))));
+        if (existing && !multi) continue;
+        const name = key.credentialKind === "openrouter_management_key" ? "OpenRouter balance" : key.name;
+        add(2, key.mark, name, keyPurpose(key), key);
+      }
+      const next = JSON.stringify(groups.map((group) => group.map((item) => item.textContent)));
+      if (choices === next) return;
+      choices = next;
+      const focused = list.contains?.(document.activeElement) ? document.activeElement.textContent : null;
+      list.replaceChildren();
+      const labels = ["Found on this computer", "Other tools", "API spend and balances (needs a key)"];
+      groups.forEach((rows, index) => {
+        if (rows.length) list.append(element("h3", "q-morelabel", labels[index]), ...rows);
+      });
+      if (!list.children.length) list.append(line("No matching tools."));
+      if (focused) (groups.flat().find((choice) => choice.textContent === focused) ?? search).focus();
+    };
+    task.draw = draw;
+    search.addEventListener("input", draw);
+    draw();
+    search.focus();
+    void api.proStatus().then((result) => {
+      if (!active(task)) return;
+      const allowed = result.ok && result.value?.multi_account === true;
+      if (allowed !== multi) { multi = allowed; draw(); }
     });
   }
-  /* The runtime is reread too, so the Usage tab's update line leaves once
-     the terminal runtime has been updated. */
-  void backend.listen(COLLECTOR_UPDATED_EVENT, () => {
-    void Promise.all([syncConnections(), refreshRuntime()]).then(() => options.onMetersChanged());
+
+  function choose(code, key = null, { another = false, check = false } = {}) {
+    if (!key && code === "OPENROUTER") {
+      const saved = keyRows({ openrouter: { records: records(code) } }, stamp());
+      key = saved.find((row) => row.state === "error") ?? saved.find((row) => row.recordId) ?? saved[0];
+    }
+    /* Spend sources can share a mark with an independent local login. */
+    if (key?.kind === "spend") code = key.provider;
+    const tool = CONNECT_PROVIDERS.find((entry) => entry.code === code);
+    const previous = attempts.get(code);
+    const step = key ? { state: "key" } : decision(code);
+    const task = current = { code, tool, key, since: now(), state: step.state };
+    if (another) {
+      task.state = "signedOut";
+      task.excluded = new Set([
+        ...(detect(code)?.accounts ?? []).map((account) => account.account_id),
+        ...view.snapshots.filter((row) => row.provider === code).map((row) => row.accountId),
+        ...records(code).map((record) => record.resolvedAccountId),
+      ].filter(Boolean));
+    }
+    /* A provider can have several keys. Only resume the one requested. */
+    const sameKey = previous?.key?.provider === key?.provider &&
+      previous?.key?.credentialKind === key?.credentialKind &&
+      previous?.key?.sourceId === key?.sourceId && previous?.key?.recordId === key?.recordId;
+    if (previous && sameKey && (previous.busy || !key && !another &&
+        (previous.waiting || previous.setupFailed || previous.retryRead || previous.rejected && code !== "CODEX"))) {
+      current = previous;
+      if (previous.retryRead) void run(previous, "read");
+      else paint(previous);
+      return;
+    }
+    task.importLogin = code === "CODEX" && task.state === "found" && !records(code).length;
+    /* Only a press on a named action starts it. A scan can discover a
+       different next step, which present() shows without starting it. */
+    if (!key) {
+      if (check || checksForTool(step)) return void run(task, "scan");
+      if (task.state === "off") return void run(task, "enable");
+      if (task.state === "signedOut" && code === "CODEX") return void run(task, "device");
+      if (task.state === "found" || task.state === "failed" && step.action) return void run(task, "read");
+    }
+    present(task);
+  }
+
+  function present(task) {
+    const { code, key } = task;
+    if (code === "CLAUDE" && !key && task.state === "setup") {
+      task.preflight = true;
+      void api.claudeConnectPreflight().then((result) => {
+        if (!active(task)) return;
+        task.foreign = result.ok && (result.value?.foreign_status_line || result.value?.foreignStatusLine || result.value?.kind === "wrappable_status_line");
+        task.preflight = false;
+        paint(task);
+      });
+    }
+    if (!key && task.state === "signedOut" && code !== "CODEX") task.watching = true;
+    if (!key && task.state === "waiting") {
+      task.waiting = true;
+      task.checkAt = now() + CHECK_DELAY_MS;
+      task.note = (task.found ?? "") + usageTrigger(code);
+      attempts.set(code, task);
+    }
+    paint(task);
+  }
+
+  function keyForm(task) {
+    const { key } = task;
+    const field = (name, label) => {
+      const node = element("input", "q-kfield" + (name === "team" ? " q-kteam" : ""));
+      node.type = name === "secret" ? "password" : "text";
+      node.dataset.field = name;
+      node.setAttribute("placeholder", label);
+      node.setAttribute("aria-label", key.name + " " + label);
+      node.setAttribute("autocomplete", "off");
+      node.setAttribute("autocapitalize", "off");
+      node.setAttribute("spellcheck", "false");
+      return node;
+    };
+    const input = field("secret", key.placeholder);
+    const team = key.team ? field("team", KEYS_EN.team) : null;
+    if (team) team.value = task.teamId ?? "";
+    const submit = () => {
+      if (!active(task) || task.busy) return;
+      if (attempts.get(task.code)?.busy) { announce(failure({ kind: "busy" })); return; }
+      const secret = String(input.value ?? "").trim();
+      input.value = "";
+      if (!secret) { input.focus(); announce("Paste a key first."); return; }
+      task.teamId = team?.value?.trim();
+      void run(task, "save", secret, task.teamId);
+    };
+    const save = primary(KEYS_EN.save, submit);
+    for (const node of [input, team]) node?.addEventListener("keydown", (event) => {
+      if (event.key === "Enter") { event.preventDefault(); if (!event.repeat) submit(); }
+    });
+    body.append(line("Your key stays in the operating system key store."));
+    if (key.kind === "spend") body.append(line(KEY_CONSENT.text));
+    body.append(input);
+    if (team) body.append(team);
+    body.append(link(KEYS_EN.getKey, key.url), save);
+  }
+
+  function showDevice(task) {
+    const device = task.device;
+    const { verificationUrl, userCode, endsAt } = device;
+    const code = element("p", "first-run-code mono", userCode);
+    const address = element("p", "q-device-address mono", verificationUrl);
+    for (const text of [code, address]) {
+      text.tabIndex = 0;
+      text.addEventListener("focus", () => selectText(text));
+    }
+    const countdown = element("p", "first-run-countdown");
+    const tick = () => { countdown.textContent = codexCountdown(endsAt - now()); };
+    tick();
+    countdownTimer = setInterval(tick, 1000);
+    countdownTimer.unref?.();
+
+    const submit = primary("Copy code and open the page", async () => {
+      if (device.opening || !active(task) || task.device !== device) return;
+      device.opening = true;
+      submit.setAttribute("aria-busy", "true");
+      let copied = false;
+      try {
+        try {
+          await window.navigator.clipboard.writeText(userCode);
+          copied = true;
+        } catch {
+          if (active(task) && body.contains(code)) selectText(code);
+        }
+        if (task.device !== device) return;
+        const result = await api.openLink(verificationUrl);
+        if (!active(task) || task.device !== device || !body.contains(submit)) return;
+        device.showAddress = !result.ok;
+        if (result.ok) {
+          address.remove();
+          task.note = copied ? "Code copied. Paste it on the page." : "Code selected. Copy it and paste it on the page.";
+        } else {
+          body.insertBefore(address, countdown);
+          task.note = copied ? "Code copied. Open this address in your browser." : "Copy the code and open this address.";
+        }
+        announce(task.note);
+      } finally {
+        device.opening = false;
+        submit.removeAttribute("aria-busy");
+      }
+    });
+    body.append(code, submit);
+    if (device.showAddress) body.append(address);
+    body.append(countdown, button("Cancel", () => task.cancel()));
+  }
+
+  function paint(task) {
+    if (!active(task)) return;
+    const { code, tool, state, key } = task;
+    const name = key?.name ?? tool.name;
+    clearPanelTimers();
+    title.textContent = name;
+    live.hidden = false;
+    lead.hidden = Boolean(task.done);
+    body.replaceChildren();
+    const add = (label, kind) => body.append(primary(label, () => void run(task, kind)));
+    const host = code.toLowerCase();
+    const manual = () => {
+      const fold = element("details", "q-manual");
+      fold.open = Boolean(task.setupFailed);
+      fold.append(element("summary", "q-step-text", SETUP_EN.manualHead));
+      if (code === "CLAUDE") fold.append(line("Run both commands in order."));
+      fold.append(commandBox(runtimeInstallCommand(host), live));
+      if (code === "CLAUDE") fold.append(commandBox(CLAUDE_HOOK_INSTALL_COMMAND, live));
+      fold.append(line(usageTrigger(code)));
+      fold.addEventListener("toggle", () => {
+        if (!fold.open || !active(task) || task.busy || task.done) return;
+        task.manual = true;
+        attempts.set(code, task);
+      });
+      body.append(fold);
+    };
+    if (task.done) {
+      const bars = element("div", task.sample ? "q-keys" : "q-limits");
+      if (task.sample) renderKeys(document, bars, [task.sample], { markFor: officialMark }, { readOnly: true });
+      else renderLimits(document, bars, task.done);
+      body.append(bars, primary("Done", () => dialog.close()), button("Add another", () => chooser()));
+    } else {
+      lead.className = "q-flow-choice";
+      lead.replaceChildren(markNode(document, key?.mark ?? code), line(key ? keyPurpose(key) : tool.line));
+      if (task.device) {
+        showDevice(task);
+      } else if (task.busy || task.preflight) {
+        if (task.cancel) body.append(button("Cancel", () => task.cancel()));
+      } else if (task.retryRead) {
+        add("Try again", "read");
+      } else if (task.waiting) {
+        const reveal = () => {
+          if (active(task) && task.waiting && !task.done) body.append(button("Check now", () => void run(task, "read")));
+        };
+        const remaining = task.checkAt - now();
+        if (remaining <= 0) reveal();
+        else {
+          checkTimer = setTimeout(reveal, remaining);
+          checkTimer.unref?.();
+        }
+      } else if (key) {
+        keyForm(task);
+      } else if (task.scanFailed && state !== "missing" && state !== "disabled") {
+        add("Check again", "scan");
+      } else if (state === "off") {
+        add("Turn on", "enable");
+      } else if (state === "missing" || state === "disabled") {
+        const unknown = !view.detections?.providers || view.detections.scanned_at === "";
+        if (state === "disabled") body.append(line(say("antigravityStatusLineDisabled")));
+        else {
+          if (!task.note) body.append(line(unknown ? SCAN_FAILED : decision(code).note ?? name + " is not on this computer."));
+          if (tool.url) body.append(link(TERMINAL.has(code) ? name + " guide" : "Get " + name, tool.url));
+        }
+        add("Check again", "scan");
+      } else if (state === "setup") {
+        body.append(line(code === "CLAUDE" ? "Set up adds a status line and a prompt hook." : "Set up adds a status line."));
+        body.append(line(task.foreign ? "Your own status line will be replaced. Set up keeps a backup of it."
+          : "If you have a status line, Set up replaces it and keeps a backup."));
+        appendRuntimeGuidance(body, runtime);
+        add("Set up", "setup");
+        manual();
+      } else if (state === "signedOut") {
+        if (code === "CODEX") add(task.note && !task.found ? "Try again" : "Sign in", "device");
+        else {
+          const renewal = code === "AMP" && decision(code).note;
+          if (renewal) body.append(line(renewal));
+          else if (tool.command) {
+            body.append(line("Run this command and sign in. We will check for your login."), commandBox(tool.command, live));
+          } else {
+            body.append(line(say("fixToolDetail", { name })));
+          }
+          add("Check again", "scan");
+        }
+      } else if (state === "unsupported" || state === "paused") {
+        body.append(line(decision(code).note));
+      } else {
+        add("Read now", "read");
+      }
+      if (!task.busy && !key && code === "OPENCODE" && !task.waiting && state !== "off" && state !== "paused") {
+        const stored = records(code).find((r) => r.active !== false && r.credentialKind === "opencode_api_key");
+        if (!stored || multi || ["NEEDS_AUTH", "AUTH_EXPIRED", "ERROR"].includes(stored.state)) {
+          body.append(button("Use an API key", () => choose(code, stored && !multi ? { ...OPENCODE_KEY, recordId: stored.id } : OPENCODE_KEY)));
+        }
+      }
+    }
+    announce(task.note ?? (task.preflight ? "Checking your status line." : ""));
+    const focus = body.querySelector("input") ?? body.querySelector(".q-btn-primary") ?? body.querySelector("button") ?? title;
+    dialog.scrollTop = 0;
+    focus.focus();
+  }
+
+  /* Ignore stale rows, including a previous key's sample at the same time.
+     Spend stamps whole seconds. Saving removes the old samples at the source. */
+  function finish(task) {
+    if (task.busy || task.done || !task.waiting && !task.retryRead && !task.setupFailed && !task.manual && !task.rejected) return;
+    const { code, key, since } = task;
+    if (key?.kind === "spend") {
+      const fresh = view.status?.samples?.some((sample) => sample.sourceId === key.sourceId &&
+        Date.parse(sample.observedAt) >= Math.floor(since / 1000) * 1000 && !task.before.has(sample.id ?? sample.observedAt));
+      if (!fresh) return;
+      const sample = keyRows({ status: view.status }, stamp()).find((row) => row.sourceId === key.sourceId && (row.amount || row.cny));
+      if (!sample) return;
+      task.sample = sample;
+      task.done = true;
+    } else {
+      const meter = code !== "OPENROUTER" ? null : key?.credentialKind === "openrouter_management_key" ? "ACCOUNT_BALANCE" : "KEY_LIMIT";
+      const fresh = view.snapshots.filter((row) => row.provider === code && Date.parse(row.observedAt) > since &&
+        (!task.excluded || row.accountId && !task.excluded.has(row.accountId)) &&
+        (!task.accountId || row.accountId === task.accountId) && (!meter || row.meter === meter));
+      if (!fresh.length) {
+        if (!key && task.waiting && connectionView(code, view).state === "unsupported") {
+          attempts.delete(code);
+          progress.delete(code);
+          task.waiting = false;
+          task.state = "unsupported";
+          task.note = "";
+          if (active(task)) paint(task);
+        }
+        return;
+      }
+      const bars = limitsModel(fresh, stamp());
+      if (!bars[0]?.windows.length) return;
+      task.done = bars;
+    }
+    attempts.delete(code);
+    progress.delete(code);
+    task.note = "Your reading is ready.";
+    paint(task);
+  }
+
+  function disappeared(id, previous, next) {
+    return next && previous?.some((item) => item.id === id) && !next.some((item) => item.id === id);
+  }
+
+  function update(next) {
+    const previous = view;
+    view = { ...next };
+    for (const task of attempts.values()) {
+      const { key, code } = task;
+      const removed = key?.recordId ? disappeared(key.recordId, previous.connections, view.connections)
+        : key?.sourceId && disappeared(key.sourceId, previous.status?.sources, view.status?.sources);
+      if (!task.busy && (removed || view.removed?.includes(code))) {
+        attempts.delete(code);
+        progress.delete(code);
+      } else finish(task);
+    }
+    if (!current || !active(current) || current.busy || current.done) return;
+    if (current.watching && loginState(detect(current.code)) === "present" &&
+        (!current.rejected || current.rejected.scanned_at !== view.detections.scanned_at)) void run(current, "read");
+    if (current.draw) current.draw();
+  }
+
+  async function refreshFacts() {
+    const [local, installed] = await Promise.all([api.detectLocalTools(), api.terminalRuntimeStatus()]);
+    const detected = local.ok ? local.value : null;
+    claude = detected?.statusline_wired ? "READY_TO_ENABLE" : detected?.claude_settings_present ? "DETECTED" : null;
+    const version = installed.value?.version;
+    runtime = installed.ok && installed.value ? { version: /^\d+(?:\.\d+){1,3}$/u.test(version) ? version : null } : null;
+  }
+
+  function scan() {
+    if (scanning) return scanning;
+    scanning = (async () => {
+      const [result] = await Promise.all([api.rescanDetectedProviders(), refreshFacts()]);
+      if (!result.ok || !Array.isArray(result.value?.providers) || result.value.scanned_at === "") return false;
+      view = { ...view, detections: result.value };
+      await onMetersChanged();
+      return true;
+    })().finally(() => { scanning = null; });
+    return scanning;
+  }
+
+  function signIn(task) {
+    let stopped = false;
+    let cancelled = false;
+    const cancel = (id) => {
+      if (cancelled) return;
+      cancelled = true;
+      return api.codexDeviceLoginCancel(id);
+    };
+    const clear = () => {
+      if (active(task)) clearPanelTimers();
+      task.device = null;
+      task.cancel = null;
+    };
+    task.cancel = async () => {
+      if (stopped) return;
+      stopped = true;
+      attempts.delete(task.code);
+      progress.delete(task.code);
+      const answer = task.device ? await cancel(task.device.sessionId) : null;
+      clear();
+      task.busy = false;
+      if (answer?.value?.kind === "complete") {
+        task.state = "found";
+        task.note = say("connected");
+        if (!isProviderConfigured(task.code)) configureProvider(task.code);
+        void onMetersChanged();
+      } else {
+        task.note = answer?.ok === false ? failure(answer) : "Sign in cancelled, and nothing changed.";
+      }
+      if (active(task)) {
+        current = { ...task };
+        paint(current);
+      }
+      repaint();
+    };
+    paint(task);
+    return runCodexSignIn({
+      start: () => api.codexDeviceLoginStart(),
+      poll: (id) => api.codexDeviceLoginStatus(id),
+      cancel, cancelled: () => stopped, now,
+      onStarted: (device) => {
+        if (stopped) return;
+        task.device = device;
+        task.note = "Enter this code on the Codex sign in page.";
+        progress.set(task.code, { state: "signingIn", note: "Waiting for sign in." });
+        paint(task);
+        repaint();
+      },
+    }).finally(clear);
+  }
+
+  async function collect(task) {
+    const { code, key } = task;
+    if (key?.sourceId) return api.apiSpendRefresh(key.sourceId, true);
+    if (key?.recordId) return outcome(await api.refreshProvider({ connectionId: key.recordId }), key.recordId);
+    const refused = code === "CODEX" && records(code).find((r) => r.active !== false && ["NEEDS_AUTH", "AUTH_EXPIRED", "ERROR"].includes(r.state));
+    if (refused) {
+      task.accountId = refused.resolvedAccountId;
+      return outcome(await api.repairCodexConnection(refused.id), refused.id);
+    }
+    if (task.importLogin) {
+      /* A deliberate import is native. A managed login has no CLI home to
+         import, so read it through automatic collection like first run. */
+      const added = await api.connectProvider({
+        providerId: "codex", credentialKind: "codex_session", accountAlias: "default", secret: "",
+      });
+      if (added.ok) {
+        const record = backend.normalizeConnection(added.value);
+        if (!record) return { ok: false, kind: "storage" };
+        task.accountId = record.resolvedAccountId;
+        task.importLogin = false;
+        return outcome(await api.testProvider({ connectionId: record.id }), record.id);
+      }
+      if (added.kind !== "codex_login_required") return added;
+      task.importLogin = false;
+    }
+    const result = await api.refreshHome([code]);
+    if (result.ok && result.value?.succeeded === false) {
+      await onMetersChanged();
+      return { ok: false, kind: view.flags.find((flag) => flag.provider === code)?.reason };
+    }
+    return result;
+  }
+
+  async function save(task, secret, teamId) {
+    const { code, key } = task;
+    if (key.kind === "spend") {
+      const known = new Set(view.status?.sources?.map((source) => source.id));
+      const result = await api.apiSpendSaveSource({
+        provider: key.provider, keyLabel: key.keyLabel ?? key.name, secret,
+        ...(key.team ? { teamId } : {}), ...(key.sourceId ? { sourceId: key.sourceId } : {}),
+        consentVersion: KEY_CONSENT.version, confirmed: true,
+      });
+      if (!result.ok) return result;
+      const sourceId = key.sourceId ?? result.value?.sources?.find((source) => source.provider === key.provider && !known.has(source.id))?.id;
+      if (!sourceId) return { ok: false, kind: "storage" };
+      task.key = { ...key, sourceId };
+      task.saved = true;
+      return api.apiSpendRefresh(sourceId, false);
+    }
+    const count = records(code).length;
+    const result = key.recordId ? await api.replaceConnectionSecret(key.recordId, secret) : await api.connectProvider({
+      providerId: key.provider, credentialKind: key.credentialKind, secret,
+      accountAlias: count ? "account " + (count + 1) : "default",
+    });
+    if (!result.ok) return result;
+    const record = backend.normalizeConnection(result.value);
+    const id = key.recordId ?? record?.id ?? (typeof result.value === "string" ? result.value : null);
+    if (!id) return { ok: false, kind: "storage" };
+    task.key = { ...key, recordId: id };
+    task.accountId = code === "OPENROUTER" ? id : record?.resolvedAccountId;
+    task.saved = true;
+    /* Replacement already validated the key and committed a reading. */
+    return key.recordId ? result : outcome(await api.testProvider({ connectionId: id }), id);
+  }
+
+  /* Publish progress before the first await. Each outstanding operation owns
+     its result even if the dialog closes or another tool takes its place. */
+  async function run(task, kind, secret, teamId) {
+    const { code, key } = task;
+    if (task.busy || task.done) return;
+    if (attempts.get(code)?.busy) {
+      if (active(task)) announce(failure({ kind: "busy" }));
+      return;
+    }
+    if (kind === "setup" && installer) {
+      task.note = "Set up is already running. Try again when it finishes.";
+      paint(task);
+      return;
+    }
+    if (kind === "setup") installer = task;
+    const enable = kind === "enable";
+    if (enable) kind = "scan";
+    const started = now();
+    let waitingNote = (task.found ?? "") + "Reading";
+    if (!task.waiting) task.since = started;
+    if (key?.kind === "spend" && kind === "save") {
+      task.before = new Set(view.status?.samples?.filter((row) => row.sourceId === key.sourceId)
+        .map((row) => row.id ?? row.observedAt));
+    }
+    task.rejected = null;
+    task.watching = task.waiting = task.retryRead = task.setupFailed = false;
+    if (kind === "save") task.saved = false;
+    task.busy = true;
+    task.note = ({ setup: "Setting up", device: "Starting sign in", scan: "Checking", save: "Checking key" })[kind] ?? waitingNote;
+    attempts.set(code, task);
+    const track = (state) => {
+      if (key?.kind !== "spend") progress.set(code, { state, note: task.note });
+      paint(task);
+      repaint();
+    };
+    track("reading");
+    try {
+      const local = key?.kind !== "spend";
+      if (local && (enable || kind !== "scan" && readRemovedProviders().includes(code))) {
+        const enabled = await api.setProviderEnabled(code, true);
+        if (!enabled.ok) throw enabled;
+        configureProvider(code);
+      }
+      if (kind === "scan") {
+        const ok = await scan();
+        task.busy = false;
+        progress.delete(code);
+        attempts.delete(code);
+        task.scanFailed = !ok;
+        if (!ok) task.note = SCAN_FAILED;
+        else {
+          const found = decision(code);
+          task.state = found.state;
+          const name = task.tool.name;
+          task.found = found.state === "missing" ? "" : "Found " + name + ". ";
+          task.note = task.found.trim() || name + (task.checked ? " is still missing." : " is not on this computer.") +
+            " Install it and check again.";
+          if (found.state === "off") task.note = found.note;
+          task.checked = true;
+          if (["found", "connected"].includes(found.state)) {
+            if (active(task)) return run(task, "read");
+          }
+        }
+        if (active(task)) present(task);
+        repaint();
+        return;
+      }
+      if (local && !key && kind !== "device" && !isProviderConfigured(code)) configureProvider(code);
+      if (kind === "device") {
+        const answer = await signIn(task);
+        if (attempts.get(code) !== task) return;
+        if (answer.kind !== "complete") {
+          task.note = answer.sentence;
+          task.busy = false;
+          progress.delete(code);
+          attempts.delete(code);
+          paint(task);
+          repaint();
+          return;
+        }
+        if (!isProviderConfigured(code)) configureProvider(code);
+        task.state = "found";
+        if (answer.quota?.kind === "failed") {
+          const reason = answer.quota.reason;
+          throw { kind: reason === backend.FAILURE_SENTENCES.codex_cli_not_found ? "codex_cli_not_found"
+            : reason === "Reopen Codex before quota can be collected." ? "codex_login_required" : "quota_failed" };
+        }
+        if (answer.quota?.kind === "pending" &&
+            answer.quota.reason === "Quota collection is pending because Codex asked OpenLimiter to wait.") {
+          waitingNote = failure({ kind: "rate_limited" });
+        }
+        if (!answer.quota) {
+          const read = await collect(task);
+          if (!read.ok) throw read;
+        }
+      } else if (kind === "setup") {
+        const result = await api.runTerminalSetup(code.toLowerCase());
+        if (!result.ok) throw result;
+        void scan();
+      } else {
+        const result = kind === "save" ? await save(task, secret, teamId) : await collect(task);
+        if (!result.ok) throw result;
+        if (local && !isProviderConfigured(code)) configureProvider(code);
+      }
+      task.busy = false;
+      task.waiting = true;
+      task.checkAt = (kind === "read" ? started : now()) + CHECK_DELAY_MS;
+      task.note = kind === "setup" || TERMINAL.has(code) && !key ? usageTrigger(code) : waitingNote;
+      finish(task);
+      if (task.waiting && !task.done) track("waiting");
+    } catch (error) {
+      if (attempts.get(code) !== task) return;
+      task.busy = false;
+      task.setupFailed = kind === "setup";
+      task.retryRead = key ? task.saved && !REFUSED.has(error?.kind)
+        : kind === "read" || kind === "device" && task.state === "found";
+      if (!key && !TERMINAL.has(code) && REFUSED.has(error?.kind)) {
+        task.state = "signedOut";
+        task.rejected = view.detections ?? {};
+        task.watching = code !== "CODEX";
+        task.retryRead = false;
+      }
+      task.note = task.setupFailed
+        ? error?.message === "setup_unavailable" ? "Set up needs Node.js. Install it from nodejs.org and try again."
+          : error?.message === "setup_busy" ? "Set up is already running. Try again when it finishes."
+          : "Set up did not finish. Run the commands below in a terminal."
+        : task.rejected && code === "AMP" ? "" : failure(error, key, task.saved);
+      track(task.rejected && (code === "CODEX" || code === "AMP") ? "signedOut" : "failed");
+    } finally {
+      if (installer === task) installer = null;
+      if (kind !== "scan") void onMetersChanged();
+    }
+  }
+
+  function read(code) {
+    if (attempts.has(code) || current?.code === code && current.watching) return;
+    void run({ code, tool: CONNECT_PROVIDERS.find((tool) => tool.code === code), state: "found" }, "read");
+  }
+
+  document.getElementById("add-tool")?.addEventListener("click", (event) => open({ trigger: event.currentTarget }));
+  document.getElementById("add-key")?.addEventListener("click", (event) => open({ keysOnly: true, trigger: event.currentTarget }));
+  window.addEventListener?.("focus", () => {
+    if (current?.watching && !current.busy) void scan();
   });
-  void bootstrap();
+  void api.listen("collector-updated", () => {
+    void onMetersChanged();
+    void refreshFacts().then(repaint);
+  });
+  void refreshFacts().then(repaint);
+  return { open, update, read, scan, progress, get claude() { return claude; }, get runtime() { return runtime; } };
+}
+
+export async function refreshConnection(id) {
+  return outcome(await backend.refreshProvider({ connectionId: id }), id);
 }

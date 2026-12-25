@@ -1,0 +1,109 @@
+{
+  "register": {
+    "body": {
+      "action": "register_push",
+      "endpoint": "https://web.push.apple.com/test",
+      "p256dh": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "auth": "bbbbbbbbbbbbbbbb"
+    },
+    "response": {
+      "registered": true
+    }
+  },
+  "list": {
+    "body": {
+      "action": "list_notification_preferences",
+      "push_endpoint": "https://web.push.apple.com/test"
+    },
+    "response": {
+      "preferences": [
+        {
+          "channel": "email",
+          "enabled": true,
+          "time_zone": "UTC",
+          "quiet_start": "21:15:00",
+          "quiet_end": "06:30:00",
+          "snoozed_until": null,
+          "digest_enabled": false,
+          "detail_consent_version": null,
+          "channel_epoch": 1
+        }
+      ],
+      "push_registered": true
+    }
+  },
+  "save": {
+    "body": {
+      "action": "save_notification_preference",
+      "channel": "email",
+      "enabled": true,
+      "time_zone": "UTC",
+      "quiet_start": "21:15",
+      "quiet_end": "06:30",
+      "snoozed_until": null,
+      "digest_enabled": false,
+      "detail_consent": false
+    },
+    "response": {
+      "preference": {
+        "channel": "email",
+        "enabled": true,
+        "time_zone": "UTC",
+        "quiet_start": "21:15:00",
+        "quiet_end": "06:30:00",
+        "snoozed_until": null,
+        "digest_enabled": false,
+        "detail_consent_version": null,
+        "channel_epoch": 1
+      }
+    }
+  },
+  "history": {
+    "body": {
+      "action": "alert_status"
+    },
+    "response": {
+      "events": [
+        {
+          "id": "00000000-0000-4000-8000-000000000001",
+          "provider": "CODEX",
+          "meter": "provider_usage_percent",
+          "window_id": "FIVE_HOUR",
+          "threshold": "80",
+          "event_kind": "threshold",
+          "observed_value": 83,
+          "observed_at": "2026-12-23T12:00:00Z",
+          "state": "recorded",
+          "created_at": "2026-12-23T12:00:00Z"
+        }
+      ],
+      "dispatches": [],
+      "digests": []
+    }
+  },
+  "remove": {
+    "body": {
+      "action": "unregister_push",
+      "endpoint": "https://web.push.apple.com/test"
+    },
+    "response": {
+      "unregistered": true
+    }
+  },
+  "old": {
+    "body": {
+      "action": "list_notification_preferences"
+    },
+    "response": {
+      "error": "hosted authorization required"
+    }
+  },
+  "expired": {
+    "body": {
+      "action": "list_notification_preferences"
+    },
+    "response": {
+      "error": "feature required"
+    }
+  }
+}

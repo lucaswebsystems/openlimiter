@@ -116,10 +116,13 @@ function fakeClient(): unknown {
     },
     functions: {
       invoke: async (fn: string, options?: { body?: Record<string, unknown> }) => {
+        if (options?.body?.action === "list_notification_preferences") {
+          return { data: null, error: { context: Response.json({ error: "feature required" }, { status: 403 }) } };
+        }
         if (options?.body?.action === "start_trial") {
           trialCalls += 1;
           expect(fn).toBe("pro-service");
-          expect(options.body).toEqual({ action: "start_trial" });
+          expect(options.body).toEqual({ action: "start_trial", locale: "en" });
           if (trialRefused) return { data: null, error: { context: { status: 409 } } };
           entitlementRow = { plan_state: "trialing", trial_ends_at: IN_TEN_DAYS };
           return { data: { entitlement: entitlementRow }, error: null };
@@ -164,6 +167,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  vi.restoreAllMocks();
   mounted?.unmount();
   mounted = null;
 });
@@ -203,6 +207,7 @@ describe("the header", () => {
     press(view.container.querySelector(".ol-header-trial button"));
     await flush(3);
     expect(view.container.querySelector(".ol-header-trial [role=alert]")?.textContent).toBe(trial.error.alreadyUsed);
+    expect(view.container.querySelector(".ol-header-trial a")?.getAttribute("href")).toBe("/pro");
     expect(view.container.querySelector(".ol-header-trial button")).toBeNull();
     expect(view.container.querySelector(".ol-header-trial [role=status]")).toBeNull();
   });
@@ -384,10 +389,27 @@ describe("the alerts gate", () => {
 });
 
 describe("the deep link the tray opens", () => {
+  it.each(["expired", "canceled"])("takes a returning %s account to the plan from a trial link", async plan_state => {
+    entitlementRow = { plan_state };
+    window.history.replaceState(null, "", "/app?trial=1");
+    const view = await open();
+    expect(starters(view)).toHaveLength(0);
+    expect(view.container.querySelector(".ol-trial-card a")?.getAttribute("href")).toBe("/pro");
+    expect(trialCalls).toBe(0);
+  });
+
   it("lands straight in the wizard and takes the parameter out of the address", async () => {
     window.history.replaceState(null, "", "/app?trial=1");
     const view = await open();
     expect(view.container.textContent).toContain(trial.title);
+    expect(window.location.search).toBe("");
+  });
+
+  it("24: still opens the wizard when the browser refuses to store the request", async () => {
+    vi.spyOn(Storage.prototype, "setItem").mockImplementation(() => { throw new Error("refused"); });
+    window.history.replaceState(null, "", "/app?trial=1");
+    const view = await open();
+    expect(view.container.querySelector(".ol-trial-card")).not.toBeNull();
     expect(window.location.search).toBe("");
   });
 
@@ -406,5 +428,47 @@ describe("the deep link the tray opens", () => {
     await flush();
     expect(view.container.querySelector(".ol-trial-card")).toBeNull();
     expect(trialCalls).toBe(1);
+  });
+});
+
+describe("16: the address an alert carries", () => {
+  const panel = (view: Mounted) => view.container.querySelector(".ol-notification-popover");
+
+  it("opens the alerts panel once and takes the parameter out of the address", async () => {
+    window.history.replaceState(null, "", "/app?view=alerts");
+    const view = await open();
+    expect(panel(view)).not.toBeNull();
+    expect(window.location.search).toBe("");
+    press(byText(view.container, "button", hub.providers.close));
+    await view.run(async () => { authCallback?.("TOKEN_REFRESHED", SESSION); await flush(3); });
+    expect(panel(view)).toBeNull();
+    view.unmount();
+    expect(panel(await open())).toBeNull();
+  });
+
+  it("waits through sign in and opens then", async () => {
+    window.history.replaceState(null, "", "/app?view=alerts");
+    signedOut = true;
+    const view = await open();
+    expect(panel(view)).toBeNull();
+    view.unmount();
+    signedOut = false;
+    window.history.replaceState(null, "", "/app");
+    expect(panel(await open())).not.toBeNull();
+  });
+
+  it("opens in the window that is already there when a notification is pressed", async () => {
+    const worker = new EventTarget();
+    Object.defineProperty(navigator, "serviceWorker", { configurable: true, value: worker });
+    try {
+      const view = await open();
+      await view.run(async () => {
+        worker.dispatchEvent(new MessageEvent("message", { data: { type: "notificationclick", url: "/app?view=alerts" } }));
+        await flush(3);
+      });
+      expect(panel(view)).not.toBeNull();
+    } finally {
+      Reflect.deleteProperty(navigator, "serviceWorker");
+    }
   });
 });

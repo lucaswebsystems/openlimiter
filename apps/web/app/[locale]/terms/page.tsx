@@ -60,9 +60,9 @@ const PLAIN_SECTIONS = [
   "changes",
 ] as const;
 
-function Section({ title, children }: { title: string; children: ReactNode }) {
+function Section({ id, title, children }: { id?: string; title: string; children: ReactNode }) {
   return (
-    <section className="border-t border-hairline pt-8" {...reveal}>
+    <section id={id} className="scroll-mt-24 border-t border-hairline pt-8" {...reveal}>
       <h2 className="text-xl font-medium tracking-tight text-heading">{title}</h2>
       {children}
     </section>
@@ -92,7 +92,7 @@ export default async function TermsPage({ params }: LocaleParams) {
         </Section>
 
         {PLAIN_SECTIONS.map((id) => (
-          <Section key={id} title={t(`sections.${id}.title`)}>
+          <Section key={id} id={id} title={t(`sections.${id}.title`)}>
             <P>{t(`sections.${id}.body`)}</P>
           </Section>
         ))}

@@ -12,6 +12,8 @@ use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
+use crate::provider_detection::program;
+
 /// How long one installer step may take. npx fetches the package on a cold
 /// cache, so this is generous; a step past it is ended and reported failed.
 const STEP_LIMIT: Duration = Duration::from_secs(180);
@@ -43,41 +45,33 @@ pub(crate) fn npx_arguments(step: &[&str], version: &str) -> Vec<String> {
     arguments
 }
 
-fn command_for(step: &[&str]) -> Command {
-    let arguments = npx_arguments(step, env!("CARGO_PKG_VERSION"));
+fn command_for(step: &[&str], launcher: &std::path::Path) -> Command {
+    let mut command = Command::new(launcher);
+    command.args(npx_arguments(step, env!("CARGO_PKG_VERSION")));
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
         const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-        let mut command = Command::new("npx.cmd");
-        command.args(&arguments).creation_flags(CREATE_NO_WINDOW);
-        command
+        command.creation_flags(CREATE_NO_WINDOW);
     }
     #[cfg(not(windows))]
     {
-        /* An app opened from the dock or a launcher has no terminal PATH, so
-        the person's login shell finds Node. The line is built from constants
-        and plain tokens only. */
-        let shell = std::env::var("SHELL").ok().filter(|value| value.starts_with('/')).unwrap_or_else(|| "/bin/sh".to_string());
         use std::os::unix::process::CommandExt;
-        let mut command = Command::new(shell);
-        /* 127 is the shell's own "not found", read below as missing Node. */
-        command.arg("-lc").arg(format!("command -v npx >/dev/null 2>&1 || exit 127; exec npx {}", arguments.join(" ")));
         /* Its own process group, so a timeout ends npx and every node under it. */
         command.process_group(0);
-        command
     }
+    command
 }
 
 /// End a step and everything it started: npx runs node under a shell or
 /// `cmd`, and killing only the first process would leave the installer
 /// writing settings after the panel already said it failed.
 fn end_tree(child: &mut Child) {
-    let pid = child.id().to_string();
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
-        let _ = Command::new("taskkill")
+        let pid = child.id().to_string();
+        let _ = Command::new(crate::windows_system_tool::tool(&["taskkill.exe"]))
             .args(["/PID", &pid, "/T", "/F"])
             .creation_flags(0x0800_0000)
             .stdin(Stdio::null())
@@ -86,26 +80,29 @@ fn end_tree(child: &mut Child) {
             .status();
     }
     #[cfg(not(windows))]
-    {
-        let _ = Command::new("kill")
-            .args(["-KILL", "--", &format!("-{pid}")])
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status();
+    if let Ok(group) = i32::try_from(child.id()) {
+        // SAFETY: the child leads its own process group.
+        unsafe { libc::kill(-group, libc::SIGKILL) };
     }
     let _ = child.kill();
     let _ = child.wait();
 }
 
 fn run_step(step: &[&str]) -> Result<(), String> {
-    let mut command = command_for(step);
+    #[cfg(target_os = "linux")]
+    let path = crate::host::login_path().or_else(|| std::env::var_os("PATH"));
+    #[cfg(not(target_os = "linux"))]
+    let path = program::person_path();
+    let path = program::search_path(path);
+    let names: &[&str] = if cfg!(windows) { &["npx.cmd", "npx.exe"] } else { &["npx"] };
+    let launcher = program::find(&path, names).ok_or_else(|| "setup_unavailable".to_string())?;
+    let mut command = command_for(step, &launcher);
     /* From the person's home, never wherever the app was started: a project
     folder's own npm configuration or local packages must not decide what
     this runs. */
-    if let Some(home) = crate::cli_config::runtime_home() {
-        command.current_dir(home);
-    }
+    let home = crate::cli_config::runtime_home().filter(|dir| dir.is_absolute())
+        .ok_or_else(|| "setup_unavailable".to_string())?;
+    command.env("PATH", path).current_dir(home);
     let mut child = command
         .stdin(Stdio::null())
         .stdout(Stdio::null())
@@ -161,6 +158,14 @@ pub async fn run_terminal_setup(host: SetupHost) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn setup_never_asks_a_shell_to_find_npx() {
+        let launcher = std::env::temp_dir().join(if cfg!(windows) { "npx.cmd" } else { "npx" });
+        let command = command_for(&["terminal", "install", "claude"], &launcher);
+        assert_eq!(command.get_program(), launcher);
+        assert!(!command.get_args().any(|arg| arg.to_string_lossy().contains("exec npx ")));
+    }
 
     #[test]
     fn claude_runs_the_status_line_then_the_hook_installer_pinned_to_this_build() {

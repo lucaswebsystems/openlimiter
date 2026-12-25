@@ -1,20 +1,18 @@
 import { NextResponse, type NextRequest } from "next/server";
 import { PHONE_COOKIE_PATH, PHONE_REFRESH_COOKIE, PHONE_TOKEN_COOKIE, phonePairOf } from "@/lib/phone-session";
+import { freePhonePlace } from "@/lib/pro-device";
 
 /**
  * Where the phone's two secrets stop being something JavaScript can read.
  *
- * This route is called exactly once per pairing, right after the approving
- * poll hands the browser a fresh token and refresh credential. It writes both
- * as HttpOnly, Secure, SameSite=Strict cookies scoped to this one path and
- * answers nothing sensitive back: not the token, not the credential, not even
- * an echo of what was sent. From this point on the browser has no way to read
- * either secret again; only this path's own routes can, because only they run
- * on the server the cookies are sent to.
+ * Retrying a lost answer writes the same pair with the same absolute expiry.
+ * Both cookies are HttpOnly, Secure and SameSite=Strict, scoped to this
+ * path. The response body only confirms the write.
  *
- * DELETE clears both cookies, which is the only way this pairing ends from
- * the browser's side (the server side ending, a revoked epoch, is answered by
- * the renew route instead).
+ * DELETE tells the server first, because the credential it clears is the only
+ * proof this phone has that the place is its own. It then clears both cookies
+ * whatever the server answered: a phone can always forget. `freed` is true only
+ * when the account is known to have the place back.
  */
 
 export const runtime = "nodejs";
@@ -56,8 +54,9 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
   return response;
 }
 
-export async function DELETE(): Promise<NextResponse> {
-  const response = privateJson({ ok: true });
+export async function DELETE(request: NextRequest): Promise<NextResponse> {
+  const credential = request.cookies.get(PHONE_REFRESH_COOKIE)?.value;
+  const response = privateJson({ ok: true, freed: credential ? await freePhonePlace(credential) : false });
   response.cookies.set(PHONE_TOKEN_COOKIE, "", cookieOptions(0));
   response.cookies.set(PHONE_REFRESH_COOKIE, "", cookieOptions(0));
   return response;

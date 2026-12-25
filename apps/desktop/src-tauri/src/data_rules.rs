@@ -5,16 +5,6 @@ use std::collections::{BTreeMap, BTreeSet};
 use tauri::Manager;
 
 pub const RETENTION_MS: u64 = 7 * 86_400_000;
-/// How long a Claude reading a poll wrote stays fresh, from either writer: the
-/// five minute cadence (claude_oauth.rs REFRESH_SECONDS), the jitter of up to a
-/// fifth of it (request_policy.rs jittered_account_delay), one collector tick
-/// that comes late (collector_runtime.rs COLLECTOR_INTERVAL_SECONDS), two
-/// requests of the whole timeout (net.rs NETWORK_TIMEOUT_SECONDS: a reading is
-/// stamped when its request starts, and the next deadline counts from
-/// completion), and a fifteen second margin: 465 seconds. Walked in
-/// claude_oauth.rs, a_healthy_reading_is_still_fresh_when_the_next_one_is_written.
-/// TypeScript twin: `CLAUDE_FRESHNESS_SECONDS`.
-pub(crate) const CLAUDE_FRESHNESS_SECONDS: u64 = 300 + 300 / 5 + 60 + 2 * 15 + 15;
 const CLAUDE_WEEK_SECONDS: u64 = 604_800;
 
 pub(crate) fn display_eligible(row: &Snapshot) -> bool {
@@ -69,33 +59,18 @@ fn current_manual_window(row: &Snapshot, now: u64) -> bool {
 }
 
 pub(crate) fn freshness_policy(source: &str, observed: i64, now: i64) -> (u64, i64, &'static str) {
-    freshness_for("", "", source, observed, now)
+    freshness_for("", "", "", source, observed, now)
 }
 
 pub(crate) fn freshness_for(
     provider: &str,
+    meter: &str,
     writer: &str,
     source: &str,
     observed: i64,
     now: i64,
 ) -> (u64, i64, &'static str) {
-    let interval = if source == "native_payload" {
-        60
-    } else if writer == "desktop" {
-        use crate::provider_detection::DetectedProviderId;
-        DetectedProviderId::ALL
-            .into_iter()
-            .find(|id| id.slug().to_uppercase().replace('-', "_") == provider)
-            .map(crate::request_policy::provider_interval_seconds)
-            .unwrap_or(900) as i64
-    } else {
-        900
-    };
-    let ttl = if provider == "CLAUDE" && source != "native_payload" {
-        CLAUDE_FRESHNESS_SECONDS as i64
-    } else {
-        interval * 120 / 100 + 60
-    };
+    let ttl = crate::reader_registry::freshness_seconds(provider, meter, writer, source) as i64;
     let expires = observed.saturating_add(ttl * 1000);
     (
         ttl as u64,
@@ -113,11 +88,16 @@ pub(crate) fn freshness_for(
 fn row_freshness(row: &Snapshot, observed: i64, now: i64) -> (u64, i64, &'static str) {
     freshness_for(
         &row.provider,
+        &row.meter,
         row.writer.as_deref().unwrap_or(""),
         &row.source,
         observed,
         now,
     )
+}
+
+pub(crate) fn percentage(row: &Snapshot) -> bool {
+    row.availability.is_none() && row.unit == "PERCENT" && row.value.is_finite()
 }
 
 pub(crate) fn reason(row: &Snapshot, now: i64) -> Option<&str> {
@@ -128,7 +108,9 @@ pub(crate) fn reason(row: &Snapshot, now: i64) -> Option<&str> {
     let bounded_spend = row.used_amount.is_some_and(|used| used.is_finite() && used >= 0.0)
         && row.limit_amount.is_some_and(|limit| limit.is_finite() && limit > 0.0)
         && row.currency.as_deref() == Some("USD");
-    if row.window.kind == "unknown" && !bounded_spend
+    let measured_quota = row.kind.as_deref() == Some("quota_percent") && row.unit == "PERCENT"
+        && crate::reader_registry::login_meter_unit(&row.provider, &row.meter) == Some("percent_used");
+    if row.window.kind == "unknown" && !bounded_spend && !measured_quota
         || row.kind.as_deref() == Some("runtime_info")
         || row.meter == "ACQUISITION"
     {
@@ -158,6 +140,7 @@ fn claude_statusline(row: &Snapshot) -> bool {
 
 fn hidden_legacy_meter(row: &Snapshot) -> bool {
     row.provider == "CURSOR" && ["AUTO", "API", "INCLUDED"].contains(&row.meter.as_str())
+        && row.labels.verification == "UNVERIFIED"
 }
 
 fn display_availability(row: &Snapshot) -> bool {
@@ -225,7 +208,7 @@ pub struct ConnectionFlag {
     pub fix_kind: &'static str,
 }
 
-#[derive(Serialize)]
+#[derive(Clone, Default, Serialize)]
 pub struct Projection {
     pub snapshots: Vec<Snapshot>,
     pub flags: Vec<ConnectionFlag>,
@@ -233,8 +216,37 @@ pub struct Projection {
 
 pub type ActiveAccounts = BTreeMap<String, BTreeSet<String>>;
 
-#[derive(Default)]
-pub struct ConnectionIdentities(pub std::sync::Mutex<BTreeMap<String, (String, String)>>);
+/// Only the person's own pause overrides a working sibling or detection.
+pub(crate) fn saved_policy(
+    records: &[crate::connections::ConnectionRecord],
+    secrets: &dyn crate::credentials::SecretStore,
+    active: &mut ActiveAccounts,
+) -> crate::native_snapshot::SavedAliases {
+    let mut paused = ActiveAccounts::new();
+    let mut aliases = BTreeMap::new();
+    for record in records {
+        let code = record.provider_id.code();
+        let identity = crate::poll_identity::resolve_connection(record, secrets);
+        let account = identity.account_id();
+        let accounts = active.entry(code.into()).or_default();
+        if record.is_active() {
+            accounts.insert(account.into());
+        } else if record.pause_reason == Some(crate::connections::PauseReason::PausedByUser) {
+            let blocked = paused.entry(code.into()).or_default();
+            blocked.insert(record.id.clone());
+            blocked.insert(account.into());
+        }
+        // Older desktops can still write the record id. Translate it only
+        // while the matching record exists, never authorize it as a login.
+        if account != record.id {
+            aliases.insert(record.id.clone(), identity);
+        }
+    }
+    for (code, blocked) in paused {
+        active.entry(code).or_default().retain(|id| !blocked.contains(id));
+    }
+    aliases
+}
 
 pub fn project(
     rows: Vec<Snapshot>,
@@ -360,34 +372,27 @@ pub(crate) fn detected_policy(
 /// documented payload. They are accepted only with that provenance.
 pub fn for_app<R: tauri::Runtime>(
     app: &tauri::AppHandle<R>,
-    rows: Vec<Snapshot>,
+    cache: Option<&str>,
     now: i64,
-) -> Projection {
+) -> Result<Projection, String> {
     let (mut active, disabled) = app
         .try_state::<crate::provider_detection::DetectionStore>()
         .map(|store| detected_policy(&store))
         .unwrap_or_default();
-    if let Some(store) = app.try_state::<crate::connections::ConnectionsStore>() {
-        for connection in store
-            .list()
-            .unwrap_or_default()
-            .into_iter()
-            .filter(|c| c.is_active())
-        {
-            let provider = crate::poll_identity::detected_provider(connection.provider_id);
-            let known = app
-                .try_state::<ConnectionIdentities>()
-                .and_then(|state| state.0.lock().ok()?.get(&connection.id).cloned());
-            if let Some((code, id)) = known {
-                active.entry(code).or_default().insert(id);
-            } else if let Some(id) = connection.codex_account_id.as_deref() {
-                active
-                    .entry(provider.slug().to_uppercase().replace('-', "_"))
-                    .or_default()
-                    .insert(crate::provider_detection::opaque_account_id(provider, id));
-            }
-        }
-    }
+    #[cfg(not(test))]
+    use crate::credentials::KeyringStore as WindowSecrets;
+    #[cfg(test)]
+    use crate::test_support::InMemorySecrets as WindowSecrets;
+    let aliases = if let (Some(store), Some(secrets)) = (
+        app.try_state::<crate::connections::ConnectionsStore>(),
+        app.try_state::<WindowSecrets>(),
+    ) {
+        let records = store.list_resolved(&*secrets).map_err(|_| "cache_unreadable")?;
+        saved_policy(&records, &*secrets, &mut active)
+    } else {
+        BTreeMap::new()
+    };
+    let rows = crate::native_snapshot::surface_snapshots(cache, &aliases).map_err(|_| "cache_invalid")?;
     let mut result = project(rows, now, &active, &disabled);
     if let Some(store) = app.try_state::<crate::provider_detection::DetectionStore>() {
         for provider in store.report().providers {
@@ -441,7 +446,7 @@ pub fn for_app<R: tauri::Runtime>(
             });
         }
     }
-    result
+    Ok(result)
 }
 
 #[cfg(test)]
@@ -846,6 +851,7 @@ mod tests {
         for vector in document["freshness"]["vectors"].as_array().unwrap() {
             let (ttl, expires, availability) = freshness_for(
                 vector["provider"].as_str().unwrap(),
+                "",
                 vector["writer"].as_str().unwrap(),
                 vector["sourceClass"].as_str().unwrap(),
                 millis(&vector["observedAt"]),
@@ -859,35 +865,32 @@ mod tests {
     }
 
     #[test]
-    fn all_provider_cadences_match_typescript() {
-        for provider in [
-            "CLAUDE",
-            "CODEX",
-            "GEMINI_CLI",
-            "ANTIGRAVITY",
-            "GROK",
-            "KIMI",
-            "CURSOR",
-            "OPENROUTER",
-            "OPENCODE",
-        ] {
-            /* Claude, from either writer, follows its own cadence (fix 2). */
-            let ttl = match provider {
-                "CLAUDE" => 465,
-                "GEMINI_CLI" => 1140,
-                "ANTIGRAVITY" => 780,
-                _ => 420,
-            };
-            assert_eq!(
-                freshness_for(provider, "desktop", "internal_payload", 0, 0).0,
-                ttl
-            );
-            assert_eq!(
-                freshness_for(provider, "cli", "internal_payload", 0, 0).0,
-                if provider == "CLAUDE" { 465 } else { 1140 }
-            );
+    fn a_healthy_poll_covers_jitter_a_late_tick_and_request_latency() {
+        let schedules: serde_json::Value = serde_json::from_str(include_str!(
+            "../../../../packages/core/src/contracts/meter-schedules.json"
+        )).unwrap();
+        for provider in crate::provider_detection::DetectedProviderId::ALL {
+            let code = provider.slug().to_uppercase().replace('-', "_");
+            assert!(schedules["providers"][&code]["meters"].as_object().is_some_and(|meters| !meters.is_empty()), "{code}");
+        }
+        for (provider, schedule) in schedules["providers"].as_object().unwrap() {
+            for (meter, interval) in schedule["meters"].as_object().unwrap() {
+                for (writer, seconds) in [("desktop", interval), ("cli", &schedule["cli"])] {
+                    let seconds = seconds.as_u64().unwrap();
+                    // One collector tick is sixty seconds, pinned in claude_oauth.rs.
+                    let written = seconds + seconds / 5 + 60
+                        + 2 * crate::net::NETWORK_TIMEOUT_SECONDS;
+                    let policy = |now| freshness_for(provider, meter, writer, "internal_payload", 0, now);
+                    let (ttl, expires, state) = policy(written as i64 * 1000);
+                    assert_eq!(state, "fresh", "{provider}/{meter}/{writer}");
+                    assert_eq!(ttl, written + 15, "{provider}/{meter}/{writer}");
+                    assert_eq!(policy(expires - 1).2, "fresh");
+                    assert_eq!(policy(expires).2, "stale");
+                }
+            }
         }
     }
+
     #[test]
     fn jitter_latency_sleep_failure_and_recovery() {
         for (source, interval) in [

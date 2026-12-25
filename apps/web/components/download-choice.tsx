@@ -77,8 +77,9 @@ export interface MobileCopy {
   share: string;
   copy: string;
   copied: string;
-  source: string;
-  sourceHref: string;
+  /** The section below that says how to use it on this phone. */
+  onPhone: string;
+  onPhoneHref: string;
 }
 
 /**
@@ -129,13 +130,8 @@ function MobileCard({ copy }: { copy: MobileCopy }) {
         <button type="button" onClick={send} className={`${BUTTON} ${PRIMARY}`}>
           {canShare ? copy.share : copied ? copy.copied : copy.copy}
         </button>
-        <a
-          href={copy.sourceHref}
-          target="_blank"
-          rel="noopener noreferrer"
-          className={`${BUTTON} ${SECONDARY}`}
-        >
-          {copy.source}
+        <a href={copy.onPhoneHref} className={`${BUTTON} ${SECONDARY}`}>
+          {copy.onPhone}
         </a>
       </div>
       <span aria-live="polite" className="sr-only">
@@ -272,7 +268,7 @@ export function DownloadChoice({
                       )}
                     </div>
                     {target.note && (
-                      <p className="mx-auto max-w-xs text-sm leading-relaxed text-muted">
+                      <p className="mx-auto mb-5 max-w-xs text-sm leading-relaxed text-muted">
                         {target.note}
                       </p>
                     )}
@@ -322,7 +318,7 @@ export function DownloadChoice({
           <picture>
             <source
               type="image/webp"
-              srcSet="/screenshots/desktop-app@1x.webp 1x, /screenshots/desktop-app@2x.webp 2x"
+              srcSet="/screenshots/desktop-app@1x.webp 1280w, /screenshots/desktop-app@2x.webp 2560w"
               sizes="(min-width: 1024px) 900px, calc(100vw - 2rem)"
             />
             <img
@@ -331,7 +327,6 @@ export function DownloadChoice({
               width={2560}
               height={1600}
               loading="lazy"
-              sizes="(min-width: 1024px) 900px, calc(100vw - 2rem)"
               className="h-auto w-full"
             />
           </picture>

@@ -1167,12 +1167,13 @@ select.field:focus-visible {
  * title's size changes from host to host.
  *
  * The sheet and the step share the very same body nodes: app.js moves them
- * between the two, so there is exactly one password field in the document
+ * between the two, so there is exactly one code field in the document
  * and one place for a sign in bug to live.
  */
 .sign-in-panel {
   gap: var(--ol-space-5);
   padding: var(--ol-space-6) var(--ol-space-5) var(--ol-space-5);
+  scroll-padding-block: var(--ol-space-4);
 }
 
 .sign-in-head {
@@ -1199,6 +1200,7 @@ select.field:focus-visible {
   color: var(--muted);
   font-size: var(--ol-text-caption);
   line-height: var(--ol-leading-body);
+  text-wrap: balance;
 }
 
 .sign-in-body {
@@ -1223,7 +1225,7 @@ button.sign-in-provider {
   font-size: var(--ol-text-label);
 }
 
-/* The one filled control in the body, GitHub and the form's own Sign in: the
+/* The one filled control in the body, GitHub and each email step's own: the
    site's monochrome primary, near white on the dark theme and near black on
    the light one, which is also the one presentation GitHub asks for its mark,
    black on white or white on black. The window's `.primary` is the soft
@@ -1308,9 +1310,9 @@ button.sign-in-ghost {
   font-size: var(--ol-text-caption);
 }
 
-/* An address and a password are words rather than code, so these two fields
-   take the window's sans face, at the tall control's height, with the same
-   boundary as the buttons beside them. */
+/* An address is words rather than code, so its field takes the window's sans
+   face, at the tall control's height, with the same boundary as the buttons
+   beside it. */
 .sign-in-email .field {
   min-height: var(--ol-control-height-touch);
   padding: var(--ol-space-2) var(--ol-space-3);
@@ -1319,17 +1321,40 @@ button.sign-in-ghost {
   font-size: var(--ol-text-label);
 }
 
-.sign-in-email-actions {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: var(--ol-space-2);
+.sign-in-email button {
+  width: 100%;
+  min-height: var(--ol-control-height-touch);
   margin-top: var(--ol-space-1);
 }
 
-.sign-in-email-actions button {
+.sign-in-sent {
+  margin: 0;
+  color: var(--body);
+  font-size: var(--ol-text-label);
+  line-height: var(--ol-leading-body);
+  text-align: center;
+  overflow-wrap: anywhere;
+}
+
+/* The code is read digit by digit against an email, so it is set the way the
+   pairing code is: large, monospaced and spaced out. */
+.sign-in-email .sign-in-code {
+  font-family: var(--ol-font-mono);
+  font-size: var(--ol-text-title);
+  letter-spacing: 0.25em;
+  text-align: center;
+}
+
+/* Two equal halves, so the spinner in the pressed one moves neither. */
+.sign-in-choices {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--ol-space-2);
+}
+
+.sign-in-choices button {
   width: 100%;
-  min-height: var(--ol-control-height-touch);
-  border-color: var(--ol-control-border);
+  padding-inline: 0;
 }
 
 /*
@@ -1351,6 +1376,9 @@ button.sign-in-ghost {
   border-radius: var(--ol-radius-sm);
   font-size: var(--ol-text-caption);
   line-height: var(--ol-leading-body);
+  /* It is scrolled into view as it appears, so it has its whole size at once.
+     The reduced motion rule in app.css puts a frame in between otherwise. */
+  transition-property: none;
 }
 
 .sign-in-status:not([data-tone]) {

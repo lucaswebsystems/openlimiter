@@ -12,8 +12,8 @@
 //! off survives any failure, and a launch that finds a recorded off with the
 //! entry still there removes it. Off is final: the app never switches the
 //! entry on again by itself. On with the entry gone (an uninstall removes it)
-//! registers again at launch without touching an OS disable; an entry that
-//! exists is never touched. Every change takes one turn, so a first run
+//! registers again at launch. Only a move of our enabled program updates
+//! an existing entry. Every change takes one turn, so a first run
 //! report and a Settings toggle never interleave.
 
 // The other OSes' entries compile everywhere, so every OS tests every format.
@@ -47,6 +47,7 @@ pub trait LoginItem: Send + Sync {
     /// What the person sees: the entry exists and the OS has not switched it
     /// off (Task Manager on Windows, the desktop's startup settings on Linux).
     fn enabled(&self) -> Result<bool, String>;
+    fn moved(&self) -> Result<bool, String> { Ok(false) }
     /// Write the entry. Only the Settings switch turning on passes
     /// `clear_os_disable`, so an automatic enable never undoes an OS disable.
     fn enable(&self, clear_os_disable: bool) -> Result<(), String>;
@@ -124,14 +125,13 @@ impl Autostart {
         crate::fsx::atomic_write(path, &encoded).map_err(|_| unavailable())
     }
 
-    /// At launch: on with the entry gone registers it again, leaving an OS
-    /// disable as it is; a recorded off with the entry still there (a removal
-    /// that failed or never ran) removes it again. Any other entry is never
-    /// touched.
+    /// Repair a moved program only while both switches are on.
     pub fn at_launch(&self) -> Result<(), String> {
         let _turn = self.turn.lock().map_err(|_| unavailable())?;
         match self.preference() {
-            Preference::On if !self.item.registered()? => self.item.enable(false),
+            Preference::On if !self.item.registered()? || (self.item.moved()? && self.item.enabled()?) => {
+                self.item.enable(false)
+            }
             Preference::Off if self.item.registered()? => self.item.disable(),
             _ => Ok(()),
         }
@@ -282,6 +282,27 @@ pub fn launch_agent_plist(exe: &Path) -> Option<String> {
     ))
 }
 
+// Only the program path may differ from the entry we generate, and the old
+// program must be gone: a second copy, a build under test or a mounted disk
+// image never takes the start over from the copy a person installed.
+fn moved_program(saved: &str, current: &str, render: fn(&Path) -> Option<String>) -> bool {
+    let Some(template) = render(Path::new("PROGRAM")) else { return false };
+    let Some((before, after)) = template.split_once("PROGRAM") else { return false };
+    let program = |text: &str| text.strip_prefix(before).and_then(|s| s.strip_suffix(after)).map(str::to_owned);
+    let ours = |text: &str| program(text)
+        .is_some_and(|path| !path.is_empty() && !path.chars().any(char::is_control)
+            && if before.starts_with("[Desktop Entry]") {
+                !path.replace(r#"\\""#, "").contains('"')
+            } else {
+                !path.contains(['"', '<', '>'])
+            });
+    // The two file formats escape a path, and an escaped one cannot be looked up
+    // as written, so it counts as still there. The Run value holds it plain.
+    let escapes = before != "\"";
+    saved != current && ours(current) && ours(saved)
+        && !program(saved).is_some_and(|path| escapes && path.contains(['&', '%']) || Path::new(&path).exists())
+}
+
 /// An entry that is one file in a directory: the Linux desktop file or the
 /// macOS LaunchAgent. `check` reads whether the file as it stands is on.
 pub struct FileEntry {
@@ -306,8 +327,11 @@ impl LoginItem for FileEntry {
             .map(|text| (self.check)(&text))
             .ok_or_else(unavailable)
     }
-    /// Writing our own file is what clears an OS disable, so the automatic
-    /// paths, which never call this over an existing entry, clear nothing.
+    fn moved(&self) -> Result<bool, String> {
+        let saved = crate::fsx::bounded_read(&self.path).ok_or_else(unavailable)?;
+        Ok(moved_program(&saved, &self.contents, desktop_entry)
+            || moved_program(&saved, &self.contents, launch_agent_plist))
+    }
     fn enable(&self, _clear_os_disable: bool) -> Result<(), String> {
         let parent = self.path.parent().ok_or_else(unavailable)?;
         std::fs::create_dir_all(parent).map_err(|_| unavailable())?;
@@ -344,6 +368,10 @@ impl LoginItem for WindowsRun {
         Ok(self.registered()?
             && startup_approved(registry::binary(self.approved_key, APP_NAME)?.as_deref()))
     }
+    fn moved(&self) -> Result<bool, String> {
+        Ok(registry::command(self.run_key, APP_NAME)?
+            .is_some_and(|saved| moved_program(&saved, &self.command, windows_run_command)))
+    }
     fn enable(&self, clear_os_disable: bool) -> Result<(), String> {
         registry::set_string(self.run_key, APP_NAME, &self.command)?;
         if clear_os_disable {
@@ -364,7 +392,7 @@ mod registry {
     use windows_sys::Win32::Foundation::{ERROR_FILE_NOT_FOUND, ERROR_SUCCESS};
     use windows_sys::Win32::System::Registry::{
         RegDeleteKeyValueW, RegGetValueW, RegSetKeyValueW, HKEY_CURRENT_USER, REG_SZ, RRF_RT_ANY,
-        RRF_RT_REG_BINARY,
+        RRF_RT_REG_BINARY, RRF_RT_REG_SZ,
     };
 
     fn wide(text: &str) -> Vec<u16> {
@@ -394,10 +422,19 @@ mod registry {
         }
     }
 
-    /// A binary value's bytes, or None when it is not there.
+    pub(super) fn command(key: &str, name: &str) -> Result<Option<String>, String> {
+        let Some(bytes) = read(key, name, RRF_RT_REG_SZ, 65_536)? else { return Ok(None) };
+        let words: Vec<_> = bytes.chunks_exact(2).map(|b| u16::from_le_bytes([b[0], b[1]])).collect();
+        Ok(words.strip_suffix(&[0]).and_then(|s| String::from_utf16(s).ok()))
+    }
+
     pub(super) fn binary(key: &str, name: &str) -> Result<Option<Vec<u8>>, String> {
+        read(key, name, RRF_RT_REG_BINARY, 64)
+    }
+
+    fn read(key: &str, name: &str, kind: u32, capacity: usize) -> Result<Option<Vec<u8>>, String> {
         let (key, name) = (wide(key), wide(name));
-        let mut buffer = [0u8; 64];
+        let mut buffer = vec![0u8; capacity];
         let mut size = buffer.len() as u32;
         // SAFETY: the buffer and `size` describe the same writable memory.
         let status = unsafe {
@@ -405,7 +442,7 @@ mod registry {
                 HKEY_CURRENT_USER,
                 key.as_ptr(),
                 name.as_ptr(),
-                RRF_RT_REG_BINARY,
+                kind,
                 null_mut(),
                 buffer.as_mut_ptr().cast(),
                 &mut size,
@@ -492,6 +529,14 @@ fn os_entry() -> Option<Box<dyn LoginItem>> {
     }))
 }
 
+// launchd can switch the label off without changing the plist.
+fn launch_agent_enabled(list: &str) -> bool {
+    !list.trim().is_empty() && list.lines().all(|line| {
+        !line.contains(LAUNCH_AGENT_LABEL)
+            || matches!(line.split_whitespace().last(), Some("enabled" | "false"))
+    })
+}
+
 #[cfg(target_os = "macos")]
 fn os_entry() -> Option<Box<dyn LoginItem>> {
     let exe = std::env::current_exe().ok()?;
@@ -499,7 +544,12 @@ fn os_entry() -> Option<Box<dyn LoginItem>> {
     Some(Box::new(FileEntry {
         path: agents.join(format!("{LAUNCH_AGENT_LABEL}.plist")),
         contents: launch_agent_plist(&exe)?,
-        check: |_| true,
+        check: |_| {
+            let domain = format!("gui/{}", unsafe { libc::geteuid() });
+            std::process::Command::new("/bin/launchctl").args(["print-disabled", &domain])
+                .output().is_ok_and(|out| out.status.success()
+                    && launch_agent_enabled(&String::from_utf8_lossy(&out.stdout)))
+        },
     }))
 }
 
@@ -594,19 +644,20 @@ pub fn reopen_shows(has_visible_windows: bool) -> bool {
     !has_visible_windows
 }
 
-/// Mark an update the window is about to install.
-pub fn mark_update(directory: Option<&Path>) -> bool {
+/// Mark an update about to be installed, by its version.
+pub fn mark_update(directory: Option<&Path>, version: &str) -> bool {
     directory.is_some_and(|directory| {
         crate::fsx::ensure_private_dir(directory).is_ok()
-            && crate::fsx::atomic_write(&directory.join(UPDATE_MARK_FILE_NAME), "{}").is_ok()
+            && crate::fsx::atomic_write(&directory.join(UPDATE_MARK_FILE_NAME), version).is_ok()
     })
 }
 
-/// Forget an update mark, saying whether there was one.
-pub fn take_update_mark(directory: Option<&Path>) -> bool {
-    directory.is_some_and(|directory| {
-        std::fs::remove_file(directory.join(UPDATE_MARK_FILE_NAME)).is_ok()
-    })
+/// Forget an update mark, saying which version it named. Copies before 3.0
+/// wrote `{}`, which names no version and still brings the window back.
+pub fn take_update_mark(directory: Option<&Path>) -> Option<String> {
+    let mark = directory?.join(UPDATE_MARK_FILE_NAME);
+    let version = crate::fsx::bounded_read(&mark).unwrap_or_default();
+    std::fs::remove_file(mark).ok().map(|()| version)
 }
 
 #[cfg(test)]
@@ -833,6 +884,69 @@ mod tests {
             assert!(plist.contains(part), "{part}");
         }
         assert_eq!(launch_agent_plist(Path::new("/tmp/a\u{7}b")), None);
+    }
+
+    #[test]
+    fn a_moved_appimage_keeps_the_desktop_entries_quoting_rules() {
+        let old = desktop_entry(Path::new(r#"/old/one "app".AppImage"#)).unwrap();
+        let current = desktop_entry(Path::new("/new/<app>.AppImage")).unwrap();
+        assert!(moved_program(&old, &current, desktop_entry));
+        let edited = old.replace(LAUNCH_ARG, r#""other" --autostart"#);
+        assert!(!moved_program(&edited, &current, desktop_entry));
+        // Written as `A &amp; B` and `100%%`: not found under that name, and not gone either.
+        for (path, make) in [
+            ("/Apps/A & B.app", launch_agent_plist as fn(&Path) -> Option<String>),
+            ("/opt/100%/app", desktop_entry),
+        ] {
+            let saved = make(Path::new(path)).unwrap();
+            assert!(!moved_program(&saved, &make(Path::new("/tmp/copy")).unwrap(), make), "{path}");
+        }
+    }
+
+    #[test]
+    fn moving_an_enabled_program_repairs_only_our_own_startup_entry() {
+        assert!(!launch_agent_enabled(r#""com.openlimiter.desktop" => disabled"#));
+        assert!(!launch_agent_enabled(r#""com.openlimiter.desktop" => true"#));
+        assert!(launch_agent_enabled(r#""com.openlimiter.desktop" => enabled"#));
+        assert!(launch_agent_enabled(r#""other" => disabled"#));
+        let dir = TempDir::new();
+        let path = dir.path().join("entry");
+        let command = windows_run_command(Path::new("new.exe")).unwrap();
+        assert!(moved_program(r#""old.exe" --autostart"#, &command, windows_run_command));
+        assert!(!moved_program(r#""old.exe" --other"#, &command, windows_run_command));
+        assert!(moved_program(r#""C:\R&D\100%\old.exe" --autostart"#, &command, windows_run_command));
+        for (make, check) in [
+            (desktop_entry as fn(&Path) -> Option<String>, desktop_entry_enabled as fn(&str) -> bool),
+            (launch_agent_plist, |_| true),
+        ] {
+            let old = make(Path::new("/old/app")).unwrap();
+            let current = make(Path::new("/new/app")).unwrap();
+            let start = Autostart::new(Some(dir.path().into()), Box::new(FileEntry {
+                path: path.clone(), contents: current.clone(), check,
+            }));
+            start.record(true).unwrap();
+            for keep in [format!("{old}Hidden=true\n"), format!("{old}X-GNOME-Autostart-enabled=false\n"),
+                old.replace(LAUNCH_ARG, "--other"), current.clone()] {
+                std::fs::write(&path, &keep).unwrap();
+                start.at_launch().unwrap();
+                assert_eq!(std::fs::read_to_string(&path).unwrap(), keep);
+            }
+            std::fs::write(&path, &old).unwrap();
+            let disabled = Autostart::new(Some(dir.path().into()), Box::new(FileEntry {
+                path: path.clone(), contents: current.clone(), check: |_| false,
+            }));
+            disabled.at_launch().unwrap();
+            assert_eq!(std::fs::read_to_string(&path).unwrap(), old);
+            start.at_launch().unwrap();
+            assert_eq!(std::fs::read_to_string(&path).unwrap(), current);
+            // Another copy that still exists keeps the start.
+            let installed = dir.path().join("installed");
+            std::fs::write(&installed, "").unwrap();
+            let kept = make(Path::new(&installed.to_str().unwrap().replace('\\', "/"))).unwrap();
+            std::fs::write(&path, &kept).unwrap();
+            start.at_launch().unwrap();
+            assert_eq!(std::fs::read_to_string(&path).unwrap(), kept);
+        }
     }
 
     #[test]
@@ -1153,11 +1267,11 @@ mod tests {
     #[test]
     fn an_update_mark_is_taken_once() {
         let dir = TempDir::new();
-        assert!(!take_update_mark(Some(dir.path())));
-        assert!(mark_update(Some(dir.path())));
-        assert!(take_update_mark(Some(dir.path())));
-        assert!(!take_update_mark(Some(dir.path())));
-        assert!(!mark_update(None));
-        assert!(!take_update_mark(None));
+        assert_eq!(take_update_mark(Some(dir.path())), None);
+        assert!(mark_update(Some(dir.path()), "2.1.15"));
+        assert_eq!(take_update_mark(Some(dir.path())).as_deref(), Some("2.1.15"));
+        assert_eq!(take_update_mark(Some(dir.path())), None);
+        assert!(!mark_update(None, "2.1.15"));
+        assert_eq!(take_update_mark(None), None);
     }
 }

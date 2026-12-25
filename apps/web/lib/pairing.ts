@@ -1,5 +1,6 @@
 import { deviceSessionOf, type DeviceSession } from "./device-session";
 import { phonePairOf } from "./phone-session";
+import { retryablePairingResponse } from "./pro-device";
 
 /**
  * Phone pairing, as a state machine with no side effects in it.
@@ -114,17 +115,13 @@ function seconds(value: unknown): number | null {
   return null;
 }
 
-function retryable(status: number): boolean {
-  return status === 0 || status === 429 || (status >= 500 && status < 600);
-}
-
 /** Until the claim identifier arrives, waiting retries the claim itself. */
 export function pairStateAfterClaim(
   previous: PairState,
   response: unknown,
   status: number,
 ): PairState {
-  if (retryable(status)) {
+  if (retryablePairingResponse(status)) {
     // Gaps of 4, 8, 16 and then 32 seconds keep claims within five per minute.
     return state(
       { phase: "waiting", pollInterval: Math.min(previous.pollInterval * 2, 32_000) },
@@ -133,6 +130,7 @@ export function pairStateAfterClaim(
   }
   const row = payload(response);
   const claimId = typeof row?.claim_id === "string" ? row.claim_id : "";
+  // A recovered claim can already be approved. Only the poll delivers it.
   if (status === 200 && UUID_PATTERN.test(claimId)) {
     return state(
       {
@@ -161,7 +159,7 @@ export function pairStateAfterPoll(
   response: unknown,
   status: number,
 ): PairState {
-  if (retryable(status)) {
+  if (retryablePairingResponse(status)) {
     return pairStateAfterRefusal(previous);
   }
   if (status !== 200) {

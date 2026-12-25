@@ -11,19 +11,19 @@
  * the constant artwork of a provider mark, a band shape or a state icon.
  */
 import {
+  LOGIN_TOOL_NAMES,
   claudeRowCounts,
   dedupeFailures,
+  floorFixed,
   freshness,
-  mergeSnapshots,
   normalizeMetersReport,
   projectSnapshots,
   readSuppressions,
-  resetPassed,
   visibleSnapshots,
 } from "./engine/core/index.js";
-import { parseManualPayload } from "./engine/connectors/manual.js";
 import { bandForPercent, bandIconSvg, closestToLimit, providerMarkMarkup, windowRank } from "./engine/ui/provider-row.js";
-import { duration, meterLabel, meterPresentation, meterRank, providerCode, providerName, say, updatedLabel } from "./names.js";
+import { balanceText, duration, meterLabel, money, meterPresentation, meterRank, providerCode, providerName, say, updatedLabel } from "./names.js";
+import { loginState } from "./first-run.js";
 import { arrange, byOrder } from "./reorder.js";
 
 export { updatedLabel };
@@ -45,15 +45,15 @@ function readFlags(value) {
 /**
  * Everything displayable right now, and everything that is not, as flags.
  *
- * `cacheText` is what read_cache returned: rows the native data rules already
- * projected, plus their flags. `manualText` is the manual document, which never
- * passed through native code. Every row goes through the one TypeScript twin of
- * the data rules on the way in, so a row the native side already accepted
- * passes unchanged and nothing that skipped it can bring a hidden row back.
+ * Native code includes the manual meters. Validate the published rows
+ * again at the boundary, including the time that passed during delivery.
  */
-export function projectReadings(cacheText, manualText, now) {
+export function projectReadings(cacheText, now) {
   const failures = [];
   const cached = parseJson(cacheText);
+  const cacheError = cached?.cacheError === "cache_unreadable" ? "cache_unreadable"
+    : cached?.cacheError === "cache_invalid" || (cacheText != null && !Array.isArray(cached?.snapshots))
+      ? "cache_invalid" : null;
   let rows = [];
   let flags = [];
   if (cached !== null && Array.isArray(cached.snapshots)) {
@@ -69,52 +69,12 @@ export function projectReadings(cacheText, manualText, now) {
     }
     flags = readFlags(cached.flags);
   }
-  const manual = parseJson(manualText);
-  if (manual !== null) {
-    const report = normalizeMetersReport(parseManualPayload(manual, now) ?? []);
-    rows = mergeSnapshots(rows, report.snapshots);
-    for (const provider of report.rejected) failures.push({ provider, category: "VALIDATION_REJECTED" });
-  } else if (typeof manualText === "string" && manualText.trim() !== "") {
+  if (cached?.manualError === true) {
     failures.push({ provider: "MANUAL", category: "PAYLOAD_UNREADABLE" });
   }
   const projected = projectSnapshots(rows, now);
-  return { snapshots: projected.snapshots, flags: [...flags, ...readFlags(projected.flags)], failures: dedupeFailures(failures) };
-}
-
-/**
- * The alert samples for the rows on screen: percentages, and fresh ones only.
- * A stale reading draws flat grey with its age, so it never raises an alert,
- * and a reading whose window already reset raises none either.
- */
-export function alertSamples(snapshots, now) {
-  return snapshots
-    .filter((snapshot) => snapshot.unit === "PERCENT" && Number.isFinite(snapshot.value) &&
-      freshness(snapshot.observedAt, snapshot.expiresAt, now) === "fresh" && !resetPassed(snapshot, now))
-    .map((snapshot) => ({
-      accountId: snapshot.accountId ?? "default",
-      provider: snapshot.provider,
-      meter: "provider_usage_percent",
-      windowName: snapshot.meter,
-      windowId: snapshot.resetAt ?? `meter:${snapshot.meter}`,
-      windowIsAuthoritative: snapshot.resetAt !== null && snapshot.resetAt !== undefined,
-      value: snapshot.value,
-      observedAt: snapshot.observedAt,
-    }));
-}
-
-/**
- * What to log about one alert batch, or null when there is nothing to say.
- * The native side skips a sample it cannot use and evaluates the rest; the
- * skip is logged here, never ignored, because one silent refusal once stopped
- * every alert (2.1.8, Cursor).
- */
-export function alertBatchNote(result) {
-  if (result?.ok !== true) {
-    return result?.reason === "backend_absent" ? null : `Alerts could not be evaluated: ${result?.message ?? "no reason given"}.`;
-  }
-  const skipped = result.value?.skipped ?? 0;
-  if (skipped === 0) return null;
-  return `Alerts skipped ${skipped} sample${skipped === 1 ? "" : "s"}: ${(result.value.skipReasons ?? []).join(", ")}.`;
+  return { snapshots: projected.snapshots, flags: [...flags, ...readFlags(projected.flags)], failures: dedupeFailures(failures), cacheError,
+    order: cached?.order, revision: cached?.revision };
 }
 
 /** Providers a person switched off: native flags them, the window may remember more. */
@@ -132,29 +92,6 @@ export function switchedOff(flags, removed = []) {
 export function holdReadings(snapshots, now, pollOn) {
   return projectSnapshots(snapshots.filter((row) => claudeRowCounts(row, pollOn === true)), now).snapshots;
 }
-
-/**
- * One Needs attention entry per provider that shows nothing, with its most
- * useful fix. A provider that still shows a measured row is not flagged: an old
- * account's leftovers are storage, not something a person has to act on. A
- * provider switched off is not flagged at all: that was the person's choice,
- * and its switch stays in the catalogue.
- */
-export function attentionFlags(flags, snapshots, removed = []) {
-  const shown = new Set(snapshots.map((row) => providerCode(row.provider)));
-  const off = switchedOff(flags, removed);
-  const best = new Map();
-  for (const flag of flags) {
-    const held = best.get(flag.provider);
-    if (shown.has(flag.provider) || off.has(flag.provider) ||
-        (held && FIX_KINDS.indexOf(held.fixKind) <= FIX_KINDS.indexOf(flag.fixKind))) continue;
-    best.set(flag.provider, flag);
-  }
-  return [...best.values()].sort((left, right) => FIX_KINDS.indexOf(left.fixKind) - FIX_KINDS.indexOf(right.fixKind) ||
-    providerName(left.provider).localeCompare(providerName(right.provider)));
-}
-
-const money = (amount, currency) => new Intl.NumberFormat("en-US", { style: "currency", currency }).format(amount);
 
 /* "4d 14h", "1h 55m", "12m": the time left, never below a minute. An empty
    string means the reset instant already passed; null means none was stated. */
@@ -189,6 +126,8 @@ function windowView(row, now) {
   }
   const hasMoney = Number.isFinite(row.usedAmount) && Number.isFinite(row.limitAmount) && typeof row.currency === "string";
   const balance = presentation?.valueSemantics === "balance";
+  /* A tool that states only the money left, in its currency, with no total beside it. */
+  const moneyLeft = balance && !hasMoney && row.kind === "money_balance" && typeof row.currency === "string";
   const unbounded = row.unit === "CREDITS" && !hasMoney && !balance;
   const usedPercent = unbounded ? null : Math.min(100, Math.max(0, row.value));
   const stale = freshness(row.observedAt, row.expiresAt, now) !== "fresh";
@@ -199,14 +138,15 @@ function windowView(row, now) {
     observedAt: row.observedAt,
     band: stale ? "stale" : balance || usedPercent === null ? "none" : bandForPercent(usedPercent),
     value: balance && hasMoney ? money(Math.max(0, row.limitAmount - row.usedAmount), row.currency)
-      : balance ? say("creditsBalance", { value: String(Math.floor(row.value * 100) / 100) })
+      : balance ? balanceText(row)
       : hasMoney ? money(row.usedAmount, row.currency)
-      : unbounded ? String(Math.floor(row.value * 100) / 100)
-      : `${Math.floor(usedPercent)}%`,
+      : unbounded ? floorFixed(row.value, 2)
+      : `${Math.round(usedPercent)}%`,
     limit: balance && hasMoney ? say("accountBalanceDetail", {
       purchased: money(row.limitAmount, row.currency),
       used: money(row.usedAmount, row.currency),
     })
+      : balance && !moneyLeft && Object.hasOwn(LOGIN_TOOL_NAMES, row.provider) ? say("localCredits")
       : hasMoney ? money(row.limitAmount, row.currency) : null,
     unbounded,
     neutral: balance,
@@ -291,22 +231,9 @@ function art(doc, className, markup) {
 
 let gradients = 0;
 
-/**
- * A provider's official mark, painted for any slot this window sizes: filled
- * in currentColor, or stroked for manual entry. Each copy gets its own
- * gradient ids, because a reference to a gradient inside a hidden tab draws
- * nothing at all.
- */
+/** A provider's official mark for any slot this window sizes, each copy with its own gradient. */
 export function officialMark(provider) {
-  const code = providerCode(provider);
-  const markup = providerMarkMarkup(code) ?? "";
-  if (!markup.startsWith("<svg")) return markup;
-  const paint = code === "MANUAL"
-    ? ' stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"'
-    : ' fill="currentColor"';
-  const copy = ++gradients;
-  return markup.replace("<svg", `<svg focusable="false"${paint}`)
-    .replace(/ol-(antigravity|gemini)-gradient/gu, `ol-$1-gradient-${copy}`);
+  return providerMarkMarkup(providerCode(provider), `-${++gradients}`);
 }
 
 export function markNode(doc, provider) {
@@ -325,7 +252,7 @@ function resetText(window, compact) {
     : compact ? window.reset : say("resetsInValue", { time: window.reset });
 }
 
-function limitRow(doc, window, compact) {
+export function limitRow(doc, window, compact = false) {
   const row = node(doc, "div", "q-row");
   row.dataset.band = window.band;
   row.dataset.detail = window.moneyDetail ? "money" : "plain";
@@ -343,7 +270,7 @@ function limitRow(doc, window, compact) {
     bar.setAttribute("aria-label", window.label);
     if (!window.neutral) bar.setAttribute("aria-valuemin", "0");
     if (!window.neutral) bar.setAttribute("aria-valuemax", "100");
-    bar.setAttribute("aria-valuenow", String(Math.floor(window.usedPercent)));
+    bar.setAttribute("aria-valuenow", String(Math.round(window.usedPercent)));
     bar.setAttribute("aria-valuetext", window.neutral
       ? [window.value, window.limit].filter(Boolean).join(", ")
       : window.unbounded ? `${window.value} ${say("creditsSpent")}` : say("usedValue", { value: window.value }));
@@ -412,7 +339,7 @@ function stepButton(doc, provider, handlers) {
     button.setAttribute("aria-busy", "true");
     status.textContent = "";
     try {
-      const result = await handlers?.[kind]?.(provider.code);
+      const result = await handlers?.[kind]?.(provider.code, button);
       if (typeof result === "string") status.textContent = result;
       else if (result === false) status.textContent = say("fixFailed");
     } catch {
@@ -539,12 +466,13 @@ export function splitInventory(model = []) {
   for (const tool of model) {
     if (tool.windows.length > 0) {
       /* A failed read is said beside the readings it left, and on the tool. */
-      usage.push({ ...tool, action: null, note: tool.failure ?? null, extra: [] });
-      tools.push({ ...tool, windows: [], note: tool.failure ?? tool.note ?? say("connected") });
+      usage.push(tool.state === "signingIn" ? { ...tool, extra: [] }
+        : { ...tool, action: null, note: tool.failure ?? null, extra: [] });
+      tools.push({ ...tool, windows: [], note: tool.failure ?? tool.note ?? (tool.state === "connected" ? say("connected") : null) });
     } else {
       tools.push(tool);
       if (tool.usage === "waiting") usage.push({ ...tool, extra: [] });
-      if (tool.usage === "signin") usage.push({ ...tool, note: say("fixSignInIssue"), extra: [] });
+      if (tool.usage === "signin") usage.push({ ...tool, note: tool.note ?? say("fixSignInIssue"), extra: [] });
     }
   }
   return { usage, tools };
@@ -552,20 +480,8 @@ export function splitInventory(model = []) {
 
 /* ------------------------------------------------------------ the inventory */
 
-/* The tools that always have a row, set up or not: the three 2.0.2 hid. */
-export const ALWAYS_LISTED = Object.freeze(["CLAUDE", "ANTIGRAVITY", "OPENROUTER"]);
-
-/* Tools this window can set up itself: a guided setup, an import or a key. */
-const CONNECTABLE = new Set(["CLAUDE", "CODEX", "ANTIGRAVITY", "OPENCODE", "OPENROUTER"]);
-
-/* Connection states a stored credential cannot read through. */
-const REFUSED = new Set(["NEEDS_AUTH", "AUTH_EXPIRED", "ERROR"]);
-
 /* The ones among them that a new sign in fixes. */
 const SIGNED_OUT = new Set(["NEEDS_AUTH", "AUTH_EXPIRED"]);
-
-/* Connection states that read on their own once they have something to read. */
-const LIVE = new Set(["CONNECTING", "CONNECTED", "DEGRADED", "STALE"]);
 
 /* Fixes worth offering for another account of a tool that already reads. */
 const ACCOUNT_FIXES = new Set(["sign_in", "reconnect", "open_app"]);
@@ -587,128 +503,101 @@ function claudeRequestNote(flags) {
   return flag === undefined ? null : say(CLAUDE_REQUEST_FAILURES[flag.reason]);
 }
 
-const step = (kind, key, title = null) => ({ action: { kind, label: say(key), title } });
-
-/**
- * The one step a tool with no reading needs, from what is known about it:
- * its flags, its connection records, its detection and, for Claude Code, its
- * setup. "connect" opens this window's own setup or key field for the tool;
- * "check" looks again after the person did the step in the tool itself.
- */
-function nextStep(code, name, { flag, flags, records, detection, claude }) {
-  const title = (key) => say(key, { name });
-  const reasons = new Set(flags.map((entry) => entry.reason));
-  /* A failed Claude usage request says what happened, before any setup step;
-     like any connected tool it keeps its row on Usage, with that note. */
-  const failure = code === "CLAUDE" ? claudeRequestNote(flags) : null;
-  if (failure !== null) return { note: failure, usage: "waiting" };
-  /* Set up, quiet and with nothing wrong: its first reading is on the way, so
-     the row waits with no button, in Connect Tools and on Usage alike. */
-  const waiting = { note: say("waitingFirstReading"), usage: "waiting" };
-  if (reasons.has("awaiting_statusline")) return { note: say("fixWaitingIssue", { name }), usage: "waiting" };
-  /* A CLI that is not installed blocks every other step, a connect or a sign
-     in included, so it is named first; native code marks it per account. */
-  if (detection?.accounts?.some((account) => account.recovery === "install_cli")) {
-    return { ...step("check", "fixOpenAppAction"), note: say("cliNotFound", { name }) };
+/* A row and its dialog use the same decision, including when an older
+   reading is still visible while the next one needs help. */
+export function connectionView(code, view = {}, hasReading = false) {
+  const { detections, connections = [], flags = [], claude, progress, removed = [] } = view;
+  const detection = detections?.providers?.find((entry) => providerCode(entry.provider_id ?? entry.provider) === code);
+  const own = flags.filter((flag) => flag.provider === code);
+  const records = connections.filter((entry) => providerCode(entry.provider) === code);
+  const active = records.filter((record) => record.active !== false);
+  const name = providerName(code);
+  const result = (state, note = null, action = null, usage) => ({ state, note, action, ...(usage ? { usage } : {}) });
+  const connect = (label = say("connect")) => ({ kind: "connect", label, title: null });
+  const check = (label = say("fixOpenAppAction"), title = null) => ({ kind: "check", label, title });
+  const pending = progress?.get(code);
+  if (removed.includes(code) || own.some((flag) => flag.fixKind === "switch_on")) return result("off", say("toolOff"));
+  if (code === "AMP" && (pending?.state === "signedOut" ||
+      !pending && detection?.accounts?.some(entry => entry.auth_state === "stale"))) {
+    return result("signedOut", say("fixOpenAppDetail", { name }), check(), "signin");
   }
-  /* A tool that needs its sign in keeps a row on Usage with this same step. */
-  const signInAgain = { ...step("check", "fixSignInAgainIssue", title("fixToolDetail")), usage: "signin" };
-  /* Its action only looks again, so it says so. */
-  if (reasons.has("account_unresolved")) return step("check", "fixOpenAppAction", title("fixToolDetail"));
-  const refused = records.some((record) => REFUSED.has(record.state));
-  const signedOut = records.some((record) => SIGNED_OUT.has(record.state)) || flag?.fixKind === "sign_in";
-  const loggedOut = detection?.state === "installed_logged_out";
-  if (code === "CLAUDE") {
-    if (loggedOut) return signInAgain;
-    if (claude === "READY_TO_ENABLE" || claude === "CONNECTED") return waiting;
-    return step("connect", "connect");
-  }
+  if (pending?.state === "signedOut") return result("signedOut", pending.note, connect(say("fixSignInAgainIssue")), "waiting");
+  if (pending?.state === "signingIn") return result("signingIn", pending.note, connect("Show code"), "waiting");
+  if (pending) return result(pending.state, pending.note, pending.state === "failed" ? connect("Try again") : null, "waiting");
+  if (records.length && !active.length && !hasReading && !detection?.accounts?.length) return result("paused", "Paused");
+  const login = loginState(detection);
+  const present = login === "present";
+  const signedOut = login === "logged_out";
+  const account = detection?.accounts ?? [];
+  const flag = own.find((item) => item.fixKind === "sign_in") ?? own[0];
+  const waiting = (note) => result("waiting", note, null, "waiting");
+  const missing = account.some((entry) => entry.recovery === "install_cli");
+  if (missing) return result("missing", say("cliNotFound", { name }), check());
+  const failure = code === "CLAUDE" ? claudeRequestNote(own) : null;
+  if (failure) return { ...result("failed", failure, null, "waiting"), failure };
   if (code === "ANTIGRAVITY") {
-    if (detection?.statusline_state === "legacy") {
-      return { ...step("connect", "setupAntigravityStatusLine"), note: say("antigravityStatusLineLegacy") };
-    }
-    if (detection?.statusline_state === "disabled") {
-      return { ...step("check", "fixOpenAppAction"), note: say("antigravityStatusLineDisabled") };
-    }
-    return detection?.statusline_configured === true
-      ? { note: say("antigravityStatusLineIdle"), usage: "waiting" }
-      : step("connect", "setupAntigravityStatusLine");
+    if (detection?.statusline_state === "disabled") return result("disabled", say("antigravityStatusLineDisabled"), check());
+    if (detection?.statusline_state === "legacy") return result("setup", say("antigravityStatusLineLegacy"), connect(say("setupAntigravityStatusLine")));
+    if (detection?.statusline_configured === true) return hasReading ? result("connected") : waiting(usageTrigger(code));
+    if (present || signedOut || hasReading || records.length || flag) return result("setup", null, connect(say("setupAntigravityStatusLine")));
   }
-  if (code === "GEMINI_CLI" && flag?.reason === "quota_unavailable") return { note: say("geminiCliConsumerRetired") };
-  if (flag?.fixKind === "unsupported") return { note: say("fixUnsupportedIssue") };
-  /* A stored connection says where its tool stands before any provider's own
-     steps, OpenRouter's included: signed out offers Connect and keeps a row
-     on Usage, an error offers Connect, and a live one that has not read yet
-     waits, on Usage too. */
-  if (CONNECTABLE.has(code) && signedOut) return { ...step("connect", "connect"), usage: "signin" };
-  if (CONNECTABLE.has(code) && (refused || flag?.fixKind === "reconnect")) return step("connect", "connect");
-  if (records.some((record) => LIVE.has(record.state)) && flag === undefined) return waiting;
-  if (code === "OPENROUTER") return records.length === 0 ? step("connect", "connect") : step("check", "fixOpenAppAction");
-  /* OpenCode reads its own sign in by itself. With none that works, Connect
-     opens its panel: the sign in command, Check again, or an API key. */
-  if (code === "OPENCODE" && detection?.state !== "present" && records.length === 0) return step("connect", "connect");
-  if (loggedOut || flag?.fixKind === "sign_in") return signInAgain;
-  if (detection?.state === "present" && flag === undefined) return waiting;
-  return step("check", "fixOpenAppAction", title(flag?.fixKind === "open_app" ? "fixOpenAppDetail" : "fixToolDetail"));
+  if (code === "CLAUDE") {
+    if (own.some((item) => item.reason === "awaiting_statusline")) return waiting(usageTrigger(code));
+    if (claude === "DETECTED") return result("setup", null, connect("Set up"));
+    if (claude === "READY_TO_ENABLE" || claude === "CONNECTED") return hasReading ? result("connected") : waiting(usageTrigger(code));
+    if (present || signedOut) return result("setup", null, connect("Set up"));
+  }
+  if (hasReading && !signedOut) return result("connected");
+  if (Object.hasOwn(LOGIN_TOOL_NAMES, code)) {
+    // Only display the fixed responses the reader can publish.
+    const note = ["toolNoLimit", "toolMoved", "kiroProfile", "kiroRegion"].map(key => say(key))
+      .find(text => account.some(row => row.collection_state === "fallback" && row.message === text));
+    if (note) return result("unsupported", note);
+  }
+  if (code === "GEMINI_CLI" && flag?.reason === "quota_unavailable") return result("unsupported", say("geminiCliConsumerRetired"));
+  if (flag?.fixKind === "unsupported") return result("unsupported", say("fixUnsupportedIssue"));
+  if (flag?.reason === "account_unresolved") return result("signedOut", null, check(undefined, say("fixToolDetail", { name })));
+  if (code === "CODEX" && present && active.some((record) => SIGNED_OUT.has(record.state) || record.state === "ERROR")) return result("found", null, connect("Read now"), "waiting");
+  if (active.some((record) => SIGNED_OUT.has(record.state))) return result("signedOut", null, connect(), "signin");
+  if (active.some((record) => record.state === "ERROR") || flag?.fixKind === "reconnect") return result("failed", null, connect());
+  if (signedOut || flag?.fixKind === "sign_in") return result("signedOut", null, check(say("fixSignInAgainIssue"), say("fixToolDetail", { name })), "signin");
+  if (flag?.fixKind === "open_app") return result("failed", null, check(undefined, say("fixOpenAppDetail", { name })));
+  if (present) return result("found", null, connect("Read now"), "waiting");
+  if (active.length) return waiting(say("waitingFirstReading"));
+  return result("missing", null, check());
 }
 
-/**
- * Home's one list: every tool in play, built from the inventory rather than
- * from what happens to be measured. A tool is in play when it always has a
- * row, is detected or connected, is flagged, or a person chose it; one that
- * was switched off leaves unless it always has a row. Measured tools come
- * first, tightest first or in the person's own `order`, with their bars; every
- * other tool follows with a note or one step. `claude` is the Claude Code setup state Connections reads.
- * A tool waiting for its first reading, or for its sign in, is marked with
- * `usage` so Usage keeps its row too.
- */
-export function inventoryModel({ snapshots = [], flags = [], detections = null, connections = [], configured = [], removed = [], claude = null, order = null } = {}, now) {
+export function usageTrigger(code) {
+  if (code === "CLAUDE") return "Send a message in Claude Code to see your limits.";
+  if (code === "ANTIGRAVITY") return "Run /usage in Antigravity CLI to see your limits.";
+  return say("waitingFirstReading");
+}
+
+/** A missing tool belongs in the chooser. Only tools in play have a row. */
+export function inventoryModel(view = {}, now) {
+  const { snapshots = [], flags = [], detections, connections = [], configured = [], removed = [], claude, order, progress } = view;
   const measured = limitsModel(snapshots, now, order);
   const shown = new Set(measured.map((tool) => tool.code));
   const off = switchedOff(flags, removed);
-  const detected = (detections?.providers ?? []).filter((entry) => entry.state === "present" || entry.state === "installed_logged_out");
+  const detected = (detections?.providers ?? []).filter((entry) => loginState(entry) !== "absent");
   const inPlay = new Set([
-    ...ALWAYS_LISTED,
-    ...detected.map((entry) => providerCode(entry.provider_id)),
+    ...(["DETECTED", "READY_TO_ENABLE", "CONNECTED"].includes(claude) ? ["CLAUDE"] : []),
+    ...detected.map((entry) => providerCode(entry.provider_id ?? entry.provider)),
     ...connections.map((entry) => providerCode(entry.provider)),
     ...flags.filter((flag) => flag.fixKind !== "switch_on").map((flag) => flag.provider),
     ...configured.map(providerCode),
+    ...(progress?.keys() ?? []),
   ]);
-  const best = new Map(attentionFlags(flags, snapshots, removed).map((flag) => [flag.provider, flag]));
-  const rank = (code) => (ALWAYS_LISTED.includes(code) ? ALWAYS_LISTED.indexOf(code) : ALWAYS_LISTED.length);
   const waiting = [...inPlay]
-    .filter((code) => code && !shown.has(code) && (ALWAYS_LISTED.includes(code) || !off.has(code)))
-    .sort((left, right) => rank(left) - rank(right) || providerName(left).localeCompare(providerName(right)));
-  return [
-    ...measured.map((tool) => {
-      const detection = detected.find((entry) => providerCode(entry.provider_id) === tool.code);
-      const antigravity = tool.code === "ANTIGRAVITY"
-        ? nextStep(tool.code, tool.name, { flag: best.get(tool.code), flags: [], records: [], detection, claude })
-        : null;
-      const failure = tool.code === "CLAUDE" ? claudeRequestNote(flags) : null;
-      return {
-        ...tool,
-        action: antigravity?.action ?? null,
-        note: antigravity?.note ?? null,
-        ...(failure === null ? {} : { failure }),
-        extra: flags.filter((flag) => flag.provider === tool.code && ACCOUNT_FIXES.has(flag.fixKind) && !requestFailure(flag)),
-      };
-    }),
-    ...waiting.map((code) => {
-      const name = providerName(code);
-      const next = off.has(code) ? { note: say("toolOff") } : nextStep(code, name, {
-        flag: best.get(code),
-        flags: flags.filter((flag) => flag.provider === code),
-        records: connections.filter((entry) => providerCode(entry.provider) === code),
-        detection: detected.find((entry) => providerCode(entry.provider_id) === code),
-        claude,
-      });
-      return {
-        code, name, windows: [], age: null, action: next.action ?? null, note: next.note ?? null, extra: [],
-        ...(next.usage ? { usage: next.usage } : {}),
-      };
-    }),
-  ];
+    .filter((code) => code && !shown.has(code) && !off.has(code))
+    .sort((left, right) => providerName(left).localeCompare(providerName(right)))
+    .map((code) => ({ code, name: providerName(code), windows: [], age: null }));
+  return [...measured, ...waiting].map((tool) => ({
+    ...tool,
+    ...connectionView(tool.code, view, shown.has(tool.code)),
+    extra: shown.has(tool.code)
+      ? flags.filter((flag) => flag.provider === tool.code && ACCOUNT_FIXES.has(flag.fixKind) && !requestFailure(flag)) : [],
+  }));
 }
 
 /**

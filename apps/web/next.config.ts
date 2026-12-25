@@ -2,6 +2,11 @@ import path from "node:path";
 import { readFile, writeFile } from "node:fs/promises";
 import type { NextConfig } from "next";
 import createNextIntlPlugin from "next-intl/plugin";
+import { appFiles } from "./scripts/app-assets";
+import { browserLanguagePattern, DEFAULT_LOCALE, LOCALES } from "./i18n/locales";
+import { LOCALE_COOKIE } from "./lib/locale-choice";
+
+const appPage = "/app/:page(pair|cli|desktop|openrouter/callback)?";
 
 /**
  * Points next-intl at the request configuration, which is what makes the
@@ -38,19 +43,20 @@ const nextConfig: NextConfig = {
    */
   distDir: process.env.OL_DIST_DIR ?? ".next",
 
-  // The two lazy views never appear in the prerendered shell. Publish only
-  // their static dependencies, without the rest of the server manifest.
+  // Include the views and settings needed to open and switch languages offline.
   compiler: {
     async runAfterProductionCompile({ distDir, projectDir }) {
       const manifest = JSON.parse(await readFile(path.join(distDir, "react-loadable-manifest.json"), "utf8"));
-      const assets = new Set<string>();
-      for (const view of ["dashboard", "device-view"]) {
-        const key = Object.keys(manifest).find(name => name.replaceAll("\\", "/") === `app/app/surface.tsx -> ./${view}`);
-        const files = key && manifest[key].files;
-        if (!Array.isArray(files) || !files.length) throw new Error("Missing app dependencies for " + view);
-        for (const file of files) assets.add("/_next/" + file);
-      }
-      await writeFile(path.join(projectDir, "public/app-assets.json"), JSON.stringify([...assets]));
+      const assets = new Set([
+        ...appFiles(manifest, "surface", "./dashboard"),
+        ...appFiles(manifest, "surface", "./device-view"),
+        ...appFiles(manifest, "dashboard", "./connect"),
+        ...appFiles(manifest, "dashboard", "./usage-history"),
+        ...appFiles(manifest, "pair/phone-settings", "@/components/theme-choice"),
+        ...appFiles(manifest, "pair/pair-flow", "./pro-tab"),
+        ...appFiles(manifest, "dashboard", "@/lib/session-runtime"),
+      ]);
+      await writeFile(path.join(projectDir, "public/app-assets.json"), JSON.stringify([...assets].map(file => "/_next/" + file)));
     },
   },
 
@@ -100,6 +106,11 @@ const nextConfig: NextConfig = {
    */
   async headers() {
     return [
+      { source: appPage, headers: [{ key: "Vary", value: "Cookie, Accept-Language" }] },
+      {
+        source: "/app/:locale(" + LOCALES.join("|") + ")/:page(pair|cli|openrouter/callback)",
+        headers: [{ key: "Referrer-Policy", value: "no-referrer" }],
+      },
       {
         source: "/app/pair",
         headers: [{ key: "Referrer-Policy", value: "no-referrer" }],
@@ -117,6 +128,24 @@ const nextConfig: NextConfig = {
         headers: [{ key: "Referrer-Policy", value: "no-referrer" }],
       },
     ];
+  },
+
+  async rewrites() {
+    // Each match leaves the public source set. Later rules cannot override it.
+    const destination = (locale: string) => `/app/${locale}/:page*`;
+    return {
+      beforeFiles: [
+        ...LOCALES.map(locale => ({
+          source: appPage, destination: destination(locale),
+          has: [{ type: "cookie" as const, key: LOCALE_COOKIE, value: locale }],
+        })),
+        ...LOCALES.map(locale => ({
+          source: appPage, destination: destination(locale),
+          has: [{ type: "header" as const, key: "accept-language", value: browserLanguagePattern(locale) }],
+        })),
+        { source: appPage, destination: destination(DEFAULT_LOCALE) },
+      ],
+    };
   },
 
   /**

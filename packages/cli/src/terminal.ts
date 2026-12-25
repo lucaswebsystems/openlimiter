@@ -1,8 +1,8 @@
 import { execFile, type ExecFileOptionsWithBufferEncoding } from "node:child_process";
-import { lstat, readFile, mkdir, realpath } from "node:fs/promises";
+import { readFile, mkdir, realpath } from "node:fs/promises";
 import path from "node:path";
 import { promisify } from "node:util";
-import { connectors } from "@openlimiter/connectors";
+import { agentProfileRoot } from "@openlimiter/adapters";
 import {
   type CredentialCommandRunner,
   trustedHelperWorkingDirectory,
@@ -22,24 +22,19 @@ import {
 } from "./config.js";
 import {
   decodeWrappedStatuslineCommand,
-  encodeWrappedStatuslineCommand
+  encodeWrappedStatuslineCommand,
+  windowsStatuslineCommand
 } from "./statusline-wrapper.js";
 
-import { PROVIDER_SHORT_TAGS } from "./statusline.js";
+import { PROVIDER_SHORT_TAGS, STATUSLINE_HOSTS } from "./statusline.js";
 import { MONEY_TAGS } from "./api-spend.js";
 
 import { parseToml, editToml, restoreToml, tomlValue } from "./terminal-toml.js";
-import { installLauncher, launcherCommand } from "./terminal-launcher.js";
+import { installLauncher, launcherCommand, launcherDirectory } from "./terminal-launcher.js";
 import { fallbackLauncherCommand, type FallbackLauncherOptions } from "./terminal-fallback.js";
 import { backup, classifyInstallOwnership, driftedOriginal, readOptional, restoreOwned, writeOwned } from "./terminal-backup.js";
 
-export const TERMINAL_HOST_NAMES: readonly string[] = [
-  "claude",
-  "antigravity",
-  "grok",
-  "codex",
-  "shell"
-];
+export const TERMINAL_HOST_NAMES: readonly string[] = STATUSLINE_HOSTS;
 
 export const UNSUPPORTED_HOST_ALTERNATIVE =
   "No status line support, use the shell prompt";
@@ -56,14 +51,15 @@ export const STATUS_WIRED = "Wired";
  */
 export const STATUS_OWN_LINE_FOUND = "Your own status line found, install saves it";
 export const STATUS_NOT_WIRED = "Not wired";
-export const CONNECT_FIRST_SENTENCE = "Connect it first";
+export const ANTIGRAVITY_CANNOT_RUN =
+  "Antigravity cannot run a status line from a path with spaces on this volume, so its settings were not changed.";
 
 export interface TerminalHostContext {
   homeDirectory: string;
   environment?: Readonly<Record<string, string | undefined>>;
   stateDirectory?: string;
   platform: NodeJS.Platform;
-  detectedProviders?: readonly string[];
+  invocation?: string;
   launcherTimeoutMilliseconds?: number;
   /** Required to identify the Windows shell and resolve its active profile. */
   shellRunner?: CredentialCommandRunner;
@@ -76,32 +72,6 @@ export interface TerminalHostContext {
 export interface TerminalOperationResult {
   ok: boolean;
   message: string;
-}
-
-async function canonicalOverrideRoot(
-  value: string | undefined,
-  fallback: string,
-  variable: string
-): Promise<string> {
-  const root = value === undefined || value === "" ? fallback : value;
-  if (!path.isAbsolute(root)) throw new Error(`${variable} must be an absolute path.`);
-  let existing: Awaited<ReturnType<typeof lstat>> | null = null;
-  try {
-    existing = await lstat(root);
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
-  }
-  if (existing?.isSymbolicLink()) return await realpath(root);
-  try { return await realpath(root); }
-  catch (error) {
-    if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
-    // Default roots need the same canonical identity as overrides. Resolve the
-    // nearest existing ancestor when a first install has not created them yet.
-    const parentPath = path.dirname(root);
-    if (parentPath === root) throw error;
-    const parent = await canonicalOverrideRoot(parentPath, parentPath, variable);
-    return path.join(parent, path.basename(root));
-  }
 }
 
 function isWithinDirectory(root: string, target: string): boolean {
@@ -122,11 +92,7 @@ async function canonicalConfigFile(root: string, name: string, variable: string)
 }
 
 async function claudeSettingsPath(context: TerminalHostContext): Promise<string> {
-  const root = await canonicalOverrideRoot(
-    context.environment?.["CLAUDE_CONFIG_DIR"],
-    path.join(context.homeDirectory, ".claude"),
-    "CLAUDE_CONFIG_DIR"
-  );
+  const root = await agentProfileRoot("claude", context.homeDirectory, context.environment);
   return await canonicalConfigFile(root, "settings.json", "CLAUDE_CONFIG_DIR");
 }
 function antigravitySettingsPath(context: TerminalHostContext): string {
@@ -136,11 +102,7 @@ function grokConfigPath(context: TerminalHostContext): string {
   return path.join(context.homeDirectory, ".grok", "config.toml");
 }
 async function codexConfigPath(context: TerminalHostContext): Promise<string> {
-  const root = await canonicalOverrideRoot(
-    context.environment?.["CODEX_HOME"],
-    path.join(context.homeDirectory, ".codex"),
-    "CODEX_HOME"
-  );
+  const root = await agentProfileRoot("codex", context.homeDirectory, context.environment);
   return await canonicalConfigFile(root, "config.toml", "CODEX_HOME");
 }
 
@@ -245,6 +207,7 @@ function fallbackLauncherOptions(context: TerminalHostContext): FallbackLauncher
 
 /** From the start of a path through its last part holding a character cmd, PowerShell or Git Bash could read as its own. */
 const UNSAFE_PREFIX = /^.*[^\p{L}\p{M}\p{N}:\\/._~+-][^\\/]*/u;
+export const WINDOWS_PERCENT_PATH = "Windows could not find a short name for the folder with a percent sign.";
 
 /** cmd's own 8.3 name for a path. Verbatim arguments, because Node's default
  * quoting turns the quotes into \" and cmd cannot read that; delayed expansion
@@ -258,8 +221,9 @@ export async function windowsShortPath(
   try {
     const { stdout } = await run(
       windowsSystemTool("cmd.exe"),
-      ["/u", "/d", "/v:off", "/s", "/c", `"for %I in ("${longPath}") do @echo %~sI"`],
-      { cwd: trustedHelperWorkingDirectory(), encoding: "buffer", timeout: 5_000, windowsHide: true, windowsVerbatimArguments: true }
+      ["/u", "/d", "/v:off", "/s", "/c", '"for %I in ("%OPENLIMITER_LONG_PATH%") do @echo %~sI"'],
+      { cwd: trustedHelperWorkingDirectory(), env: { ...process.env, OPENLIMITER_LONG_PATH: longPath },
+        encoding: "buffer", timeout: 5_000, windowsHide: true, windowsVerbatimArguments: true }
     );
     return stdout.toString("utf16le").trim() || null;
   } catch { return null; }
@@ -300,16 +264,29 @@ async function bareCommand(
  * host waits for it on every redraw. A person who had a line of their own gets
  * the launcher that draws it when ours is missing or fails, behind a batch file
  * that starts PowerShell only then.
+ * `null` when Antigravity cannot run any command from this path.
  */
-async function drawCommand(context: TerminalHostContext, saved: string | null): Promise<string> {
+async function drawCommand(host: ConfigHost, context: TerminalHostContext, saved: string | null): Promise<string | null> {
   // A table that names no command, as Grok's can, has no line to fall back to.
   const original = saved?.trim() ? saved : null;
-  const runtime = await installLauncher(context.stateDirectory ?? path.join(context.homeDirectory, ".openlimiter"));
+  const directory = launcherDirectory(context);
+  const shortPath = context.windowsShortPath ?? windowsShortPath;
+  // cmd expands percent pairs even inside quotes. Check before creating any files.
+  const prefix = context.platform === "win32" && directory.includes("%") ? UNSAFE_PREFIX.exec(directory)?.[0] : undefined;
+  const short = prefix && await shortPath(prefix);
+  if (prefix && (!short || UNSAFE_PREFIX.test(short))) {
+    throw new Error(WINDOWS_PERCENT_PATH);
+  }
+  const runtime = await installLauncher(directory);
   const options = fallbackLauncherOptions(context);
   if (context.platform !== "win32") return await fallbackLauncherCommand(runtime, "posix", original, options);
-  const quick = original === null ? launcherCommand(runtime, "cmd") : await fallbackLauncherCommand(runtime, "batch", original, options);
-  return await bareCommand(quick, context.windowsShortPath ?? windowsShortPath) ??
-    await fallbackLauncherCommand(runtime, "cmd", original, options);
+  if (original !== null) options.windowsOriginal = await windowsStatuslineCommand(host, original, context.environment);
+  const quick = original === null ? launcherCommand(prefix && short ? {
+    ...runtime, node: short + runtime.node.slice(prefix.length), entry: short + runtime.entry.slice(prefix.length)
+  } : runtime, "cmd") : await fallbackLauncherCommand(runtime, "batch", original, options);
+  const bare = await bareCommand(quick, part => part === prefix && short ? Promise.resolve(short) : shortPath(part));
+  if (bare !== null || host === "antigravity") return bare;
+  return await fallbackLauncherCommand(runtime, "cmd", original, options);
 }
 
 function ownedMarker(text: string, json: boolean): boolean {
@@ -448,16 +425,15 @@ async function changeConfigHost(host: ConfigHost, context: TerminalHostContext, 
       (host === "codex" && tomlValue(firstConfigurationText, ["tui", "status_line"]) !== undefined)
     );
     const message = replaced
-      ? `Your previous ${spec.label} status line is stored, and openlimiter terminal uninstall ${host} restores it.`
+      ? `Your previous ${spec.label} status line is stored, and ${context.invocation ?? "openlimiter"} terminal uninstall ${host} restores it.`
       : spec.wired;
 
     // Build updated content from current text so the host's edits are preserved.
     let updated: string;
-    let warning = "";
     if (spec.json) {
       const data = JSON.parse(text) as Record<string, unknown>;
-      const base = await drawCommand(context, userCommand);
-      if (host === "antigravity" && base.includes('"')) warning = "\nAntigravity cannot run a status line from a path with spaces on this volume.";
+      const base = await drawCommand(host, context, userCommand);
+      if (base === null) return { ok: false, message: ANTIGRAVITY_CANNOT_RUN };
       const command = `${base} statusline --host ${host}` +
         (!context.wrap || userCommand === null ? "" : ` --wrap ${encodeWrappedStatuslineCommand(userCommand)}`);
       data["openlimiter managed"] = true;
@@ -471,7 +447,7 @@ async function changeConfigHost(host: ConfigHost, context: TerminalHostContext, 
     } else if (host === "codex") {
       updated = editToml(text, ["tui"], { status_line: CODEX_ITEMS, status_line_use_colors: true });
     } else {
-      const base = await drawCommand(context, userCommand);
+      const base = await drawCommand(host, context, userCommand);
       const command = `${base} statusline --host grok` +
         (context.wrap && typeof userCommand === "string" ? ` --wrap ${encodeWrappedStatuslineCommand(userCommand)}` : "");
       updated = editToml(text, ["ui", "status_line"], { type: "command", command });
@@ -479,10 +455,10 @@ async function changeConfigHost(host: ConfigHost, context: TerminalHostContext, 
 
     await mkdir(path.dirname(file), { recursive: true });
     await writeOwned(file, original, updated, host === "codex" ? { verify: written => statusLineIsOurs(host, false, written) } : {});
-    return { ok: true, message: message + warning };
+    return { ok: true, message };
   } catch (error) {
     const msg = error instanceof Error ? error.message : String(error);
-    return { ok: false, message: `Could not ${install ? "write" : "update"} ${file}: ${msg}` };
+    return { ok: false, message: msg === WINDOWS_PERCENT_PATH ? msg : `Could not ${install ? "write" : "update"} ${file}: ${msg}` };
   }
 }
 
@@ -497,9 +473,8 @@ export const uninstallCodex = (context: TerminalHostContext): Promise<TerminalOp
 
 /**
  * Setup's repair for the Windows commands earlier releases wrote: quoted, which
- * neither Antigravity nor PowerShell could run, and through PowerShell, which
- * was slow. Installed again with the same wrap state. `null` when there is
- * nothing to repair.
+ * neither Antigravity nor PowerShell could run, or launchers that lost the
+ * input on failure. Reinstall with the same wrap state.
  */
 export async function repairWindowsCommand(
   host: "claude" | "antigravity" | "grok",
@@ -510,10 +485,9 @@ export async function repairWindowsCommand(
   const before = await readOptional(file);
   const command = host === "grok" ? grokStatusLineCommand(before)
     : claudeLikeStatusLineCommand((await readJsonFile(file))?.["statusLine"]);
-  if (command === null || !/"|\.ps1\b/i.test(command) || !isOpenLimiterStatuslineCommand(command)) return null;
+  if (command === null || !/"|\.(?:ps1|cmd)\b/i.test(command) || !isOpenLimiterStatuslineCommand(command)) return null;
   const result = await changeConfigHost(host, { ...context, wrap: TRAILING_WRAP.test(command) }, true);
-  // The warning that Antigravity cannot run this path is said every time.
-  return result.ok && !result.message.includes("\n") && await readOptional(file) === before ? null : result;
+  return result.ok && await readOptional(file) === before ? null : result;
 }
 
 function shellSnippets(posixCommand: string, powerShellCommand: string): { starship: string; tmux: string; ohMyPosh: string } {
@@ -675,13 +649,17 @@ function shellSnippet(kind: ShellKind, command: string, source = ""): string {
   ].join("\n");
 }
 
-async function manualShellSnippetPath(context: TerminalHostContext): Promise<string> {
+async function manualShellSnippet(context: TerminalHostContext): Promise<string> {
+  const snippet = `${context.invocation ?? "openlimiter"} statusline --host shell`;
   const directory = context.stateDirectory ?? path.join(context.homeDirectory, ".openlimiter");
   const file = path.join(directory, "shell-snippet.txt");
-  await mkdir(directory, { recursive: true }).then(
-    () => writeFileAtomically(file, "openlimiter statusline --host shell\n")
-  ).catch(() => undefined);
-  return file;
+  try {
+    await mkdir(directory, { recursive: true });
+    await writeFileAtomically(file, snippet + "\n");
+    return `See ${file} for the manual snippet.`;
+  } catch {
+    return `The manual snippet could not be saved, so here it is:\n${snippet}`;
+  }
 }
 
 export async function installShell(context: TerminalHostContext): Promise<TerminalOperationResult> {
@@ -691,10 +669,10 @@ export async function installShell(context: TerminalHostContext): Promise<Termin
     file = target.file;
     if (target.blocked) {
       await uninstallShell(context); // An earlier version may have written it there.
-      return { ok: true, message: "Skipped the shell prompt. PowerShell on this computer does not run profile files. To allow yours, run Set-ExecutionPolicy -Scope CurrentUser RemoteSigned, then openlimiter terminal install shell." };
+      return { ok: true, message: `Skipped the shell prompt. PowerShell on this computer does not run profile files. To allow yours, run Set-ExecutionPolicy -Scope CurrentUser RemoteSigned, then ${context.invocation ?? "openlimiter"} terminal install shell.` };
     }
     const original = await readOptional(target.file);
-    const runtime = await installLauncher(context.stateDirectory ?? path.join(context.homeDirectory, ".openlimiter"));
+    const runtime = await installLauncher(launcherDirectory(context));
     const options = fallbackLauncherOptions(context);
     const posixCommand = await fallbackLauncherCommand(runtime, "posix", null, options);
     const powerShellCommand = launcherCommand(runtime, "powershell");
@@ -716,8 +694,7 @@ export async function installShell(context: TerminalHostContext): Promise<Termin
     return { ok: true, message };
   } catch (error) {
     if (error instanceof UnsupportedShellError) {
-      const file = await manualShellSnippetPath(context);
-      return { ok: true, message: `Skipped ${error.shell} shell. See ${file} for the manual snippet.` };
+      return { ok: true, message: `Skipped ${error.shell} shell. ${await manualShellSnippet(context)}` };
     }
     return shellFailure(error, file);
   }
@@ -962,9 +939,6 @@ export async function terminalStatusTable(
  * never run `init` or `config set`, not a failure: `terminal show` and
  * `terminal hide` have to work on it the same way every other command in
  * this file reads its configuration (config.ts, `readStatuslineConfig`).
- * `detectedProviders` on the context is what the CLI dispatcher always
- * supplies from a fresh environment scan, so an empty connector list here
- * costs nothing in the one path that matters.
  */
 async function loadTerminalConfig(
   context: TerminalHostContext

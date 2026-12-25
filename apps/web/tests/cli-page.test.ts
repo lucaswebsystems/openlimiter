@@ -1,11 +1,11 @@
-import type { Session, SupabaseClient } from "@supabase/supabase-js";
+import type { Session, SupabaseClient } from "@/lib/account-sdk";
 import { createElement } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { CliPageView as CliPage } from "@/app/app/cli/cli-page-view";
 import { Dashboard } from "@/app/app/dashboard";
 import { ONBOARDED_METADATA_KEY, onboardedStorageKey } from "@/lib/onboarding";
 import { clearIntent, INTENT_TTL_MS, pendingIntent, rememberIntent } from "@/lib/pending-intent";
-import { authRedirectUrl } from "@/lib/pro";
+import { accountReturnDestination } from "@/lib/account-client";
 import {
   cleanCliCode,
   validateCliCode,
@@ -26,8 +26,10 @@ vi.mock("@/i18n/navigation", async () => {
 
 vi.mock("next-intl", async () => {
   const catalog = (await import("../messages/en.json")).default as Record<string, unknown>;
+  const { createFormatter } = await vi.importActual<typeof import("next-intl")>("next-intl");
   return {
     useLocale: () => "en",
+    useFormatter: () => createFormatter({ locale: "en" }),
     useTranslations: (namespace: string) => (key: string, values?: Record<string, unknown>) => {
       const path = `${namespace}.${key}`.split(".");
       let node: unknown = catalog;
@@ -128,21 +130,18 @@ describe("06: pending authentication intent", () => {
     window.history.replaceState(null, "", "/app/cli?code=abcd2345&returnTo=https://untrusted.test#fragment");
     mounted = render(createElement(CliPage));
     await flush(4);
-    expect(new URL(authRedirectUrl()).search).toBe("?code=ABCD2345");
-    expect(new URL(authRedirectUrl()).hash).toBe("");
+    expect(accountReturnDestination(window.location.href)).toBe("/app/cli?user_code=ABCD2345");
     window.history.replaceState(null, "", "/app?trial=1&returnTo=https://untrusted.test");
-    expect(new URL(authRedirectUrl()).search).toBe("?trial=1");
+    expect(accountReturnDestination(window.location.href)).toBe("/app?trial=1");
     window.history.replaceState(null, "", "/app/cli?code=invalid");
-    expect(new URL(authRedirectUrl()).search).toBe("");
-    expect(authRedirectUrl("//evil.example")).toBe(`${window.location.origin}/app`);
-    expect(authRedirectUrl("/\\evil")).toBe(`${window.location.origin}/app`);
-    expect(authRedirectUrl("https://evil.example")).toBe(`${window.location.origin}/app`);
+    expect(accountReturnDestination(window.location.href)).toBe("/app/cli");
+    expect(accountReturnDestination(window.location.origin + "//evil.example")).toBe("/app");
+    expect(accountReturnDestination(window.location.origin + "/\\evil")).toBe("/app");
+    expect(accountReturnDestination("https://evil.example")).toBe("/app");
   });
 
   it("normalises padded codes before applying the length bound", () => {
-    window.history.replaceState(null, "", "/app/cli");
-    const paddedRedirect = new URL(authRedirectUrl("/app/cli", "?code=ABCD-2345"));
-    expect(paddedRedirect.search).toBe("?code=ABCD2345");
+    expect(accountReturnDestination(window.location.origin + "/app/cli?code=ABCD-2345")).toBe("/app/cli?user_code=ABCD2345");
     expect(cleanCliCode("ABCD-1234")).toBe("ABCD1234");
     expect(cleanCliCode("abcd 1234")).toBe("ABCD1234");
   });
@@ -204,6 +203,17 @@ describe("06: pending authentication intent", () => {
     expect(pendingIntent()).toBeNull();
   });
 
+  it("24: keeps an intent for this page when storage refuses it, under the same rules", () => {
+    vi.spyOn(Storage.prototype, "setItem").mockImplementation(() => { throw new Error("refused"); });
+    expect(rememberIntent({ kind: "alerts" })).toBe(false);
+    expect(pendingIntent("user-a")).toEqual({ kind: "alerts" });
+    expect(pendingIntent("user-b")).toBeNull();
+    expect(pendingIntent()).toBeNull();
+    rememberIntent({ kind: "trial" });
+    clearIntent();
+    expect(pendingIntent()).toBeNull();
+  });
+
   it("binds an intent to one account and clears it on sign out", () => {
     rememberIntent({ kind: "cli", code: "ABCD2345" }, "user-a");
     expect(pendingIntent("user-b")).toBeNull();
@@ -213,7 +223,16 @@ describe("06: pending authentication intent", () => {
   });
 });
 
-function fakeClient(invokeHandler: (name: string, options: unknown) => Promise<unknown>): SupabaseClient {
+type Invoke = (name: string, options: { body: { action: string; user_code: string } }) => Promise<unknown>;
+
+function fakeClient(decide: Invoke): SupabaseClient {
+  // Approval and denial tests must reach their own request after a successful preview.
+  return wireClient((name, options) => options.body.action === "preview"
+    ? Promise.resolve({ data: { device_label: "CLI", created_at: new Date().toISOString() }, error: null })
+    : decide(name, options));
+}
+
+function wireClient(invokeHandler: Invoke): SupabaseClient {
   return {
     auth: {
       getSession: vi.fn(async () => ({ data: { session: currentSession }, error: null })),
@@ -282,6 +301,102 @@ describe("pure cli code helpers", () => {
 });
 
 describe("/app/cli approve page", () => {
+  it("shows only the server label and age beside the code to compare", async () => {
+    window.history.replaceState(null, "", "/app/cli?code=abcd-2345&device_label=forged&device=forged&label=forged");
+    const client = wireClient(async () => ({
+      data: { device_label: "<b>Work\u202e\u0001</b>", created_at: new Date(Date.now() - 125_000).toISOString() },
+      error: null,
+    }));
+    mounted = render(createElement(CliPage, { client, session: fakeSession() }));
+    await flush();
+    const { container } = mounted;
+    expect(container.textContent).not.toContain("forged");
+    expect(client.functions.invoke).toHaveBeenCalledExactlyOnceWith("cli-login", {
+      body: { action: "preview", user_code: "ABCD2345" },
+    });
+    expect(container.textContent).toContain("Is this the code in your terminal?");
+    expect(container.querySelector<HTMLInputElement>("#cli-user-code")?.value).toBe("ABCD2345");
+    expect(container.textContent).toContain("<b>Work</b>");
+    expect(container.querySelector("b")).toBeNull();
+    expect(container.textContent).toContain("2 minutes ago");
+    expect(window.location.search).toBe("");
+  });
+
+  it("previews complete codes only and ignores late answers for an edited code", async () => {
+    let finish!: (answer: unknown) => void;
+    const client = wireClient(async (_name, options) => {
+      if (options.body.user_code === "ABCDEFGH") {
+        return new Promise(resolve => { finish = resolve; });
+      }
+      return { data: { device_label: "Current", created_at: new Date().toISOString() }, error: null };
+    });
+    mounted = render(createElement(CliPage, { client, session: fakeSession() }));
+    const input = mounted.container.querySelector("input");
+    typeInto(input, "ABCD");
+    typeInto(input, "ABCD0123");
+    expect(client.functions.invoke).not.toHaveBeenCalled();
+    typeInto(input, "ABCDEFGH");
+    expect(client.functions.invoke).toHaveBeenCalledTimes(1);
+    expect(mounted.container.querySelector<HTMLButtonElement>('button[type="submit"]')?.disabled).toBe(true);
+    typeInto(input, "23456789");
+    await flush();
+    expect(mounted.container.textContent).toContain("Current");
+    finish({ data: { device_label: "Previous", created_at: new Date().toISOString() }, error: null });
+    await flush();
+    expect(mounted.container.textContent).not.toContain("Previous");
+    expect(mounted.container.textContent).toContain("Current");
+    typeInto(input, "");
+    expect(mounted.container.textContent).not.toContain("Current");
+  });
+
+  it("keeps comparison and approval on a server without preview", async () => {
+    const client = wireClient(async (_name, options) =>
+      options.body.action === "preview"
+        ? { data: null, error: { context: Response.json({ error: "invalid action" }, { status: 400 }) } }
+        : { data: { status: "approved" }, error: null });
+    mounted = render(createElement(CliPage, { client, session: fakeSession(), initialCode: "ABCDEFGH" }));
+    await flush();
+    expect(mounted.container.textContent).toContain("Is this the code in your terminal?");
+    expect(mounted.container.querySelector("time")).toBeNull();
+    expect(mounted.container.textContent).not.toContain("Terminal:");
+    press(byText(mounted.container, "button", hub.cliPage.approve));
+    await flush();
+    expect(client.functions.invoke).toHaveBeenLastCalledWith("cli-login", { body: { action: "approve", user_code: "ABCDEFGH" } });
+    expect(mounted.container.textContent).toContain(hub.cliPage.successTitle);
+  });
+
+  it("never treats an invalid code response as an old server", async () => {
+    const client = wireClient(async () => ({ data: null, error: { context: { status: 404 } } }));
+    mounted = render(createElement(CliPage, { client, session: fakeSession(), initialCode: "ABCDEFGH" }));
+    await flush();
+    expect(mounted.container.textContent).toContain(hub.cliPage.errorUnknownCode);
+    expect(mounted.container.querySelector<HTMLButtonElement>('button[type="submit"]')?.disabled).toBe(true);
+  });
+
+  it("offers another try after a check that got no answer", async () => {
+    currentSession = fakeSession();
+    const answers = [
+      () => { throw new Error("network down"); },
+      () => ({ data: { device_label: "Work laptop", created_at: new Date().toISOString() }, error: null }),
+    ];
+    const actions: string[] = [];
+    const client = wireClient(async (_name, options) => {
+      actions.push(String(options.body.action));
+      return answers[actions.length - 1]!();
+    });
+    mounted = render(createElement(CliPage, { client, session: currentSession, initialCode: "ABCD2345" }));
+    await flush();
+    expect(mounted.container.textContent).toContain(hub.cliPage.errorGeneric);
+    expect(byText(mounted.container, "button", hub.cliPage.approve)).toBeNull();
+
+    press(byText(mounted.container, "button", hub.syncFailed.retry));
+    await flush();
+    expect(actions).toEqual(["preview", "preview"]);
+    expect(mounted.container.textContent).toContain("Work laptop");
+    expect(mounted.container.textContent).not.toContain(hub.cliPage.errorGeneric);
+    expect(byText(mounted.container, "button", hub.cliPage.approve)?.hasAttribute("disabled")).toBe(false);
+  });
+
   it("explains uploads and how to stop them before approval", async () => {
     mounted = render(createElement(CliPage, { client: null, session: fakeSession(), initialCode: "ABCD2345" }));
     await flush();
@@ -360,13 +475,16 @@ describe("/app/cli approve page", () => {
     );
     await flush();
 
+    expect(mounted.container.querySelector("[data-ol-defer-reload]")).not.toBeNull();
     press(byText(mounted.container, "button", hub.cliPage.approve));
+    expect(mounted.container.querySelector("[data-ol-defer-reload]")).not.toBeNull();
     await flush();
 
     expect(calledOptions).toMatchObject({
       body: { action: "approve", user_code: "23456789" },
     });
 
+    expect(mounted.container.querySelector("[data-ol-defer-reload]")).toBeNull();
     expect(mounted.container.textContent).toContain(hub.cliPage.successTitle);
     expect(mounted.container.textContent).toContain(hub.cliPage.successBody);
   });

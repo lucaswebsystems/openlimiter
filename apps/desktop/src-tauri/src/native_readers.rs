@@ -157,8 +157,12 @@ fn openrouter_window(
         _ => return None,
     };
     let reset_ms = reset.timestamp_millis();
-    let now_ms = i64::try_from(now_ms).ok()?;
-    let duration_seconds = u64::try_from((reset_ms - now_ms + 999) / 1_000).ok()?;
+    let start = if value.and_then(Value::as_str) == Some("monthly") {
+        Utc.with_ymd_and_hms(current.year(), current.month(), 1, 0, 0, 0).single()?
+    } else {
+        current
+    };
+    let duration_seconds = u64::try_from((reset_ms - start.timestamp_millis() + 999) / 1_000).ok()?;
     if duration_seconds == 0 {
         return None;
     }
@@ -1153,6 +1157,463 @@ fn parse_opencode(body: &str, now_ms: u64, account_id: &str) -> Option<Vec<Snaps
     Some(snapshots)
 }
 
+/// Largest money balance a tool's reading may carry, the cache's own bound.
+const MAX_BALANCE: f64 = 1_000_000.0;
+const MONTH_SECONDS: u64 = 2_592_000;
+
+fn tool_labels() -> ConnectorLabels {
+    labels("official-local-tool", "internal-endpoint", "high")
+}
+
+/// A percentage of a stated window, read from the tool's own reply.
+fn tool_percent(
+    provider: &str,
+    meter: &str,
+    percent: f64,
+    window: SnapshotWindow,
+    reset_at: Option<String>,
+    observed_at: &str,
+    account_id: &str,
+) -> Snapshot {
+    base_snapshot(
+        provider,
+        meter,
+        percent,
+        window,
+        reset_at,
+        "internal_payload",
+        "exact",
+        observed_at,
+        observed_at,
+        tool_labels(),
+        account_id,
+    )
+}
+
+/// Money left, stated in US dollars by the tool itself, with no total beside
+/// it: a balance rather than a bar. The currency travels on the row, so every
+/// surface and the account sync print it as money without guessing.
+fn tool_balance(provider: &str, value: f64, observed_at: &str, account_id: &str) -> Option<Snapshot> {
+    if !value.is_finite() || !(0.0..=MAX_BALANCE).contains(&value) {
+        return None;
+    }
+    let mut snapshot = base_snapshot(
+        provider,
+        "BALANCE",
+        value,
+        SnapshotWindow {
+            kind: "lifetime".to_string(),
+            duration_seconds: None,
+        },
+        None,
+        "internal_payload",
+        "exact",
+        observed_at,
+        observed_at,
+        tool_labels(),
+        account_id,
+    );
+    snapshot.unit = "CREDITS".to_string();
+    snapshot.kind = Some("money_balance".to_string());
+    snapshot.currency = Some("USD".to_string());
+    Some(snapshot)
+}
+
+fn finite(value: Option<&Value>) -> Option<f64> {
+    value?.as_f64().filter(|number| number.is_finite())
+}
+
+/// Credits left in the tool's own unit, not money: a balance with no total
+/// and no currency, drawn as a count of credits rather than a bar.
+fn tool_credits(provider: &str, value: f64, observed_at: &str, account_id: &str) -> Option<Snapshot> {
+    let mut snapshot = tool_balance(provider, value, observed_at, account_id)?;
+    snapshot.kind = None;
+    snapshot.currency = None;
+    Some(snapshot)
+}
+
+fn month_window() -> SnapshotWindow {
+    SnapshotWindow {
+        kind: "fixed".to_string(),
+        duration_seconds: Some(MONTH_SECONDS),
+    }
+}
+
+/// Hermes's Nous Portal account (`hermes_cli/nous_account.py`, the gauge in
+/// `agent/account_usage.py`): the month's subscription credits used, from
+/// `subscription.monthly_credits` and `subscription.credits_remaining`, reset
+/// at `subscription.current_period_end`; and the purchased credits left,
+/// `paid_service_access.purchased_credits_remaining`, zero included: an
+/// exhausted top up is a reading, not a changed reply.
+/// Hermes's own rule holds: a remainder above the allowance (rollover) makes
+/// the allowance no denominator, so no percentage is drawn.
+fn parse_hermes(body: &str, now_ms: u64, account_id: &str) -> Option<Vec<Snapshot>> {
+    let root: Value = serde_json::from_str(body).ok()?;
+    let root = root.as_object()?;
+    let observed_at = iso_from_epoch_ms(now_ms)?;
+    let mut snapshots = Vec::new();
+    if let Some(gauges) = root.get("usage_window").and_then(|window| window.get("gauges")).and_then(Value::as_array) {
+        for gauge in gauges {
+            if !matches!(gauge.get("scope").and_then(Value::as_str), Some("all" | "top_tier")) {
+                continue;
+            }
+            let (meter, seconds) = match gauge.get("id").and_then(Value::as_str) {
+                Some("day") => ("DAILY", Some(86_400)),
+                Some("week") => ("SEVEN_DAY", Some(604_800)),
+                Some("month") => ("MONTHLY", Some(MONTH_SECONDS)),
+                Some("top_tier") => ("TOP_TIER", None),
+                _ => continue,
+            };
+            let Some(used) = gauge.get("used_bp").and_then(Value::as_u64).filter(|bp| *bp <= 10_000) else {
+                continue;
+            };
+            let Some(reset) = gauge.get("resets_at_ms").and_then(Value::as_u64)
+                .filter(|ms| (1..=8_640_000_000_000_000).contains(ms)) else { continue };
+            if snapshots.iter().any(|row: &Snapshot| row.meter == meter) {
+                continue;
+            }
+            snapshots.push(tool_percent(
+                "HERMES", meter, used as f64 / 100.0,
+                SnapshotWindow { kind: "fixed".to_string(), duration_seconds: seconds },
+                future_epoch_seconds(reset as f64 / 1_000.0, now_ms, Some(seconds.unwrap_or(MONTH_SECONDS) * 2 + CLOCK_SKEW_SECONDS)),
+                &observed_at, account_id,
+            ));
+        }
+    } else if let Some(subscription) = root.get("subscription").and_then(Value::as_object) {
+        let cap = finite(subscription.get("monthly_credits")).filter(|cap| *cap > 0.0);
+        let remaining = finite(subscription.get("credits_remaining"));
+        if let (Some(cap), Some(remaining)) = (cap, remaining) {
+            if remaining <= cap {
+                let percent = ((cap - remaining) / cap * 100.0).clamp(0.0, 100.0);
+                let reset_at = subscription
+                    .get("current_period_end")
+                    .and_then(Value::as_str)
+                    .and_then(|text| {
+                        future_rfc3339(text, now_ms, MONTH_SECONDS * 2 + CLOCK_SKEW_SECONDS)
+                    });
+                snapshots.push(tool_percent(
+                    "HERMES",
+                    "MONTHLY",
+                    percent,
+                    month_window(),
+                    reset_at,
+                    &observed_at,
+                    account_id,
+                ));
+            }
+        }
+    }
+    let purchased = root
+        .get("paid_service_access")
+        .and_then(Value::as_object)
+        .and_then(|access| finite(access.get("purchased_credits_remaining")));
+    if let Some(balance) = purchased.and_then(|value| tool_balance("HERMES", value, &observed_at, account_id)) {
+        snapshots.push(balance);
+    }
+    (!snapshots.is_empty()).then_some(snapshots)
+}
+
+/// A Command Code window reset, stated as epoch milliseconds (the CLI compares
+/// it with `Date.now()`), or as epoch seconds.
+fn epoch_reset(value: Option<&Value>, now_ms: u64, window_seconds: u64) -> Option<String> {
+    let value = finite(value)?;
+    let seconds = if value >= 1_000_000_000_000.0 { value / 1_000.0 } else { value };
+    future_epoch_seconds(seconds, now_ms, Some(window_seconds * 2 + CLOCK_SKEW_SECONDS))
+}
+
+/// Command Code's credits (`projectUsageView` and `WindowLimitMeter` in the
+/// command-code bundle): `windowLimits.fiveHour` and `windowLimits.weekly`
+/// as `used` of `cap` with `resetAt`, and the credits left, monthly plus
+/// purchased plus free, as one balance. A reply wrapped in `data` is read
+/// inside it.
+fn parse_commandcode(body: &str, now_ms: u64, account_id: &str) -> Option<Vec<Snapshot>> {
+    const WINDOWS: [(&str, &str, u64); 2] = [
+        ("fiveHour", "FIVE_HOUR", 18_000),
+        ("weekly", "SEVEN_DAY", 604_800),
+    ];
+    let root: Value = serde_json::from_str(body).ok()?;
+    let root = root.as_object()?;
+    let root = root.get("data").and_then(Value::as_object).unwrap_or(root);
+    let credits = root.get("credits")?.as_object()?;
+    let parts: Vec<f64> = ["monthlyCredits", "purchasedCredits", "freeCredits"]
+        .iter()
+        .filter_map(|name| credits.get(*name))
+        .map(|value| finite(Some(value)).filter(|part| *part >= 0.0))
+        .collect::<Option<_>>()?;
+    if parts.is_empty() {
+        return None;
+    }
+    let observed_at = iso_from_epoch_ms(now_ms)?;
+    let mut snapshots = Vec::new();
+    let windows = root.get("windowLimits").and_then(Value::as_object);
+    for (name, meter, seconds) in WINDOWS {
+        let Some(window) = windows.and_then(|all| all.get(name)).and_then(Value::as_object) else {
+            continue;
+        };
+        let (Some(cap), Some(used)) = (
+            finite(window.get("cap")).filter(|cap| *cap > 0.0),
+            finite(window.get("used")).filter(|used| *used >= 0.0),
+        ) else {
+            continue;
+        };
+        snapshots.push(tool_percent(
+            "COMMANDCODE",
+            meter,
+            (used / cap * 100.0).min(100.0),
+            SnapshotWindow {
+                kind: "rolling".to_string(),
+                duration_seconds: Some(seconds),
+            },
+            epoch_reset(window.get("resetAt"), now_ms, seconds),
+            &observed_at,
+            account_id,
+        ));
+    }
+    let total: f64 = parts.iter().sum();
+    snapshots.push(tool_balance("COMMANDCODE", total, &observed_at, account_id)?);
+    Some(snapshots)
+}
+
+/// One Copilot quota snapshot as a percentage used, or None when it draws no
+/// bar: unlimited, a zero entitlement placeholder, or no usable percentage.
+/// `percent_remaining` is preferred; without it, `remaining` of `entitlement`
+/// (CodexBar `CopilotUsageModels.swift`).
+fn copilot_used_percent(snapshot: &Map<String, Value>) -> Option<f64> {
+    let entitlement = finite(snapshot.get("entitlement"));
+    let remaining = finite(snapshot.get("remaining"));
+    let percent_remaining = finite(snapshot.get("percent_remaining")).or_else(|| {
+        let (entitlement, remaining) = (entitlement?, remaining?);
+        (entitlement > 0.0).then(|| remaining / entitlement * 100.0)
+    })?;
+    Some((100.0 - percent_remaining).clamp(0.0, 100.0))
+}
+
+/// A reset stated as a calendar date (`2026-09-01`) or an RFC3339 instant.
+fn date_or_instant(value: Option<&Value>, now_ms: u64, max_ahead_seconds: u64) -> Option<String> {
+    let text = value?.as_str()?.trim();
+    let is_date = text.len() == 10
+        && text.bytes().enumerate().all(|(index, byte)| {
+            if index == 4 || index == 7 {
+                byte == b'-'
+            } else {
+                byte.is_ascii_digit()
+            }
+        });
+    if is_date {
+        future_rfc3339(&format!("{text}T00:00:00Z"), now_ms, max_ahead_seconds)
+    } else {
+        future_rfc3339(text, now_ms, max_ahead_seconds)
+    }
+}
+
+/// GitHub Copilot's own quota report (CodexBar `CopilotUsageFetcher.swift`
+/// and `CopilotUsageModels.swift`): `quota_snapshots.premium_interactions`
+/// and `quota_snapshots.chat`, each used percent = 100 minus
+/// `percent_remaining`, reset at `quota_reset_date`. An unlimited snapshot
+/// draws no bar. Free accounts may instead state two remaining counts.
+fn parse_copilot(body: &str, now_ms: u64, account_id: &str) -> Option<Vec<Snapshot>> {
+    let root: Value = serde_json::from_str(body).ok()?;
+    let root = root.as_object()?;
+    if root.get("access_type_sku").and_then(Value::as_str) == Some("subscription_ended") {
+        return None;
+    }
+    let free = root.get("access_type_sku").and_then(Value::as_str) == Some("free_limited_copilot")
+        && !root.contains_key("quota_snapshots");
+    let observed_at = iso_from_epoch_ms(now_ms)?;
+    let reset_at = date_or_instant(
+        root.get(if free { "limited_user_reset_date" } else { "quota_reset_date" }),
+        now_ms,
+        MONTH_SECONDS * 2 + CLOCK_SKEW_SECONDS,
+    );
+    let mut rows = Vec::new();
+    let mut no_limit = false;
+    let mut add = |meter: &str, percent| rows.push(tool_percent(
+        "COPILOT", meter, percent, month_window(), reset_at.clone(), &observed_at, account_id,
+    ));
+    if free {
+        let limits = root.get("monthly_quotas")?.as_object()?;
+        let remaining = root.get("limited_user_quotas")?.as_object()?;
+        for (name, meter) in [("chat", "CHAT"), ("completions", "COMPLETIONS")] {
+            let Some(limit) = finite(limits.get(name)) else { continue };
+            let Some(left) = finite(remaining.get(name)) else { continue };
+            if limit > 0.0 {
+                add(meter, (100.0 - left / limit * 100.0).clamp(0.0, 100.0));
+            } else if limit == 0.0 && left == 0.0 {
+                no_limit = true;
+            }
+        }
+    } else {
+        let snapshots = root.get("quota_snapshots")?.as_object()?;
+        for (name, meter) in [("premium_interactions", "PREMIUM"), ("chat", "CHAT")] {
+            let Some(snapshot) = snapshots.get(name).and_then(Value::as_object) else { continue };
+            if snapshot.get("unlimited").and_then(Value::as_bool) == Some(true)
+                || finite(snapshot.get("entitlement")) == Some(0.0) {
+                no_limit = true;
+            } else if let Some(percent) = copilot_used_percent(snapshot) {
+                add(meter, percent);
+            }
+        }
+    }
+    (no_limit || !rows.is_empty()).then_some(rows)
+}
+
+/// A dollar amount as the Amp CLI prints it: digits with optional thousands
+/// commas and decimals.
+/// Thousands commas must group the whole number in threes after one to three
+/// leading digits: `1,234.50` is read, `1,2` and `1,,000` are not.
+fn amp_amount(text: &str) -> Option<f64> {
+    let whole = text.split('.').next()?;
+    let groups: Vec<&str> = whole.split(',').collect();
+    let grouped = groups.len() == 1
+        || ((1..=3).contains(&groups[0].len()) && groups[1..].iter().all(|group| group.len() == 3));
+    if !grouped {
+        return None;
+    }
+    text.replace(',', "").parse::<f64>().ok().filter(|value| value.is_finite())
+}
+
+/// Amp's balance procedure (`amp usage` in the Amp CLI bundle, the patterns
+/// CodexBar's `AmpUsageParser.swift` reads): `{"ok": true, "result":
+/// {"displayText"}}`, a text whose lines state "Amp Free: $R / $Q remaining"
+/// (or "Amp Free: N% remaining") and "Individual credits: $N remaining". The
+/// free allowance is drawn as a percentage used, the credits as dollars left.
+/// A paid tier states usage separately. Workspace credits are not personal.
+fn parse_amp(body: &str, now_ms: u64, account_id: &str) -> Option<Vec<Snapshot>> {
+    use std::sync::OnceLock;
+    static PATTERNS: OnceLock<Option<[regex::Regex; 6]>> = OnceLock::new();
+    let [ansi, free, free_percent, credits, paid, workspace] = PATTERNS
+        .get_or_init(|| {
+            let amount = r"([0-9][0-9,]*(?:\.[0-9]+)?)";
+            Some([
+                regex::Regex::new(r"\x1b\[[0-9;]*[A-Za-z]").ok()?,
+                regex::Regex::new(&format!(
+                    r"(?im)^[ \t]*Amp Free:[ \t]*\$?{amount}[ \t]*/[ \t]*\$?{amount}[ \t]+remaining"
+                ))
+                .ok()?,
+                regex::Regex::new(&format!(r"(?im)^[ \t]*Amp Free:[ \t]*{amount}[ \t]*%[ \t]+remaining")).ok()?,
+                regex::Regex::new(&format!(
+                    r"(?im)^[ \t]*Individual credits:[ \t]*[$]{amount}[ \t]+remaining"
+                )).ok()?,
+                regex::Regex::new(&format!(
+                    r"(?im)^[ \t]*Amp [^:\r\n]+ Tier:[ \t]*agent usage[ \t]+[$]{amount}[ \t]+of[ \t]+[$]{amount}[ \t]+remaining"
+                )).ok()?,
+                regex::Regex::new(r"(?im)^[ \t]*Workspace(?:[ \t]+[^:\r\n]+)?:").ok()?,
+            ])
+        })
+        .as_ref()?;
+    let root: Value = serde_json::from_str(body).ok()?;
+    let root = root.as_object()?;
+    if root.get("ok")?.as_bool()? != true {
+        return None;
+    }
+    let shown = root.get("result")?.as_object()?.get("displayText")?.as_str()?;
+    let text = ansi.replace_all(shown, "").replace("**", "");
+    let observed_at = iso_from_epoch_ms(now_ms)?;
+    let mut rows = Vec::new();
+    let used = free
+        .captures(&text)
+        .and_then(|found| {
+            let remaining = amp_amount(found.get(1)?.as_str())?;
+            let quota = amp_amount(found.get(2)?.as_str()).filter(|quota| *quota > 0.0)?;
+            Some((quota - remaining) / quota * 100.0)
+        })
+        .or_else(|| {
+            let found = free_percent.captures(&text)?;
+            Some(100.0 - amp_amount(found.get(1)?.as_str())?)
+        });
+    if let Some(used) = used {
+        rows.push(tool_percent(
+            "AMP",
+            "FREE",
+            used.clamp(0.0, 100.0),
+            /* The allowance replenishes by the hour up to a day's worth. */
+            SnapshotWindow {
+                kind: "rolling".to_string(),
+                duration_seconds: Some(86_400),
+            },
+            None,
+            &observed_at,
+            account_id,
+        ));
+    }
+    if let Some(found) = paid.captures(&text) {
+        let left = amp_amount(found.get(1)?.as_str())?;
+        let total = amp_amount(found.get(2)?.as_str()).filter(|total| *total > 0.0)?;
+        let used = ((total - left) / total * 100.0).clamp(0.0, 100.0);
+        let mut tier = tool_percent(
+            "AMP", "TIER", (used * 1e12).round() / 1e12,
+            SnapshotWindow { kind: "unknown".to_string(), duration_seconds: None },
+            None, &observed_at, account_id,
+        );
+        tier.kind = Some("quota_percent".into());
+        rows.push(tier);
+    }
+    if let Some(balance) = credits
+        .captures(&text)
+        .and_then(|found| amp_amount(found.get(1)?.as_str()))
+        .and_then(|value| tool_balance("AMP", value, &observed_at, account_id))
+    {
+        rows.push(balance);
+    }
+    (!rows.is_empty() || workspace.is_match(&text)).then_some(rows)
+}
+
+/// Kiro's usage limits (CodexBar `KiroUsageLimitsAPI.swift`): the one
+/// `usageBreakdownList` entry whose `resourceType` is `CREDIT`, plan credits
+/// used (`currentUsageWithPrecision` less `currentOveragesWithPrecision`) of
+/// `usageLimitWithPrecision`, reset at `nextDateReset` in epoch seconds. Two
+/// credit entries, a negative part or an overage above the total is not read.
+fn parse_kiro(body: &str, now_ms: u64, account_id: &str) -> Option<Vec<Snapshot>> {
+    let root: Value = serde_json::from_str(body).ok()?;
+    let root = root.as_object()?;
+    let mut credits = root
+        .get("usageBreakdownList")?
+        .as_array()?
+        .iter()
+        .filter_map(Value::as_object)
+        .filter(|entry| entry.get("resourceType").and_then(Value::as_str) == Some("CREDIT"));
+    let credit = credits.next()?;
+    if credits.next().is_some() {
+        return None;
+    }
+    let limit = finite(credit.get("usageLimitWithPrecision")).filter(|limit| *limit > 0.0)?;
+    let total = finite(credit.get("currentUsageWithPrecision")).filter(|used| *used >= 0.0)?;
+    let overage = match credit.get("currentOveragesWithPrecision") {
+        None | Some(Value::Null) => 0.0,
+        value => finite(value).filter(|overage| *overage >= 0.0)?,
+    };
+    if overage > total {
+        return None;
+    }
+    let observed_at = iso_from_epoch_ms(now_ms)?;
+    let reset_at = finite(credit.get("nextDateReset"))
+        .or_else(|| finite(root.get("nextDateReset")))
+        .and_then(|seconds| future_epoch_seconds(seconds, now_ms, Some(MONTH_SECONDS * 2 + CLOCK_SKEW_SECONDS)));
+    Some(vec![tool_percent(
+        "KIRO",
+        "MONTHLY",
+        ((total - overage) / limit * 100.0).clamp(0.0, 100.0),
+        month_window(),
+        reset_at,
+        &observed_at,
+        account_id,
+    )])
+}
+
+/// Charm Hyper's credits (`FetchCredits` in Crush): `{"balance"}` in Hyper
+/// credits, drawn as credits left; a team that shows dollars instead states
+/// `balance_usd`, drawn as money left. Neither is read as zero when absent.
+fn parse_crush(body: &str, now_ms: u64, account_id: &str) -> Option<Vec<Snapshot>> {
+    let root: Value = serde_json::from_str(body).ok()?;
+    let root = root.as_object()?;
+    let observed_at = iso_from_epoch_ms(now_ms)?;
+    if let Some(credits) = finite(root.get("balance")) {
+        return Some(vec![tool_credits("CRUSH", credits, &observed_at, account_id)?]);
+    }
+    let dollars = finite(root.get("balance_usd"))?;
+    Some(vec![tool_balance("CRUSH", dollars, &observed_at, account_id)?])
+}
+
 pub fn parse_body(
     reader: ReaderId,
     body: &str,
@@ -1169,14 +1630,16 @@ pub fn parse_body(
         ReaderId::GrokUsage => parse_grok(body, now_ms, account_id),
         ReaderId::KimiUsage => parse_kimi(body, now_ms, account_id),
         ReaderId::CursorUsage => cursor::parse(body, now_ms, account_id),
+        ReaderId::HermesAccount => parse_hermes(body, now_ms, account_id),
+        ReaderId::CommandcodeCredits => parse_commandcode(body, now_ms, account_id),
+        ReaderId::CopilotUser => parse_copilot(body, now_ms, account_id),
+        ReaderId::AmpBalance => parse_amp(body, now_ms, account_id),
+        ReaderId::KiroUsageLimits => parse_kiro(body, now_ms, account_id),
+        ReaderId::CrushCredits => parse_crush(body, now_ms, account_id),
     }?;
-    // A reading remains live for its provider cadence, not a one minute
-    // repaint budget. Explicit only readers retain their existing expiry.
-    if reader.base_seconds() > 0 {
-        let expires = iso_from_epoch_ms(now_ms.saturating_add(reader.base_seconds() * 1_000))?;
-        for row in &mut rows {
-            row.expires_at = expires.clone();
-        }
+    for row in &mut rows {
+        let ttl = crate::reader_registry::freshness_seconds(&row.provider, &row.meter, "desktop", &row.source);
+        row.expires_at = iso_from_epoch_ms(now_ms.saturating_add(ttl * 1_000))?;
     }
     Some(rows)
 }
@@ -1266,7 +1729,7 @@ mod tests {
             assert!(!rows.is_empty());
             assert!(rows.iter().all(|row| {
                 epoch_ms_from_rfc3339(&row.expires_at)
-                    == Some(now() + reader.base_seconds() * 1_000)
+                    == Some(now() + crate::reader_registry::freshness_seconds(provider, &row.meter, "desktop", &row.source) * 1_000)
             }));
             assert!(rows.iter().all(|row| {
                 row.provider == provider
@@ -1282,6 +1745,16 @@ mod tests {
                     })
             }));
         }
+    }
+
+    #[test]
+    fn amp_paid_tier_survives_projection_without_a_known_period() {
+        let fixture: Value = serde_json::from_str(include_str!(
+            "../../../../packages/connectors/fixtures/cases/amp/paid-tier.json"
+        )).unwrap();
+        let rows = parse_body(ReaderId::AmpBalance, &fixture["body"].to_string(), now(), ACCOUNT).unwrap();
+        assert_eq!(rows[0].value, 7.15);
+        assert_eq!(crate::data_rules::reason(&rows[0], now() as i64), None);
     }
 
     #[test]
@@ -1309,6 +1782,7 @@ mod tests {
         assert_eq!(rows[0].used_amount, Some(10.0));
         assert_eq!(rows[0].limit_amount, Some(100.0));
         assert_eq!(rows[0].window.kind, "fixed");
+        assert_eq!(rows[0].window.duration_seconds, Some(31 * 86_400));
         assert_eq!(
             rows[0].reset_at.as_deref(),
             Some("2026-09-01T00:00:00.000Z")

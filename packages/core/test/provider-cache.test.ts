@@ -6,18 +6,13 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import {
-  applyCollectionReportToCache, AUTHORITATIVE_CACHE_FILE_NAME, CACHE_FILE_NAME, LEGACY_PROVIDER_CODES,
+  applyCollectionReportToCache, AUTHORITATIVE_CACHE_FILE_NAME, CACHE_FILE_NAME, LEGACY_PROVIDER_CODES, PROVIDER_CODES,
   MAX_CACHE_ENTRIES, mergeAcquiredSnapshots, mergeAuthoritativeSnapshotCache, mergeSnapshotCache, mergeSnapshots,
   normalizeMeter, persistAcquiredReport, pruneSnapshotCache, readCacheState, readSnapshotCache, recordAcquisitionAvailability,
   writeSnapshotCache
 } from "../src/index.js";
+import { opaqueAccountId } from "../src/acquire/identity.js";
 import { snapshot } from "./helpers.js";
-
-// Exercise the next registry before the provider branches land.
-vi.mock("../src/types.js", async (original) => {
-  const types = await original<typeof import("../src/types.js")>();
-  return { ...types, PROVIDER_CODES: [...new Set([...types.PROVIDER_CODES, "HERMES"])] };
-});
 
 const fixture = JSON.parse(readFileSync("packages/core/fixtures/cache-providers.json", "utf8"));
 const row = normalizeMeter(fixture.row)!;
@@ -38,6 +33,28 @@ async function read(file: string) {
 
 it("keeps the 2.1.14 provider set frozen", () => {
   expect(LEGACY_PROVIDER_CODES).toEqual(fixture.legacy);
+});
+
+it.each(["read", "prune"])("applies seven days to all three cache files on %s", async mode => {
+  const authoritative = path.join(directory, AUTHORITATIVE_CACHE_FILE_NAME);
+  const weekly = { ...row, provider: "CLAUDE", meter: "SEVEN_DAY", window: { kind: "rolling", durationSeconds: 604800 },
+    provenance: { sourceKind: "remote_api", observedVia: "remote_http" } };
+  for (const [file, item] of [[main, { ...row, provider: "CODEX" }], [extra, row], [authoritative, weekly]] as const) {
+    await writeFile(file, JSON.stringify({ version: 3, snapshots: [
+      item, { ...item, accountId: "expired", observedAt: new Date(now - 1).toISOString() }
+    ] }));
+  }
+  const at = now + 7 * 86_400_000;
+  if (mode === "prune") {
+    expect(await pruneSnapshotCache(directory, at)).toBe(3);
+    for (const file of [main, extra, authoritative]) expect((await read(file)).snapshots).toMatchObject([{ accountId: "a" }]);
+  } else {
+    const clock = vi.spyOn(Date, "now").mockReturnValue(at);
+    try {
+      const result = await readSnapshotCache(directory, true);
+      expect(result.ok && result.snapshots.map(item => item.accountId)).toEqual(["a", "a", "a"]);
+    } finally { clock.mockRestore(); }
+  }
 });
 
 it("survives a real 2.1.14 Claude merge", async ({ skip }) => {
@@ -62,29 +79,61 @@ it("survives a real 2.1.14 Claude merge", async ({ skip }) => {
   expect(load("./types.js").PROVIDER_CODES).toEqual(fixture.legacy);
   expect(load("./normalizer.js").normalizeMeter(fixture.row)).toBeNull();
   expect(row).toEqual(fixture.row);
-  await mergeSnapshotCache([row], directory, now);
+  const extraRows = PROVIDER_CODES.filter(code => !LEGACY_PROVIDER_CODES.includes(code))
+    .map(provider => ({ ...row, provider }));
+  expect(extraRows.map(item => item.provider)).toEqual(["HERMES","COMMANDCODE","COPILOT","AMP","KIRO","CRUSH"]);
+  for (const item of extraRows) expect(load("./normalizer.js").normalizeMeter(item)).toBeNull();
+  await mergeSnapshotCache(extraRows, directory, now);
   await load("./cache.js").mergeSnapshotCache([snapshot()], directory, now);
-  expect(await readSnapshotCache(directory)).toMatchObject({ ok: true, snapshots: [snapshot(), row] });
+  const merged = await readSnapshotCache(directory, undefined, [], now);
+  expect(merged).toMatchObject({ ok: true, snapshots: expect.arrayContaining([snapshot(), ...extraRows]) });
+  expect(merged.ok && merged.snapshots).toHaveLength(extraRows.length + 1);
   expect((await read(main)).snapshots).toEqual([snapshot()]);
-  expect((await read(extra)).snapshots).toEqual([row]);
+  expect((await read(extra)).snapshots).toHaveLength(extraRows.length);
+  expect((await read(extra)).snapshots).toEqual(expect.arrayContaining(extraRows));
 }, 15000);
+
+it("resolves saved ids, pauses and removes just the matching tool login", async () => {
+  const file = path.join(directory, "connections.json");
+  const removals = path.join(directory, "removed-accounts.json");
+  for (const provider of PROVIDER_CODES.filter(code => !LEGACY_PROVIDER_CODES.includes(code))) {
+    const work = opaqueAccountId(provider, "work");
+    const home = opaqueAccountId(provider, "home");
+    const saved = { id: "saved", provider_id: provider.toLowerCase(), resolved_account_id: work };
+    const accounts = (record: typeof saved & { pause_reason?: string }) =>
+      writeFile(file, JSON.stringify({ version: 4, connections: [record] }));
+    const current = { ...row, provider, accountId: work };
+    const other = { ...current, accountId: home };
+    const previous = { ...current, accountId: saved.id, value: 18, observedAt: new Date(now - 1000).toISOString() };
+    await writeSnapshotCache([previous, current, other], directory);
+    await accounts(saved);
+    const visible = await readSnapshotCache(directory, undefined, [], now);
+    expect(visible).toMatchObject({ ok: true, snapshots: expect.arrayContaining([current, other]) });
+    expect(visible.ok && visible.snapshots).toHaveLength(2);
+    await accounts({ ...saved, pause_reason: "paused_by_user" });
+    expect(await readSnapshotCache(directory, undefined, [], now)).toMatchObject({ ok: true, snapshots: [other] });
+    await accounts(saved);
+    await writeFile(removals, JSON.stringify({ [provider]: { [work]: now } }));
+    expect(await readSnapshotCache(directory, undefined, [], now)).toMatchObject({ ok: true, snapshots: [other] });
+  }
+});
 
 it("keeps opaque data private and intact through drift, recovery and retention", async () => {
   const { opaque, hidden } = fixture;
   const malformed = [null, { ...opaque, meter: "../" }, { ...opaque, observedAt: "never" },
     { ...opaque, future: "x".repeat(20_000) }];
   await writeFile(extra, JSON.stringify({ version: 3, snapshots: [row, opaque, ...malformed], suppressions: [hidden] }));
-  expect(await readSnapshotCache(directory)).toMatchObject({ ok: true, snapshots: [row], suppressions: [] });
+  expect(await readSnapshotCache(directory, undefined, [], now)).toMatchObject({ ok: true, snapshots: [row], suppressions: [] });
   const identity = { provider: row.provider, accountId: "a", observedAt: row.observedAt };
   await applyCollectionReportToCache({ ok: false, ...identity, reason: "drift" }, directory);
   expect((await read(extra)).snapshots).toEqual([opaque]);
   expect((await read(extra)).suppressions).toContainEqual(hidden);
   await mergeSnapshotCache([snapshot(), row], directory, now);
-  expect(await readSnapshotCache(directory)).toMatchObject({ snapshots: [snapshot()], suppressed: 1 });
+  expect(await readSnapshotCache(directory, undefined, [], now)).toMatchObject({ snapshots: [snapshot()], suppressed: 1 });
   const later = { ...row, observedAt: new Date(now + 1).toISOString() };
   await mergeAcquiredSnapshots({ ok: true, ...identity, observedAt: later.observedAt, snapshots: [later] }, directory);
   expect((await read(extra)).suppressions).toEqual([hidden]);
-  expect(await readSnapshotCache(directory)).toMatchObject({ snapshots: [snapshot(), later] });
+  expect(await readSnapshotCache(directory, undefined, [], now)).toMatchObject({ snapshots: [snapshot(), later] });
   expect(await pruneSnapshotCache(directory, now + 8 * 86400000)).toBe(3);
   expect((await read(extra)).snapshots).toEqual([]);
   expect((await read(extra)).suppressions).toEqual([hidden]);
@@ -101,7 +150,7 @@ it.each([true, false])("isolates missing, corrupt and unreadable files, extra fa
       await rm(bad);
       await mkdir(bad);
     }
-    expect(await readSnapshotCache(directory)).toMatchObject({ snapshots: [kept] });
+    expect(await readSnapshotCache(directory, undefined, [], now)).toMatchObject({ snapshots: [kept] });
     expect(await readCacheState(directory)).toMatchObject({ state: { snapshots: [kept] } });
   }
   await mergeSnapshotCache([{ ...kept, value: 32 }], directory, now);
@@ -134,7 +183,7 @@ it("repairs an empty main cache after an authoritative Claude poll", async () =>
   const session = snapshot({ accountId: "a", provenance: { sourceKind: "remote_api", observedVia: "remote_http" } });
   await persistAcquiredReport({ ok: true, provider: "CLAUDE", accountId: "a",
     observedAt: session.observedAt, snapshots: [session] }, directory);
-  expect(await readSnapshotCache(directory)).toMatchObject({ ok: true, snapshots: [session] });
+  expect(await readSnapshotCache(directory, undefined, [], now)).toMatchObject({ ok: true, snapshots: [session] });
   expect((await read(main)).snapshots).toEqual([]);
 });
 
@@ -149,7 +198,7 @@ it("skips each unchanged file and never creates an unused extra file", async () 
   await writeSnapshotCache([snapshot(), row], directory);
   expect((await stat(extra)).mtimeMs).toBe(1000000);
   await writeSnapshotCache([], directory);
-  expect(await readSnapshotCache(directory)).toMatchObject({ snapshots: [] });
+  expect(await readSnapshotCache(directory, undefined, [], now)).toMatchObject({ snapshots: [] });
   await expect(stat(extra)).rejects.toMatchObject({ code: "ENOENT" });
 });
 
@@ -171,15 +220,15 @@ it("holds a full file beside another, and distrusts only the damaged suppression
   await mergeSnapshotCache([...full, row], directory, now);
   expect((await read(main)).snapshots).toHaveLength(MAX_CACHE_ENTRIES);
   expect((await read(extra)).snapshots).toEqual([row]);
-  const cached = await readSnapshotCache(directory);
+  const cached = await readSnapshotCache(directory, undefined, [], now);
   const visible = cached.ok ? cached.snapshots : [];
   expect(mergeSnapshots(visible, [snapshot({ accountId: "a0" })])).toHaveLength(MAX_CACHE_ENTRIES + 1);
   expect(mergeSnapshots(visible, [], 3)).toHaveLength(3);
   await writeFile(main, JSON.stringify({ snapshots: full, suppressions: [{ provider: "CODEX" }] }));
-  expect(await readSnapshotCache(directory)).toMatchObject({ snapshots: [row], suppressed: full.length });
+  expect(await readSnapshotCache(directory, undefined, [], now)).toMatchObject({ snapshots: [row], suppressed: full.length });
   await writeFile(main, JSON.stringify({ snapshots: full }));
   await writeFile(extra, JSON.stringify({ snapshots: [row], suppressions: "invalid" }));
-  expect(await readSnapshotCache(directory)).toMatchObject({ snapshots: full, suppressed: 1 });
+  expect(await readSnapshotCache(directory, undefined, [], now)).toMatchObject({ snapshots: full, suppressed: 1 });
 });
 
 it("moves opaque entries from main without losing them when another row expires", async () => {
@@ -194,11 +243,21 @@ it("moves opaque entries from main without losing them when another row expires"
   await expect(stat(extra)).rejects.toMatchObject({ code: "ENOENT" });
 });
 
+it("recognizes the desktop copy after it has applied the spec expiry during migration", async () => {
+  const before = { ...row, writer: "desktop" as const };
+  const after = { ...before, expiresAt: "2026-01-01T00:07:45.000Z" };
+  await writeFile(main, JSON.stringify({ version: 3, snapshots: [before] }));
+  await writeFile(extra, JSON.stringify({ version: 3, snapshots: [after] }));
+  expect(await readSnapshotCache(directory, undefined, [], now)).toMatchObject({ snapshots: [after] });
+  await mergeSnapshotCache([snapshot()], directory, now);
+  expect((await read(extra)).snapshots).toEqual([after]);
+});
+
 it("finishes an interrupted migration without repeating rows or suppressions", async () => {
   const copy = { version: 3, snapshots: [row, fixture.opaque], suppressions: [fixture.hidden] };
   await writeFile(main, JSON.stringify(copy));
   await writeFile(extra, JSON.stringify(copy));
-  expect(await readSnapshotCache(directory)).toMatchObject({ snapshots: [row] });
+  expect(await readSnapshotCache(directory, undefined, [], now)).toMatchObject({ snapshots: [row] });
   await mergeSnapshotCache([snapshot()], directory, now);
   expect(await read(extra)).toEqual(copy);
   expect((await read(main)).snapshots).toEqual([snapshot()]);

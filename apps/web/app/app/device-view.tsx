@@ -1,14 +1,17 @@
 "use client";
 
 import Link from "next/link";
-import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { PROVIDER_CODES, type Snapshot } from "./engine/generated/core";
-import { buildProviderAccountRows } from "./engine/generated/ui/provider-row";
+import { isLocale } from "@/i18n/locales";
+import { localePath } from "@/i18n/routing";
+import { useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
+import { PROVIDER_CODES, type Snapshot } from "./engine/generated/core/types";
+import { meterTitle, providerTitle, useProviderRows } from "./use-provider-rows";
 import { normalizeReadings } from "./engine/readings";
-import { HeaderStrip, Panel, ProviderRows, SkeletonRows, observationAgeMinutes } from "./pieces";
-import { claudeMeterOverride, meterName, type ClaudeMeterCopy } from "./language";
+import { HeaderStrip, Panel, ProviderRows, SkeletonRows, useObservationLabel } from "./pieces";
+import type { ClaudeMeterCopy } from "./language";
 import { ThemeToggle } from "@/components/theme-toggle";
-import { clearDeviceSession, readDeviceSession } from "@/lib/device-session";
+import { clearDeviceSession, DEVICE_SESSION_KEY, deviceSessionUsable, readDeviceSession, writeDeviceSession } from "@/lib/device-session";
+import { readStoredBars, writeStoredBars } from "@/lib/phone-bars";
 import {
   amountRows,
   formatAmount,
@@ -17,7 +20,7 @@ import {
   type MeterRow,
 } from "@/lib/device-snapshots";
 import { readDeviceSnapshots } from "@/lib/pro-device";
-import { useTranslations } from "next-intl";
+import { useLocale, useTranslations } from "next-intl";
 import { visibleQuotaSnapshots } from "./live-usage";
 import { useClaudeMeterCopy } from "./use-claude-meter-copy";
 
@@ -47,14 +50,15 @@ const ENGINE_PROVIDERS: readonly string[] = PROVIDER_CODES;
 const REFRESH_MILLISECONDS = 60_000;
 
 function MoneyRow({ row, locale, claudeMeterCopy }: { row: MeterRow; locale: string; claudeMeterCopy: ClaudeMeterCopy }) {
+  const t = useTranslations("hub");
   const amount = formatAmount(row, locale);
   return (
     <div className="ol-device-money-row">
       <span className="ol-device-money-name">
-        {row.provider} {meterName(row.code, row.provider, claudeMeterCopy)}
+        {providerTitle(row.provider, t)} {meterTitle(row.code, row.provider, claudeMeterCopy, t)}
       </span>
       <span className="ol-device-money-value" data-state={row.stale ? "stale" : "fresh"}>
-        {amount ?? "unknown"}
+        {amount ?? t("cloud.status.unknown")}
       </span>
     </div>
   );
@@ -70,18 +74,20 @@ function Notice({ title, children }: { title: string; children: ReactNode }) {
 }
 
 export function DeviceView({ lockup }: { lockup: ReactNode }) {
-  const [state, setState] = useState<ViewState>("loading");
-  const [snapshots, setSnapshots] = useState<readonly Snapshot[]>([]);
+  const [snapshots, setSnapshots] = useState<readonly Snapshot[]>(() => {
+    const session = readDeviceSession();
+    if (!deviceSessionUsable(session)) return [];
+    const rows = meterRowsOf(readStoredBars(session?.barsId));
+    return normalizeReadings(rows.map(snapshotFromMeterRow).filter(row => row !== null)).snapshots;
+  });
+  const [state, setState] = useState<ViewState>(snapshots.length ? "ready" : "loading");
   const [money, setMoney] = useState<readonly MeterRow[]>([]);
-  const [now, setNow] = useState<string | null>(null);
+  const [now, setNow] = useState(() => new Date().toISOString());
   const [busy, setBusy] = useState(false);
-  const locale = useRef("en");
+  const locale = useLocale();
   const readingsT = useTranslations("hub");
+  const updatedLabel = useObservationLabel(now);
   const claudeMeterCopy = useClaudeMeterCopy();
-
-  useEffect(() => {
-    locale.current = navigator.language || "en";
-  }, []);
 
   const read = useCallback(() => {
     const session = readDeviceSession();
@@ -92,15 +98,22 @@ export function DeviceView({ lockup }: { lockup: ReactNode }) {
     setBusy(true);
     void readDeviceSnapshots(session.token).then((response) => {
       setBusy(false);
+      if (readDeviceSession()?.token !== session.token) return;
       if (response.status === 401 || response.status === 403) {
         clearDeviceSession();
+        setSnapshots([]);
+        setMoney([]);
         setState("unpaired");
         return;
       }
       if (response.status !== 200) {
-        setState("unavailable");
+        setState(previous => previous === "ready" ? previous : "unavailable");
         return;
       }
+      // Old installs have no display identity until a successful read.
+      const barsId = session.barsId ?? "device:" + crypto.randomUUID();
+      if (!session.barsId) writeDeviceSession({ ...session, barsId });
+      if (readDeviceSession()?.barsId === barsId) writeStoredBars(barsId, response.body);
       const rows = meterRowsOf(response.body);
       const raw = rows.map(snapshotFromMeterRow).filter((row) => row !== null);
       setSnapshots(normalizeReadings(raw).snapshots);
@@ -112,35 +125,33 @@ export function DeviceView({ lockup }: { lockup: ReactNode }) {
 
   useEffect(() => {
     read();
+    const changed = (event: StorageEvent) => {
+      if (event.key !== null && event.key !== DEVICE_SESSION_KEY) return;
+      setSnapshots([]);
+      setMoney([]);
+      setState("loading");
+      read();
+    };
+    const clock = window.setInterval(() => setNow(new Date().toISOString()), 10_000);
     const timer = window.setInterval(read, REFRESH_MILLISECONDS);
     window.addEventListener("focus", read);
+    window.addEventListener("storage", changed);
     return () => {
+      window.clearInterval(clock);
       window.clearInterval(timer);
       window.removeEventListener("focus", read);
+      window.removeEventListener("storage", changed);
     };
   }, [read]);
 
   const shown = useMemo(
-    () => now === null
-      ? []
-      : visibleQuotaSnapshots(snapshots, now, (count) => readingsT("accountFallback", { count })),
+    () => visibleQuotaSnapshots(snapshots, now, (count) => readingsT("accountFallback", { count })),
     [snapshots, now, readingsT],
   );
 
-  const rows = useMemo(
-    () => (now === null ? [] : buildProviderAccountRows(shown, now, [], {
-      accountLabel: (_accountId, count) => readingsT("accountFallback", { count }),
-      meterLabel: (code, provider) => claudeMeterOverride(code, provider, claudeMeterCopy),
-      updatedLabel: (observedAt) => {
-        const age = observationAgeMinutes(observedAt, now);
-        if (age === null || age < 5) return null;
-        if (age < 60) return readingsT("updatedMinutes", { count: age });
-        if (age < 1_440) return readingsT("updatedHours", { count: Math.floor(age / 60) });
-        return readingsT("updatedDays", { count: Math.floor(age / 1_440) });
-      },
-    })),
-    [shown, now, readingsT, claudeMeterCopy],
-  );
+  const rows = useProviderRows(shown, now, claudeMeterCopy, {
+    updatedLabel,
+  });
 
   return (
     <div className="ol-dashboard">
@@ -155,23 +166,15 @@ export function DeviceView({ lockup }: { lockup: ReactNode }) {
       {state === "loading" && <SkeletonRows />}
 
       {state === "unpaired" && (
-        <Notice title="Unpaired. Scan again to pair.">
-          <p>
-            This phone no longer holds a grant, so nothing is being read. Generate a fresh code on
-            the desktop application and scan it again.
-          </p>
-          <p>
-            <Link href="/en/docs">Read how pairing works</Link>
-          </p>
+        <Notice title={readingsT("pairPage.revoked.title")}>
+          <p>{readingsT("pairPage.revoked.body")}</p>
+          <p><Link href={localePath(isLocale(locale) ? locale : "en", "/docs")}>{readingsT("device.help")}</Link></p>
         </Notice>
       )}
 
       {state === "unavailable" && (
-        <Notice title="The service did not answer">
-          <p>
-            Your pairing is intact and nothing changed. This phone will try again on its own, or you
-            can pull the page to reload it.
-          </p>
+        <Notice title={readingsT("pairPage.offline.title")}>
+          <p>{readingsT("pairPage.offline.body")}</p>
         </Notice>
       )}
 
@@ -185,22 +188,19 @@ export function DeviceView({ lockup }: { lockup: ReactNode }) {
             />
             {money.length > 0 && (
               <Panel
-                title="Spend and balance"
-                description="Money the account reports, kept apart from the percentage windows."
+                title={readingsT("device.money")}
+                description={readingsT("device.moneyDetail")}
               >
                 <div className="ol-device-money">
                   {money.map((row) => (
-                    <MoneyRow key={`${row.provider}:${row.accountId}:${row.code}`} row={row} locale={locale.current} claudeMeterCopy={claudeMeterCopy} />
+                    <MoneyRow key={`${row.provider}:${row.accountId}:${row.code}`} row={row} locale={locale} claudeMeterCopy={claudeMeterCopy} />
                   ))}
                 </div>
               </Panel>
             )}
             {shown.length === 0 && money.length === 0 && (
-              <Notice title="Nothing has synced yet">
-                <p>
-                  This account has no reading to show on a phone. Open OpenLimiter on the computer
-                  that holds your providers and let it sync once.
-                </p>
+              <Notice title={readingsT("device.empty")}>
+                <p>{readingsT("pairPage.bars.empty")}</p>
               </Notice>
             )}
           </div>

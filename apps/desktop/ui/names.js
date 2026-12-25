@@ -8,6 +8,7 @@
  * the answer: an unfamiliar code is read out of its own parts instead.
  */
 import { PROVIDER_SPECS } from "./provider-specs.generated.js";
+import { floorFixed } from "../../../packages/core/dist/format.js";
 import catalog from "./readings.en.json" with { type: "json" };
 import {
   providerMeterLabel,
@@ -21,6 +22,15 @@ export const READINGS_COPY = Object.freeze(catalog);
 /** One sentence from the catalog with its values filled in. */
 export function say(key, values = {}) {
   return (READINGS_COPY[key] ?? "").replace(/\{(\w+)\}/gu, (_, name) => String(values[name] ?? ""));
+}
+
+export const money = (amount, currency) =>
+  new Intl.NumberFormat("en-US", { style: "currency", currency }).format(floorFixed(amount, 2));
+
+export function balanceText(row) {
+  return row.kind === "money_balance" && typeof row.currency === "string"
+    ? money(row.value, row.currency)
+    : say("creditsBalance", { value: floorFixed(row.value, 2) });
 }
 
 /** "Updated 3 min ago" for one observation instant, at `now`. */
@@ -55,6 +65,10 @@ const SPECS = new Map(PROVIDER_SPECS.providers.flatMap((spec) => {
   return key ? [[providerCode(key), spec]] : [];
 }));
 
+export function isDirectoryProvider(code) {
+  return SPECS.get(code)?.directory != null;
+}
+
 /* Words that keep their own capitals when a code is read out. */
 const PROPER = new Map([["OAUTH", "OAuth"], ["API", "API"], ["CLI", "CLI"], ["AI", "AI"]]);
 
@@ -69,13 +83,6 @@ function words(code, title) {
   }
   return out.map((part, index) => PROPER.get(part) ??
     (title || index === 0 ? part.charAt(0) + part.slice(1).toLowerCase() : part.toLowerCase())).join(" ");
-}
-
-/** How a provider is read: "automatic" (its own sign in on this computer),
-    "key" (a key a person pasted) or "manual" (numbers a person entered). */
-export function providerAccess(value) {
-  const code = providerCode(value);
-  return SPECS.get(code)?.directory?.access ?? (code === "MANUAL" ? "manual" : "automatic");
 }
 
 /** The name the registry's directory gives a provider (the one Connections

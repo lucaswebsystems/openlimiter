@@ -133,6 +133,14 @@ fn run_provider(provider: &str) {
             ("opencode", "usage") => {
                 parse_body(ReaderId::OpencodeUsage, &body, now, "synthetic-parity")
             }
+            ("hermes", "usage") => parse_body(ReaderId::HermesAccount, &body, now, "synthetic-parity"),
+            ("commandcode", "usage") => {
+                parse_body(ReaderId::CommandcodeCredits, &body, now, "synthetic-parity")
+            }
+            ("copilot", "usage") => parse_body(ReaderId::CopilotUser, &body, now, "synthetic-parity"),
+            ("amp", "usage") => parse_body(ReaderId::AmpBalance, &body, now, "synthetic-parity"),
+            ("kiro", "usage") => parse_body(ReaderId::KiroUsageLimits, &body, now, "synthetic-parity"),
+            ("crush", "usage") => parse_body(ReaderId::CrushCredits, &body, now, "synthetic-parity"),
             ("openrouter", "credits") => {
                 parse_body(ReaderId::OpenrouterCredits, &body, now, "synthetic-parity")
             }
@@ -208,4 +216,34 @@ fn cursor_shared_corpus() {
 #[test]
 fn opencode_shared_corpus() {
     run_provider("opencode");
+}
+
+#[test]
+fn hermes_shared_corpus() {
+    run_provider("hermes");
+}
+
+#[test]
+fn commandcode_shared_corpus() {
+    run_provider("commandcode");
+}
+
+#[test]
+fn copilot_shared_corpus() {
+    run_provider("copilot");
+}
+
+#[test]
+fn amp_shared_corpus() {
+    run_provider("amp");
+}
+
+#[test]
+fn kiro_shared_corpus() {
+    run_provider("kiro");
+}
+
+#[test]
+fn crush_shared_corpus() {
+    run_provider("crush");
 }

@@ -15,6 +15,10 @@ mod credentials;
 mod fsx;
 #[path = "../src/opencode_login.rs"]
 mod opencode_login;
+#[path = "../src/strict_json.rs"]
+mod strict_json;
+#[path = "../src/tool_logins.rs"]
+mod tool_logins;
 #[path = "../src/native_readers.rs"]
 mod native_readers;
 #[path = "../src/native_snapshot.rs"]
@@ -23,6 +27,8 @@ mod native_snapshot;
 mod native_time;
 #[path = "../src/net.rs"]
 mod net;
+#[path = "../src/notice.rs"]
+mod notice;
 #[path = "../src/poll_identity.rs"]
 mod poll_identity;
 #[path = "../src/provider_detection.rs"]

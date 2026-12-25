@@ -225,9 +225,25 @@ const roots: string[] = [];
 afterEach(async () => { for (const root of roots.splice(0)) await rm(root, { recursive: true, force: true }); });
 
 describe("terminal visibility persistence", () => {
+  it("hides OAuth Apps independently of the weekly meter", async () => {
+    const root = await mkdtemp(path.join(tmpdir(), "visibility-")); roots.push(root);
+    const weekly = row({ meter: "SEVEN_DAY", value: 21, window: { kind: "rolling", durationSeconds: 604_800 } });
+    const rows = [weekly, { ...weekly, meter: "SEVEN_DAY_OAUTH_APPS", value: 47 }];
+    expect((await terminalHide(["oauth-apps"], { stateDirectory: root, homeDirectory: root, platform: process.platform })).ok).toBe(true);
+    const saved = await readConfig(root);
+    if (!saved.ok) throw new Error("config unavailable");
+    for (const bars of [true, false]) {
+      const shown = render(rows, { config: { ...DEFAULT_STATUSLINE, bars } });
+      expect.soft(shown).toContain("oauth7d");
+      const hidden = render(rows, { config: { ...saved.config.statusline, bars } });
+      expect(hidden).toContain("21%");
+      expect(hidden).not.toContain("47%");
+    }
+  });
+
   it("round trips mixed toggles without changing automatic discovery or other configuration", async () => {
     const root = await mkdtemp(path.join(tmpdir(), "openlimiter-visibility-")); roots.push(root);
-    const context = { stateDirectory: root, homeDirectory: root, platform: "win32" as const, detectedProviders: [] };
+    const context = { stateDirectory: root, homeDirectory: root, platform: "win32" as const };
     expect((await terminalHide(["MODEL", "effort", "dir", "ctx", "style", "7d", "ag"], context)).ok).toBe(true);
     expect((await terminalShow(["cx", "5h"], context)).ok).toBe(true);
     const saved = await readConfig(root);

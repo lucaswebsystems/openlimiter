@@ -11,6 +11,12 @@ export const PROVIDER_CODES = [
   "GROK",
   "KIMI",
   "CURSOR",
+  "HERMES",
+  "COMMANDCODE",
+  "COPILOT",
+  "AMP",
+  "KIRO",
+  "CRUSH",
   "MANUAL"
 ] as const;
 

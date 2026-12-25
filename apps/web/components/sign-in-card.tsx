@@ -1,18 +1,22 @@
 "use client";
 
-import type { SupabaseClient } from "@supabase/supabase-js";
+import type { SupabaseClient } from "@/lib/account-sdk";
 import { useTranslations } from "next-intl";
 import { useEffect, useId, useRef, useState, type FormEvent, type ReactNode } from "react";
-import { authRedirectUrl } from "@/lib/pro";
+import { rejectedSignInLinks, rememberSentAddress, sentAddress } from "@/lib/account-storage";
+import { clearIntent, rememberIntent, type ReturnIntent } from "@/lib/pending-intent";
 import {
+  CODE_LENGTH,
   EMAIL_FALLBACK_PROVIDERS,
   OAUTH_PROVIDERS,
   PROVIDER_SCOPES,
-  emailFailureReason,
+  codeDigits,
+  codeRefusal,
+  emailRefusal,
   probeAuthorize,
   providerName,
-  providerOffKey,
   startOAuth,
+  type AuthRefusal,
   type OAuthProvider,
   type SignInState,
 } from "@/lib/sign-in";
@@ -49,11 +53,18 @@ const PROVIDER_LABEL_KEYS: Record<OAuthProvider, string> = {
  * else, so the two cannot drift apart. It is the one composition the desktop
  * sheet and the desktop first run step draw as well: a centred head with the
  * lockup, the title and one lead sentence, the two provider buttons with
- * their marks leading, a rule reading "or", and the email link kept behind a
+ * their marks leading, a rule reading "or", and the email kept behind a
  * link until somebody wants it. Only the title's size changes from host to
- * host. Every state the card can be in has a shape: opening a provider, a
- * link on its way, a link sent, a provider the service has switched off, and
- * a plain failure.
+ * host. Every state the card can be in has a shape: opening a provider, an
+ * email on its way, the code from that email, a provider the service has
+ * switched off, and a plain failure.
+ *
+ * A CODE AND NO LINK
+ * ------------------
+ * A link signs in only the browser that asked for it, and an installed app on
+ * an iPhone shares nothing with the browser its mail opens. A code works
+ * wherever it is typed, so the email carries nothing else (`CODE_EMAIL` in
+ * lib/sign-in.ts) and once it is out the card holds nothing but its field.
  *
  * THE SWITCH IS NOT THE CARD'S TO KEEP
  * ------------------------------------
@@ -73,11 +84,12 @@ const PROVIDER_LABEL_KEYS: Record<OAuthProvider, string> = {
  * the exchange after the redirect looks for it in that same store. Moving the
  * store in between strands the verifier and the sign in fails on return with
  * nothing on screen to explain it, so the switch is unavailable from the first
- * press until the browser has left, and stays unavailable once a link is on
- * its way to an address.
+ * press until the browser has left, and it is gone from the card for as long
+ * as the card waits for a code. A code needs no verifier, but its session
+ * lands in that same store, so the answer has to be final by then too.
  *
  * The card never asks for a password. The web signs in with a provider or
- * with a single use link, and the privacy page says so.
+ * with a single use code, and the privacy page says so.
  *
  * WHAT IT DOES NOT DO
  * -------------------
@@ -91,51 +103,68 @@ const PROVIDER_LABEL_KEYS: Record<OAuthProvider, string> = {
  */
 export function SignInCard({
   client,
+  children,
   heading = "h1",
   keepSignedIn,
   onKeepSignedInChange,
+  returnTo,
+  account,
 }: {
-  client: SupabaseClient;
+  client: SupabaseClient | (() => Promise<SupabaseClient>);
+  children?: ReactNode;
   /** The dashboard has no other heading, the portal already carries one. */
   heading?: "h1" | "h2";
   /** On by default. The host owns it because the host builds the client. */
   keepSignedIn: boolean;
   /** Answers whether the move happened. A false leaves the switch where it was. */
   onKeepSignedInChange: (next: boolean) => Promise<boolean>;
+  /** Where a provider brings the person back to, for a page that is not a callback address. */
+  returnTo?: ReturnIntent;
+  /** Who has to come back, when only the same person may carry on there. */
+  account?: { id: string; email?: string };
 }) {
   const t = useTranslations("signIn");
   const formId = useId();
-  const emailField = useRef<HTMLInputElement>(null);
-  const emailForm = useRef<HTMLFormElement>(null);
+  const field = useRef<HTMLInputElement>(null);
+  const form = useRef<HTMLFormElement>(null);
   const [state, setState] = useState<SignInState>({ kind: "idle" });
-  const [emailOpen, setEmailOpen] = useState(false);
-  const [email, setEmail] = useState("");
-  const [switching, setSwitching] = useState(false);
+  const [retryLink] = useState(() => typeof client !== "function" && rejectedSignInLinks.has(client));
+  const [emailOpen, setEmailOpen] = useState(retryLink);
+  const [email, setEmail] = useState(() => sentAddress() ?? account?.email ?? "");
+  /* The address the card is waiting for a code from. */
+  const [sentTo, setSentTo] = useState(() => (retryLink ? null : sentAddress()));
+  const [code, setCode] = useState("");
+  /* The last code the service was asked about. It is never asked twice about one it judged. */
+  const asked = useRef("");
+  const [switching, setSwitching] = useState<boolean | null>(null);
   const [switchFailed, setSwitchFailed] = useState(false);
-  const busy = state.kind === "working";
-  /* A verifier is in play from the first press until the browser has gone, and
-     from a sent link until it is opened. The switch may not move under it. */
-  const authInFlight = busy || state.kind === "sent";
+  const busy = state.kind === "working" || switching !== null;
   const Heading = heading;
 
   /* The field takes focus when it appears, and only then: a field that grabs
      focus on mount would steal it from the provider buttons above it. The
-     whole form is then brought into view, so the control that sends the link
-     is never left under the fold while the field it belongs to has focus. */
+     whole form is then brought into view, so the control that sends it is
+     never left under the fold while the field it belongs to has focus. */
   useEffect(() => {
-    if (!emailOpen) return;
-    emailField.current?.focus({ preventScroll: true });
-    emailForm.current?.scrollIntoView({ block: "nearest" });
-  }, [emailOpen]);
+    if (!emailOpen && sentTo === null) return;
+    field.current?.focus({ preventScroll: true });
+    form.current?.scrollIntoView({ block: "nearest" });
+  }, [emailOpen, sentTo]);
+
+  /* A pressed button locks and drops the focus. Whatever the answer was, the code is typed next. */
+  useEffect(() => {
+    if (sentTo !== null && state.kind !== "working") field.current?.focus({ preventScroll: true });
+  }, [sentTo, state]);
 
   async function continueWith(provider: OAuthProvider) {
     setState({ kind: "working", via: provider });
+    if (returnTo) rememberIntent(returnTo, account?.id);
     const outcome = await startOAuth(provider, {
       authorizeUrl: async () => {
-        const { data, error } = await client.auth.signInWithOAuth({
+        const account = typeof client === "function" ? await client() : client;
+        const { data, error } = await account.auth.signInWithOAuth({
           provider,
           options: {
-            redirectTo: authRedirectUrl(),
             skipBrowserRedirect: true,
             scopes: PROVIDER_SCOPES[provider],
           },
@@ -150,21 +179,53 @@ export function SignInCard({
     if (!outcome.ok) setState({ kind: "error", reason: outcome.reason, provider });
   }
 
-  async function sendLink(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault();
-    const address = email.trim();
+  /* A request that throws never reached the service, and is not a card left on Sending for good. */
+  async function ask(request: (auth: SupabaseClient["auth"]) => Promise<{ error: AuthRefusal | null }>) {
+    return (typeof client === "function" ? client() : Promise.resolve(client))
+      .then(({ auth }) => request(auth))
+      .then(({ error }) => error, (thrown: unknown): AuthRefusal => ({ message: String(thrown), status: 0 }));
+  }
+
+  async function sendEmail(address: string) {
     if (address === "") return;
     setState({ kind: "working", via: "email" });
-    /* A request that throws is a link that did not go out, not a card left on
-       Sending for good. */
-    const error = await client.auth
-      .signInWithOtp({ email: address, options: { emailRedirectTo: authRedirectUrl() } })
-      .then(({ error: refused }) => refused, (thrown: unknown) => ({ message: String(thrown) }));
+    if (returnTo) rememberIntent(returnTo, account?.id);
+    const error = await ask((auth) => auth.signInWithOtp({ email: address }));
+    const refused = error === null ? null : emailRefusal(error);
+    if (refused === null || (refused.reason === "wait" && sentTo === null)) {
+      /* Too soon for another email means the last one is out, so its code has a field as well. */
+      rememberSentAddress(address);
+      setSentTo(address);
+      setCode("");
+      asked.current = "";
+    }
+    if (refused !== null) setState({ kind: "error", ...refused });
+    else setState({ kind: sentTo === null ? "idle" : "resent" });
+  }
+
+  async function sendCode(typed: string) {
+    const token = codeDigits(typed);
+    /* The sixth digit sends the code, so Enter and the button may find it sent already. */
+    if (sentTo === null || busy || token.length !== CODE_LENGTH || token === asked.current) return;
+    asked.current = token;
+    setState({ kind: "working", via: "code" });
+    const error = await ask((auth) => auth.verifyOtp({ email: sentTo, token, type: "email" }));
     if (error === null) {
-      setState({ kind: "sent", email: address });
+      /* The host draws the account from here. Nobody left, so there is no way back to follow. */
+      if (returnTo) clearIntent();
       return;
     }
-    setState({ kind: "error", reason: emailFailureReason(error.message) });
+    const reason = codeRefusal(error);
+    if (reason === "codeWrong") setCode("");
+    else asked.current = "";
+    setState({ kind: "error", reason });
+  }
+
+  function changeAddress() {
+    rememberSentAddress(null);
+    setSentTo(null);
+    setEmailOpen(true);
+    setState({ kind: "idle" });
   }
 
   function providerButton(provider: OAuthProvider, tone: "primary" | "ghost") {
@@ -183,64 +244,130 @@ export function SignInCard({
     );
   }
 
+  function quietButton(key: "sendAgain" | "otherEmail", onClick: () => void) {
+    return (
+      <Button
+        tone="quiet"
+        className="min-h-control-touch underline decoration-hairline-strong underline-offset-4 hover:decoration-heading"
+        disabled={busy}
+        onClick={onClick}
+      >
+        {t(key)}
+      </Button>
+    );
+  }
+
   return (
     <SectionPanel className="mx-auto w-full max-w-md scroll-mb-8">
       <div className="grid justify-items-center gap-3 text-center">
         <BrandLockup markClassName="h-7 w-7 flex-none text-brand" />
         <Heading className="text-xl font-medium tracking-tight text-heading">{t("title")}</Heading>
-        <p className="max-w-xs text-sm leading-relaxed text-muted">{t("lead")}</p>
+        <p className="max-w-xs text-balance text-sm leading-relaxed text-muted">{t("lead")}</p>
       </div>
 
-      <div className="mt-6 grid gap-2">
-        {OAUTH_PROVIDERS.map((provider) => providerButton(provider, provider === "github" ? "primary" : "ghost"))}
-      </div>
+      {sentTo === null && (
+        <>
+          <div className="mt-6 grid gap-2">
+            {OAUTH_PROVIDERS.map((provider) => providerButton(provider, provider === "github" ? "primary" : "ghost"))}
+          </div>
 
-      <Switch
-        className="mt-3"
-        checked={keepSignedIn}
-        disabled={authInFlight || switching}
-        onChange={(next) => {
-          setSwitchFailed(false);
-          setSwitching(true);
-          void onKeepSignedInChange(next).then(
-            (moved) => {
-              setSwitching(false);
-              setSwitchFailed(!moved);
-            },
-            () => {
-              setSwitching(false);
-              setSwitchFailed(true);
-            },
-          );
-        }}
-        label={t("keepSignedIn")}
-      />
-      {switchFailed && (
-        <p
-          role="status"
-          aria-live="polite"
-          className="mt-1 rounded-lg border border-transparent bg-band-red-subtle px-3 py-2 text-sm leading-relaxed text-band-red-label"
-        >
-          {t("keepSignedInFailed")}
-        </p>
+          <Switch
+            className="mt-3"
+            checked={switching ?? keepSignedIn}
+            disabled={busy}
+            onChange={(next) => {
+              setSwitchFailed(false);
+              setSwitching(next);
+              void onKeepSignedInChange(next).then(
+                (moved) => {
+                  setSwitching(null);
+                  setSwitchFailed(!moved);
+                },
+                () => {
+                  setSwitching(null);
+                  setSwitchFailed(true);
+                },
+              );
+            }}
+            label={t("keepSignedIn")}
+          />
+          {switchFailed && (
+            <p
+              role="status"
+              aria-live="polite"
+              className="mt-1 rounded-lg border border-transparent bg-band-red-subtle px-3 py-2 text-sm leading-relaxed text-band-red-label"
+            >
+              {t("keepSignedInFailed")}
+            </p>
+          )}
+
+          <div
+            aria-hidden="true"
+            className="my-4 flex items-center gap-3 text-2xs font-medium uppercase tracking-wider text-muted"
+          >
+            <span className="h-px flex-1 bg-hairline" />
+            {t("or")}
+            <span className="h-px flex-1 bg-hairline" />
+          </div>
+        </>
       )}
 
-      <div
-        aria-hidden="true"
-        className="my-4 flex items-center gap-3 text-2xs font-medium uppercase tracking-wider text-muted"
-      >
-        <span className="h-px flex-1 bg-hairline" />
-        {t("or")}
-        <span className="h-px flex-1 bg-hairline" />
-      </div>
-
-      {emailOpen ? (
-        <form ref={emailForm} id={formId} onSubmit={sendLink} className="grid scroll-mb-8 gap-2">
+      {sentTo !== null ? (
+        <form
+          ref={form}
+          key="code"
+          onSubmit={(event: FormEvent) => {
+            event.preventDefault();
+            void sendCode(code);
+          }}
+          className="mt-6 grid scroll-mb-8 gap-2 text-center"
+          data-ol-defer-reload={code ? "" : undefined}
+        >
+          <p id={`${formId}-sent`} className="mb-2 text-sm leading-relaxed text-body [overflow-wrap:anywhere]">
+            {t("sent", { email: sentTo })}
+          </p>
+          <label htmlFor={`${formId}-code`} className="text-sm font-medium text-heading">
+            {t("codeLabel")}
+          </label>
+          <input
+            ref={field}
+            id={`${formId}-code`}
+            type="text"
+            inputMode="numeric"
+            autoComplete="one-time-code"
+            required
+            readOnly={busy}
+            aria-describedby={`${formId}-sent`}
+            aria-invalid={state.kind === "error" && state.reason === "codeWrong"}
+            value={code}
+            onChange={(event) => {
+              setCode(event.target.value);
+              void sendCode(event.target.value);
+            }}
+            className="focus-ring min-h-control-touch w-full rounded-lg border border-control-border bg-canvas px-4 py-2 text-center font-mono text-2xl tracking-widest text-heading"
+          />
+          <Button type="submit" tone="primary" className="min-h-control-touch w-full" disabled={busy || codeDigits(code).length !== CODE_LENGTH}>
+            {t("codeSubmit")}
+          </Button>
+        </form>
+      ) : emailOpen ? (
+        <form
+          ref={form}
+          key="email"
+          id={formId}
+          onSubmit={(event: FormEvent) => {
+            event.preventDefault();
+            void sendEmail(email.trim());
+          }}
+          className="grid scroll-mb-8 gap-2"
+          data-ol-defer-reload={email ? "" : undefined}
+        >
+          {retryLink && state.kind === "idle" && <p role="alert" className="text-center text-sm leading-relaxed text-heading">{t("linkFailed")}</p>}
           <label htmlFor={`${formId}-email`} className="text-sm font-medium text-heading">
             {t("emailLabel")}
           </label>
           <input
-            ref={emailField}
+            ref={field}
             id={`${formId}-email`}
             type="email"
             required
@@ -270,14 +397,22 @@ export function SignInCard({
       )}
 
       <StatusLine state={state} />
-      {/* A link that could not be sent offers the two ways in that need no
+      {/* An email that could not be sent offers the two ways in that need no
           mail, right where the failure is read rather than back at the top. */}
       {state.kind === "error" && state.reason === "emailFailed" && (
         <div className="mt-2 grid gap-2">
           {EMAIL_FALLBACK_PROVIDERS.map((provider) => providerButton(provider, "ghost"))}
         </div>
       )}
+      {sentTo !== null && (
+        <div className="mt-2 flex flex-wrap justify-center gap-x-2">
+          {quietButton("sendAgain", () => void sendEmail(sentTo))}
+          {quietButton("otherEmail", changeAddress)}
+        </div>
+      )}
 
+      {/* The host's own way in is a pairing code, one code too many beside the one just sent. */}
+      {sentTo === null && children}
       <p className="mt-5 text-center text-xs leading-relaxed text-muted">
         {t("noAccount")}{" "}
         <SiteLink
@@ -296,7 +431,7 @@ export function SignInCard({
  *
  * A live region, present from the first render so a screen reader is already
  * listening when the first sentence lands, and drawn as a tinted row rather
- * than a bare sentence: neutral while working, the accent for a link that
+ * than a bare sentence: neutral while working, the accent for a new code that
  * went out, red for a refusal.
  */
 function StatusLine({ state }: { state: SignInState }) {
@@ -305,25 +440,24 @@ function StatusLine({ state }: { state: SignInState }) {
     return <p role="status" aria-live="polite" className="sr-only" />;
   }
 
-  const tone = state.kind === "working" ? "working" : state.kind === "sent" ? "sent" : "error";
   const text =
     state.kind === "working"
       ? state.via === "email"
         ? t("sending")
-        : t("opening", { provider: providerName(state.via) })
-      : state.kind === "sent"
-        ? t("sent", { email: state.email })
+        : state.via === "code"
+          ? t("checking")
+          : t("opening", { provider: providerName(state.via) })
+      : state.kind === "resent"
+        ? t("resent")
         : state.reason === "providerOff"
-          ? t(providerOffKey(state.provider))
-          : state.reason === "emailOff"
-            ? t("emailOff")
-            : state.reason === "emailFailed"
-              ? t("emailFailed")
-              : t("failed");
+          ? t("providerOff", { provider: providerName(state.provider) })
+          : state.reason === "wait"
+            ? t("wait", { seconds: state.seconds })
+            : t(state.reason);
   const tint =
-    tone === "working"
+    state.kind === "working"
       ? "border-hairline bg-raised text-soft"
-      : tone === "sent"
+      : state.kind === "resent"
         ? "border-transparent bg-accent-subtle text-accent"
         : "border-transparent bg-band-red-subtle text-band-red-label";
 
@@ -333,7 +467,7 @@ function StatusLine({ state }: { state: SignInState }) {
       aria-live="polite"
       className={`mt-4 flex items-start gap-2 rounded-lg border px-3 py-2 text-sm leading-relaxed ${tint}`}
     >
-      {tone === "working" ? (
+      {state.kind === "working" ? (
         <span
           aria-hidden="true"
           className="mt-0.5 h-4 w-4 flex-none animate-spin rounded-full border-2 border-current border-r-transparent motion-reduce:animate-none"
@@ -343,7 +477,7 @@ function StatusLine({ state }: { state: SignInState }) {
           aria-hidden="true"
           className="mt-0.5 inline-flex h-4 w-4 flex-none items-center justify-center rounded-full border border-current text-2xs font-semibold leading-none"
         >
-          {tone === "sent" ? "✓" : "!"}
+          {state.kind === "resent" ? "✓" : "!"}
         </span>
       )}
       <span>{text}</span>

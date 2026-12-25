@@ -4,11 +4,10 @@
 import assert from "node:assert/strict";
 import { readFileSync, readdirSync } from "node:fs";
 import test from "node:test";
-import { allowed, capability, desktop, settled } from "./test-window.mjs";
-import { openHosted, keyRows, renderKeys, renderPro } from "./pro.js";
-import { initConnections } from "./dist/connections.js";
+import { allowed, capability, desktop, settled, startWindow } from "./test-window.mjs";
+import { openHosted, keyRows, OPENCODE_KEY, renderPro } from "./pro.js";
 import { codexDeviceLoginStart, FAILURE_SENTENCES } from "./backend.js";
-import { CODEX_DEVICE_LINK_FALLBACK, initFirstRun, runCodexSignIn } from "./first-run.js";
+import { CODEX_DEVICE_LINK_FALLBACK, runCodexSignIn } from "./first-run.js";
 
 const here = new URL("./", import.meta.url);
 
@@ -56,64 +55,33 @@ const portal = "https://billing.stripe.com/p/session/one";
 const device = "https://auth.openai.com/codex/device";
 const paid = () => ({ state: "active", features: ["history"] });
 
-test("Docs, legal and every Get key link pass the opener after URL normalisation", async () => {
-  const { mount, doc, press, opened } = desktop();
-  const footer = mount("footer");
-  footer.innerHTML = readFileSync(new URL("index.html", here), "utf8");
-  const keys = mount("keys");
-  renderKeys(doc, keys, keyRows(), { markFor: () => "" });
-  const opencode = mount("opencode-body");
-  initConnections({ onMetersChanged() {} });
-  await settled();
-  const links = [footer, keys, opencode].flatMap((root) => root.querySelectorAll("a"));
-  assert.equal(links.length, 11);
-  for (const link of links) {
-    const url = new URL(link.getAttribute("href")).href;
-    await press(link);
-    assert.equal(opened.at(-1), url);
-  }
-  assert.ok(opened.includes("https://console.x.ai/"));
-  assert.ok(opened.includes("https://openlimiter.com/en/docs"));
-  assert.equal(allowed("https://CONSOLE.x.ai/"), false);
-});
-
-test("Codex sign in shows a selectable code and a working device link", async () => {
-  const { mount, doc, replies, opened, press } = desktop();
-  const screen = mount("first-run");
-  const setup = doc.createElement("div");
-  setup.id = "first-run-setup";
-  const list = doc.createElement("div");
-  list.id = "first-run-providers";
-  setup.append(list);
-  screen.append(setup);
-  replies.codex_device_login_start = () => ({ sessionId: "one", verificationUrl: device, userCode: "BDXK-9QTZR" });
-  const wait = Promise.withResolvers();
-  initFirstRun({
-    platform: "other",
-    detectProviders: async () => ({ ok: true, value: { providers: [{ provider_id: "codex", state: "logged_out" }] } }),
-    codexSignIn: codexDeviceLoginStart,
-    codexSignInPoll: () => wait.promise,
-  });
-  await settled();
-  await press(list.querySelector("button"));
-  await settled();
-  try {
-    const link = list.querySelector(".first-run-command");
-    assert.equal(link.localName, "a");
-    assert.equal(link.textContent, device);
-    assert.equal(link.getAttribute("draggable"), "false", "dragging selects the address");
-    assert.equal(list.querySelector(".first-run-code").textContent, "BDXK-9QTZR");
-    await press(link);
-    assert.deepEqual(opened, [device]);
-    assert.equal(allowed(device + "/other"), false);
-    const css = readFileSync(new URL("app.css", here), "utf8");
-    for (const name of ["first-run-command", "first-run-code"]) {
-      assert.match(css, new RegExp("\\." + name + "[^{]*\\{[^}]*user-select: text", "u"));
-    }
-  } finally {
-    wait.resolve({ ok: true, value: { kind: "cancelled" } });
+test("Docs, legal and every Get key page pass the opener after URL normalisation", async (t) => {
+  const { byId, opened, doc, press } = await startWindow(t);
+  const links = byId("window").querySelectorAll("a");
+  assert.equal(links.length, 3);
+  const create = doc.createElement;
+  doc.createElement = (tag) => Object.assign(create(tag), { showModal() { this.open = true; } });
+  async function follow(link) {
+    const count = opened.length;
+    let prevented = false;
+    await link.bubble("click", { preventDefault() { prevented = true; }, stopPropagation() {} });
     await settled();
+    assert.deepEqual(opened.slice(count), [new URL(link.getAttribute("href")).href], "the window did not dispatch exactly once");
+    assert.ok(prevented, "the webview would navigate too");
   }
+  for (const link of links) await follow(link);
+  const pages = [...keyRows(), OPENCODE_KEY].map(({ url }) => new URL(url).href);
+  for (const index of pages.keys()) {
+    await press(byId("add-key"));
+    const dialog = byId("tool-flow");
+    await press(dialog.querySelectorAll(".q-flow-choice")[index]);
+    await follow(dialog.querySelector("a"));
+    await dialog.fire("close");
+  }
+  assert.deepEqual(opened.slice(links.length), pages);
+  assert.ok(pages.includes("https://console.x.ai/"));
+  assert.deepEqual(pages.filter((url) => !allowed(url)), []);
+  assert.equal(allowed("https://CONSOLE.x.ai/"), false);
 });
 
 test("one billing request survives a redraw and a change of plan", async () => {

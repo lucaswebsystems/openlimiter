@@ -1,22 +1,22 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
+import { runInNewContext } from "node:vm";
 
 import {
-  CREATING_ACCOUNT,
+  CHECKING_CODE,
+  CODE_INCOMPLETE,
+  NEW_CODE_SENT,
   REOPEN_AFTER_MILLISECONDS,
   REOPEN_FAILED,
-  REOPEN_LABEL,
-  SIGN_IN_PROVIDERS,
-  SIGN_IN_TONES,
+  SENDING_EMAIL,
   SIGNED_IN_DWELL_MILLISECONDS,
-  SIGNING_IN,
+  codeSentSentence,
   openingSentence,
   otherProvider,
   providerDisabledSentence,
   providerName,
   signInFailureSentence,
-  signInFailureTone,
   signedInSentence,
 } from "./sign-in-states.js";
 
@@ -35,7 +35,7 @@ function signInBody() {
 
 test("names every provider the way it spells itself, and never Gmail", () => {
   /* The body draws all three now, Microsoft included, in this order. */
-  assert.deepEqual([...SIGN_IN_PROVIDERS], ["github", "google", "azure"]);
+  assert.deepEqual([...app().matchAll(/continueWith\("(\w+)"\)/gu)].map((match) => match[1]), ["github", "google", "azure"]);
   assert.equal(providerName("github"), "GitHub");
   assert.equal(providerName("google"), "Google");
   assert.equal(providerName("azure"), "Microsoft");
@@ -75,21 +75,26 @@ test("every failure kind a sign in can produce has its own sentence", () => {
     "signup_disabled",
     "authentication",
     "invalid_input",
-    "email_confirmation_required",
+    "email_disabled",
+    "email_not_sent",
+    "email_too_soon",
+    "code_refused",
+    "too_many_tries",
     "network",
     "unconfigured",
   ];
-  const sentences = new Set(kinds.map((kind) => signInFailureSentence({ ok: false, kind })));
+  const sentences = new Set(kinds.map((kind) => signInFailureSentence({ ok: false, kind, seconds: 42 })));
   assert.equal(sentences.size, kinds.length, "two kinds share a sentence");
-  for (const sentence of [...sentences, REOPEN_FAILED]) {
+  const progress = [SENDING_EMAIL, CHECKING_CODE, CODE_INCOMPLETE, NEW_CODE_SENT, codeSentSentence("person@example.com")];
+  for (const sentence of [...sentences, ...progress, REOPEN_FAILED]) {
     assert.match(sentence, /\.$/u, "a sentence ends with a full stop: " + sentence);
     assert.equal(/\(\w+\)$/u.test(sentence), false, "a dialog never shows the kind in brackets");
     assert.equal(/[–—-]/u.test(sentence), false, "no dashes in copy: " + sentence);
   }
-  /* A refused password is worded for the form; a refused provider names it. */
+  /* A refused email sign in has nothing to name; a refused provider is named. */
   assert.equal(
     signInFailureSentence({ ok: false, kind: "authentication" }),
-    "That email and password were not accepted.",
+    "That sign in was not accepted. Try again.",
   );
   assert.match(signInFailureSentence({ ok: false, kind: "authentication" }, "github"), /GitHub/u);
 });
@@ -102,10 +107,6 @@ test("actionable authentication refusals use their promised sentences", () => {
   assert.equal(
     signInFailureSentence({ ok: false, kind: "oauth_rejected" }, "google"),
     "The sign in answer could not be verified. Try again.",
-  );
-  assert.equal(
-    signInFailureSentence({ ok: false, kind: "email_confirmation_required" }, "google"),
-    "Check your email to confirm the account, then sign in.",
   );
   assert.equal(
     signInFailureSentence({ ok: false, kind: "user_banned" }, "google"),
@@ -152,6 +153,30 @@ test("the account broker keeps a bounded Supabase error code for the sign in tab
   }
 });
 
+test("the wait the service asked for crosses as one number, and a refusal without one gets none", async () => {
+  const previous = globalThis.window;
+  let refusal;
+  globalThis.window = {
+    localStorage: { getItem: () => null, setItem() {} },
+    dispatchEvent() {},
+    __TAURI__: { core: { async invoke(...sent) { refusal.sent = sent; throw refusal.answer; } } },
+  };
+  try {
+    const backend = await import("./backend.js?email-code-contract");
+    refusal = { answer: { kind: "email_too_soon", seconds: 42 } };
+    const waited = await backend.accountEmailCode("person@example.com");
+    assert.deepEqual(refusal.sent, ["account_email_code", { input: { email: "person@example.com" } }]);
+    assert.equal(waited.kind, "email_too_soon");
+    assert.equal(signInFailureSentence(waited, null), "You can send a new code in 42 seconds.");
+    refusal = { answer: { kind: "code_refused", seconds: "42; drop" } };
+    const refused = await backend.accountEmailVerify("person@example.com", "012345");
+    assert.deepEqual(refusal.sent, ["account_email_verify", { input: { email: "person@example.com", code: "012345" } }]);
+    assert.equal(Object.hasOwn(refused, "seconds"), false);
+  } finally {
+    globalThis.window = previous;
+  }
+});
+
 test("an unknown kind falls back to the broker's words, then to one plain sentence", () => {
   assert.equal(
     signInFailureSentence({ ok: false, kind: "something_new", message: "The broker said so." }),
@@ -167,12 +192,6 @@ test("an unknown kind falls back to the broker's words, then to one plain senten
   );
 });
 
-test("a confirmation email is drawn as sent, everything else that fails as an error", () => {
-  assert.equal(signInFailureTone({ ok: false, kind: "email_confirmation_required" }), "sent");
-  assert.equal(signInFailureTone({ ok: false, kind: "authentication" }), "error");
-  assert.equal(signInFailureTone(null), "error");
-});
-
 test("the working and success sentences say what is happening and to whom", () => {
   assert.equal(openingSentence("github"), "Opening GitHub in your browser.");
   assert.equal(openingSentence("google"), "Opening Google in your browser.");
@@ -180,8 +199,6 @@ test("the working and success sentences say what is happening and to whom", () =
      a person reads has to know both. Without this it read "Opening  in your
      browser." with the name missing entirely. */
   assert.equal(openingSentence("azure"), "Opening Microsoft in your browser.");
-  assert.equal(SIGNING_IN, "Signing in.");
-  assert.equal(CREATING_ACCOUNT, "Creating your account.");
   assert.equal(signedInSentence("person@example.com"), "Signed in as person@example.com.");
   assert.equal(signedInSentence(""), "Signed in.");
   assert.equal(signedInSentence(undefined), "Signed in.");
@@ -189,12 +206,12 @@ test("the working and success sentences say what is happening and to whom", () =
   assert.equal(SIGNED_IN_DWELL_MILLISECONDS, 1200);
   /* A browser tab gets ten seconds before the link is offered again. */
   assert.equal(REOPEN_AFTER_MILLISECONDS, 10_000);
-  assert.equal(REOPEN_LABEL, "Open the link again");
+  assert.match(signInBody(), /id="account-oauth-reopen"[^>]*>Open the link again<\/button>/u);
 });
 
 test("every tone has a drawn shape in the stylesheet", () => {
   const sheet = css();
-  for (const tone of SIGN_IN_TONES) {
+  for (const tone of ["working", "error", "success", "sent"]) {
     const selector = ".sign-in-status[data-tone=\"" + tone + "\"]";
     assert.ok(sheet.includes(selector), "no shape for the " + tone + " tone");
   }
@@ -226,19 +243,22 @@ test("the body leads with both provider marks, GitHub first, at twenty pixels", 
   assert.match(css(), /button\.sign-in-provider \{[^}]*border-color: var\(--ol-control-border\)/u);
 });
 
-test("a provider's answer lands right under the provider buttons, the form's under the form", () => {
+test("a provider's answer lands right under the provider buttons, the email steps' under both forms", () => {
   const body = signInBody();
   const google = body.indexOf('id="account-google"');
   const status = body.indexOf('id="sign-in-status"');
   const divider = body.indexOf('class="sign-in-divider"');
   const form = body.indexOf('id="account-email-form"');
   const emailStatus = body.indexOf('id="sign-in-email-status"');
-  const formEnd = body.indexOf("</form>");
+  const formsEnd = body.lastIndexOf("</form>");
+  const choices = body.indexOf('id="account-code-choices"');
   assert.ok(google < status && status < divider, "the provider row sits between the buttons and the rule");
-  assert.ok(form < emailStatus && emailStatus < formEnd, "the form's row sits inside the form");
+  /* Outside both forms: a hidden form would take its row away from a screen
+     reader just as the step changes. */
+  assert.ok(form < formsEnd && formsEnd < emailStatus && emailStatus < choices, "one row serves both steps");
   const source = app();
   assert.match(source, /setSignInStatus\("working", working, slot\)/u);
-  assert.match(source, /signInFailureTone\(result\), signInFailureSentence\(result, provider\), slot\)/u);
+  assert.match(source, /setSignInStatus\("error", signInFailureSentence\(result, provider\), slot\)/u);
   assert.match(source, /const slot = provider === null \? "email" : "provider"/u);
 });
 
@@ -249,16 +269,13 @@ test("the email form waits behind a link and opens from that link alone", () => 
     /id="account-email-toggle"[^>]*aria-expanded="false"[^>]*aria-controls="account-email-form"/u,
   );
   assert.match(body, /<form id="account-email-form"[^>]*hidden/u);
-  assert.equal((html().match(/id="account-password"/gu) ?? []).length, 1);
-  assert.match(body, /id="account-email-create"[^>]*>Create account</u);
-  /* The desktop has no way to receive a browser link, so it does not offer one. */
-  assert.equal(body.includes("account-magic-link"), false);
+  assert.equal((html().match(/autocomplete="one-time-code"/gu) ?? []).length, 1);
+  assert.match(body, /id="account-email-send"[^>]*>Email me a code</u);
+  assert.match(body, /<form id="account-code-form"[^>]*hidden/u);
+  /* The desktop has no way to receive a browser link, so it does not offer one,
+     and its email carries none (account.rs, CODE_EMAIL). */
   assert.equal(body.includes("Email me a link"), false);
-  /* Nothing but the person's own link opens the form: not a failure, not a
-     provider's answer, nothing. */
-  const source = app();
-  assert.equal((source.match(/showEmailForm\(true\)/gu) ?? []).length, 1);
-  assert.match(source, /signInToggle\?\.addEventListener\("click", \(\) => showEmailForm\(true\)\)/u);
+  assert.match(body, /id="account-code"[^>]*aria-describedby="account-code-sent"/u);
   /* The link is underlined on the strong hairline. */
   assert.match(
     css(),
@@ -285,8 +302,52 @@ test("in flight, the pressed control keeps its fill and carries the spinner", ()
   /* After ten seconds the link is offered again, only while the attempt waits. */
   assert.match(html(), /id="account-oauth-reopen"[^>]*hidden>Open the link again</u);
   assert.match(source, /if \(signInBusy\) offerReopen\(true\);[\s\S]*?\}, REOPEN_AFTER_MILLISECONDS\)/u);
-  assert.match(source, /const result = await action\(\);\s*stopReopenTimer\(\);/u);
+  assert.match(source, /const result = await action\(\);\s*if \(attempt !== signInAttempt\) \{[\s\S]*?\n  \}\s*stopReopenTimer\(\);/u);
   assert.match(source, /accountOauthReopen\(\)/u);
+});
+
+test("a browser login finishing after a new email login cannot apply or sync", async () => {
+  const source = app();
+  const browser = Promise.withResolvers();
+  const events = [];
+  let close;
+  const sheet = {
+    elements: { signIn: { addEventListener: (_, fn) => { close = fn; } } },
+    signInAttempt: 0, signInBusy: false, signInOpener: null, cancellingLogin: null,
+    setSignInBusy: (value) => { sheet.signInBusy = value; },
+    resetSignInBody: () => { sheet.signInBusy = false; },
+    accountCancelLogin: async () => events.push("closed"),
+    accountRead: 0,
+    applyAccountState: (status) => { sheet.accountRead += 1; events.push(status.email); },
+    accountStatus: async () => ({ ok: true, value: { signedIn: true, email: "kept" } }),
+    syncConfigured: () => events.push("sync"),
+    emailCode: { forget() {} }, window: { setTimeout() {} },
+    REOPEN_AFTER_MILLISECONDS: 1, SIGNED_IN_DWELL_MILLISECONDS: 1,
+    refresh() {}, refreshEntitlement() {}, setSignInStatus() {}, stopReopenTimer() {},
+    restoreFocus() {}, showSignedIn() {}, signedInSentence() {}, closeSignIn() {},
+  };
+  runInNewContext(source.slice(source.indexOf('elements.signIn?.addEventListener("close"'),
+    source.indexOf("function continueWith")), sheet);
+  const old = sheet.runSignIn(() => browser.promise, "github");
+  close();
+  const success = (email) => ({ ok: true, value: { signedIn: true, email } });
+  await sheet.runSignIn(() => success("new"), null);
+  browser.resolve(success("old"));
+  await old;
+  await new Promise(setImmediate);
+  // The window asks the broker who is signed in, and never applies the late answer.
+  assert.deepEqual(events, ["closed", "new", "sync", "kept"]);
+
+  // The broker's answer about the old attempt comes after the next person signed in.
+  const status = Promise.withResolvers();
+  sheet.accountStatus = () => status.promise;
+  const closed = sheet.runSignIn(async () => success("first"), "github");
+  close();
+  await closed;
+  await sheet.runSignIn(async () => success("second"), null);
+  status.resolve(success("first"));
+  await new Promise(setImmediate);
+  assert.deepEqual(events.slice(4), ["closed", "second", "sync"]);
 });
 
 test("the arrival is one check and the address, with nothing live underneath", () => {

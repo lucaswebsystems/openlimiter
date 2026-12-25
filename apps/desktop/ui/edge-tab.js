@@ -42,41 +42,61 @@ export function renderEdge(doc, snapshot) {
   tab?.setAttribute("aria-label", summary.attention ? `OpenLimiter, ${say("attentionTitle")}` : "OpenLimiter");
 }
 
-export function startEdge(doc, invoke, schedule = globalThis.setTimeout, cancel = globalThis.clearTimeout) {
+/* What can change the tab: the readings, an agent, the panel opening or closing.
+   The names are backend.js's and edge-panel.js's, kept here so this window stays small. */
+export const EDGE_EVENTS = ["desktop-view-changed", "activity-changed", "edge-panel-shown"];
+
+/** Reads when native code says something changed. The slow check only covers an event that got lost. */
+export function startEdge(doc, tauri, schedule = globalThis.setTimeout, cancel = globalThis.clearTimeout) {
   let stopped = false;
   let pending = false;
+  let again = false;
   let timer;
+  let retry = 0;
   async function refresh() {
-    if (stopped || pending) return;
     cancel(timer);
+    if (stopped || doc.visibilityState === "hidden") return;
+    if (pending) { again = true; return; }
     pending = true;
-    let interval = 1000;
+    let wait;
     try {
-      const snapshot = await invoke("plugin:rail|rail_snapshot", {});
+      const snapshot = await tauri.core.invoke("plugin:rail|rail_snapshot", {});
       if (!stopped) renderEdge(doc, snapshot);
-      if (snapshot && snapshot.window && snapshot.window.visible === false) {
-        interval = 10000;
-      }
+      retry = 0;
+      const hidden = snapshot?.window?.visible === false || snapshot?.window?.suppressed;
+      if (!hidden && (snapshot?.accounts?.length || snapshot?.sessions?.length)) wait = 30_000;
     } catch {
-      // Keep the last state; the next poll tries again.
+      wait = retry = Math.min(60_000, retry * 2 || 1_000);
     } finally {
       pending = false;
-      if (!stopped) timer = schedule(refresh, interval);
+      const changed = again;
+      again = false;
+      if (!stopped && doc.visibilityState !== "hidden") {
+        if (changed && !retry) void refresh();
+        else if (wait) timer = schedule(refresh, wait);
+      }
     }
   }
-  const shown = () => { if (doc.visibilityState !== "hidden") void refresh(); };
-  doc.addEventListener("visibilitychange", shown);
+  const unlisteners = [];
+  for (const name of EDGE_EVENTS) {
+    Promise.resolve(tauri.event.listen(name, refresh)).then((stop) => {
+      if (stopped) stop();
+      else unlisteners.push(stop);
+    }).catch(() => {});
+  }
+  doc.addEventListener("visibilitychange", refresh);
   void refresh();
   return () => {
     stopped = true;
     cancel(timer);
-    doc.removeEventListener("visibilitychange", shown);
+    unlisteners.forEach((stop) => stop());
+    doc.removeEventListener("visibilitychange", refresh);
   };
 }
 
 if (typeof document !== "undefined" && document.body?.dataset.surface === "tab" && globalThis.window?.__TAURI__?.core?.invoke) {
   if (/Mac/u.test(navigator.platform)) document.documentElement.classList.add("opaque");
   const stopTheme = followTheme(document, window);
-  const stop = startEdge(document, window.__TAURI__.core.invoke);
+  const stop = startEdge(document, window.__TAURI__);
   window.addEventListener("pagehide", () => { stop(); stopTheme(); }, { once: true });
 }

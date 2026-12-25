@@ -4,7 +4,7 @@ import type { ReactNode } from "react";
 import { DocArticle } from "@/components/docs/doc-article";
 import { Bullets, Callout, Code, CodeBlock, DocLink, P, Sub, Table } from "@/components/docs/prose";
 import {
-  CAPTURED_ON,
+  capturedOn,
   configCapture,
   demoCapture,
   statuslineAllMetersCapture,
@@ -20,7 +20,7 @@ export async function generateMetadata({ params }: LocaleParams): Promise<Metada
 }
 
 export default async function CliPage({ params }: LocaleParams) {
-  await pageLocale(params);
+  const captured = capturedOn(await pageLocale(params));
   /* Sentences come from the catalog, keyed by the anchor they render under. The
      command names heading each block are the commands themselves, so they stay
      here beside their transcripts, their flags and their exit codes. */
@@ -39,6 +39,7 @@ export default async function CliPage({ params }: LocaleParams) {
               <CodeBlock
                 label="openlimiter help"
                 code={`openlimiter
+openlimiter --version | -v | version
 openlimiter setup
 openlimiter login [--open]
 openlimiter logout
@@ -47,12 +48,12 @@ openlimiter sync [on|off]
 openlimiter init
 openlimiter snapshot [--refresh]
 openlimiter statusline [--host claude|antigravity|grok|codex|shell]
-openlimiter terminal [--yes] [--host <id>]
+openlimiter terminal [--yes] [--host <id>] [--wrap]
 openlimiter terminal status
-openlimiter terminal install <host>
-openlimiter terminal uninstall <host>
-openlimiter terminal show <provider ...>
-openlimiter terminal hide <provider ...>
+openlimiter terminal install <host> [--wrap]
+openlimiter terminal uninstall <host|all>
+openlimiter terminal show <segment|provider|window ...>
+openlimiter terminal hide <segment|provider|window ...>
 openlimiter refresh
 openlimiter hook [--dry-run]
 openlimiter hooks install <agent>
@@ -69,18 +70,21 @@ openlimiter doctor
 openlimiter demo
 openlimiter export
 
-statusline keys: order, meters, width, rows, bars, color, style, show, hosts.
+statusline keys: order, meters, width, rows, bars, color, style, captions, show, hosts.
 providers keys: claude.poll.
 terminal hosts: claude, antigravity, grok, codex, shell.
 statusline and ingest read JSON from standard input when it is piped in.
-openlimiter with no arguments runs setup: sign in, connect, show bars in.
+openlimiter and openlimiter setup find your tools and show your bars first.
+Choose status lines by number, press Enter for the recommended lines or n for none.
+The shell prompt is optional. Sign in last to sync your bars for free.
 login opens the device code sign in; sync uploads one round to the hub when
-a session exists, and refresh triggers it automatically after itself.
+signed in with sync on. Refresh also syncs unless you run openlimiter sync off.
 refresh reads the logins your provider tools already stored on this machine
 and asks each provider for its own usage, at most once every 15 minutes, or
-about every 5 minutes for the Claude usage request once it is on. It stands
-down while the desktop app is running. statusline and snapshot start it in
-the background when the cache is older than a minute.
+about every 5 minutes for the Claude usage request once it is on. While the
+desktop app is running it leaves every provider but Claude to it. statusline
+starts it in the background when the cache is older than a minute, and so
+does snapshot --refresh.
 Exit codes: 0 success, 1 failure, 2 usage, 3 no bounded quota data.`}
               />
               <P>{t.rich("overview.install", { code })}</P>
@@ -110,7 +114,7 @@ Exit codes: 0 success, 1 failure, 2 usage, 3 no bounded quota data.`}
               <Sub id="init">init</Sub>
               <P>{t("commands.init.body")}</P>
               <CodeBlock code={`openlimiter init
-Configuration saved. Detected: manual`} />
+Configuration saved. Detected: none`} />
 
               <Sub id="snapshot">snapshot</Sub>
               <P>{t.rich("commands.snapshot.intro", { code })}</P>
@@ -118,10 +122,10 @@ Configuration saved. Detected: manual`} />
               <CodeBlock
                 label={t("commands.snapshot.syntheticLabel")}
                 code={`openlimiter snapshot
-PROVIDER METER BAR USAGE AMOUNT STATE RESET IN
-CLAUDE FIVE_HOUR ####...... 42.00PERCENT NONE fresh 2026-08-10T04:00:32.969Z 5h0m
-CLAUDE SEVEN_DAY ######.... 64.00PERCENT NONE fresh 2026-08-16T23:00:32.969Z 7d0h
-OPENROUTER Account balance NONE NONE $7.53 fresh NONE NONE`}
+PROVIDER   METER           BAR        USAGE        AMOUNT STATE RESET                    IN    SOURCE
+CODEX      Weekly          ########.. 84.00PERCENT NONE   fresh 2026-12-30T23:39:01.000Z 6d2h  [import only]
+CLAUDE     Current session ######.... 62.00PERCENT NONE   fresh 2026-12-25T00:44:21.000Z 3h11m [local cli]
+OPENROUTER Account balance NONE       NONE         $12.40 fresh NONE                     NONE  [import only]`}
               />
               <P>{t("commands.snapshot.failures")}</P>
 
@@ -136,24 +140,24 @@ OPENROUTER Account balance NONE NONE $7.53 fresh NONE NONE`}
               {/* The capture date is a real value from lib/cli-capture.ts, so the
                   caption takes it as an argument rather than spelling it out. */}
               <CodeBlock
-                label={t("commands.capturedFixturesLabel", { date: CAPTURED_ON })}
+                label={t("commands.capturedFixturesLabel", { date: captured })}
                 code={`${statuslineCapture.command}\n${statuslineCapture.output}`}
               />
               <P>{t.rich("commands.statusline.order", { code })}</P>
               <CodeBlock
-                label={t("commands.capturedFixturesLabel", { date: CAPTURED_ON })}
+                label={t("commands.capturedFixturesLabel", { date: captured })}
                 code={`${statuslineAllMetersCapture.command}\n${statuslineAllMetersCapture.output}`}
               />
               <P>{t("commands.statusline.stacking")}</P>
               <CodeBlock
-                label={t("commands.capturedFixturesLabel", { date: CAPTURED_ON })}
+                label={t("commands.capturedFixturesLabel", { date: captured })}
                 code={`${statuslineNarrowCapture.command}\n${statuslineNarrowCapture.output}`}
               />
               <Callout tone="key" title={t("commands.statusline.calloutTitle")}>
                 {t.rich("commands.statusline.calloutBody", { code })}
               </Callout>
               <CodeBlock
-                label={t("commands.capturedFixturesLabel", { date: CAPTURED_ON })}
+                label={t("commands.capturedFixturesLabel", { date: captured })}
                 code={`${statuslinePlainCapture.command}\n${statuslinePlainCapture.output}`}
               />
 
@@ -171,7 +175,7 @@ OPENROUTER Account balance NONE NONE $7.53 fresh NONE NONE`}
               </P>
               <P>{t.rich("commands.claudePoll", { code })}</P>
               <CodeBlock
-                label={t("commands.capturedLabel", { date: CAPTURED_ON })}
+                label={t("commands.capturedLabel", { date: captured })}
                 code={`${configCapture.command}\n${configCapture.output}`}
               />
               <CodeBlock
@@ -195,10 +199,21 @@ providers.claude.poll=false`}
                 })}
               </P>
 
+              <Sub id="hooks">hooks</Sub>
+              <P>
+                {t.rich("commands.hooks.body", {
+                  docs: (chunks) => <DocLink href="/docs/agent-context">{chunks}</DocLink>,
+                })}
+              </P>
+
+              <Sub id="status">status</Sub>
+              <P>{t("commands.status.body")}</P>
+              <CodeBlock code={`openlimiter status --agent-context`} />
+
               <Sub id="ingest">ingest</Sub>
               <P>{t.rich("commands.ingest.body", { code })}</P>
               <CodeBlock
-                code={`openlimiter ingest --payload '{"meters":[{"name":"AGENT_BUDGET","used_percent":12.5,"reset_at":"2026-08-09T13:11:30.141Z"}]}'
+                code={`openlimiter ingest --payload '{"meters":[{"name":"AGENT_BUDGET","used_percent":12.5,"reset_at":"2030-01-01T00:00:00.000Z"}]}'
 Ingested 1 bounded meters. Cached meters: 3.`}
               />
 
@@ -208,7 +223,7 @@ Ingested 1 bounded meters. Cached meters: 3.`}
               <Sub id="demo">demo</Sub>
               <P>{t("commands.demo.body")}</P>
               <CodeBlock
-                label={t("commands.capturedFixturesLabel", { date: CAPTURED_ON })}
+                label={t("commands.capturedFixturesLabel", { date: captured })}
                 code={`${demoCapture.command}\n${demoCapture.output}`}
               />
 

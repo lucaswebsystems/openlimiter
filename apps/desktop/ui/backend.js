@@ -7,7 +7,7 @@ import { adoptDetectedProviders, readRemovedProviders, unconfigureProvider } fro
  * adapter adapts to them, not the reverse:
  *
  *   connect_provider, replace_connection_secret, test_provider,
- *   refresh_provider, disconnect_provider and update_connection take ONE
+ *   refresh_provider and disconnect_provider take ONE
  *   argument named `input`, so the payload is { input: {...} } with
  *   snake_case fields inside;
  *
@@ -24,13 +24,7 @@ import { adoptDetectedProviders, readRemovedProviders, unconfigureProvider } fro
  *   tested, cache_committed, or failed. Parsing, cache mutation and backoff
  *   have already happened in Rust when that result arrives;
  *
- *   UpdateConnectionInput is { connection_id, account_alias? }. There is no
- *   status input: connection state is written by Rust from what a read
- *   achieved, never by this window;
- *
- *   list_connections, detect_local_tools, list_detected_providers and
- *   collector_status take no
- *   arguments;
+ *   list_connections, detect_local_tools and list_detected_providers take no arguments.
  *
  *   a failing command REJECTS with a string or { kind }, out of a closed set of
  *   kinds, and this module is the one place those codes become sentences;
@@ -139,7 +133,6 @@ export const FAILURE_SENTENCES = {
   oauth_timeout: "The sign in window timed out.",
   oauth_rejected: "The sign in response could not be verified.",
   provider_disabled: "That sign in provider is not switched on yet.",
-  email_confirmation_required: "Check your email to confirm your account, then sign in.",
   keyring_unavailable: "The operating system keyring is unavailable.",
   rate_limited: "The provider asked OpenLimiter to wait before trying again.",
   provider_unavailable: "The provider management API is temporarily unavailable.",
@@ -196,7 +189,9 @@ function failureOf(command, error) {
       typeof error.error_code === "string" && /^[a-z][a-z0-9_]{0,63}$/u.test(error.error_code)
         ? error.error_code
         : null;
-    return failed(command, kind, sentence + " (" + kind + ")", errorCode);
+    const failure = failed(command, kind, sentence + " (" + kind + ")", errorCode);
+    if (Number.isSafeInteger(error.seconds)) failure.seconds = error.seconds;
+    return failure;
   }
   if (typeof error === "string" && error !== "") {
     return failed(command, null, error);
@@ -220,29 +215,17 @@ async function call(command, args) {
 
 /* --------------------------------------------------------- reading commands */
 
-/* The four commands the first desktop release shipped with. They exist in
-   every build this window can be running inside, but they go through the same
-   result shape anyway, so a static serve of these files degrades to the empty
-   state instead of a module level crash. */
-
-/** The snapshot cache as text, or null when there is nothing to read. */
+/** The same native projection in Home, the panel and the tray. */
 export async function readCache() {
   return call("read_cache");
 }
 
-/** The manual quota document as text, or null. */
-export async function readManual() {
-  return call("read_manual");
-}
+export const VIEW_CHANGED_EVENT = "desktop-view-changed";
 
-/** Where the cache is looked for, so the window can say so plainly. */
-export async function stateDirectory() {
-  return call("state_directory");
-}
-
-/** Put one normalized percentage per provider on the native tray. */
-export async function setTrayStatus(status) {
-  return call("set_tray_status", status);
+/** Subscribe before the first read so a publish during startup cannot be lost. */
+export async function followView(repaint, subscribe = listen) {
+  await subscribe(VIEW_CHANGED_EVENT, () => repaint()).catch(() => {});
+  await repaint();
 }
 
 /** The provider order, { mode, providers, revision } (provider_order.rs). */
@@ -372,11 +355,6 @@ export async function refreshHome(providers) {
   return call("refresh_home", { providers: providers.map((provider) => provider.toLowerCase()) });
 }
 
-/** The native collector heartbeat and its last closed failure, if any. */
-export async function collectorStatus() {
-  return call("collector_status");
-}
-
 /** Remove the connection and its stored credential. */
 export async function disconnectProvider(connectionId) {
   return call("disconnect_provider", {
@@ -496,11 +474,16 @@ const PRO_ACTIONS = new Set([
 
 /** Read the locally verified Pro state without contacting the service. */
 let proStatusPromise = null;
+export function forgetProStatus() {
+  proStatusPromise = null;
+}
+
 export async function proStatus() {
   if (!proStatusPromise) {
-    proStatusPromise = call("pro_status").finally(() => {
-      proStatusPromise = null;
+    const read = call("pro_status").finally(() => {
+      if (proStatusPromise === read) proStatusPromise = null;
     });
+    proStatusPromise = read;
   }
   return proStatusPromise;
 }
@@ -516,11 +499,6 @@ export async function proService(action, payload = {}) {
     return refusedInput("pro_service");
   }
   return call("pro_service", { input: { action, payload } });
-}
-
-/** Send the current bounded snapshot and update coding agent context. */
-export async function proSyncHosted() {
-  return call("pro_sync_hosted");
 }
 
 /** Remove the Pro session, trust anchor, token, and hosted context. */
@@ -573,7 +551,7 @@ export async function pairingDeny() {
   return call("pairing_deny");
 }
 
-/** Forget the pairing in flight. The code lapses on the server on its own. */
+/** Forget the pairing in flight, and tell the service its code is spent. */
 export async function pairingCancel() {
   return call("pairing_cancel");
 }
@@ -596,9 +574,21 @@ export async function accountStatus() {
   return call("account_status");
 }
 
-/** Create or open an email account without retaining either field here. */
-export async function accountEmail({ email, password, create }) {
-  return call("account_email", { input: { email, password, create } });
+// Closing the sheet does not stop a request already on its way. Asking again waits for the same answer.
+const inFlight = new Map();
+function callOnce(command, input) {
+  const key = JSON.stringify([command, input.email.trim().toLowerCase(), input.code]);
+  if (!inFlight.has(key)) inFlight.set(key, call(command, { input }).finally(() => inFlight.delete(key)));
+  return inFlight.get(key);
+}
+
+export async function accountEmailCode(email) {
+  return callOnce("account_email_code", { email });
+}
+
+/** Trade the six digits for a session, which the native broker keeps. */
+export async function accountEmailVerify(email, code) {
+  return callOnce("account_email_verify", { email, code });
 }
 
 /**
@@ -653,9 +643,8 @@ export async function autostartFirstRunComplete() {
 /**
  * Start the Codex device login.
  *
- * The client prints a short code and an address and waits. Both are drawn
- * inside our own window, never in a console, and the login ends on its own
- * after three minutes if nobody finishes it.
+ * The window shows the code and opens the verified address on request.
+ * The client stops when the code expires, even if the window closes.
  */
 export async function codexDeviceLoginStart() {
   return call("codex_device_login_start");
@@ -682,6 +671,10 @@ export async function accountOauthReopen() {
   return call("account_oauth_reopen");
 }
 
+export async function accountCancelLogin() {
+  return call("account_cancel_login");
+}
+
 /** Change the clear sync switch. The native upload path enforces this value. */
 export async function accountSetSync(enabled) {
   return call("account_set_sync", { enabled: enabled === true });
@@ -690,11 +683,6 @@ export async function accountSetSync(enabled) {
 /** Remove the cached account session. */
 export async function accountLogout() {
   return call("account_logout");
-}
-
-/** Upload the current bounded percentages when the free sync switch is on. */
-export async function accountSyncSnapshot() {
-  return call("account_sync_snapshot");
 }
 
 /** Persist explicit provider consent before uploading the filtered snapshot set. */
@@ -726,19 +714,6 @@ export async function apiSpendRemoveSource(sourceId, deleteSamples = false) {
   });
 }
 
-/** Set or clear the exact decimal local budget used for display. */
-export async function apiSpendSetBudget(sourceId, budgetUsd) {
-  return call("api_spend_set_budget", {
-    input: { sourceId, budgetUsd },
-  });
-}
-
-/** Feed only bounded percentages into the free native notification rules. */
-export async function evaluateNotifications(samples) {
-  const systemTimeZone = Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC";
-  return call("evaluate_notifications", { samples, systemTimeZone });
-}
-
 /** Read the persisted local threshold, quiet hours, and snooze preferences. */
 export async function notificationSettings() {
   return call("notification_settings");
@@ -747,22 +722,6 @@ export async function notificationSettings() {
 /** Replace local notification preferences through the versioned Rust state. */
 export async function setNotificationSettings(settings) {
   return call("set_notification_settings", { settings });
-}
-
-/** Recent local transition events for the bell. */
-export async function notificationEvents() {
-  return call("notification_events");
-}
-
-/**
- * Whether this machine may raise an alert at all.
- *
- * Every notification is a Pro capability, so the bell asks this before it
- * draws anything. A Free window says so plainly rather than offering switches
- * that would change nothing.
- */
-export async function notificationGate() {
-  return call("notification_gate");
 }
 
 /** Check the signed release channel without installing anything. */
@@ -843,6 +802,7 @@ export function normalizeConnection(record) {
     /* Which reader this connection uses, and therefore which parser its body
        may be handed to. Read from the record, never chosen here. */
     readerId: pick(record, ["reader_id", "readerId"]),
+    resolvedAccountId: pick(record, ["resolved_account_id", "resolvedAccountId"]),
     attemptGeneration: numberOf(
       pick(record, ["attempt_generation", "attemptGeneration"]),
     ),
@@ -944,19 +904,5 @@ export function normalizeCollectionOutcome(value) {
     reason,
     status,
     message: status === null ? base : base + " Provider status: " + String(status) + ".",
-  };
-}
-
-/** Collector status survives a renderer reload because Rust owns it. */
-export function normalizeCollectorStatus(value) {
-  if (value === null || typeof value !== "object") {
-    return { ticks: 0, lastPassAt: null, lastFailure: "internal" };
-  }
-  const ticks = numberOf(value.ticks);
-  const lastFailure = value.last_failure ?? value.lastFailure ?? null;
-  return {
-    ticks: ticks === null ? 0 : ticks,
-    lastPassAt: instantOf(value.last_pass_at ?? value.lastPassAt),
-    lastFailure: typeof lastFailure === "string" ? lastFailure : null,
   };
 }

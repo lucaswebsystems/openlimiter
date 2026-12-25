@@ -1,15 +1,14 @@
 use std::collections::HashSet;
 
-use serde::Deserialize;
 use tauri::image::Image;
 use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
-use tauri::{AppHandle, Manager, Runtime};
+use tauri::{AppHandle, Runtime};
 
 use crate::provider_order::ProviderOrder;
 
 pub const ID: &str = "openlimiter-tray";
 
-const PROVIDER_LIMIT: usize = 9;
+const PROVIDER_LIMIT: usize = crate::native_snapshot::PROVIDER_CODES.len();
 
 const ICON_UNKNOWN: &[u8] = include_bytes!("../icons/tray-unknown-32.png");
 const ICON_OK: &[u8] = include_bytes!("../icons/tray-ok-32.png");
@@ -17,20 +16,16 @@ const ICON_WATCH: &[u8] = include_bytes!("../icons/tray-watch-32.png");
 const ICON_HIGH: &[u8] = include_bytes!("../icons/tray-high-32.png");
 const ICON_CRITICAL: &[u8] = include_bytes!("../icons/tray-critical-32.png");
 
-/// One configured provider and its worst window reading, delivered by the webview.
-#[derive(Clone, Debug, Deserialize, PartialEq)]
+/// One configured provider and its worst window reading.
+#[derive(Clone, Debug, PartialEq)]
 pub struct ProviderStatus {
     pub provider: String,
     pub usage_percent: Option<f64>,
 }
 
-/// Where the trial entry sends somebody, and where the phone entry does.
-///
-/// Both open the hub in the browser rather than a window here, because both
-/// end in a place only the hub can be: a trial is granted by the service, and
-/// a phone is paired by a page the phone itself can open.
+/// Where the trial entry sends somebody: the browser rather than a window
+/// here, because a trial is granted by the service.
 pub const TRIAL_URL: &str = "https://openlimiter.com/app?trial=1";
-pub const PAIR_URL: &str = "https://openlimiter.com/app/pair";
 
 /// The trial entry, offered only while no entitlement is active.
 ///
@@ -68,23 +63,15 @@ pub struct View {
     providers: Vec<ProviderLine>,
     /// Whether the trial entry belongs in this menu.
     trial_offered: bool,
+    pub(crate) update: Option<String>,
 }
 
 /// A provider the tray lists, by code, named the way the registry names it
-/// everywhere else (the window reads the same directory label).
+/// everywhere else (the window reads the same directory label). Any provider
+/// the registry's directory lists is accepted; nothing else is.
 fn provider(code: &str) -> Option<(&'static str, &'static str)> {
-    let code = match code.to_ascii_uppercase().as_str() {
-        "CLAUDE" => "CLAUDE",
-        "OPENROUTER" => "OPENROUTER",
-        "CODEX" => "CODEX",
-        "ANTIGRAVITY" => "ANTIGRAVITY",
-        "GEMINI_CLI" => "GEMINI_CLI",
-        "OPENCODE" => "OPENCODE",
-        "GROK" => "GROK",
-        "KIMI" => "KIMI",
-        "CURSOR" => "CURSOR",
-        _ => return None,
-    };
+    let code = *crate::native_snapshot::PROVIDER_CODES.iter()
+        .find(|known| known.eq_ignore_ascii_case(code))?;
     Some((code, crate::rail::provider_display_name(code)?))
 }
 
@@ -184,6 +171,7 @@ pub fn view_with_trial(
             summary: summary.to_string(),
             providers,
             trial_offered,
+            update: None,
         });
     };
 
@@ -195,6 +183,7 @@ pub fn view_with_trial(
         summary: format!("{headroom}% headroom"),
         providers,
         trial_offered,
+        update: None,
     })
 }
 
@@ -227,10 +216,7 @@ pub fn menu<R: Runtime>(app: &AppHandle<R>, view: &View) -> tauri::Result<Menu<R
 
     menu.append(&PredefinedMenuItem::separator(app)?)?;
     /* An update a check found is one click away here too, window closed or not. */
-    if let Some(version) = app
-        .try_state::<crate::updates::PendingUpdate>()
-        .and_then(|pending| pending.version())
-    {
+    if let Some(version) = &view.update {
         menu.append(&MenuItem::with_id(
             app,
             "install-update",
@@ -271,20 +257,12 @@ pub fn menu<R: Runtime>(app: &AppHandle<R>, view: &View) -> tauri::Result<Menu<R
     Ok(menu)
 }
 
-pub fn update<R: Runtime>(
-    app: &AppHandle<R>,
-    statuses: Vec<ProviderStatus>,
-    trial_offered: bool,
-    stale_readings: bool,
-    order: &ProviderOrder,
-) -> Result<(), String> {
-    let view =
-        view_with_trial(statuses, trial_offered, stale_readings, order).map_err(str::to_string)?;
+pub fn update<R: Runtime>(app: &AppHandle<R>, view: &View) -> Result<(), String> {
     let tray = app
         .tray_by_id(ID)
         .ok_or_else(|| "the tray is not available".to_string())?;
-    let icon = icon(&view).map_err(|_| "the tray icon could not be decoded".to_string())?;
-    let menu = menu(app, &view).map_err(|_| "the tray menu could not be built".to_string())?;
+    let icon = icon(view).map_err(|_| "the tray icon could not be decoded".to_string())?;
+    let menu = menu(app, view).map_err(|_| "the tray menu could not be built".to_string())?;
     tray.set_icon_with_as_template(Some(icon), false)
         .map_err(|_| "the tray icon could not be updated".to_string())?;
     #[cfg(not(target_os = "linux"))]
@@ -334,22 +312,27 @@ mod tests {
 
     #[test]
     fn every_supported_provider_reaches_the_tray() {
-        let rendered = view(vec![
-            status("CLAUDE", None),
-            status("OPENROUTER", None),
-            status("CODEX", None),
-            status("ANTIGRAVITY", None),
-            status("GEMINI_CLI", None),
-            status("OPENCODE", None),
-            status("GROK", None),
-            status("KIMI", None),
-            status("CURSOR", None),
-        ])
-        .expect("every provider is valid");
+        let every = crate::native_snapshot::PROVIDER_CODES.iter()
+            .map(|code| status(code, Some(10.0)))
+            .collect::<Vec<_>>();
+        assert_eq!(every.len(), 16);
+        let rendered = view(every.clone()).expect("every provider is valid");
         assert_eq!(rendered.providers.len(), PROVIDER_LIMIT);
         let named = |code| rendered.providers.iter().find(|entry| entry.code == code).map(|entry| entry.name);
         assert_eq!(named("GROK"), Some("Grok (xAI)"));
         assert_eq!(named("KIMI"), Some("Kimi"));
+        for (code, name) in [
+            ("HERMES", "Hermes"),
+            ("COMMANDCODE", "Command Code"),
+        ] {
+            assert_eq!(named(code), Some(name));
+        }
+        /* Past the bound, or a provider twice, is still refused. */
+        let mut over = every.clone();
+        over.push(status("CLAUDE", None));
+        assert!(view(over).is_err());
+        assert!(view(vec![status("MANUAL", None)]).is_ok());
+        assert!(view(vec![status("UNKNOWN", None)]).is_err());
     }
 
     /// The tray names providers exactly as the window does: the registry
@@ -366,6 +349,9 @@ mod tests {
             ("GROK", "Grok (xAI)"),
             ("KIMI", "Kimi"),
             ("CURSOR", "Cursor"),
+            ("MANUAL", "Manual"),
+            ("HERMES", "Hermes"),
+            ("COMMANDCODE", "Command Code"),
         ] {
             assert_eq!(provider(code), Some((code, name)));
             assert_eq!(provider(&code.to_ascii_lowercase()), Some((code, name)));
@@ -418,15 +404,14 @@ mod tests {
         assert_eq!(PHONE_LABEL, "Open on your phone");
     }
 
-    /// Both entries lead to the hub, and both addresses are constants here.
+    /// The trial entry leads to the hub, and its address is a constant here.
     #[test]
-    fn the_menu_destinations_are_the_hub_and_carry_no_dashes_in_their_labels() {
+    fn the_trial_destination_is_the_hub_and_the_labels_carry_no_dashes() {
         assert_eq!(
             TRIAL_LABEL,
             "Start Pro free for 30 days (No credit card needed)"
         );
         assert_eq!(TRIAL_URL, "https://openlimiter.com/app?trial=1");
-        assert_eq!(PAIR_URL, "https://openlimiter.com/app/pair");
         for label in [TRIAL_LABEL, PHONE_LABEL] {
             assert!(!label.contains('-'), "{label} carries a dash");
             assert!(!label.contains('\u{2013}'));
@@ -484,7 +469,7 @@ mod tests {
     #[test]
     fn invalid_input_is_refused() {
         assert!(view(vec![status("OTHER", Some(10.0))]).is_err());
-        assert!(view(vec![status("MANUAL", Some(10.0))]).is_err());
+        assert!(view(vec![status("MANUAL_OTHER", Some(10.0))]).is_err());
         assert!(view(vec![status("CODEX", Some(101.0))]).is_err());
         assert!(view(vec![status("CODEX", None), status("codex", None)]).is_err());
     }

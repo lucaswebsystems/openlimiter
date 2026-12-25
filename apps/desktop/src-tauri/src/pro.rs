@@ -7,12 +7,13 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine as _;
 use ed25519_dalek::{Signature, VerifyingKey};
-use serde::de::{DeserializeOwned, Error as _, MapAccess, SeqAccess, Visitor};
-use serde::{Deserialize, Deserializer, Serialize};
+use serde::de::DeserializeOwned;
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 use tauri::State;
 use unicode_normalization::UnicodeNormalization as _;
 
+use crate::strict_json::StrictValue;
 use crate::credentials::{CredentialError, KeyringStore, SecretStore};
 
 pub const PRO_RAILS_ENABLED: bool = true;
@@ -121,10 +122,15 @@ fn map_account_failure(error: crate::account::AccountFailure) -> ProFailure {
         | crate::account::AccountFailure::Authentication { .. }
         | crate::account::AccountFailure::OauthRejected
         | crate::account::AccountFailure::OauthFlowExpired
+        | crate::account::AccountFailure::LoginReplaced
         | crate::account::AccountFailure::UserBanned
         | crate::account::AccountFailure::SignupDisabled
         | crate::account::AccountFailure::ProviderDisabled
-        | crate::account::AccountFailure::EmailConfirmationRequired => ProFailure::NoSession,
+        | crate::account::AccountFailure::EmailDisabled
+        | crate::account::AccountFailure::EmailNotSent
+        | crate::account::AccountFailure::EmailTooSoon { .. }
+        | crate::account::AccountFailure::CodeRefused
+        | crate::account::AccountFailure::TooManyTries => ProFailure::NoSession,
     }
 }
 
@@ -783,14 +789,24 @@ fn clear_entitlement_and_context_locked() -> Result<(), ProFailure> {
 }
 
 pub(crate) fn clear_local_authorization(store: &dyn SecretStore) -> Result<(), ProFailure> {
+    clear_authorization_for_logout(store, None).map(|_| ())
+}
+
+pub(crate) fn clear_authorization_for_logout(
+    store: &dyn SecretStore,
+    account_id: Option<&str>,
+) -> Result<Option<String>, ProFailure> {
     coordinate_trust(|| {
+        // Only return existing trust for this account. Loading would mint a new device.
+        let device = account_id.and_then(|id| existing_trust_locked(store, id).ok().flatten());
         let trust_cleared: Result<(), ProFailure> = match store.delete_secret(TRUST_CREDENTIAL_ID) {
             Ok(()) | Err(CredentialError::NotFound) => Ok(()),
             Err(error) => Err(error.into()),
         };
         let files_cleared = clear_entitlement_and_context_locked();
         trust_cleared?;
-        files_cleared
+        files_cleared?;
+        Ok(device.map(|trust| trust.device_id))
     })
 }
 
@@ -1382,100 +1398,6 @@ fn network_client() -> Result<reqwest::Client, ProFailure> {
         .timeout(Duration::from_secs(NETWORK_TIMEOUT_SECONDS))
         .build()
         .map_err(|_| ProFailure::Network)
-}
-
-struct StrictValue(Value);
-
-impl<'de> Deserialize<'de> for StrictValue {
-    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
-    where
-        D: Deserializer<'de>,
-    {
-        struct StrictVisitor;
-
-        impl<'de> Visitor<'de> for StrictVisitor {
-            type Value = StrictValue;
-
-            fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-                formatter.write_str("strict JSON without duplicate keys")
-            }
-
-            fn visit_bool<E>(self, value: bool) -> Result<Self::Value, E> {
-                Ok(StrictValue(Value::Bool(value)))
-            }
-
-            fn visit_i64<E>(self, value: i64) -> Result<Self::Value, E> {
-                Ok(StrictValue(Value::Number(value.into())))
-            }
-
-            fn visit_u64<E>(self, value: u64) -> Result<Self::Value, E> {
-                Ok(StrictValue(Value::Number(value.into())))
-            }
-
-            fn visit_f64<E>(self, value: f64) -> Result<Self::Value, E>
-            where
-                E: serde::de::Error,
-            {
-                serde_json::Number::from_f64(value)
-                    .map(Value::Number)
-                    .map(StrictValue)
-                    .ok_or_else(|| E::custom("nonfinite JSON number"))
-            }
-
-            fn visit_str<E>(self, value: &str) -> Result<Self::Value, E>
-            where
-                E: serde::de::Error,
-            {
-                self.visit_string(value.to_string())
-            }
-
-            fn visit_string<E>(self, value: String) -> Result<Self::Value, E> {
-                Ok(StrictValue(Value::String(value)))
-            }
-
-            fn visit_none<E>(self) -> Result<Self::Value, E> {
-                Ok(StrictValue(Value::Null))
-            }
-
-            fn visit_unit<E>(self) -> Result<Self::Value, E> {
-                Ok(StrictValue(Value::Null))
-            }
-
-            fn visit_some<D>(self, deserializer: D) -> Result<Self::Value, D::Error>
-            where
-                D: Deserializer<'de>,
-            {
-                StrictValue::deserialize(deserializer)
-            }
-
-            fn visit_seq<A>(self, mut sequence: A) -> Result<Self::Value, A::Error>
-            where
-                A: SeqAccess<'de>,
-            {
-                let mut values = Vec::new();
-                while let Some(value) = sequence.next_element::<StrictValue>()? {
-                    values.push(value.0);
-                }
-                Ok(StrictValue(Value::Array(values)))
-            }
-
-            fn visit_map<A>(self, mut map: A) -> Result<Self::Value, A::Error>
-            where
-                A: MapAccess<'de>,
-            {
-                let mut values = Map::new();
-                while let Some(key) = map.next_key::<String>()? {
-                    if values.contains_key(&key) {
-                        return Err(A::Error::custom("duplicate JSON key"));
-                    }
-                    values.insert(key, map.next_value::<StrictValue>()?.0);
-                }
-                Ok(StrictValue(Value::Object(values)))
-            }
-        }
-
-        deserializer.deserialize_any(StrictVisitor)
-    }
 }
 
 /// Only a 401 rules out a committed action. Sync can instead accept the
@@ -2528,20 +2450,6 @@ async fn sync_agent_context(store: &dyn SecretStore) -> Result<bool, ProFailure>
 }
 
 #[tauri::command]
-pub async fn pro_sync_agent_context(store: State<'_, KeyringStore>) -> Result<bool, ProFailure> {
-    sync_agent_context(store.inner()).await
-}
-
-#[tauri::command]
-pub async fn pro_sync_hosted(store: State<'_, KeyringStore>) -> Result<bool, ProFailure> {
-    let uploaded = crate::account::sync_snapshot(store.inner())
-        .await
-        .map_err(|_| ProFailure::Network)?;
-    let context = sync_agent_context(store.inner()).await.unwrap_or(false);
-    Ok(uploaded || context)
-}
-
-#[tauri::command]
 pub fn pro_disconnect(store: State<'_, KeyringStore>) -> Result<(), ProFailure> {
     clear_local_authorization(store.inner())
 }
@@ -2877,6 +2785,19 @@ mod tests {
         assert!(countable_refresh_failure(ProFailure::Service));
         assert!(countable_refresh_failure(ProFailure::EntitlementRequired));
         assert!(!countable_refresh_failure(ProFailure::NoSession));
+    }
+
+    #[test]
+    fn logout_forgets_trust_and_returns_only_this_accounts_device() {
+        let store = InMemorySecrets::new();
+        for owner in [Some(ACCOUNT_ID), Some("00000000-0000-4000-8000-000000000099"), None] {
+            save_trust(&store, &trust(1_800_000_000)).unwrap();
+            let device = clear_authorization_for_logout(&store, owner).unwrap();
+            assert_eq!(device.as_deref(), owner.filter(|id| *id == ACCOUNT_ID).map(|_| DEVICE_ID));
+            assert_eq!(store.stored_count(), 0);
+            assert_eq!(clear_authorization_for_logout(&store, owner).unwrap(), None);
+            assert_eq!(store.stored_count(), 0);
+        }
     }
 
     #[test]

@@ -7,23 +7,14 @@
  * key rows draw the local API money, which is Free, so nothing here checks an
  * entitlement before drawing an amount.
  *
- * The key rows say as little as works (Lucas, 2026-10-01): a field with a one
- * to three word placeholder, Save, a Get key link, then the amount with its
- * real period, its currency and its age. Saving is the consent, so one line
- * above the first Save says what it does, and Save sends that line's version.
- * Contract 4.2's long eligibility sentences are retired by that instruction;
- * an ineligible key gets one short line that says what to do instead.
- *
- * OpenRouter's field is its quota connection (connect_provider, the `$`
- * balance on its row), never an API spend source: one Save, one store. The
- * other five are API spend sources, and each source shows only its own
- * samples, matched by source and never by provider.
+ * Saved keys share the amount renderer with Usage. Only the tool dialog
+ * takes input. Each source shows only its own samples.
  *
  * The UI never runs its own poll. Rust owns the cadence, so a manual refresh
  * reports a too soon answer rather than retrying behind it.
  */
-import { openLink, proCheckoutUrl, proPortalUrl, proRefresh, proService, proStatus, BACKEND_ABSENT } from "./backend.js";
-import { say, updatedLabel } from "./names.js";
+import { forgetProStatus, openLink, proCheckoutUrl, proPortalUrl, proRefresh, proService, proStatus, BACKEND_ABSENT } from "./backend.js";
+import { money, say, updatedLabel } from "./names.js";
 import proList from "../../web/lib/pro-features.json" with { type: "json" };
 
 /* The one list of what Pro adds, the file the site, the hub and the phone
@@ -64,7 +55,13 @@ export const PRO_CHANGED = "openlimiter:pro-changed";
 
 /** Ask the service for a fresh entitlement, then let every gated control repaint. */
 export async function refreshEntitlement(api = { proRefresh }, target = globalThis) {
-  const result = await api.proRefresh();
+  const owner = card;
+  if (owner.refresh) return owner.refresh;
+  owner.refresh = api.proRefresh();
+  const result = await owner.refresh;
+  if (owner !== card) return result;
+  owner.refresh = null;
+  forgetProStatus();
   /* The service moved this device's token chain past what it holds. Nothing
      here repairs that by itself, so the plan card offers Reconnect and
      keeps saying it until a refresh succeeds. */
@@ -156,7 +153,7 @@ export function lastSeen(device) {
     : "Not seen yet";
 }
 
-export function devicesMarkup(devices, cap) {
+export function devicesMarkup(devices, cap, note = "") {
   if (devices.length === 0) {
     return '<p class="note">No device is registered yet.</p>';
   }
@@ -167,9 +164,10 @@ export function devicesMarkup(devices, cap) {
     String(cap) +
     " devices in use</span>" +
     (devices.length > 1
-      ? '<button type="button" class="small danger" id="pro-revoke-others">Sign out every other device</button>'
+      ? '<button type="button" class="small danger" id="pro-revoke-others">Disconnect every other device</button>'
       : "") +
     "</p>" +
+    '<p class="note tight" id="pro-devices-note" role="status">' + escapeText(note) + "</p>" +
     devices
       .map(
         (device) =>
@@ -185,22 +183,54 @@ export function devicesMarkup(devices, cap) {
               '">Revoke</button>') +
           "</div>"
       )
-      .join("")
+      .join("") +
+    /* The service ends device grants here. A browser holds its own session. */
+    (devices.length > 1 ? '<p class="note tight">Browsers stay signed in. Sign out there to end them.</p>' : "")
   );
 }
 
-const card = { mount: null, staleGrant: false, billing: false, note: "" };
+const emptyCard = () => ({ mount: null, staleGrant: false, billing: false, note: "", devices: [], read: 0 });
+let card = emptyCard();
 
-/** The menu's plan block: the card, then the Pro devices when there are any. */
-export async function renderPro(mount) {
+export function resetProAccount() {
+  window.clearTimeout(card.timer);
+  if (card.mount) card.mount.innerHTML = "";
+  card = emptyCard();
+  forgetProStatus();
+  window.dispatchEvent(new CustomEvent(PRO_CHANGED));
+}
+
+// Sleep can move the clock past the deadline without running the timer.
+export function checkPlanEnd() {
+  if (!Number.isFinite(card.end)) return;
+  window.clearTimeout(card.timer);
+  const left = card.end - Date.now();
+  if (left > 0) {
+    // A full trial can exceed the largest browser timeout.
+    card.timer = window.setTimeout(checkPlanEnd, Math.min(left, 2_147_483_647));
+    return;
+  }
+  card.end = null;
+  void refreshEntitlement();
+}
+
+/**
+ * The menu's plan block: the card, then the Pro devices when there are any.
+ * `note` is why the press that asked for this redraw did not work.
+ */
+export async function renderPro(mount, note = "") {
   card.mount = mount;
   if (mount === null) return;
 
+  const owner = card;
+  const read = ++card.read;
+  const asked = Date.now();
   const [proResult, devicesResult, accountResult] = await Promise.all([
     proStatus(),
     proService("device_status", {}),
     proService("account_status", {}),
   ]);
+  if (owner !== card || read !== card.read) return;
 
   if (!proResult.ok && proResult.reason === BACKEND_ABSENT) {
     mount.innerHTML = '<p class="note">Plan unavailable in this build.</p>';
@@ -208,17 +238,33 @@ export async function renderPro(mount) {
   }
 
   const pro = proResult.ok ? proResult.value : null;
-  const devices = devicesResult.ok ? (devicesResult.value?.devices ?? []) : [];
+  /* An unanswered read keeps the last known list and says so. A session that
+     ended has no devices to show. */
+  if (devicesResult.ok) card.devices = devicesResult.value?.devices ?? [];
+  else if (devicesResult.kind === "no_session") card.devices = [];
+  else note ||= "Could not refresh your devices.";
+  const devices = card.devices;
   /* The trial's end is the service's fact, read here and never invented. A
      window with no answer says "Pro trial running" rather than a made up
      number of days. */
   const trialDays = accountResult.ok
     ? trialDaysRemaining(accountResult.value?.entitlement?.trial_ends_at)
     : null;
+  const row = accountResult.value?.entitlement;
+  const trial = TRIAL_STATES.has(row?.plan_state) || TRIAL_STATES.has(pro?.plan_state);
+  const hostedEnd = Date.parse(trial ? row?.trial_ends_at
+    : row?.plan_state === "past_due" ? row.past_due_until : row?.current_period_end);
+  // Rust honours a signed grant through grace, even after its refresh is due.
+  const localEnd = proEntitled(pro) ? (pro.grace_until ?? pro.expires_at) * 1000 : null;
+  if (card.timer != null) window.clearTimeout(card.timer);
+  // An end that passed while the answers were on their way asks once more.
+  card.end = Math.min(...[hostedEnd, localEnd].filter((end) => end > asked));
+  checkPlanEnd();
 
   mount.innerHTML =
     planMarkup(pro, trialDays, card.staleGrant) +
-    (devices.length === 0 ? "" : '<div class="plan-devices">' + devicesMarkup(devices, pro?.device_cap ?? 1) + "</div>");
+    (devices.length > 0 ? '<div class="plan-devices">' + devicesMarkup(devices, pro?.device_cap ?? 1, note) + "</div>"
+      : note && proEntitled(pro) ? '<p class="note tight" id="pro-devices-note" role="status">' + escapeText(note) + "</p>" : "");
 
   wirePro();
 }
@@ -246,21 +292,22 @@ export async function openHosted(answer, done, failed, open = openLink) {
 }
 
 function wirePro() {
+  const owner = card;
   paintBilling();
   for (const [id, plan, failed] of billingActions) {
     document.getElementById(id)?.addEventListener("click", async () => {
-      if (card.billing) return;
+      if (owner !== card || card.billing) return;
       card.billing = true;
       card.note = "Opening in your browser.";
       paintBilling();
       try {
         const answer = plan === null ? await proPortalUrl("manage") : await proCheckoutUrl(plan);
-        card.note = await openHosted(answer, "Continue in your browser.", failed);
+        if (owner === card) owner.note = await openHosted(answer, "Continue in your browser.", failed);
       } catch {
-        card.note = failed;
+        owner.note = failed;
       } finally {
-        card.billing = false;
-        paintBilling();
+        owner.billing = false;
+        if (owner === card) paintBilling();
       }
     });
   }
@@ -268,13 +315,15 @@ function wirePro() {
     await refreshEntitlement();
   });
   document.getElementById("pro-revoke-others")?.addEventListener("click", async () => {
-    await proService("revoke_other_devices", {});
-    await renderPro(card.mount);
+    const result = await proService("revoke_other_devices", {});
+    if (owner !== card) return;
+    await renderPro(card.mount, result.ok ? "" : "Your other devices were not disconnected. Try again.");
   });
   for (const control of document.querySelectorAll("[data-revoke]")) {
     control.addEventListener("click", async () => {
-      await proService("revoke_device", { device_id: control.getAttribute("data-revoke") });
-      await renderPro(card.mount);
+      const result = await proService("revoke_device", { device_id: control.getAttribute("data-revoke") });
+      if (owner !== card) return;
+      await renderPro(card.mount, result.ok ? "" : "That device was not disconnected. Try again.");
     });
   }
 }
@@ -291,17 +340,10 @@ export const KEY_CONSENT = Object.freeze({
   text: "Saving lets OpenLimiter check this provider's billing. Keys stay on this device.",
 });
 
-/** Replace one refused OpenRouter connection, or add one from an empty row. */
-export async function saveOpenrouterConnection(secret, recordId, credentialKind, actions) {
-  if (actions === undefined) {
-    actions = credentialKind;
-    credentialKind = "openrouter_inference_key";
-  }
-  if (typeof recordId === "string" && recordId !== "") {
-    return actions.replace(recordId, secret);
-  }
-  return actions.save(secret, credentialKind);
-}
+export const OPENCODE_KEY = Object.freeze({
+  kind: "quota", name: "OpenCode", mark: "OPENCODE", provider: "opencode",
+  placeholder: "API key", url: "https://opencode.ai/auth", credentialKind: "opencode_api_key",
+});
 
 /* One row each, in this order. `mark` is the provider code whose official
    mark the row wears. */
@@ -324,6 +366,10 @@ export const KEYS_EN = Object.freeze({
   refresh: "Refresh {name}",
   remove: "Remove {name}",
   confirmRemove: "Press again to remove {name}",
+  keepKey: "Do not remove {name}",
+  readings: "Remove the key. Its saved readings on this computer:",
+  keep: "Keep readings",
+  delete: "Delete readings",
   incomplete: "Incomplete",
   unavailable: "Unavailable",
   tooLow: "Too low for API calls",
@@ -378,9 +424,6 @@ const PARTIAL = new Set(["period_incomplete", "since_connected"]);
 /* Connection states in which OpenRouter's stored key cannot read. */
 const KEY_REFUSED = new Set(["NEEDS_AUTH", "AUTH_EXPIRED"]);
 
-const money = (amount) =>
-  new Intl.NumberFormat("en-US", { style: "currency", currency: "USD" }).format(Number(amount));
-
 /**
  * What period an amount covers, from the sample's own month (a UTC month,
  * as Rust stamps it): this month, last month, an older month by name, or a
@@ -402,7 +445,7 @@ export function periodLabel(sample, now) {
 function spendRow(base, source, sample, many, now) {
   const row = { ...base, kind: "spend", sourceId: source.id, keyLabel: source.keyLabel, label: many ? source.keyLabel : null };
   if (source.status === "ineligible_or_revoked") {
-    return { ...row, state: "error", error: keyError(base.provider, source.status), replace: true };
+    return { ...row, state: "error", error: keyError(base.provider, source.status) };
   }
   if (source.status === "keyring_unavailable") return { ...row, state: "error", error: keyError(base.provider, source.status) };
   /* A key saved or replaced has not read yet, so no amount here can be its own. */
@@ -418,7 +461,7 @@ function spendRow(base, source, sample, many, now) {
   /* Rust never converts a currency, so a yuan only balance has no amount. */
   if (shown.kind === "reportedInCny") return { ...row, state: "reading", cny: true, age, badges };
   if (typeof shown.amountUsd !== "string") return { ...row, state: "reading", age, badges };
-  return { ...row, state: "reading", amount: money(shown.amountUsd), period: periodLabel(sample, now), currency: "USD", age, badges };
+  return { ...row, state: "reading", amount: money(Number(shown.amountUsd), "USD"), period: periodLabel(sample, now), currency: "USD", age, badges };
 }
 
 /* One row per active OpenRouter connection, showing only that connection's
@@ -427,15 +470,15 @@ function spendRow(base, source, sample, many, now) {
 function quotaRow(base, record, readings, now) {
   const row = { ...base, recordId: record.id };
   /* A refused key is replaced right there after its replacement is accepted. */
-  if (KEY_REFUSED.has(record.state)) return { ...row, state: "error", error: keyError("openrouter", "ineligible_or_revoked"), replace: true };
-  if (record.state === "ERROR") return { ...row, state: "error", error: keyError("openrouter", "network"), replace: true };
+  if (KEY_REFUSED.has(record.state)) return { ...row, state: "error", error: keyError("openrouter", "ineligible_or_revoked") };
+  if (record.state === "ERROR") return { ...row, state: "error", error: keyError("openrouter", "network") };
   const meter = record.readerId === "openrouter_credits" ? "ACCOUNT_BALANCE" : "KEY_LIMIT";
   const reading = readings
     .filter((entry) => entry.accountId === record.id && entry.meter === meter)
     .reduce((held, entry) => (held === null || Date.parse(entry.observedAt) > Date.parse(held.observedAt) ? entry : held), null);
   if (reading !== null && Number.isFinite(reading.usedAmount) && Number.isFinite(reading.limitAmount)) {
     return {
-      ...row, state: "reading", amount: money(Math.max(0, reading.limitAmount - reading.usedAmount)),
+      ...row, state: "reading", amount: money(Math.max(0, reading.limitAmount - reading.usedAmount), reading.currency ?? "USD"),
       period: say(meter === "ACCOUNT_BALANCE" ? "openrouterAccountBalance" : "openrouterKeyAllowance"),
       currency: reading.currency ?? "USD", age: updatedLabel(reading.observedAt, now),
     };
@@ -449,13 +492,13 @@ function quotaRow(base, record, readings, now) {
  * A provider with two sources gets two rows, each with its own newest sample;
  * OpenRouter gets one row per active connection, and none for a paused one.
  */
-export function keyRows({ status = null, openrouter = null } = {}, now) {
+export function keyRows({ status = null, openrouter = null, opencode = [] } = {}, now) {
   const sources = status?.sources ?? [];
   const samples = status?.samples ?? [];
   const newest = (id) => samples
     .filter((sample) => sample.sourceId === id)
     .reduce((held, sample) => (held === null || Date.parse(sample.observedAt) > Date.parse(held.observedAt) ? sample : held), null);
-  return KEY_PROVIDERS.flatMap((provider) => {
+  const rows = KEY_PROVIDERS.flatMap((provider) => {
     const base = { ...provider, provider: provider.id, kind: "spend", badges: [] };
     const own = sources.filter((source) => source.provider === provider.id);
     if (provider.id === "openrouter") {
@@ -464,7 +507,7 @@ export function keyRows({ status = null, openrouter = null } = {}, now) {
       const management = records.filter((record) => record.readerId === "openrouter_credits");
       const quotaRows = (owned, credentialKind, placeholder, url, label) => owned.length === 0
         ? [{ ...base, kind: "quota", state: "empty", credentialKind, placeholder, url, label }]
-        : owned.map((record) => quotaRow({ ...base, kind: "quota", credentialKind, placeholder, url, label: owned.length > 1 ? record.maskedLabel ?? label : label }, record, openrouter?.readings ?? [], now));
+        : owned.map((record, index) => quotaRow({ ...base, kind: "quota", credentialKind, placeholder, url, label: owned.length > 1 ? label + " " + (index + 1) : label }, record, openrouter?.readings ?? [], now));
       const quota = [
         ...quotaRows(inference, "openrouter_inference_key", say("apiKey"), "https://openrouter.ai/settings/keys", KEYS_EN.inferenceKey),
         ...quotaRows(management, "openrouter_management_key", say("managementKey"), "https://openrouter.ai/settings/provisioning-keys", KEYS_EN.managementKey),
@@ -475,6 +518,17 @@ export function keyRows({ status = null, openrouter = null } = {}, now) {
     if (own.length === 0) return [{ ...base, state: "empty" }];
     return own.map((source) => spendRow(base, source, newest(source.id), own.length > 1, now));
   });
+  const keys = opencode.filter((record) => record.active !== false && record.credentialKind === OPENCODE_KEY.credentialKind);
+  for (const [index, record] of keys.entries()) {
+    const refused = KEY_REFUSED.has(record.state);
+    rows.push({
+      ...OPENCODE_KEY, recordId: record.id, badges: [],
+      label: keys.length > 1 ? "Account " + (index + 1) : null,
+      state: refused ? "error" : record.state === "CONNECTED" ? "saved" : "checking",
+      error: refused ? keyError("opencode", "authentication") : null,
+    });
+  }
+  return rows;
 }
 
 function element(doc, tag, className, text) {
@@ -485,6 +539,7 @@ function element(doc, tag, className, text) {
 }
 
 const REFRESH_ICON = '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M13.2 8A5.2 5.2 0 1 1 11.7 4.3" /><path d="M13 2.2v3.1H9.9" /></svg>';
+const REPLACE_ICON = '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="m3 10 8-8 3 3-8 8-4 1zM9 4l3 3"/></svg>';
 const REMOVE_ICON = '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" aria-hidden="true" focusable="false"><path d="m4.5 4.5 7 7M11.5 4.5l-7 7" /></svg>';
 
 function iconButton(doc, action, label, icon) {
@@ -495,86 +550,6 @@ function iconButton(doc, action, label, icon) {
   button.setAttribute("title", label);
   button.innerHTML = icon;
   return button;
-}
-
-/* The field, Save and Get key, on an empty row or a refused one. */
-function keyForm(doc, row, handlers, status) {
-  const form = element(doc, "div", "q-kform");
-  const input = element(doc, "input", "q-kfield");
-  input.type = "password";
-  input.dataset.field = "secret";
-  input.setAttribute("placeholder", row.placeholder);
-  input.setAttribute("aria-label", row.name + " " + row.placeholder);
-  input.setAttribute("autocomplete", "off");
-  input.setAttribute("spellcheck", "false");
-  form.append(input);
-  let team = null;
-  if (row.team) {
-    team = element(doc, "input", "q-kfield q-kteam");
-    team.type = "text";
-    team.dataset.field = "team";
-    team.setAttribute("placeholder", KEYS_EN.team);
-    team.setAttribute("aria-label", row.name + " " + KEYS_EN.team);
-    team.setAttribute("autocomplete", "off");
-    team.setAttribute("spellcheck", "false");
-    form.append(team);
-  }
-  const save = element(doc, "button", "q-btn q-btn-ghost", KEYS_EN.save);
-  save.type = "button";
-  save.dataset.keyAction = "save";
-  /* Save is quiet until its field holds a key, then it is the row's primary. */
-  const paint = () => {
-    save.className = String(input.value ?? "").trim() === "" ? "q-btn q-btn-ghost" : "q-btn q-btn-primary";
-  };
-  input.addEventListener("input", paint);
-  save.addEventListener("click", async () => {
-    const secret = String(input.value ?? "").trim();
-    /* Cleared before anything is sent, so a secret never waits in a field. */
-    input.value = "";
-    paint();
-    /* An empty Save points at the field that needs the key. */
-    if (secret === "") {
-      input.focus?.();
-      return;
-    }
-    if (save.disabled) return;
-    save.disabled = true;
-    status.textContent = "";
-    let result;
-    try {
-      result = row.kind === "quota"
-        ? await handlers.saveOpenrouter(secret, row.recordId, row.credentialKind)
-        : await handlers.save({
-          provider: row.provider,
-          keyLabel: row.keyLabel ?? row.name,
-          secret,
-          ...(row.team ? { teamId: String(team.value ?? "").trim() } : {}),
-          ...(row.sourceId ? { sourceId: row.sourceId } : {}),
-          consentVersion: KEY_CONSENT.version,
-          confirmed: true,
-        });
-    } catch {
-      result = { ok: false };
-    }
-    save.disabled = false;
-    if (!result?.ok) {
-      status.textContent = keyError(row.provider, result?.kind);
-      return;
-    }
-    input.blur?.();
-    team?.blur?.();
-    try {
-      await handlers.saved?.(row);
-    } catch {
-      /* The credential is saved. A later refresh can repaint the row. */
-    }
-  });
-  const link = element(doc, "a", "q-klink", KEYS_EN.getKey);
-  link.setAttribute("href", row.url);
-  link.setAttribute("target", "_blank");
-  link.setAttribute("rel", "noopener noreferrer");
-  form.append(save, link);
-  return form;
 }
 
 /* What a saved key shows: checking, saved, or two lines: the amount with its
@@ -596,62 +571,50 @@ function keyValue(doc, row) {
   return value;
 }
 
-/* Remove asks twice: the second press within four seconds is the yes. */
-function removeButton(doc, row, handlers, status) {
+/* Remove asks twice: the second press within four seconds is the yes. A
+   spending key also has saved readings, so there the yes is one of two
+   buttons in `ask`, and pressing Remove again takes the question back. */
+function removeButton(doc, row, handlers, status, ask) {
   const label = fill(KEYS_EN.remove, { name: row.name });
   const button = iconButton(doc, "remove", label, REMOVE_ICON);
-  let armed = null;
-  button.addEventListener("click", async () => {
-    if (armed === null) {
-      button.dataset.confirm = "";
-      button.setAttribute("aria-label", fill(KEYS_EN.confirmRemove, { name: row.name }));
-      armed = globalThis.setTimeout?.(() => {
-        armed = null;
-        delete button.dataset.confirm;
-        button.setAttribute("aria-label", label);
-      }, 4_000) ?? 0;
+  let timer = null;
+  const arm = (armed) => {
+    globalThis.clearTimeout?.(timer);
+    if (armed) button.dataset.confirm = "";
+    else delete button.dataset.confirm;
+    const question = row.kind === "spend" ? KEYS_EN.keepKey : KEYS_EN.confirmRemove;
+    button.setAttribute("aria-label", armed ? fill(question, { name: row.name }) : label);
+    if (row.kind !== "spend") {
+      if (armed) timer = globalThis.setTimeout?.(() => arm(false), 4_000);
       return;
     }
-    globalThis.clearTimeout?.(armed);
-    armed = null;
+    ask.replaceChildren(...(armed
+      ? [element(doc, "span", "q-morelabel", KEYS_EN.readings), choice("keep"), choice("delete")] : []));
+  };
+  const remove = async (deleteReadings) => {
+    arm(false);
     button.disabled = true;
-    const result = await handlers.remove(row);
+    const result = await handlers.remove(row, deleteReadings);
     button.disabled = false;
     if (!result?.ok) status.textContent = keyError(row.provider, result?.kind);
+  };
+  const choice = (action) => {
+    const node = element(doc, "button", "q-btn q-btn-ghost", KEYS_EN[action]);
+    node.type = "button";
+    node.dataset.keyAction = action;
+    node.addEventListener("click", () => remove(action === "delete"));
+    return node;
+  };
+  button.addEventListener("click", () => {
+    const armed = button.dataset.confirm !== undefined;
+    return armed && row.kind !== "spend" ? remove(false) : arm(!armed);
   });
   return button;
 }
 
-/** Hold the latest repaint until focus leaves every input in the key section. */
-export function keyRepaintGate(doc, mount) {
-  let pending = null;
-  mount.addEventListener("focusout", (event) => {
-    if (mount.contains(event.relatedTarget)) return;
-    /* Switching to another window (to copy a key, say) also fires focusout;
-       the field keeps its text, so the repaint waits for a real leave. */
-    if (typeof doc.hasFocus === "function" && !doc.hasFocus()) return;
-    const repaint = pending;
-    pending = null;
-    repaint?.();
-  });
-  return (repaint) => {
-    const active = doc.activeElement;
-    if (active?.localName === "input" && mount.contains(active)) {
-      pending = repaint;
-      return false;
-    }
-    pending = null;
-    repaint();
-    return true;
-  };
-}
-
-/** Draw keyRows: one consent line above the first Save, then a row per key. */
+/** The key fields live in the dialog, including for replacements. */
 export function renderKeys(doc, mount, rows, handlers, { readOnly = false } = {}) {
-  const consent = element(doc, "p", "q-note q-consent", KEY_CONSENT.text);
-  consent.id = "key-consent";
-  const asks = !readOnly && rows.some((row) => row.state === "empty" || row.replace === true);
-  const desired = [...(asks ? [consent] : []), ...rows.map((row) => {
+  const desired = rows.filter((row) => row.state !== "empty").map((row) => {
     const line = element(doc, "div", "q-key");
     line.dataset.keyRow = row.provider;
     line.dataset.state = row.state;
@@ -666,14 +629,15 @@ export function renderKeys(doc, mount, rows, handlers, { readOnly = false } = {}
     const name = element(doc, "span", "q-kname", row.name);
     if (row.label) name.append(element(doc, "span", "q-klabel", row.label));
     const status = element(doc, "p", "q-kerror");
-    status.setAttribute("role", "status");
     if (row.error) status.textContent = row.error;
-    const body = row.state === "empty" || row.replace ? keyForm(doc, row, handlers, status)
-      : row.state === "error" ? element(doc, "div", "q-kvalue") : keyValue(doc, row);
+    const body = row.state === "error" ? element(doc, "div", "q-kvalue") : keyValue(doc, row);
     const tail = element(doc, "div", "q-kact");
-    if (!readOnly && ["reading", "saved", "checking"].includes(row.state)) {
+    const ask = element(doc, "div", "q-moreline q-kask");
+    if (!readOnly) {
+      status.setAttribute("role", "status");
       const refresh = iconButton(doc, "refresh", fill(KEYS_EN.refresh, { name: row.name }), REFRESH_ICON);
       refresh.addEventListener("click", async () => {
+        if (refresh.disabled) return;
         refresh.disabled = true;
         refresh.setAttribute("aria-busy", "true");
         const result = await handlers.refresh(row);
@@ -681,11 +645,12 @@ export function renderKeys(doc, mount, rows, handlers, { readOnly = false } = {}
         refresh.setAttribute("aria-busy", "false");
         if (!result?.ok) status.textContent = keyError(row.provider, result?.kind);
       });
-      tail.append(refresh);
+      const replace = iconButton(doc, "replace", "Replace " + row.name + " key", REPLACE_ICON);
+      replace.addEventListener("click", () => handlers.replace(row, replace));
+      tail.append(refresh, replace, removeButton(doc, row, handlers, status, ask));
     }
-    if (!readOnly && row.state !== "empty") tail.append(removeButton(doc, row, handlers, status));
-    line.append(mark, name, body, tail, status);
+    line.append(mark, name, body, tail, ask, status);
     return line;
-  })];
+  });
   mount.replaceChildren(...desired);
 }

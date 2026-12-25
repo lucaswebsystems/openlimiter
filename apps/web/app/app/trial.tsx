@@ -1,25 +1,25 @@
 "use client";
 
-import type { SupabaseClient } from "@supabase/supabase-js";
+import type { Session, SupabaseClient } from "@/lib/account-sdk";
 import { useLocale, useTranslations } from "next-intl";
-import { useCallback, useEffect, useId, useRef, useState } from "react";
+import { type ReactNode, useCallback, useEffect, useId, useRef, useState } from "react";
 import Link from "next/link";
 import { localePath } from "@/i18n/routing";
 import { isLocale } from "@/i18n/locales";
 import { BandHorizon } from "./horizon";
 import { Button } from "./pieces";
-import { subscribeBrowserPush, type PushOutcome } from "@/lib/pro-notifications";
+import { readProAlertPreferences, registerProPush, settlePushZone, subscribeBrowserPush, type PushOutcome } from "@/lib/pro-notifications";
 import {
   proAccessState,
   proTrialDaysLeft,
-  startProCheckout,
+  readProAccount,
   type ProAccessState,
   type ProBillingInterval,
   type ProEntitlement,
 } from "@/lib/pro";
 import proFeatures from "@/lib/pro-features.json";
 import {
-  isAllowedCheckoutUrl,
+  openProPayment,
   locksPro,
   offersTrial,
   startProTrial,
@@ -108,6 +108,31 @@ export function StartTrialButton({
   );
 }
 
+function ProPlanLink() {
+  const locale = useLocale();
+  const t = useTranslations("hub.alerts");
+  return <Link className="ol-menu-link focus-ring" href={localePath(isLocale(locale) ? locale : "en", "/pro")}>
+    {t("pro")}
+  </Link>;
+}
+
+// Neither a trial link nor a refused feature tells us whether this account had Pro.
+export function TrialOffer({ client, children }: { client: SupabaseClient; children: ReactNode }) {
+  const t = useTranslations("hub.pro");
+  const [plan, setPlan] = useState<ProAccessState | null>();
+  useEffect(() => {
+    let live = true;
+    setPlan(undefined);
+    void readProAccount(client).then(result => {
+      if (live) setPlan(result.ok ? proAccessState(result.value.entitlement) : null);
+    });
+    return () => { live = false; };
+  }, [client]);
+  if (plan === undefined) return <div aria-busy="true" />;
+  if (plan !== null && offersTrial(plan)) return children;
+  return <>{plan === "expired" && <p>{t("expired.title")}</p>}<ProPlanLink /></>;
+}
+
 /** A deliberate header click starts the existing service trial without a wizard. */
 export function HeaderTrial({ client, entitlement, onStarted }: {
   client: SupabaseClient;
@@ -141,12 +166,12 @@ export function HeaderTrial({ client, entitlement, onStarted }: {
     setStarting(true);
     setFailure(null);
     try {
-      const result = await startProTrial(client);
+      const result = await startProTrial(client, locale);
       if (!result.ok) { setFailure(result.reason); return; }
       setComplete(true);
       onStarted(result.value);
     } catch {
-      setFailure("unavailable");
+      setFailure("unconfirmed");
     } finally {
       inFlight.current = false;
       setStarting(false);
@@ -157,8 +182,8 @@ export function HeaderTrial({ client, entitlement, onStarted }: {
   if (state !== null && state !== "none" && state !== "trial") return null;
   return (
     <div className="ol-header-trial">
-      <span id={descriptionId} className="sr-only">{t("free")}</span>
       {offering && <>
+        <span id={descriptionId} className="sr-only">{t("free")}</span>
         <Button tone="primary" onClick={() => void start()} disabled={starting} describedBy={descriptionId}>
           {starting ? t("header.working") : t("header.start")}
         </Button>
@@ -173,6 +198,7 @@ export function HeaderTrial({ client, entitlement, onStarted }: {
       {complete && <span className="ol-trial-chip">{t("header.complete")}</span>}
       {complete && <p className="ol-header-trial-feedback" role="status">{t("done.title")}</p>}
       {failure !== null && <p className="ol-header-trial-feedback ol-trial-error" role="alert">{t(`error.${failure}`)}</p>}
+      {failure === "alreadyUsed" && <ProPlanLink />}
     </div>
   );
 }
@@ -180,17 +206,22 @@ export function HeaderTrial({ client, entitlement, onStarted }: {
 /* --------------------------------------------------------------- the wizard */
 
 export function TrialWizard({
+  session,
   client,
   onStarted,
   onClose,
 }: {
+  session: Session;
   client: SupabaseClient;
   /** The refreshed entitlement, so the hub redraws without a reload. */
   onStarted: (entitlement: ProEntitlement | null) => void;
   onClose: () => void;
 }) {
   const t = useTranslations("hub.trial");
-  const [complete, setComplete] = useState(false);
+  const locale = useLocale();
+  /** What is on once the trial runs, one line per channel, as the server answered it. */
+  const [complete, setComplete] = useState<{ push: string; email: string } | null>(null);
+  const alerts = useTranslations("hub.alerts");
   const [push, setPush] = useState<PushOutcome | null>(null);
   const [starting, setStarting] = useState(false);
   const [failure, setFailure] = useState<TrialFailure | null>(null);
@@ -204,46 +235,57 @@ export function TrialWizard({
    */
   const inFlight = useRef(false);
 
-  const finish = useCallback(() => {
+  // The account can change while the system permission prompt is open.
+  useEffect(() => () => { inFlight.current = false; }, []);
+
+  const finish = useCallback(async () => {
     if (inFlight.current) return;
     inFlight.current = true;
     setStarting(true);
     setFailure(null);
-    const pushResult = push === null
-      ? subscribeBrowserPush()
-      : Promise.resolve(push);
-    void pushResult.then(
-      (outcome) => {
-        setPush(outcome);
-        return startProTrial(client, outcome.state === "granted" ? { push: outcome.subscription } : {});
-      },
-    ).then(
-      (result) => {
-        inFlight.current = false;
-        setStarting(false);
-        if (!result.ok) {
-          setFailure(result.reason);
-          return;
-        }
-        onStarted(result.value);
-        setComplete(true);
-        onClose();
-      },
-      () => {
-        inFlight.current = false;
-        setStarting(false);
-        setFailure("unavailable");
-      },
-    );
-  }, [client, onClose, onStarted, push]);
+    try {
+      const outcome = push ?? await subscribeBrowserPush();
+      if (!inFlight.current) return;
+      setPush(outcome);
+      const result = await startProTrial(client, locale);
+      if (!inFlight.current) return;
+      if (!result.ok) {
+        setFailure(result.reason);
+        return;
+      }
+      const failed = outcome.state === "granted" &&
+        !(await registerProPush(client, outcome.subscription, session, outcome.created)).ok;
+      const stored = await readProAlertPreferences(client);
+      if (!inFlight.current) return;
+      const row = stored.ok && stored.value.preferences.find(({ channel }) => channel === "push");
+      if (row && outcome.state === "granted" && !failed) void settlePushZone(client, row);
+      onStarted(result.value);
+      setComplete({
+        push: failed ? alerts("pushFailed") : t(`push.${outcome.state}`),
+        email: t(!stored.ok ? "done.emailUnknown"
+          : stored.value.preferences.some((row) => row.channel === "email" && row.enabled)
+            ? "done.emailOn" : "done.emailOff"),
+      });
+    } catch {
+      setFailure("unconfirmed");
+    } finally {
+      inFlight.current = false;
+      setStarting(false);
+    }
+  }, [alerts, client, locale, onStarted, push, session, t]);
 
   return (
     <section className="ol-onboarding" aria-label={t("label")}>
       <BandHorizon />
       <div className="ol-onboarding-card ol-trial-card" data-step={complete ? "done" : "start"}>
 
-        {!complete && (
+        {failure === "alreadyUsed" ? (
           <>
+            <p className="ol-trial-error" role="alert">{t("error.alreadyUsed")}</p>
+            <ProPlanLink />
+          </>
+        ) : !complete && (
+          <TrialOffer client={client}>
             <div className="ol-onboarding-head">
               <h2>{t("title")}</h2>
               <p>{t("lead")}</p>
@@ -261,7 +303,7 @@ export function TrialWizard({
                 {starting ? t("push.working") : failure === null ? t("start") : t("error.retry")}
               </Button>
             </div>
-          </>
+          </TrialOffer>
         )}
 
         {complete && (
@@ -269,9 +311,17 @@ export function TrialWizard({
             <div className="ol-onboarding-head">
               <h2>{t("done.title")}</h2>
             </div>
-            <p className="ol-trial-note" data-state="done">
-              {t("done.lead")}
-            </p>
+            <ul className="ol-lock-list" role="status">
+              {[complete.push, complete.email].map((line) => (
+                <li key={line}>
+                  <span aria-hidden="true" className="ol-lock-dot" />
+                  {line}
+                </li>
+              ))}
+            </ul>
+            <div className="ol-onboarding-actions">
+              <Button tone="primary" onClick={onClose}>{alerts("done")}</Button>
+            </div>
           </>
         )}
       </div>
@@ -306,6 +356,7 @@ export function ProLockCard({
   /** A frozen clock, for a fixture. Live everywhere else. */
   now?: number;
 }) {
+  const locale = useLocale();
   const t = useTranslations("hub.pro");
   const portal = useTranslations("proPortal");
   const feature = useTranslations("proFeatures");
@@ -313,6 +364,7 @@ export function ProLockCard({
   const [busy, setBusy] = useState<ProBillingInterval | null>(null);
   const [failed, setFailed] = useState(false);
   const inFlight = useRef(false);
+  useEffect(() => () => { inFlight.current = false; }, [client]);
 
   const locked = locksPro(state);
   const offering = offersTrial(state);
@@ -320,33 +372,23 @@ export function ProLockCard({
   const checkout = useCallback(
     (interval: ProBillingInterval) => {
       /* A paired phone has no account session to check out with, so its two
-         plans open /pro, where the account signs in and picks one. */
+         plans open /pro with the choice preserved through sign in. */
       if (client === null) {
-        window.location.assign("/pro");
+        window.location.assign(localePath(isLocale(locale) ? locale : "en", `/pro?plan=${interval}`));
         return;
       }
       if (inFlight.current) return;
       inFlight.current = true;
       setBusy(interval);
       setFailed(false);
-      void startProCheckout(client, interval).then(
-        (result) => {
-          if (result.ok && isAllowedCheckoutUrl(result.value)) {
-            window.location.assign(result.value);
-            return;
-          }
-          inFlight.current = false;
-          setBusy(null);
-          setFailed(true);
-        },
-        () => {
-          inFlight.current = false;
-          setBusy(null);
-          setFailed(true);
-        },
-      );
+      void openProPayment(client, interval, () => inFlight.current).then(result => {
+        if (result === "opened") return;
+        inFlight.current = false;
+        setBusy(null);
+        setFailed(result === "failed");
+      });
     },
-    [client],
+    [client, locale],
   );
 
   /* Nothing to lock and nothing to offer: a running trial and a paid plan both

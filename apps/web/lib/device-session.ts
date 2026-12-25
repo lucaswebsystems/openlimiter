@@ -15,9 +15,13 @@
  * sends anything anywhere.
  */
 
-const STORAGE_KEY = "openlimiter-device-session";
+import { PHONE_LAST_BARS_KEY } from "./phone-marker";
+
+export const DEVICE_SESSION_KEY = "openlimiter-device-session";
 
 export interface DeviceSession {
+  /** Random display identity, independent of the credential. */
+  barsId?: string;
   /** The signed, read scoped token. Sent only as x-openlimiter-entitlement. */
   token: string;
   /** Unix seconds. Ask for a fresh token once the clock passes this. */
@@ -79,7 +83,7 @@ export function deviceSessionOf(value: unknown): DeviceSession | null {
 export function readDeviceSession(): DeviceSession | null {
   if (typeof window === "undefined") return null;
   try {
-    const raw = window.localStorage.getItem(STORAGE_KEY);
+    const raw = window.localStorage.getItem(DEVICE_SESSION_KEY);
     return raw === null ? null : storedSessionOf(raw);
   } catch {
     return null;
@@ -103,6 +107,7 @@ export function storedSessionOf(raw: string): DeviceSession | null {
     return null;
   }
   return {
+    ...(typeof row?.barsId === "string" && /^device:[\da-f-]{36}$/u.test(row.barsId) ? { barsId: row.barsId } : {}),
     token,
     refreshAfter,
     expiresAt,
@@ -123,7 +128,12 @@ export function readDeviceToken(): string | null {
 export function writeDeviceSession(session: DeviceSession): void {
   if (typeof window === "undefined") return;
   try {
-    window.localStorage.setItem(STORAGE_KEY, JSON.stringify(session));
+    if (readDeviceSession()?.token !== session.token) {
+      window.localStorage.removeItem(PHONE_LAST_BARS_KEY);
+      session = { ...session };
+      delete session.barsId;
+    }
+    window.localStorage.setItem(DEVICE_SESSION_KEY, JSON.stringify(session));
   } catch {
     /* A browser with storage refused keeps the session in memory only. */
   }
@@ -132,7 +142,8 @@ export function writeDeviceSession(session: DeviceSession): void {
 export function clearDeviceSession(): void {
   if (typeof window === "undefined") return;
   try {
-    window.localStorage.removeItem(STORAGE_KEY);
+    window.localStorage.removeItem(DEVICE_SESSION_KEY);
+    window.localStorage.removeItem(PHONE_LAST_BARS_KEY);
   } catch {
     /* Nothing to clear if storage was never available. */
   }

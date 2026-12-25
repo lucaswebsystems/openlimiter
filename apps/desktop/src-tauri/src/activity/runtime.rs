@@ -101,8 +101,6 @@ pub(super) struct Tick {
     pub sessions: Vec<ActivityDisplayRecord>,
     pub targets: std::collections::BTreeMap<String, super::contract::Process>,
     pub transitions: Vec<Transition>,
-    pub skipped: Option<usize>,
-    pub inspected: usize,
 }
 
 impl Consumer {
@@ -151,8 +149,6 @@ impl Consumer {
                 })
                 .collect(),
             transitions,
-            skipped: scan.complete.then_some(scan.skipped),
-            inspected: scan.inspected,
         })
     }
 }
@@ -162,17 +158,21 @@ pub(super) fn publish<R: Runtime>(app: &AppHandle<R>, tick: Tick) {
     if let Ok(mut targets) = state.targets.lock() {
         *targets = tick.targets;
     }
-    state
-        .inspected_entries
-        .store(tick.inspected, Ordering::Relaxed);
-    if let Some(skipped) = tick.skipped {
-        state.skipped_files.store(skipped, Ordering::Relaxed);
-    }
     if let Ok(mut sessions) = state.sessions.lock() {
-        *sessions = tick.sessions;
+        if *sessions != tick.sessions {
+            *sessions = tick.sessions;
+            drop(sessions);
+            // Each window reads the agents only when they changed.
+            for window in ["main", "rail", "rail-card"] {
+                let _ = app.emit_to(window, "activity-changed", ());
+            }
+        }
     }
+    state.refused.pass(
+        tick.transitions.iter().map(|transition| transition.notification.clone()),
+        |notice, _| super::notify::submit(app, notice),
+    );
     for transition in tick.transitions {
-        super::notify::submit(app, &transition.notification);
         // App is the Rust listener target. No raw local metadata is broadcast
         // to webviews lacking the activity capability.
         let _ = app.emit_to(tauri::EventTarget::App, "activity-transition", transition);

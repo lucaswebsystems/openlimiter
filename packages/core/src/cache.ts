@@ -1,4 +1,5 @@
 import { freshnessPolicy, RETENTION_MILLISECONDS, retainSnapshots } from "./data-rules.js";
+import { opaqueAccountId } from "./acquire/identity.js";
 export { freshnessPolicy } from "./data-rules.js";
 import { randomUUID } from "node:crypto";
 import { constants } from "node:fs";
@@ -7,6 +8,7 @@ import {
   lstat,
   mkdir,
   open,
+  readdir,
   readFile,
   rename,
   rm,
@@ -19,6 +21,7 @@ import path from "node:path";
 import {
   applyCollectionReport,
   claudeRowCounts,
+  collectionIdentity,
   readSuppressions,
   snapshotBelongsTo,
   visibleSnapshots,
@@ -34,6 +37,7 @@ import type { ProviderCode, RawMeter, Snapshot } from "./types.js";
 export const CACHE_FILE_NAME = "openlimiter-cache.json";
 const PROVIDER_CACHE_FILE_NAME = "openlimiter-providers.json";
 export const AUTHORITATIVE_CACHE_FILE_NAME = "openlimiter-authoritative.json";
+const REMOVED_ACCOUNTS_FILE_NAME = "removed-accounts.json";
 /** The one store of truth for the direct Claude usage request. Rust twin: state.rs CLAUDE_POLL_FILE_NAME. */
 export const CLAUDE_POLL_FILE_NAME = "claude-poll.json";
 export const MAX_POLICY_TIMESTAMP = 253_402_300_799_999;
@@ -140,7 +144,7 @@ export async function acquireMachineLease(provider: string, directory = resolveS
     if (!isRecord(value) || !Number.isSafeInteger(value.expiresAt) || !Number.isSafeInteger(value.nextAllowedAt) || !Number.isSafeInteger(value.attempts) || typeof value.token !== "string" || (value.owner !== null && value.owner !== "desktop" && value.owner !== "cli")) throw new Error("Invalid acquisition policy");
     return value;
   };
-  const state = await withCacheLock(directory, async (owned) => {
+  const state = await withOwnedLock(directory, async (owned) => {
     const current = await read();
     const decision = leasePolicy({ now: new Date(now).toISOString(), requester: "cli", owner: current.owner, expiresAt: new Date(current.expiresAt).toISOString(), leaseSeconds: 60 });
     /* A refusal names the token it refused (identity.ts credentialRevision, the
@@ -155,7 +159,7 @@ export async function acquireMachineLease(provider: string, directory = resolveS
     return next;
   });
   if (state === null) return null;
-  const mutate = async (action: (current: MachinePolicy) => void) => withCacheLock(directory, async (owned) => {
+  const mutate = async (action: (current: MachinePolicy) => void) => withOwnedLock(directory, async (owned) => {
     const current = await read();
     if (current.token !== state.token) throw new Error("Acquisition lease lost");
     action(current);
@@ -295,6 +299,113 @@ export async function readJsonFileSafely(
   }
 }
 
+// A dangling link can look missing to open on Windows. Only absence is a default.
+async function readPolicyResult(directory: string, name: string, limit?: number): Promise<JsonFileResult> {
+  const file = path.join(directory, name);
+  try {
+    if (!(await lstat(file)).isFile()) return { ok: false, reason: "unsafe" };
+  } catch (error) {
+    return { ok: false, reason: errorCode(error) === "ENOENT" ? "missing" : "unsafe" };
+  }
+  const result = await readJsonFileSafely(file, limit);
+  return !result.ok && result.reason === "missing" ? { ok: false, reason: "unsafe" } : result;
+}
+
+export async function readPolicyFile(directory: string, name: string, limit?: number): Promise<unknown> {
+  const result = await readPolicyResult(directory, name, limit);
+  return result.ok ? result.value : result.reason === "missing" ? undefined : null;
+}
+
+type Removals = Record<string, Record<string, number>>;
+
+async function removedAccounts(directory: string): Promise<Removals | null> {
+  const result = await readPolicyResult(directory, REMOVED_ACCOUNTS_FILE_NAME);
+  if (!result.ok) return result.reason === "unsafe" ? null : {};
+  const document = result.value;
+  if (!isRecord(document)) return {};
+  const removed: Removals = {};
+  for (const [code, ids] of Object.entries(document)) {
+    if (!/^[A-Z][A-Z0-9_]{0,31}$/u.test(code) || !isRecord(ids)) continue;
+    const entries: Record<string, number> = {};
+    for (const [id, at] of Object.entries(ids)) {
+      if (!ACCOUNT_ID_PATTERN.test(id) || typeof at !== "number" || !Number.isSafeInteger(at) ||
+          at < 0 || at > MAX_POLICY_TIMESTAMP) continue;
+      entries[id] = at;
+    }
+    if (Object.keys(entries).length) removed[code] = entries;
+  }
+  return removed;
+}
+
+function withdrawn(removed: Removals, row: Snapshot): boolean {
+  const at = row.accountId && removed[row.provider]?.[row.accountId];
+  return typeof at === "number" && !(Date.parse(row.observedAt) > at);
+}
+
+/** Mirror saved_policy. A record can name a login, never a whole provider. */
+function savedPolicy(document: unknown) {
+  const blocked = new Set<string>();
+  const paused = new Set<string>();
+  const aliases = new Map<string, string>();
+  const connected = new Map<string, Set<string>>();
+  if (document !== undefined) {
+    if (!isRecord(document) || (document["version"] !== 4 && document["version"] !== 3) ||
+        !Array.isArray(document["connections"]) || document["connections"].length > 100) return null;
+    const seen = new Set<string>();
+    for (const record of document["connections"]) {
+      if (!isRecord(record)) return null;
+      const { id, provider_id, resolved_account_id, codex_account_id, pause_reason } = record;
+      if (typeof id !== "string" || !ACCOUNT_ID_PATTERN.test(id) || seen.has(id) || typeof provider_id !== "string" ||
+          (pause_reason != null && typeof pause_reason !== "string") ||
+          (codex_account_id != null && (typeof codex_account_id !== "string" || !codex_account_id ||
+            Buffer.byteLength(codex_account_id) > 512 || /\p{Cc}/u.test(codex_account_id)))) return null;
+      seen.add(id);
+      const provider = PROVIDER_CODES.find(code => code === provider_id.toUpperCase());
+      if (!provider || provider === "MANUAL") continue;
+      const codex = provider === "CODEX" && typeof codex_account_id === "string"
+        ? opaqueAccountId(provider, codex_account_id) : undefined;
+      if (resolved_account_id != null && (typeof resolved_account_id !== "string" ||
+          provider === "OPENROUTER" || resolved_account_id.slice(0, -24) !== provider.toLowerCase().replaceAll("_", "-") + "-" ||
+          !/^[a-f0-9]{24}$/u.test(resolved_account_id.slice(-24)) ||
+          (codex !== undefined && resolved_account_id !== codex))) return null;
+      const login = resolved_account_id ?? codex ?? id;
+      const key = collectionIdentity(provider, id);
+      if (login !== id) aliases.set(key, login);
+      const ids = connected.get(provider) ?? new Set<string>();
+      if (pause_reason == null) {
+        ids.add(login);
+      } else if (pause_reason === "paused_by_user") {
+        blocked.add(key);
+        blocked.add(collectionIdentity(provider, login));
+      } else {
+        paused.add(collectionIdentity(provider, login));
+      }
+      // An unresolved record still needs evidence for other logins while paused.
+      if (ids.size || (login === id && provider !== "OPENROUTER")) connected.set(provider, ids);
+    }
+  }
+  return { aliases, connected, paused, blocked };
+}
+
+export async function readSavedAccounts(directory: string, knownRemovals?: Removals) {
+  const [document, removed] = await Promise.all([
+    readPolicyFile(directory, "connections.json"), knownRemovals ?? removedAccounts(directory)
+  ]);
+  if (!removed) return null;
+  // A bad connection list stops uploads. Local display still honours removals.
+  const policy = savedPolicy(document);
+  function resolve<T extends Snapshot | CacheSuppression>(row: T): T {
+    const accountId = policy?.aliases.get(collectionIdentity(row.provider, row.accountId));
+    return accountId ? { ...row, accountId } : row;
+  }
+  const readings = (rows: readonly Snapshot[], additions: readonly Snapshot[] = []): Snapshot[] => {
+    const visible = (row: Snapshot) => !withdrawn(removed, row) && !policy?.blocked.has(collectionIdentity(row.provider, row.accountId));
+    if (!policy?.aliases.size && !additions.length) return rows.filter(visible);
+    return mergeSnapshots([], [...rows, ...additions].filter(visible).map(resolve).filter(visible));
+  };
+  return { policy, readings, resolve };
+}
+
 export type CacheReadResult =
   | {
       ok: true;
@@ -336,29 +447,38 @@ export async function readSnapshotCache(
   directory = resolveStateDirectory(),
   /* The switch as a caller already read it, so one render filters every
      input with one value; read here when not given. */
-  selected?: boolean
+  selected?: boolean,
+  // Host input is part of this read, even if the later cache write fails.
+  incoming: readonly Snapshot[] = [],
+  now = Date.now()
 ): Promise<CacheReadResult> {
   try {
     await rejectSymlink(directory);
   } catch {
     return { ok: false, reason: "unsafe" };
   }
-  const [pollOn, { main, extra, state }, authoritative] = await Promise.all([
+  const [pollOn, { main, extra, state }, authoritative, saved] = await Promise.all([
     selected ?? readClaudePoll(directory),
     readParts(directory),
-    readPart(directory, AUTHORITATIVE_CACHE_FILE_NAME)
+    readPart(directory, AUTHORITATIVE_CACHE_FILE_NAME),
+    readSavedAccounts(directory)
   ]);
+  if (!saved) return { ok: false, reason: "unsafe" };
   const failure = cacheFailure(main, extra);
-  if (failure && !main.blocked && !extra.blocked && (main.reason !== "missing" || authoritative.reason)) {
+  const unreadable = main.reason !== undefined && main.reason !== "missing";
+  if (failure && !main.blocked && !extra.blocked && !incoming.length && (unreadable || authoritative.reason)) {
     if (failure.reason === "missing" && authoritative.reason) return { ok: false, reason: authoritative.reason };
     return failure;
   }
   const counts = (row: Snapshot) => claudeRowCounts(row, pollOn);
   const primary = state.snapshots.filter(counts);
   // A bad suppression list withdraws only its own document, including poll rows.
-  const poll = main.reason && main.reason !== "missing" ? [] : authoritative.state.snapshots.filter(counts);
-  const rows = poll.length ? mergeSnapshots(primary, poll) : primary;
-  const { suppressions } = state;
+  // What the host sent in this very call is still drawn.
+  const additions = [...(unreadable ? [] : authoritative.state.snapshots), ...incoming].filter(counts);
+  // A desktop login follows the current spec even if an older build stamped the file.
+  const rows = retainSnapshots(saved.readings(primary, additions), now).map(row =>
+    row.writer === "desktop" && !legacy(row) ? withPolicyFreshness(row) : row);
+  const suppressions = state.suppressions.map(saved.resolve);
   const snapshots = visibleSnapshots({
     snapshots: rows,
     suppressions: suppressions.filter((entry) => entry.provider !== "CLAUDE")
@@ -454,8 +574,11 @@ async function readPart(directory: string, name: string): Promise<CachePart> {
 // An interrupted migration can leave the exact same entry in both files.
 function combine<T extends { provider: string }>(main: readonly T[], extra: readonly T[]): T[] {
   if (!extra.length || main.every(legacy)) return [...main, ...extra];
-  const moved = new Set(extra.map(canonicalJson));
-  return [...main.filter(row => legacy(row) || !moved.has(canonicalJson(row))), ...extra];
+  // The desktop may already have restamped the extra copy with its spec expiry.
+  const key = (row: T) => canonicalJson("expiresAt" in row && PROVIDER_CODES.some(code => code === row.provider)
+    ? { ...row, expiresAt: null } : row);
+  const moved = new Set(extra.map(key));
+  return [...main.filter(row => legacy(row) || !moved.has(key(row))), ...extra];
 }
 
 async function readParts(directory: string) {
@@ -656,7 +779,12 @@ async function lockPathExists(lockPath: string): Promise<boolean> {
   }
 }
 
-async function acquireLock(lockPath: string, deadline: number): Promise<{ token: string }> {
+async function acquireLock(
+  lockPath: string,
+  deadline: number,
+  wait: boolean
+): Promise<{ token: string }> {
+  // Ordinary writers wait for a live owner. A prompt can skip its write.
   for (let attempt = 0; ; attempt += 1) {
     if (performance.now() >= deadline) throw new Error("Cache lock is busy");
     try {
@@ -680,6 +808,7 @@ async function acquireLock(lockPath: string, deadline: number): Promise<{ token:
         (code !== "EEXIST" && !(await lockPathExists(lockPath)))
       ) throw error;
       if (!(await reclaimStaleLock(lockPath))) {
+        if (!wait) throw error;
         await delay(backoffMilliseconds(attempt));
       }
     }
@@ -731,13 +860,15 @@ const processLockQueues = new Map<string, Promise<void>>();
  */
 export async function withStateLock<Result>(
   directory: string,
-  action: (owned: () => Promise<boolean>) => Promise<Result>
+  action: (owned: () => Promise<boolean>) => Promise<Result>,
+  wait = true
 ): Promise<Result> {
   const absoluteDirectory = path.resolve(directory);
   const queueKey = process.platform === "win32"
     ? absoluteDirectory.toLowerCase()
     : absoluteDirectory;
   const previousTurn = processLockQueues.get(queueKey);
+  if (!wait && previousTurn !== undefined) throw new Error("Busy state lock");
   let finishTurn: () => void = () => undefined;
   const currentTurn = new Promise<void>((resolve) => {
     finishTurn = resolve;
@@ -759,7 +890,7 @@ export async function withStateLock<Result>(
     await prepareStateDirectory(absoluteDirectory);
     const lockPath = path.join(absoluteDirectory, CACHE_LOCK_NAME);
     await rejectSymlink(lockPath);
-    const { token } = await acquireLock(lockPath, deadline);
+    const { token } = await acquireLock(lockPath, deadline, wait);
     try {
       return await action(() => lockOwned(lockPath, token));
     } finally {
@@ -774,14 +905,38 @@ class LostLockError extends Error {
   constructor() { super("The state lock passed to another writer"); }
 }
 
-// A reclaimed writer must read the successor's files before merging again.
-async function withCacheLock<T>(directory: string, action: (owned: () => Promise<boolean>) => Promise<T>): Promise<T> {
+// A reclaimed writer must read the successor's files before writing again.
+async function withOwnedLock<T>(directory: string, action: (owned: () => Promise<boolean>) => Promise<T>, wait = true): Promise<T> {
   try {
-    return await withStateLock(directory, action);
+    return await withStateLock(directory, action, wait);
   } catch (error) {
     if (!(error instanceof LostLockError)) throw error;
-    return await withStateLock(directory, action);
+    return await withStateLock(directory, action, wait);
   }
+}
+
+interface CacheWrite {
+  owned: () => Promise<boolean>;
+  removed: Removals;
+  remaining: Set<string>;
+}
+
+async function withCacheLock<T>(directory: string, action: (write: CacheWrite) => Promise<T>, wait = true): Promise<T> {
+  const write = async (owned: () => Promise<boolean>) => {
+    const removed = await removedAccounts(directory);
+    if (!removed) throw new Error("Unreadable account removals");
+    const remaining = new Set(Object.keys(removed).length ? [CACHE_FILE_NAME, PROVIDER_CACHE_FILE_NAME, AUTHORITATIVE_CACHE_FILE_NAME] : []);
+    const turn = { owned, removed, remaining };
+    const result = await action(turn);
+    // A disconnect can leave a locked file behind. Finish the other parts
+    // on the next write, even when this provider wrote only one file.
+    for (const name of remaining) {
+      const part = await readPart(directory, name);
+      if (!part.reason) await writePart(turn, path.join(directory, name), part, part.state, part.opaqueRows, part.opaqueSuppressions);
+    }
+    return result;
+  };
+  return withOwnedLock(directory, write, wait);
 }
 
 /**
@@ -819,10 +974,14 @@ function migrateLegacyMeterIdentities(
 }
 
 async function writePart(
-  owned: () => Promise<boolean>,
+  { owned, removed, remaining }: CacheWrite,
   file: string, before: CachePart, state: CacheState,
   opaqueRows: OpaqueEntry[], opaqueSuppressions: OpaqueEntry[], force = false
 ): Promise<boolean> {
+  remaining.delete(path.basename(file));
+  if (Object.keys(removed).length) {
+    state = { ...state, snapshots: state.snapshots.filter(row => !withdrawn(removed, row)) };
+  }
   const same = (a: OpaqueEntry[], b: OpaqueEntry[]) => a.length === b.length && a.every((row, i) => row === b[i]);
   if (!force && before.reason !== "corrupt" && canonicalJson(state) === canonicalJson(before.state) &&
       same(opaqueRows, before.opaqueRows) && same(opaqueSuppressions, before.opaqueSuppressions)) return false;
@@ -870,7 +1029,7 @@ function foldReport(state: CacheState, report: CollectionReport): CacheState {
 // Move misplaced rows to safety before rewriting the file an old writer opens.
 // Each provider and its suppressions move in one atomic replacement.
 async function replaceCache(
-  owned: () => Promise<boolean>,
+  owned: CacheWrite,
   directory: string, { main, extra, opaqueRows, opaqueSuppressions }: CacheParts, state: CacheState, now?: number, reset = false
 ): Promise<boolean> {
   const retained = reset ? [] : opaqueRows.filter(row =>
@@ -1001,10 +1160,27 @@ export async function mergeSnapshotCache(
   incoming: readonly Snapshot[],
   directory = resolveStateDirectory(),
   now = Date.now(),
+  mode: "normal" | "statusline" = "normal",
   manualStillCurrent?: () => Promise<boolean>
 ): Promise<CacheMergeResult> {
   rejectOutOfBounds(incoming);
   return await withCacheLock(directory, async (owned) => {
+    const saved = await readSavedAccounts(directory, owned.removed);
+    const visible = (state: CacheState) => saved ? visibleSnapshots({
+      snapshots: saved.readings(state.snapshots),
+      suppressions: state.suppressions.filter(s => s.provider !== "CLAUDE").map(saved.resolve)
+    }) : [];
+    // A prompt only updates the host's file. Leave retention and moving
+    // misplaced rows to maintenance, and never queue behind another writer.
+    if (mode === "statusline" && incoming.every(legacy)) {
+      const main = await readPart(directory, CACHE_FILE_NAME);
+      // A damaged file takes the ordinary path below, which repairs it.
+      if (!main.reason || main.reason === "missing") {
+        const state = { ...main.state, snapshots: mergeSnapshots(main.state.snapshots, incoming) };
+        const written = await writePart(owned, path.join(directory, CACHE_FILE_NAME), main, state, main.opaqueRows, main.opaqueSuppressions);
+        return { written, merged: visible(state) };
+      }
+    }
     const cached = await readParts(directory);
     const { snapshots, suppressions } = cached.state;
     // A legacy refresh stamp looks just like an edit. Only the current
@@ -1023,8 +1199,8 @@ export async function mergeSnapshotCache(
     const merged = retainSnapshots(mergeSnapshots(previous, next), now);
     rejectOutOfBounds(merged);
     const written = await replaceCache(owned, directory, cached, { snapshots: merged, suppressions }, now);
-    return { merged: visibleSnapshots({ snapshots: merged, suppressions: suppressions.filter(s => s.provider !== "CLAUDE") }), written };
-  });
+    return { merged: visible({ snapshots: merged, suppressions }), written };
+  }, mode !== "statusline");
 }
 
 /**
@@ -1155,9 +1331,20 @@ export async function applyCollectionReportToCache(
   });
 }
 
+// Match both the target and the suffix from writeFileAtomically.
+const temporaryTarget = /^([a-z-]+\.json)\.[1-9]\d*\.[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}\.tmp$/u;
+const stateFiles = new Set([
+  CACHE_FILE_NAME, PROVIDER_CACHE_FILE_NAME, AUTHORITATIVE_CACHE_FILE_NAME, CLAUDE_POLL_FILE_NAME, REMOVED_ACCOUNTS_FILE_NAME,
+  "openlimiter-agent-context.json", "openlimiter-agent-context-spill.json", "openlimiter-statusline-failure.json",
+  "openlimiter-refresh-spawn.json", "openlimiter-config.json", "openlimiter-acquisition.json",
+  "openlimiter-session.json", "openlimiter-sync-attempt.json", "openlimiter-sync-cursor.json",
+  "openlimiter-openrouter-baseline.json", "sync-consent.json", "acquisition-code-assist.json",
+  ...PROVIDER_CODES.map(code => `acquisition-${code.toLowerCase()}.json`)
+]);
+
 /** Startup maintenance uses the same lock as all writers and never repairs unreadable state. */
 export async function pruneSnapshotCache(directory = resolveStateDirectory(), now = Date.now()): Promise<number> {
-  const expired = ({ state, opaqueRows }: CacheParts) =>
+  const expired = ({ state, opaqueRows }: Pick<CachePart, "state" | "opaqueRows">) =>
     state.snapshots.length - retainSnapshots(state.snapshots, now).length +
     opaqueRows.filter(row =>
       Date.parse(String(row["observedAt"])) < now - RETENTION_MILLISECONDS).length;
@@ -1166,13 +1353,47 @@ export async function pruneSnapshotCache(directory = resolveStateDirectory(), no
   } catch {
     return 0;
   }
-  if (!expired(await readParts(directory))) return 0;
-  return withCacheLock(directory, async (owned) => {
-    const cached = await readParts(directory);
+  for (const name of await readdir(directory).catch(() => [])) {
+    const target = temporaryTarget.exec(name)?.[1];
+    if (!target || !stateFiles.has(target)) continue;
+    const file = path.join(directory, name);
+    const info = await lstat(file).catch(() => null);
+    if (info?.isFile() && !info.isSymbolicLink() && now - info.mtimeMs > 3_600_000) {
+      await unlink(file).catch(() => undefined);
+    }
+  }
+  const oldest = now - RETENTION_MILLISECONDS;
+  const trimmed = (removed: Removals) => {
+    let changed = false;
+    const kept: Removals = {};
+    for (const [provider, ids] of Object.entries(removed)) {
+      for (const [id, at] of Object.entries(ids)) {
+        if (at < oldest) changed = true;
+        else (kept[provider] ??= {})[id] = at;
+      }
+    }
+    return changed ? kept : null;
+  };
+  const [before, poll, removed] = await Promise.all([
+    readParts(directory), readPart(directory, AUTHORITATIVE_CACHE_FILE_NAME), removedAccounts(directory)
+  ]);
+  if (!expired(before) && !expired(poll)) {
+    if (!removed || !Object.keys(removed).length) return 0;
+    const stale = (row: Snapshot) => withdrawn(removed, row);
+    if (!trimmed(removed) && !before.state.snapshots.some(stale) && !poll.state.snapshots.some(stale)) return 0;
+  }
+  return withCacheLock(directory, async (turn) => {
+    const [cached, authoritative] = await Promise.all([readParts(directory), readPart(directory, AUTHORITATIVE_CACHE_FILE_NAME)]);
     const count = expired(cached);
-    if (count) await replaceCache(owned, directory, cached, {
+    if (count) await replaceCache(turn, directory, cached, {
       ...cached.state, snapshots: retainSnapshots(cached.state.snapshots, now)
     }, now);
-    return count;
+    const pollCount = expired(authoritative);
+    if (pollCount) await writePart(turn, path.join(directory, AUTHORITATIVE_CACHE_FILE_NAME), authoritative,
+      { ...authoritative.state, snapshots: retainSnapshots(authoritative.state.snapshots, now) },
+      authoritative.opaqueRows.filter(row => Date.parse(String(row["observedAt"])) >= oldest), authoritative.opaqueSuppressions);
+    const kept = trimmed(turn.removed);
+    if (kept) await writeFileAtomically(path.join(directory, REMOVED_ACCOUNTS_FILE_NAME), canonicalJson(kept), turn.owned);
+    return count + pollCount;
   });
 }

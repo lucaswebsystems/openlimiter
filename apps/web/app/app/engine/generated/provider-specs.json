@@ -1,86 +1,45 @@
 {
   "schema": 2,
-  "note": "Generated from provider_specs/**/*.yaml by scripts/validate-provider-specs.mjs. Do not edit by hand. Regenerate with: node scripts/validate-provider-specs.mjs --emit",
   "providers": [
     {
-      "id": "anthropic/api",
-      "providerId": "anthropic",
-      "productId": "api",
-      "displayName": "Anthropic API",
-      "headlineMeter": "cost",
-      "noQuotaConcept": false,
-      "acquisitionSurfaces": [
-        "desktop"
+      "id": "amp/amp",
+      "displayName": "Amp",
+      "authModes": [
+        "existing_local_cli"
       ],
-      "displaySurfaces": [
-        "desktop"
-      ],
-      "acquisitionMethod": "remote_http_official",
-      "d5Review": "Native desktop cost reader exists; shared connector absent and live verification pending.",
-      "maturity": "experimental",
-      "directory": null,
-      "docsUrl": "https://docs.anthropic.com/en/api/admin-api/cost-report",
-      "reviewedAt": "2026-09-28",
-      "sourceStatus": "official",
-      "support": {
-        "parser": "absent",
-        "reader": "absent",
-        "auth": "absent",
-        "verification": "experimental"
+      "directory": {
+        "order": 15,
+        "rowId": "amp/amp",
+        "label": "Amp",
+        "loginCommand": "amp login",
+        "connectorId": "amp",
+        "access": "automatic"
       },
-      "collection": null,
-      "honesty": null,
-      "lastVerifiedAt": null,
-      "readers": [
-        "official_remote_api"
-      ],
+      "honesty": {
+        "connectorId": "amp"
+      },
+      "support": {
+        "reader": "implemented"
+      }
+    },
+    {
+      "id": "anthropic/api",
+      "displayName": "Anthropic API",
       "authModes": [
         "admin_api_key"
       ],
-      "platforms": [
-        "windows",
-        "macos",
-        "linux"
-      ],
-      "meters": [
-        {
-          "id": "cost",
-          "label": "API cost",
-          "kind": "api_spend",
-          "unit": "currency",
-          "scope": "organization",
-          "sourceFormat": "json_path",
-          "window": {
-            "kind": "calendar_month"
-          },
-          "optional": true,
-          "meterCode": "API_COST"
-        }
-      ]
+      "directory": null,
+      "honesty": null,
+      "support": {
+        "reader": "absent"
+      }
     },
     {
       "id": "anthropic/claude-code",
-      "providerId": "anthropic",
-      "productId": "claude-code",
       "displayName": "Claude Code",
-      "headlineMeter": "session_5h",
-      "weeklyMeter": "weekly_7d",
-      "noQuotaConcept": false,
-      "acquisitionSurfaces": [
-        "desktop",
-        "cli"
+      "authModes": [
+        "existing_local_cli"
       ],
-      "displaySurfaces": [
-        "desktop",
-        "rail",
-        "tray",
-        "cli_cache",
-        "web",
-        "phone"
-      ],
-      "acquisitionMethod": "statusline_payload",
-      "d5Review": "Documented statusline fallback; native desktop OAuth uses a separate internal endpoint.",
-      "maturity": "headline",
       "directory": {
         "order": 1,
         "rowId": "anthropic/claude-code",
@@ -88,88 +47,59 @@
         "connectorId": "claude",
         "access": "automatic"
       },
-      "docsUrl": "https://code.claude.com/docs/en/statusline",
-      "reviewedAt": "2026-08-10",
-      "sourceStatus": "official",
-      "support": {
-        "parser": "implemented",
-        "reader": "implemented",
-        "auth": "not_required",
-        "verification": "unverified"
-      },
-      "collection": null,
       "honesty": {
-        "connectorId": "claude",
-        "credentialOrigin": "official-local-tool",
-        "dataInterfaceStatus": "native-statusline-payload",
-        "automationRisk": "low",
-        "verification": "UNVERIFIED"
+        "connectorId": "claude"
       },
-      "lastVerifiedAt": null,
-      "readers": [
-        "statusline_payload"
-      ],
+      "support": {
+        "reader": "implemented"
+      }
+    },
+    {
+      "id": "charm/crush",
+      "displayName": "Crush",
       "authModes": [
         "existing_local_cli"
       ],
-      "platforms": [
-        "windows",
-        "macos",
-        "linux"
+      "directory": {
+        "order": 18,
+        "rowId": "charm/crush",
+        "label": "Crush",
+        "connectorId": "crush",
+        "access": "automatic"
+      },
+      "honesty": {
+        "connectorId": "crush"
+      },
+      "support": {
+        "reader": "implemented"
+      }
+    },
+    {
+      "id": "commandcode/command-code",
+      "displayName": "Command Code",
+      "authModes": [
+        "existing_local_cli"
       ],
-      "meters": [
-        {
-          "id": "session_5h",
-          "label": "Current session",
-          "kind": "subscription_quota",
-          "unit": "percent_used",
-          "scope": "account",
-          "sourceFormat": "json_path",
-          "window": {
-            "kind": "rolling",
-            "durationSeconds": 18000
-          },
-          "optional": true,
-          "meterCode": "FIVE_HOUR"
-        },
-        {
-          "id": "weekly_7d",
-          "label": "Weekly, all models",
-          "kind": "subscription_quota",
-          "unit": "percent_used",
-          "scope": "account",
-          "sourceFormat": "json_path",
-          "window": {
-            "kind": "rolling",
-            "durationSeconds": 604800
-          },
-          "optional": true,
-          "meterCode": "SEVEN_DAY"
-        }
-      ]
+      "directory": {
+        "order": 11,
+        "rowId": "commandcode/command-code",
+        "label": "Command Code",
+        "connectorId": "commandcode",
+        "access": "automatic"
+      },
+      "honesty": {
+        "connectorId": "commandcode"
+      },
+      "support": {
+        "reader": "implemented"
+      }
     },
     {
       "id": "cursor/editor",
-      "providerId": "cursor",
-      "productId": "editor",
       "displayName": "Cursor",
-      "headlineMeter": "auto",
-      "noQuotaConcept": false,
-      "acquisitionSurfaces": [
-        "desktop",
-        "cli"
+      "authModes": [
+        "existing_local_cli"
       ],
-      "displaySurfaces": [
-        "desktop",
-        "rail",
-        "tray",
-        "cli_cache",
-        "web",
-        "phone"
-      ],
-      "acquisitionMethod": "remote_http_internal",
-      "d5Review": "Reads the existing local session in place without changing it. Only Cursor receives the cookie pair. Honest OpenLimiter identity, no refresh or impersonation.",
-      "maturity": "experimental",
       "directory": {
         "order": 9,
         "rowId": "cursor/editor",
@@ -177,215 +107,51 @@
         "connectorId": "cursor",
         "access": "automatic"
       },
-      "docsUrl": "https://cursor.com/api/usage-summary",
-      "reviewedAt": "2026-09-28",
-      "sourceStatus": "provisional",
-      "support": {
-        "parser": "implemented",
-        "reader": "implemented",
-        "auth": "implemented",
-        "verification": "experimental"
-      },
-      "collection": {
-        "readers": [
-          {
-            "readerId": "cursor_usage",
-            "endpointId": "cursor_usage",
-            "credentialKind": "cursor_session",
-            "evidenceFixture": "cursor.synthetic.normal",
-            "evidenceStatus": "pending_capture",
-            "lastVerifiedAt": null
-          }
-        ]
-      },
       "honesty": {
-        "connectorId": "cursor",
-        "credentialOrigin": "official-local-tool",
-        "dataInterfaceStatus": "internal-endpoint",
-        "automationRisk": "high",
-        "verification": "VERIFIED_FIXTURES"
+        "connectorId": "cursor"
       },
-      "lastVerifiedAt": null,
-      "readers": [
-        "experimental"
-      ],
-      "authModes": [
-        "existing_local_cli"
-      ],
-      "platforms": [
-        "windows",
-        "macos",
-        "linux"
-      ],
-      "meters": [
-        {
-          "id": "auto",
-          "label": "Auto usage",
-          "kind": "subscription_quota",
-          "unit": "percent_used",
-          "scope": "account",
-          "sourceFormat": "json_path",
-          "window": {
-            "kind": "billing_period"
-          },
-          "optional": true,
-          "meterCode": "AUTO"
-        },
-        {
-          "id": "api",
-          "label": "API usage",
-          "kind": "subscription_quota",
-          "unit": "percent_used",
-          "scope": "account",
-          "sourceFormat": "json_path",
-          "window": {
-            "kind": "billing_period"
-          },
-          "optional": true,
-          "meterCode": "API"
-        },
-        {
-          "id": "included",
-          "label": "Included usage",
-          "kind": "subscription_quota",
-          "unit": "percent_used",
-          "scope": "account",
-          "sourceFormat": "json_path",
-          "window": {
-            "kind": "billing_period"
-          },
-          "optional": true,
-          "meterCode": "INCLUDED"
-        }
-      ]
+      "support": {
+        "reader": "implemented"
+      }
     },
     {
       "id": "deepseek/api",
-      "providerId": "deepseek",
-      "productId": "api",
       "displayName": "DeepSeek",
-      "headlineMeter": "balance",
-      "noQuotaConcept": false,
-      "acquisitionSurfaces": [],
-      "displaySurfaces": [],
-      "acquisitionMethod": "remote_http_official",
-      "d5Review": "Recipe only; no shipped reader.",
-      "maturity": "planned",
-      "directory": null,
-      "docsUrl": "https://api-docs.deepseek.com/api/get-user-balance/",
-      "reviewedAt": "2026-08-10",
-      "sourceStatus": "official",
-      "support": {
-        "parser": "absent",
-        "reader": "absent",
-        "auth": "absent",
-        "verification": "unverified"
-      },
-      "collection": null,
-      "honesty": null,
-      "lastVerifiedAt": null,
-      "readers": [
-        "official_remote_api"
-      ],
       "authModes": [
         "api_key"
       ],
-      "platforms": [
-        "windows",
-        "macos",
-        "linux"
-      ],
-      "meters": [
-        {
-          "id": "balance",
-          "label": "Account balance",
-          "kind": "credits",
-          "unit": "currency",
-          "scope": "account",
-          "sourceFormat": "json_path",
-          "window": {
-            "kind": "credit_balance"
-          },
-          "optional": false,
-          "meterCode": "BALANCE"
-        }
-      ]
+      "directory": null,
+      "honesty": null,
+      "support": {
+        "reader": "absent"
+      }
     },
     {
       "id": "github/copilot",
-      "providerId": "github",
-      "productId": "copilot",
       "displayName": "GitHub Copilot",
-      "headlineMeter": "ai_credits",
-      "noQuotaConcept": false,
-      "acquisitionSurfaces": [],
-      "displaySurfaces": [],
-      "acquisitionMethod": "remote_http_official",
-      "d5Review": "Recipe only; no shipped reader.",
-      "maturity": "planned",
-      "directory": null,
-      "docsUrl": "https://docs.github.com/en/rest/billing/usage",
-      "reviewedAt": "2026-08-10",
-      "sourceStatus": "official",
-      "support": {
-        "parser": "absent",
-        "reader": "absent",
-        "auth": "absent",
-        "verification": "unverified"
-      },
-      "collection": null,
-      "honesty": null,
-      "lastVerifiedAt": null,
-      "readers": [
-        "official_remote_api"
-      ],
       "authModes": [
-        "oauth"
+        "existing_local_cli"
       ],
-      "platforms": [
-        "windows",
-        "macos",
-        "linux"
-      ],
-      "meters": [
-        {
-          "id": "ai_credits",
-          "label": "AI credits used this month",
-          "kind": "credits",
-          "unit": "percent_used",
-          "scope": "account",
-          "sourceFormat": "json_path",
-          "window": {
-            "kind": "calendar_month"
-          },
-          "optional": true,
-          "meterCode": "AI_CREDITS"
-        }
-      ]
+      "directory": {
+        "order": 14,
+        "rowId": "github/copilot",
+        "label": "GitHub Copilot",
+        "connectorId": "copilot",
+        "access": "automatic"
+      },
+      "honesty": {
+        "connectorId": "copilot"
+      },
+      "support": {
+        "reader": "implemented"
+      }
     },
     {
       "id": "google/antigravity",
-      "providerId": "google",
-      "productId": "antigravity",
       "displayName": "Antigravity",
-      "headlineMeter": "session_5h",
-      "weeklyMeter": "weekly_7d",
-      "noQuotaConcept": false,
-      "acquisitionSurfaces": [
-        "desktop",
-        "cli"
+      "authModes": [
+        "existing_local_cli"
       ],
-      "displaySurfaces": [
-        "desktop",
-        "rail",
-        "tray",
-        "cli_cache",
-        "web",
-        "phone"
-      ],
-      "acquisitionMethod": "statusline_payload",
-      "d5Review": "Documented status line payload with no credential access or network request.",
-      "maturity": "headline",
       "directory": {
         "order": 3,
         "rowId": "google/antigravity",
@@ -393,116 +159,19 @@
         "connectorId": "antigravity",
         "access": "automatic"
       },
-      "docsUrl": "https://antigravity.google/docs/cli/statusline/",
-      "reviewedAt": "2026-10-02",
-      "sourceStatus": "official",
-      "support": {
-        "parser": "implemented",
-        "reader": "implemented",
-        "auth": "not_required",
-        "verification": "unverified"
-      },
-      "collection": null,
       "honesty": {
-        "connectorId": "antigravity",
-        "credentialOrigin": "official-local-tool",
-        "dataInterfaceStatus": "native-statusline-payload",
-        "automationRisk": "low",
-        "verification": "UNVERIFIED"
+        "connectorId": "antigravity"
       },
-      "lastVerifiedAt": "2026-10-02",
-      "readers": [
-        "statusline_payload"
-      ],
-      "authModes": [
-        "existing_local_cli"
-      ],
-      "platforms": [
-        "windows",
-        "macos",
-        "linux"
-      ],
-      "meters": [
-        {
-          "id": "session_5h",
-          "label": "5 hour quota",
-          "kind": "subscription_quota",
-          "unit": "percent_used",
-          "scope": "account",
-          "sourceFormat": "json_path",
-          "window": {
-            "kind": "rolling",
-            "durationSeconds": 18000
-          },
-          "optional": true,
-          "meterCode": "FIVE_HOUR"
-        },
-        {
-          "id": "weekly_7d",
-          "label": "Weekly quota",
-          "kind": "subscription_quota",
-          "unit": "percent_used",
-          "scope": "account",
-          "sourceFormat": "json_path",
-          "window": {
-            "kind": "rolling",
-            "durationSeconds": 604800
-          },
-          "optional": true,
-          "meterCode": "SEVEN_DAY"
-        },
-        {
-          "id": "third_party_session",
-          "label": "Third party 5 hour quota",
-          "kind": "subscription_quota",
-          "unit": "percent_used",
-          "scope": "account",
-          "sourceFormat": "json_path",
-          "window": {
-            "kind": "rolling",
-            "durationSeconds": 18000
-          },
-          "optional": true,
-          "meterCode": "THIRD_PARTY_SESSION"
-        },
-        {
-          "id": "third_party_weekly",
-          "label": "Third party weekly quota",
-          "kind": "subscription_quota",
-          "unit": "percent_used",
-          "scope": "account",
-          "sourceFormat": "json_path",
-          "window": {
-            "kind": "rolling",
-            "durationSeconds": 604800
-          },
-          "optional": true,
-          "meterCode": "THIRD_PARTY_WEEKLY"
-        }
-      ]
+      "support": {
+        "reader": "implemented"
+      }
     },
     {
       "id": "google/gemini-cli",
-      "providerId": "google",
-      "productId": "gemini-cli",
       "displayName": "Gemini CLI",
-      "headlineMeter": "gemini_3_1_pro_preview",
-      "noQuotaConcept": false,
-      "acquisitionSurfaces": [
-        "desktop",
-        "cli"
+      "authModes": [
+        "existing_local_cli"
       ],
-      "displaySurfaces": [
-        "desktop",
-        "rail",
-        "tray",
-        "cli_cache",
-        "web",
-        "phone"
-      ],
-      "acquisitionMethod": "remote_http_internal",
-      "d5Review": "Internal provider interface; high automation risk and capture pending.",
-      "maturity": "headline",
       "directory": {
         "order": 2,
         "rowId": "google/gemini-cli",
@@ -510,244 +179,76 @@
         "connectorId": "gemini-cli",
         "access": "automatic"
       },
-      "docsUrl": "https://github.com/google-gemini/gemini-cli/blob/main/packages/core/src/code_assist/server.ts",
-      "reviewedAt": "2026-08-20",
-      "sourceStatus": "provisional",
-      "support": {
-        "parser": "implemented",
-        "reader": "implemented",
-        "auth": "implemented",
-        "verification": "unverified"
-      },
-      "collection": {
-        "readers": [
-          {
-            "readerId": "gemini_cli_quota",
-            "endpointId": "gemini_cli_quota",
-            "credentialKind": "gemini_cli_session",
-            "evidenceFixture": "gemini-cli.official-source.quota",
-            "evidenceStatus": "documented",
-            "lastVerifiedAt": "2026-08-20"
-          }
-        ]
-      },
       "honesty": {
-        "connectorId": "gemini_cli",
-        "credentialOrigin": "official-local-tool",
-        "dataInterfaceStatus": "internal-endpoint",
-        "automationRisk": "high",
-        "verification": "UNVERIFIED"
+        "connectorId": "gemini_cli"
       },
-      "lastVerifiedAt": null,
-      "readers": [
-        "experimental"
-      ],
+      "support": {
+        "reader": "implemented"
+      }
+    },
+    {
+      "id": "kiro/kiro-cli",
+      "displayName": "Kiro",
       "authModes": [
         "existing_local_cli"
       ],
-      "platforms": [
-        "windows",
-        "macos",
-        "linux"
-      ],
-      "meters": [
-        {
-          "id": "gemini_3_1_pro_preview",
-          "label": "Gemini 3.1 Pro Preview",
-          "kind": "model_quota",
-          "unit": "percent_used",
-          "scope": "model",
-          "sourceFormat": "json_path",
-          "window": {
-            "kind": "provider_defined"
-          },
-          "optional": true,
-          "meterCode": "GEMINI_3_1_PRO_PREVIEW"
-        },
-        {
-          "id": "gemini_3_flash_preview",
-          "label": "Gemini 3 Flash Preview",
-          "kind": "model_quota",
-          "unit": "percent_used",
-          "scope": "model",
-          "sourceFormat": "json_path",
-          "window": {
-            "kind": "provider_defined"
-          },
-          "optional": true,
-          "meterCode": "GEMINI_3_FLASH_PREVIEW"
-        }
-      ]
+      "directory": {
+        "order": 17,
+        "rowId": "kiro/kiro-cli",
+        "label": "Kiro",
+        "loginCommand": "kiro-cli login",
+        "connectorId": "kiro",
+        "access": "automatic"
+      },
+      "honesty": {
+        "connectorId": "kiro"
+      },
+      "support": {
+        "reader": "implemented"
+      }
     },
     {
       "id": "lmstudio/local",
-      "providerId": "lmstudio",
-      "productId": "local",
       "displayName": "LM Studio",
-      "headlineMeter": null,
-      "noQuotaConcept": true,
-      "acquisitionSurfaces": [],
-      "displaySurfaces": [],
-      "acquisitionMethod": "local_command",
-      "d5Review": "Recipe only; no shipped reader.",
-      "maturity": "planned",
-      "directory": null,
-      "docsUrl": "https://lmstudio.ai/docs/developer/rest/endpoints",
-      "reviewedAt": "2026-08-10",
-      "sourceStatus": "official",
-      "support": {
-        "parser": "absent",
-        "reader": "absent",
-        "auth": "not_required",
-        "verification": "unverified"
-      },
-      "collection": null,
-      "honesty": null,
-      "lastVerifiedAt": null,
-      "readers": [
-        "local_command"
-      ],
       "authModes": [
         "none"
       ],
-      "platforms": [
-        "windows",
-        "macos",
-        "linux"
-      ],
-      "meters": []
+      "directory": null,
+      "honesty": null,
+      "support": {
+        "reader": "absent"
+      }
     },
     {
       "id": "mistral/api",
-      "providerId": "mistral",
-      "productId": "api",
       "displayName": "Mistral AI",
-      "headlineMeter": "usage_breakdown",
-      "noQuotaConcept": false,
-      "acquisitionSurfaces": [],
-      "displaySurfaces": [],
-      "acquisitionMethod": "remote_http_official",
-      "d5Review": "Recipe only; no shipped reader.",
-      "maturity": "planned",
-      "directory": null,
-      "docsUrl": "https://docs.mistral.ai/api/endpoint/beta/admin/billing",
-      "reviewedAt": "2026-08-10",
-      "sourceStatus": "official",
-      "support": {
-        "parser": "absent",
-        "reader": "absent",
-        "auth": "absent",
-        "verification": "unverified"
-      },
-      "collection": null,
-      "honesty": null,
-      "lastVerifiedAt": null,
-      "readers": [
-        "official_remote_api"
-      ],
       "authModes": [
         "admin_api_key"
       ],
-      "platforms": [
-        "windows",
-        "macos",
-        "linux"
-      ],
-      "meters": [
-        {
-          "id": "usage_breakdown",
-          "label": "Usage breakdown by category",
-          "kind": "api_spend",
-          "unit": "currency",
-          "scope": "organization",
-          "sourceFormat": "json_path",
-          "window": {
-            "kind": "calendar_month"
-          },
-          "optional": true,
-          "meterCode": "USAGE_BREAKDOWN"
-        }
-      ]
+      "directory": null,
+      "honesty": null,
+      "support": {
+        "reader": "absent"
+      }
     },
     {
       "id": "moonshot/api",
-      "providerId": "moonshot",
-      "productId": "api",
       "displayName": "Kimi (Moonshot AI)",
-      "headlineMeter": "available_balance",
-      "noQuotaConcept": false,
-      "acquisitionSurfaces": [
-        "desktop"
-      ],
-      "displaySurfaces": [
-        "desktop"
-      ],
-      "acquisitionMethod": "remote_http_official",
-      "d5Review": "Native desktop balance reader exists; shared connector absent and live verification pending.",
-      "maturity": "experimental",
-      "directory": null,
-      "docsUrl": "https://platform.kimi.ai/docs/api/balance",
-      "reviewedAt": "2026-08-10",
-      "sourceStatus": "official",
-      "support": {
-        "parser": "absent",
-        "reader": "absent",
-        "auth": "absent",
-        "verification": "unverified"
-      },
-      "collection": null,
-      "honesty": null,
-      "lastVerifiedAt": null,
-      "readers": [
-        "official_remote_api"
-      ],
       "authModes": [
         "api_key"
       ],
-      "platforms": [
-        "windows",
-        "macos",
-        "linux"
-      ],
-      "meters": [
-        {
-          "id": "available_balance",
-          "label": "Available balance",
-          "kind": "credits",
-          "unit": "currency",
-          "scope": "account",
-          "sourceFormat": "json_path",
-          "window": {
-            "kind": "credit_balance"
-          },
-          "optional": false,
-          "meterCode": "AVAILABLE_BALANCE"
-        }
-      ]
+      "directory": null,
+      "honesty": null,
+      "support": {
+        "reader": "absent"
+      }
     },
     {
       "id": "moonshot/kimi-code",
-      "providerId": "moonshot",
-      "productId": "kimi-code",
       "displayName": "Kimi",
-      "headlineMeter": "weekly",
-      "weeklyMeter": "weekly",
-      "noQuotaConcept": false,
-      "acquisitionSurfaces": [
-        "desktop",
-        "cli"
+      "authModes": [
+        "existing_local_cli"
       ],
-      "displaySurfaces": [
-        "desktop",
-        "rail",
-        "tray",
-        "cli_cache",
-        "web",
-        "phone"
-      ],
-      "acquisitionMethod": "remote_http_internal",
-      "d5Review": "Internal provider interface; high automation risk and capture pending.",
-      "maturity": "headline",
       "directory": {
         "order": 5,
         "rowId": "moonshot/api",
@@ -755,192 +256,64 @@
         "connectorId": "kimi",
         "access": "automatic"
       },
-      "docsUrl": "https://github.com/MoonshotAI/kimi-code/blob/main/packages/oauth/src/managed-usage.ts",
-      "reviewedAt": "2026-08-19",
-      "sourceStatus": "provisional",
-      "support": {
-        "parser": "implemented",
-        "reader": "implemented",
-        "auth": "implemented",
-        "verification": "unverified"
-      },
-      "collection": {
-        "readers": [
-          {
-            "readerId": "kimi_usage",
-            "endpointId": "kimi_usage",
-            "credentialKind": "kimi_session",
-            "evidenceFixture": "kimi.official_source.usages",
-            "evidenceStatus": "documented",
-            "lastVerifiedAt": "2026-08-19"
-          }
-        ]
-      },
       "honesty": {
-        "connectorId": "kimi",
-        "credentialOrigin": "official-local-tool",
-        "dataInterfaceStatus": "internal-endpoint",
-        "automationRisk": "high",
-        "verification": "UNVERIFIED"
+        "connectorId": "kimi"
       },
-      "lastVerifiedAt": null,
-      "readers": [
-        "experimental"
-      ],
+      "support": {
+        "reader": "implemented"
+      }
+    },
+    {
+      "id": "nous/hermes",
+      "displayName": "Hermes",
       "authModes": [
         "existing_local_cli"
       ],
-      "platforms": [
-        "windows",
-        "macos",
-        "linux"
-      ],
-      "meters": [
-        {
-          "id": "weekly",
-          "label": "Weekly usage",
-          "kind": "subscription_quota",
-          "unit": "percent_used",
-          "scope": "account",
-          "sourceFormat": "json_path",
-          "window": {
-            "kind": "rolling",
-            "durationSeconds": 604800
-          },
-          "optional": false,
-          "meterCode": "WEEKLY"
-        },
-        {
-          "id": "provider_window",
-          "label": "Provider window",
-          "kind": "subscription_quota",
-          "unit": "percent_used",
-          "scope": "account",
-          "sourceFormat": "json_path",
-          "window": {
-            "kind": "provider_defined"
-          },
-          "optional": true,
-          "meterCode": "FIVE_HOUR"
-        }
-      ]
+      "directory": {
+        "order": 10,
+        "rowId": "nous/hermes",
+        "label": "Hermes",
+        "loginCommand": "hermes auth login",
+        "connectorId": "hermes",
+        "access": "automatic"
+      },
+      "honesty": {
+        "connectorId": "hermes"
+      },
+      "support": {
+        "reader": "implemented"
+      }
     },
     {
       "id": "ollama/local",
-      "providerId": "ollama",
-      "productId": "local",
       "displayName": "Ollama",
-      "headlineMeter": null,
-      "noQuotaConcept": true,
-      "acquisitionSurfaces": [],
-      "displaySurfaces": [],
-      "acquisitionMethod": "local_command",
-      "d5Review": "Recipe only; no shipped reader.",
-      "maturity": "planned",
-      "directory": null,
-      "docsUrl": "https://github.com/ollama/ollama/blob/main/docs/api.md",
-      "reviewedAt": "2026-08-10",
-      "sourceStatus": "official",
-      "support": {
-        "parser": "absent",
-        "reader": "absent",
-        "auth": "not_required",
-        "verification": "unverified"
-      },
-      "collection": null,
-      "honesty": null,
-      "lastVerifiedAt": null,
-      "readers": [
-        "local_command"
-      ],
       "authModes": [
         "none"
       ],
-      "platforms": [
-        "windows",
-        "macos",
-        "linux"
-      ],
-      "meters": []
+      "directory": null,
+      "honesty": null,
+      "support": {
+        "reader": "absent"
+      }
     },
     {
       "id": "openai/api",
-      "providerId": "openai",
-      "productId": "api",
       "displayName": "OpenAI API",
-      "headlineMeter": "cost",
-      "noQuotaConcept": false,
-      "acquisitionSurfaces": [
-        "desktop"
-      ],
-      "displaySurfaces": [
-        "desktop"
-      ],
-      "acquisitionMethod": "remote_http_official",
-      "d5Review": "Native desktop cost reader exists; shared connector absent and live verification pending.",
-      "maturity": "experimental",
-      "directory": null,
-      "docsUrl": "https://platform.openai.com/docs/api-reference/usage/costs",
-      "reviewedAt": "2026-09-28",
-      "sourceStatus": "official",
-      "support": {
-        "parser": "absent",
-        "reader": "absent",
-        "auth": "absent",
-        "verification": "experimental"
-      },
-      "collection": null,
-      "honesty": null,
-      "lastVerifiedAt": null,
-      "readers": [
-        "official_remote_api"
-      ],
       "authModes": [
         "admin_api_key"
       ],
-      "platforms": [
-        "windows",
-        "macos",
-        "linux"
-      ],
-      "meters": [
-        {
-          "id": "cost",
-          "label": "API cost",
-          "kind": "api_spend",
-          "unit": "currency",
-          "scope": "organization",
-          "sourceFormat": "json_path",
-          "window": {
-            "kind": "calendar_month"
-          },
-          "optional": true,
-          "meterCode": "API_COST"
-        }
-      ]
+      "directory": null,
+      "honesty": null,
+      "support": {
+        "reader": "absent"
+      }
     },
     {
       "id": "openai/codex",
-      "providerId": "openai",
-      "productId": "codex",
       "displayName": "Codex",
-      "headlineMeter": "primary",
-      "noQuotaConcept": false,
-      "acquisitionSurfaces": [
-        "desktop",
-        "cli"
+      "authModes": [
+        "existing_local_cli"
       ],
-      "displaySurfaces": [
-        "desktop",
-        "rail",
-        "tray",
-        "cli_cache",
-        "web",
-        "phone"
-      ],
-      "acquisitionMethod": "local_command",
-      "d5Review": "Documented local app server interface; low automation risk.",
-      "maturity": "headline",
       "directory": {
         "order": 0,
         "rowId": "openai/codex",
@@ -948,84 +321,19 @@
         "connectorId": "codex",
         "access": "automatic"
       },
-      "docsUrl": "https://learn.chatgpt.com/docs/app-server",
-      "reviewedAt": "2026-10-01",
-      "sourceStatus": "official",
-      "support": {
-        "parser": "implemented",
-        "reader": "implemented",
-        "auth": "implemented",
-        "verification": "verified"
-      },
-      "collection": {
-        "readers": [
-          {
-            "readerId": "codex_usage",
-            "endpointId": "codex_app_server",
-            "credentialKind": "codex_session",
-            "evidenceFixture": "codex.sanitized_live.usage",
-            "evidenceStatus": "captured",
-            "lastVerifiedAt": "2026-10-01"
-          }
-        ]
-      },
       "honesty": {
-        "connectorId": "codex",
-        "credentialOrigin": "official-local-tool",
-        "dataInterfaceStatus": "documented-api",
-        "automationRisk": "low",
-        "verification": "VERIFIED_FIXTURES"
+        "connectorId": "codex"
       },
-      "lastVerifiedAt": "2026-10-01",
-      "readers": [
-        "local_command"
-      ],
-      "authModes": [
-        "existing_local_cli"
-      ],
-      "platforms": [
-        "windows",
-        "macos",
-        "linux"
-      ],
-      "meters": [
-        {
-          "id": "primary",
-          "label": "Primary window",
-          "kind": "subscription_quota",
-          "unit": "percent_used",
-          "scope": "account",
-          "sourceFormat": "json_path",
-          "window": {
-            "kind": "provider_defined"
-          },
-          "optional": false,
-          "meterCode": "PRIMARY"
-        }
-      ]
+      "support": {
+        "reader": "implemented"
+      }
     },
     {
       "id": "opencode/opencode",
-      "providerId": "opencode",
-      "productId": "opencode",
       "displayName": "OpenCode",
-      "headlineMeter": "rolling",
-      "weeklyMeter": "weekly",
-      "noQuotaConcept": false,
-      "acquisitionSurfaces": [
-        "desktop"
+      "authModes": [
+        "existing_local_cli"
       ],
-      "displaySurfaces": [
-        "desktop",
-        "rail",
-        "tray",
-        "cli_cache",
-        "web",
-        "phone"
-      ],
-      "acquisitionMethod": "remote_http_internal",
-      "d5Review": "Internal provider interface; high automation risk and capture pending.",
-      "maturity": "headline",
       "directory": {
         "order": 6,
         "rowId": "opencode/opencode",
@@ -1033,180 +341,33 @@
         "connectorId": "opencode",
         "access": "automatic"
       },
-      "docsUrl": "packages/connectors/src/opencode.ts",
-      "reviewedAt": "2026-11-03",
-      "sourceStatus": "provisional",
-      "support": {
-        "parser": "implemented",
-        "reader": "implemented",
-        "auth": "implemented",
-        "verification": "unverified"
-      },
-      "collection": {
-        "readers": [
-          {
-            "readerId": "opencode_usage",
-            "endpointId": "opencode_usage",
-            "credentialKind": "opencode_api_key",
-            "evidenceFixture": "opencode.sanitized_live.usage",
-            "evidenceStatus": "pending_capture",
-            "lastVerifiedAt": null
-          }
-        ]
-      },
       "honesty": {
-        "connectorId": "opencode",
-        "credentialOrigin": "official-local-tool",
-        "dataInterfaceStatus": "internal-endpoint",
-        "automationRisk": "high",
-        "verification": "UNVERIFIED"
+        "connectorId": "opencode"
       },
-      "lastVerifiedAt": null,
-      "readers": [
-        "experimental"
-      ],
-      "authModes": [
-        "existing_local_cli"
-      ],
-      "platforms": [
-        "windows",
-        "macos",
-        "linux"
-      ],
-      "meters": [
-        {
-          "id": "rolling",
-          "label": "Rolling usage",
-          "kind": "subscription_quota",
-          "unit": "percent_used",
-          "scope": "account",
-          "sourceFormat": "json_path",
-          "window": {
-            "kind": "rolling",
-            "durationSeconds": 18000
-          },
-          "optional": false,
-          "meterCode": "FIVE_HOUR"
-        },
-        {
-          "id": "weekly",
-          "label": "Weekly usage",
-          "kind": "subscription_quota",
-          "unit": "percent_used",
-          "scope": "account",
-          "sourceFormat": "json_path",
-          "window": {
-            "kind": "rolling",
-            "durationSeconds": 604800
-          },
-          "optional": false,
-          "meterCode": "SEVEN_DAY"
-        },
-        {
-          "id": "monthly",
-          "label": "Monthly usage",
-          "kind": "subscription_quota",
-          "unit": "percent_used",
-          "scope": "account",
-          "sourceFormat": "json_path",
-          "window": {
-            "kind": "rolling",
-            "durationSeconds": 2592000
-          },
-          "optional": true,
-          "meterCode": "MONTHLY"
-        }
-      ]
+      "support": {
+        "reader": "implemented"
+      }
     },
     {
       "id": "openlimiter/manual",
-      "providerId": "openlimiter",
-      "productId": "manual",
       "displayName": "Manual",
-      "headlineMeter": "custom",
-      "noQuotaConcept": false,
-      "acquisitionSurfaces": [
-        "desktop"
-      ],
-      "displaySurfaces": [
-        "desktop",
-        "rail",
-        "tray",
-        "cli_cache",
-        "web",
-        "phone"
-      ],
-      "acquisitionMethod": "manual",
-      "d5Review": "User entered values; no automatic acquisition.",
-      "maturity": "manual",
-      "directory": null,
-      "docsUrl": "packages/connectors/src/manual.ts",
-      "reviewedAt": "2026-08-10",
-      "sourceStatus": "provisional",
-      "support": {
-        "parser": "implemented",
-        "reader": "absent",
-        "auth": "not_required",
-        "verification": "unverified"
-      },
-      "collection": null,
-      "honesty": {
-        "connectorId": "manual",
-        "credentialOrigin": "user-entered",
-        "dataInterfaceStatus": "manual",
-        "automationRisk": "low",
-        "verification": "UNVERIFIED"
-      },
-      "lastVerifiedAt": null,
-      "readers": [
-        "manual"
-      ],
       "authModes": [
         "none"
       ],
-      "platforms": [
-        "windows",
-        "macos",
-        "linux"
-      ],
-      "meters": [
-        {
-          "id": "custom",
-          "label": "Manually entered meter",
-          "kind": "subscription_quota",
-          "unit": "percent_used",
-          "scope": "account",
-          "sourceFormat": "json_path",
-          "window": {
-            "kind": "provider_defined"
-          },
-          "optional": true,
-          "meterCode": null
-        }
-      ]
+      "directory": null,
+      "honesty": {
+        "connectorId": "manual"
+      },
+      "support": {
+        "reader": "absent"
+      }
     },
     {
       "id": "openrouter/api",
-      "providerId": "openrouter",
-      "productId": "api",
       "displayName": "OpenRouter",
-      "headlineMeter": "credits",
-      "noQuotaConcept": false,
-      "acquisitionSurfaces": [
-        "desktop",
-        "cli"
+      "authModes": [
+        "api_key"
       ],
-      "displaySurfaces": [
-        "desktop",
-        "rail",
-        "tray",
-        "cli_cache",
-        "web",
-        "phone"
-      ],
-      "acquisitionMethod": "remote_http_official",
-      "d5Review": "Desktop key based billing reader; live account verification pending.",
-      "maturity": "headline",
       "directory": {
         "order": 7,
         "rowId": "openrouter/api",
@@ -1214,304 +375,67 @@
         "connectorId": "openrouter",
         "access": "key"
       },
-      "docsUrl": "https://openrouter.ai/docs/api-reference/get-credits",
-      "reviewedAt": "2026-08-10",
-      "sourceStatus": "official",
-      "support": {
-        "parser": "implemented",
-        "reader": "implemented",
-        "auth": "implemented",
-        "verification": "unverified"
-      },
-      "collection": {
-        "readers": [
-          {
-            "readerId": "openrouter_key",
-            "endpointId": "openrouter_key",
-            "credentialKind": "openrouter_inference_key",
-            "evidenceFixture": "openrouter.documented.credits",
-            "evidenceStatus": "documented",
-            "lastVerifiedAt": "2026-08-10"
-          },
-          {
-            "readerId": "openrouter_credits",
-            "endpointId": "openrouter_credits",
-            "credentialKind": "openrouter_management_key",
-            "evidenceFixture": "openrouter.documented.credits",
-            "evidenceStatus": "documented",
-            "lastVerifiedAt": "2026-08-10"
-          }
-        ]
-      },
       "honesty": {
-        "connectorId": "openrouter",
-        "credentialOrigin": "user-key",
-        "dataInterfaceStatus": "documented-api",
-        "automationRisk": "low",
-        "verification": "UNVERIFIED"
+        "connectorId": "openrouter"
       },
-      "lastVerifiedAt": null,
-      "readers": [
-        "official_remote_api"
-      ],
-      "authModes": [
-        "api_key"
-      ],
-      "platforms": [
-        "windows",
-        "macos",
-        "linux"
-      ],
-      "meters": [
-        {
-          "id": "credits",
-          "label": "Credits",
-          "kind": "credits",
-          "unit": "percent_used",
-          "scope": "account",
-          "sourceFormat": "json_path",
-          "window": {
-            "kind": "credit_balance"
-          },
-          "optional": false,
-          "meterCode": "CREDITS"
-        }
-      ]
+      "support": {
+        "reader": "implemented"
+      }
     },
     {
       "id": "perplexity/api",
-      "providerId": "perplexity",
-      "productId": "api",
       "displayName": "Perplexity",
-      "headlineMeter": "credits",
-      "noQuotaConcept": false,
-      "acquisitionSurfaces": [],
-      "displaySurfaces": [],
-      "acquisitionMethod": "manual",
-      "d5Review": "Recipe only; no shipped reader.",
-      "maturity": "planned",
-      "directory": null,
-      "docsUrl": "https://docs.perplexity.ai/guides/api-organization",
-      "reviewedAt": "2026-08-10",
-      "sourceStatus": "official",
-      "support": {
-        "parser": "absent",
-        "reader": "absent",
-        "auth": "not_required",
-        "verification": "unverified"
-      },
-      "collection": null,
-      "honesty": null,
-      "lastVerifiedAt": null,
-      "readers": [
-        "manual"
-      ],
       "authModes": [
         "manual"
       ],
-      "platforms": [
-        "windows",
-        "macos",
-        "linux"
-      ],
-      "meters": [
-        {
-          "id": "credits",
-          "label": "Credit balance",
-          "kind": "credits",
-          "unit": "percent_used",
-          "scope": "account",
-          "sourceFormat": "json_path",
-          "window": {
-            "kind": "credit_balance"
-          },
-          "optional": true,
-          "meterCode": "CREDITS"
-        }
-      ]
+      "directory": null,
+      "honesty": null,
+      "support": {
+        "reader": "absent"
+      }
     },
     {
       "id": "together/api",
-      "providerId": "together",
-      "productId": "api",
       "displayName": "Together AI",
-      "headlineMeter": "credits",
-      "noQuotaConcept": false,
-      "acquisitionSurfaces": [],
-      "displaySurfaces": [],
-      "acquisitionMethod": "manual",
-      "d5Review": "Recipe only; no shipped reader.",
-      "maturity": "planned",
-      "directory": null,
-      "docsUrl": "https://docs.together.ai/docs/billing-credits",
-      "reviewedAt": "2026-08-10",
-      "sourceStatus": "official",
-      "support": {
-        "parser": "absent",
-        "reader": "absent",
-        "auth": "not_required",
-        "verification": "unverified"
-      },
-      "collection": null,
-      "honesty": null,
-      "lastVerifiedAt": null,
-      "readers": [
-        "manual"
-      ],
       "authModes": [
         "manual"
       ],
-      "platforms": [
-        "windows",
-        "macos",
-        "linux"
-      ],
-      "meters": [
-        {
-          "id": "credits",
-          "label": "Credits",
-          "kind": "credits",
-          "unit": "percent_used",
-          "scope": "account",
-          "sourceFormat": "json_path",
-          "window": {
-            "kind": "credit_balance"
-          },
-          "optional": true,
-          "meterCode": "CREDITS"
-        }
-      ]
+      "directory": null,
+      "honesty": null,
+      "support": {
+        "reader": "absent"
+      }
     },
     {
       "id": "windsurf/editor",
-      "providerId": "windsurf",
-      "productId": "editor",
       "displayName": "Devin Desktop (formerly Windsurf, Cognition)",
-      "headlineMeter": "addon_credits",
-      "noQuotaConcept": false,
-      "acquisitionSurfaces": [],
-      "displaySurfaces": [],
-      "acquisitionMethod": "remote_http_official",
-      "d5Review": "Recipe only; no shipped reader.",
-      "maturity": "planned",
-      "directory": null,
-      "docsUrl": "https://docs.devin.ai/windsurf/plugins/accounts/api-reference/get-team-credit-balance",
-      "reviewedAt": "2026-08-10",
-      "sourceStatus": "official",
-      "support": {
-        "parser": "absent",
-        "reader": "absent",
-        "auth": "absent",
-        "verification": "unverified"
-      },
-      "collection": null,
-      "honesty": null,
-      "lastVerifiedAt": null,
-      "readers": [
-        "official_remote_api"
-      ],
       "authModes": [
         "admin_api_key"
       ],
-      "platforms": [
-        "windows",
-        "macos",
-        "linux"
-      ],
-      "meters": [
-        {
-          "id": "addon_credits",
-          "label": "Add on credits used this cycle",
-          "kind": "credits",
-          "unit": "percent_used",
-          "scope": "organization",
-          "sourceFormat": "json_path",
-          "window": {
-            "kind": "billing_period"
-          },
-          "optional": true,
-          "meterCode": "ADDON_CREDITS"
-        }
-      ]
+      "directory": null,
+      "honesty": null,
+      "support": {
+        "reader": "absent"
+      }
     },
     {
       "id": "xai/api",
-      "providerId": "xai",
-      "productId": "api",
       "displayName": "xAI",
-      "headlineMeter": "prepaid_balance",
-      "noQuotaConcept": false,
-      "acquisitionSurfaces": [
-        "desktop"
-      ],
-      "displaySurfaces": [
-        "desktop"
-      ],
-      "acquisitionMethod": "remote_http_official",
-      "d5Review": "Native desktop billing reader exists; shared connector absent and live verification pending.",
-      "maturity": "experimental",
-      "directory": null,
-      "docsUrl": "https://docs.x.ai/developers/rest-api-reference/management/billing",
-      "reviewedAt": "2026-08-10",
-      "sourceStatus": "official",
-      "support": {
-        "parser": "absent",
-        "reader": "absent",
-        "auth": "absent",
-        "verification": "unverified"
-      },
-      "collection": null,
-      "honesty": null,
-      "lastVerifiedAt": null,
-      "readers": [
-        "official_remote_api"
-      ],
       "authModes": [
         "management_key"
       ],
-      "platforms": [
-        "windows",
-        "macos",
-        "linux"
-      ],
-      "meters": [
-        {
-          "id": "prepaid_balance",
-          "label": "Prepaid balance",
-          "kind": "credits",
-          "unit": "currency",
-          "scope": "organization",
-          "sourceFormat": "json_path",
-          "window": {
-            "kind": "credit_balance"
-          },
-          "optional": false,
-          "meterCode": "PREPAID_BALANCE"
-        }
-      ]
+      "directory": null,
+      "honesty": null,
+      "support": {
+        "reader": "absent"
+      }
     },
     {
       "id": "xai/grok-cli",
-      "providerId": "xai",
-      "productId": "grok-cli",
       "displayName": "Grok",
-      "headlineMeter": "current_period",
-      "noQuotaConcept": false,
-      "acquisitionSurfaces": [
-        "desktop",
-        "cli"
+      "authModes": [
+        "existing_local_cli"
       ],
-      "displaySurfaces": [
-        "desktop",
-        "rail",
-        "tray",
-        "cli_cache",
-        "web",
-        "phone"
-      ],
-      "acquisitionMethod": "remote_http_internal",
-      "d5Review": "Internal provider interface; high automation risk and capture pending.",
-      "maturity": "headline",
       "directory": {
         "order": 4,
         "rowId": "xai/api",
@@ -1519,74 +443,12 @@
         "connectorId": "grok",
         "access": "automatic"
       },
-      "docsUrl": "https://github.com/xai-org/grok-build/blob/main/crates/codegen/xai-grok-shell/src/extensions/billing.rs",
-      "reviewedAt": "2026-08-19",
-      "sourceStatus": "provisional",
-      "support": {
-        "parser": "implemented",
-        "reader": "implemented",
-        "auth": "implemented",
-        "verification": "unverified"
-      },
-      "collection": {
-        "readers": [
-          {
-            "readerId": "grok_usage",
-            "endpointId": "grok_usage",
-            "credentialKind": "grok_session",
-            "evidenceFixture": "grok.official_source.billing",
-            "evidenceStatus": "documented",
-            "lastVerifiedAt": "2026-08-19"
-          }
-        ]
-      },
       "honesty": {
-        "connectorId": "grok",
-        "credentialOrigin": "official-local-tool",
-        "dataInterfaceStatus": "internal-endpoint",
-        "automationRisk": "high",
-        "verification": "UNVERIFIED"
+        "connectorId": "grok"
       },
-      "lastVerifiedAt": null,
-      "readers": [
-        "experimental"
-      ],
-      "authModes": [
-        "existing_local_cli"
-      ],
-      "platforms": [
-        "windows",
-        "macos",
-        "linux"
-      ],
-      "meters": [
-        {
-          "id": "current_period",
-          "label": "Grok weekly usage across Grok products",
-          "kind": "subscription_quota",
-          "unit": "percent_used",
-          "scope": "account",
-          "sourceFormat": "json_path",
-          "window": {
-            "kind": "provider_defined"
-          },
-          "optional": false,
-          "meterCode": "WEEKLY"
-        },
-        {
-          "id": "on_demand_monthly",
-          "label": "On demand monthly cap",
-          "kind": "api_budget",
-          "unit": "percent_used",
-          "scope": "account",
-          "sourceFormat": "json_path",
-          "window": {
-            "kind": "calendar_month"
-          },
-          "optional": true,
-          "meterCode": "ON_DEMAND_MONTHLY"
-        }
-      ]
+      "support": {
+        "reader": "implemented"
+      }
     }
   ]
 }

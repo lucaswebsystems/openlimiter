@@ -6,8 +6,8 @@
  * the script again.
  */
 import { freshness } from "./freshness";
-import { isSnapshotDisplayEligible, resetPassed } from "./data-rules";
-import { providerMeterPresentation } from "./provider-presentation";
+import { hasUsageWindow, isSnapshotDisplayEligible, resetPassed } from "./data-rules";
+import { LOGIN_TOOL_NAMES, providerMeterPresentation } from "./provider-presentation";
 import {
   PROVIDER_CODES,
   type Advice,
@@ -59,7 +59,7 @@ function isAdviceQuota(snapshot: Snapshot): boolean {
     snapshot.availability === undefined &&
     (snapshot.kind === undefined || snapshot.kind === "quota_percent") &&
     snapshot.meter !== "ACQUISITION" &&
-    snapshot.window.kind !== "unknown";
+    hasUsageWindow(snapshot);
 }
 
 export function buildAdvice(
@@ -67,6 +67,9 @@ export function buildAdvice(
   now: string,
   expectedProviders: readonly ProviderCode[] = PROVIDER_CODES
 ): Advice {
+  // Desktop only logins join advice once their first reading reaches the cache.
+  expectedProviders = expectedProviders.filter(provider =>
+    !Object.hasOwn(LOGIN_TOOL_NAMES, provider) || snapshots.some(row => row.provider === provider));
   const known: AdviceProvider[] = [];
   for (const provider of expectedProviders) {
     const candidates = snapshots

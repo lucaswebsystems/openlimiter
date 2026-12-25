@@ -2,15 +2,14 @@
  * How often a terminal may ask a provider anything, and how long it stays away
  * after being told to.
  *
- * The numbers are the desktop's, deliberately: two clients on one machine that
- * disagree about cadence are two clients that between them poll twice as often
- * as either intended, and the provider only sees the total. Mirrors
- * `apps/desktop/src-tauri/src/claude_oauth.rs` lines 20 to 23.
+ * The terminal and desktop read one generated schedule. Each writer follows
+ * its own interval and respects the other writer's lease.
  *
  * The arithmetic here is pure. The caller supplies the clock, so a whole
  * backoff history replays to the same instants on every machine.
  */
 import path from "node:path";
+import schedules from "../contracts/meter-schedules.json" with { type: "json" };
 import {
   MAX_JSON_FILE_BYTES,
   MAX_POLICY_TIMESTAMP,
@@ -24,14 +23,14 @@ import type { ProviderCode } from "../types.js";
 import { ACQUISITION_OUTCOMES, type AcquisitionOutcome } from "./transport.js";
 
 /** The ordinary interval between two reads of one provider. */
-export const ACQUISITION_INTERVAL_SECONDS = 900;
+export const ACQUISITION_INTERVAL_SECONDS = schedules.cliSeconds;
 
 /**
  * How often Claude is read after a success, and Claude alone: its weeklies
  * move fast enough that fifteen minutes hid several points of a cap. Mirrors
- * `claude_oauth.rs` REFRESH_SECONDS.
+ * `claude_oauth.rs` refresh_seconds.
  */
-export const CLAUDE_ACQUISITION_INTERVAL_SECONDS = 300;
+export const CLAUDE_ACQUISITION_INTERVAL_SECONDS = schedules.providers.CLAUDE.cli;
 
 /** How long a rate limited provider is left alone. */
 export const ACQUISITION_RATE_LIMIT_BACKOFF_SECONDS = 60;
@@ -46,7 +45,7 @@ export const ACQUISITION_BLOCKED_BACKOFF_SECONDS = 86_400;
  * claim being made: a desktop that wrote inside the last interval is the
  * refresher on this machine, and a second poll would only duplicate its work.
  */
-export const DESKTOP_OWNERSHIP_SECONDS = 900;
+export const DESKTOP_OWNERSHIP_SECONDS = ACQUISITION_INTERVAL_SECONDS;
 
 /** File the per provider schedule is kept in, beside the cache. */
 export const ACQUISITION_STATE_FILE_NAME = "openlimiter-acquisition.json";
@@ -142,7 +141,12 @@ export function nextSuccessInstant(
   resetAts: readonly (string | null)[]
 ): string | null {
   const current = Date.parse(now);
-  if (provider !== "CLAUDE" || !Number.isFinite(current)) return nextAttemptInstant("ok", now);
+  if (!Number.isFinite(current)) return null;
+  if (provider !== "CLAUDE") {
+    const providers: Readonly<Record<string, { cli: number }>> = schedules.providers;
+    const seconds = providers[provider]?.cli ?? ACQUISITION_INTERVAL_SECONDS;
+    return new Date(Math.min(MAX_POLICY_TIMESTAMP, current + seconds * 1_000)).toISOString();
+  }
   const ahead = resetAts.map((resetAt) => Date.parse(resetAt ?? "")).filter((at) => at > current);
   return new Date(Math.min(current + CLAUDE_ACQUISITION_INTERVAL_SECONDS * 1_000, ...ahead)).toISOString();
 }

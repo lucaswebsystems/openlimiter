@@ -67,7 +67,7 @@ export default async function IngestionPage({ params }: LocaleParams) {
                 code={`{
   "version": 1,
   "meters": [
-    { "name": "MONTHLY", "used_percent": 61.5, "reset_at": "2026-08-29T12:11:29.714Z" }
+    { "name": "MONTHLY", "used_percent": 61.5, "reset_at": "2030-01-01T00:00:00.000Z" }
   ]
 }`}
               />
@@ -93,14 +93,14 @@ export default async function IngestionPage({ params }: LocaleParams) {
               <P>{t.rich("ingest-command.intro", { code })}</P>
               <CodeBlock
                 label={t("ingest-command.terminalLabel")}
-                code={`echo '{"meters":[{"name":"AGENT_BUDGET","used_percent":12.5,"reset_at":"2026-08-09T13:11:30.141Z"}]}' | openlimiter ingest
+                code={`echo '{"meters":[{"name":"AGENT_BUDGET","used_percent":12.5,"reset_at":"2030-01-01T00:00:00.000Z"}]}' | openlimiter ingest
 
-openlimiter ingest --payload '{"meters":[{"name":"AGENT_BUDGET","used_percent":12.5,"reset_at":"2026-08-09T13:11:30.141Z"}]}'`}
+openlimiter ingest --payload '{"meters":[{"name":"AGENT_BUDGET","used_percent":12.5,"reset_at":"2030-01-01T00:00:00.000Z"}]}'`}
               />
               <P>{t.rich("ingest-command.provider", { code })}</P>
               <CodeBlock
                 label={t("ingest-command.terminalLabel")}
-                code={`openlimiter ingest --provider codex --payload '{"rate_limits":{"primary_window":{"used_percent":33,"reset_at":"2026-08-09T14:11:30.264Z"}}}'`}
+                code={`openlimiter ingest --provider codex --payload '{"rateLimits":{"limitId":"codex","primary":{"usedPercent":33,"resetsAt":1893456000,"windowDurationMins":300}}}'`}
               />
               <P>{t.rich("ingest-command.validIds", { code })}</P>
             </>

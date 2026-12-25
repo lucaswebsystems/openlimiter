@@ -25,14 +25,19 @@ import path from "node:path";
 import {
   PROVIDER_CODES,
   canonicalJson,
+  collectionIdentity,
   freshness,
-  opaqueAccountId,
+  readPolicyFile,
+  readSavedAccounts,
   prepareStateDirectory,
   projectSnapshots,
   readJsonFileSafely,
   resolveStateDirectory,
   withStateLock,
   writeFileAtomically,
+  LOGIN_TOOL_NAMES,
+  loginMeterUnit,
+  isLoginMoneyBalance,
   isSnapshotDisplayEligible,
   type Snapshot
 } from "@openlimiter/core";
@@ -44,26 +49,15 @@ export const OPENROUTER_BASELINE_FILE_NAME = "openlimiter-openrouter-baseline.js
 const SYNC_ATTEMPT_FILE_NAME = "openlimiter-sync-attempt.json";
 const SYNC_CONSENT_FILE_NAME = "sync-consent.json";
 const DESKTOP_SCAN_FILE_NAME = "detection-policy.json";
-
-// A dangling link can look missing to open on Windows. Only absence is a default.
-async function syncFile(directory: string, name: string, limit?: number): Promise<unknown> {
-  const file = path.join(directory, name);
-  const result = await readJsonFileSafely(file, limit);
-  if (result.ok) return result.value;
-  if (result.reason === "missing") {
-    try { await lstat(file); } catch (error) {
-      if ((error as NodeJS.ErrnoException).code === "ENOENT") return undefined;
-    }
-  }
-  return null;
-}
+const SWITCH_FILES = ["provider-switches.json", "provider-switches-extra.json"];
 
 async function syncChoice(directory: string): Promise<{ enabled: boolean; resetDesktop: boolean } | null | undefined> {
-  const value = await syncFile(directory, SYNC_CONSENT_FILE_NAME, 1024);
+  const value = await readPolicyFile(directory, SYNC_CONSENT_FILE_NAME, 1024);
   if (value === undefined) {
     // Only the desktop writes these files. Its choice may still be in the
     // keyring, including on installations that predate the saved scan.
-    for (const marker of [DESKTOP_SCAN_FILE_NAME, "connections.json", "autostart.json", "notifications-v2.json", "provider-switches.json"]) {
+    for (const marker of [DESKTOP_SCAN_FILE_NAME, "connections.json", "autostart.json", "notifications-v2.json",
+      "notifications-v2-extra.json", "request-policy-extra.json", ...SWITCH_FILES]) {
       try {
         await lstat(path.join(directory, marker));
         return undefined;
@@ -254,6 +248,28 @@ export function usageSamplesFromSnapshots(
   for (const snapshot of snapshots) {
     if (!isSnapshotDisplayEligible(snapshot)) continue;
     if (snapshot.provider === "OPENROUTER" && snapshot.meter === "CREDITS") continue;
+    const login = Object.hasOwn(LOGIN_TOOL_NAMES, snapshot.provider);
+    if (login && Date.parse(snapshot.observedAt) > Date.parse(now)) continue;
+    if (isLoginMoneyBalance(snapshot.provider, snapshot.meter) && snapshot.kind === "money_balance" && snapshot.unit === "CREDITS" &&
+        snapshot.usedAmount === undefined && snapshot.limitAmount === undefined) {
+      if (snapshot.availability !== undefined || snapshot.currency === undefined) continue;
+      if (!Number.isFinite(snapshot.value) || snapshot.value < 0 || snapshot.value > 1_000_000) continue;
+      const accountId = accountIdOf(snapshot);
+      if (accountId === null) continue;
+      rows.push({
+        account_id: accountId,
+        provider: snapshot.provider,
+        meter: snapshot.meter,
+        window_id: snapshot.meter,
+        usage_percent: null,
+        reset_at: snapshot.resetAt,
+        observed_at: snapshot.observedAt,
+        stale: freshness(snapshot.observedAt, snapshot.expiresAt, now) !== "fresh",
+        amount: snapshot.value,
+        currency: snapshot.currency,
+      });
+      continue;
+    }
     if (snapshot.provider === "OPENROUTER" && snapshot.meter === "ACCOUNT_BALANCE") {
       if (snapshot.availability !== undefined || snapshot.usedAmount === undefined ||
           snapshot.limitAmount === undefined || snapshot.currency === undefined) continue;
@@ -277,6 +293,7 @@ export function usageSamplesFromSnapshots(
       });
       continue;
     }
+    if (login && loginMeterUnit(snapshot.provider, snapshot.meter) !== "percent_used") continue;
     if (snapshot.unit !== "PERCENT") continue;
     if (EXCLUDED_USAGE_METERS.has(snapshot.meter)) continue;
     if (snapshot.kind === "runtime_info") continue;
@@ -296,7 +313,14 @@ export function usageSamplesFromSnapshots(
       stale: freshness(snapshot.observedAt, snapshot.expiresAt, now) !== "fresh"
     });
   }
-  return rows.slice(0, SYNC_MAX_ROWS);
+  // The service rejects an entire batch containing a repeated account window.
+  const newest = new Map<string, UsageSample>();
+  for (const row of rows) {
+    const key = [row.provider, row.account_id, row.window_id].join(":");
+    const previous = newest.get(key);
+    if (!previous || Date.parse(row.observed_at) > Date.parse(previous.observed_at)) newest.set(key, row);
+  }
+  return [...newest.values()].slice(0, SYNC_MAX_ROWS);
 }
 
 /** A deterministic, opaque row identifier, stable across resends. */
@@ -640,6 +664,20 @@ type SyncReplyOutcome =
   | { readonly kind: "rejected" }
   | { readonly kind: "unavailable" };
 
+/** What the server says it kept. An older one counts nothing: then every row sent is taken as kept. */
+function storedRows(body: Record<string, unknown>, sent: number): Pick<SyncAccepted, "rows" | "skipped"> {
+  const skipped: Record<string, number> = {};
+  for (const [reason, count] of Object.entries(isRecord(body["skipped"]) ? body["skipped"] : {})) {
+    // These names are printed in a terminal, so only plain ones pass.
+    if (/^[a-z_]{1,40}$/u.test(reason) && isSafeSequence(count) && count > 0) skipped[reason] = count;
+  }
+  const usage = body["usage_rows"];
+  const spend = body["api_spend_rows"];
+  const left = Object.values(skipped).reduce((sum, count) => sum + count, 0);
+  const rows = isSafeSequence(usage) && isSafeSequence(spend) ? usage + spend : Math.max(0, sent - left);
+  return left === 0 ? { rows } : { rows, skipped };
+}
+
 function classifySyncReply(
   status: number,
   body: Record<string, unknown>,
@@ -668,6 +706,7 @@ export interface RunSyncOptions {
   readonly environment: Readonly<Record<string, string | undefined>>;
   readonly transport: HubTransport;
   readonly now: string;
+  readonly clock?: () => string;
   readonly token: string;
   readonly deviceId: string;
   readonly snapshots: readonly Snapshot[];
@@ -675,32 +714,50 @@ export interface RunSyncOptions {
   readonly sessionOwned?: () => Promise<boolean>;
 }
 
+interface SyncAccepted {
+  readonly kind: "accepted";
+  readonly sent: number;
+  /** Rows the server kept, and why it left the others out. */
+  readonly rows: number;
+  readonly skipped?: Readonly<Record<string, number>>;
+  readonly tier: string | null;
+}
+
 export type SyncResult =
   | { readonly kind: "off" | "unreadable" | "providers_unreadable" }
-  | { readonly kind: "nothing_to_sync" }
-  | { readonly kind: "accepted"; readonly rows: number; readonly tier: string | null }
+  | { readonly kind: "nothing_to_sync"; readonly localCredits?: true }
+  | (SyncAccepted & { readonly localCredits?: true })
   | { readonly kind: "revoked" }
   | { readonly kind: "rejected" }
   | { readonly kind: "sequence_mismatch" }
   | { readonly kind: "unavailable" };
 
-// Only a complete, recent scan can vouch for detected accounts. Switches
-// and pauses are explicit choices and do not expire with the scan.
-async function syncSnapshots({ directory, snapshots, now }: RunSyncOptions): Promise<Snapshot[] | null> {
-  const [disabled, connections, policy] = await Promise.all([
-    syncFile(directory, "provider-switches.json"),
-    syncFile(directory, "connections.json"),
-    syncFile(directory, DESKTOP_SCAN_FILE_NAME, 65_536)
-  ]);
-  const codes: readonly string[] = PROVIDER_CODES.filter((code) => code !== "MANUAL");
-  const allowed = new Set(codes);
-  if (disabled !== undefined) {
+export async function disabledProviders(directory: string): Promise<Set<string> | null> {
+  const result = new Set<string>();
+  for (const file of SWITCH_FILES) {
+    const disabled = await readPolicyFile(directory, file);
+    if (disabled === undefined) continue;
     if (!Array.isArray(disabled)) return null;
     for (const id of disabled) {
       if (typeof id !== "string" || !/^[a-z0-9_]+$/u.test(id)) return null;
-      allowed.delete(id.toUpperCase());
+      result.add(id.toUpperCase());
     }
   }
+  return result;
+}
+
+// Only a complete, recent scan can vouch for detected accounts. Switches
+// and pauses are explicit choices and do not expire with the scan.
+async function syncSnapshots({ directory, snapshots, now }: RunSyncOptions): Promise<Snapshot[] | null> {
+  const [disabled, saved, policy] = await Promise.all([
+    disabledProviders(directory),
+    readSavedAccounts(directory),
+    readPolicyFile(directory, DESKTOP_SCAN_FILE_NAME, 65_536)
+  ]);
+  if (!disabled || !saved?.policy) return null;
+  const { connected, paused } = saved.policy;
+  const codes: readonly string[] = PROVIDER_CODES.filter((code) => code !== "MANUAL");
+  const allowed = new Set(codes.filter((code) => !disabled.has(code)));
   const active = new Map<string, Set<string>>();
   let scannedAt = Infinity;
   if (policy !== undefined) {
@@ -718,41 +775,21 @@ async function syncSnapshots({ directory, snapshots, now }: RunSyncOptions): Pro
   const localRead = (row: Snapshot) => row.writer === "cli" && row.provenance?.sourceKind === "remote_api" &&
     row.provenance.observedVia === "remote_http" && Date.parse(row.observedAt) > scannedAt &&
     Date.parse(row.observedAt) <= Date.parse(now);
-  const paused = new Set<string>();
-  const userPaused = new Set<string>();
-  if (connections !== undefined) {
-    if (!isRecord(connections) || connections["version"] !== 4 || !Array.isArray(connections["connections"]) ||
-        connections["connections"].length > 100) return null;
-    for (const record of connections["connections"]) {
-      if (!isRecord(record) || typeof record["provider_id"] !== "string" || typeof record["id"] !== "string" ||
-          (record["pause_reason"] != null && typeof record["pause_reason"] !== "string") ||
-          (record["codex_account_id"] != null && typeof record["codex_account_id"] !== "string")) return null;
-      const code = record["provider_id"].toUpperCase();
-      if (!allowed.has(code)) continue;
-      // A reading carries the record's own id or the id of the login behind it.
-      const login = code === "CODEX" && typeof record["codex_account_id"] === "string"
-        ? opaqueAccountId("CODEX", record["codex_account_id"]) : null;
-      for (const id of login === null ? [record["id"]] : [record["id"], login]) {
-        if (record["pause_reason"] == null) active.get(code)?.add(id);
-        // Only a person's own pause outranks a login found on this computer.
-        else if (record["pause_reason"] === "paused_by_user") userPaused.add(code + ":" + id);
-        else if (!active.get(code)?.has(id)) paused.add(code + ":" + id);
-      }
-      // Only the desktop can open the other logins to learn their id, so the
-      // scan alone cannot tell which readings this connection vouches for.
-      if (record["pause_reason"] == null && login === null && code !== "OPENROUTER") active.delete(code);
-    }
+  for (const [code, ids] of connected) {
+    const accounts = active.get(code) ?? new Set<string>();
+    for (const id of ids) accounts.add(id);
+    active.set(code, accounts);
   }
   for (const row of snapshots) {
     if (row.provider === "ANTIGRAVITY" && row.accountId && row.provenance?.sourceKind === "statusline_payload" &&
         row.provenance.observedVia === "antigravity_cli_statusline") active.get(row.provider)?.add(row.accountId);
   }
-  return snapshots.flatMap(row => {
-    const key = row.provider + ":" + (row.accountId ?? "default");
-    if (!allowed.has(row.provider) || row.availability !== undefined || userPaused.has(key)) return [];
+  return saved.readings(snapshots).flatMap(row => {
+    if (!allowed.has(row.provider) || row.availability !== undefined) return [];
     // Vouch for this reading only, never other cached meters on the same login.
     const local = row.accountId && localRead(row);
-    if (!local && paused.has(key)) return [];
+    if (!local && row.accountId && paused.has(collectionIdentity(row.provider, row.accountId)) &&
+        !active.get(row.provider)?.has(row.accountId)) return [];
     return projectSnapshots([row], now, local ? undefined : active).snapshots;
   });
 }
@@ -768,6 +805,8 @@ async function runSyncLocked(options: RunSyncOptions, sessionOwned: () => Promis
   if (consent !== true) return { kind: consent === false ? "off" : "unreadable" };
   const snapshots = await syncSnapshots(options);
   if (snapshots === null) return { kind: "providers_unreadable" };
+  const local = snapshots.some(row => Object.hasOwn(LOGIN_TOOL_NAMES, row.provider) &&
+    row.unit === "CREDITS" && row.currency === undefined) ? { localCredits: true as const } : {};
   const usageSamples = usageSamplesFromSnapshots(snapshots, options.now);
   const room = Math.max(0, SYNC_MAX_ROWS - usageSamples.length);
   const apiSpendSamples = (await apiSpendSamplesFromSnapshots(
@@ -776,7 +815,7 @@ async function runSyncLocked(options: RunSyncOptions, sessionOwned: () => Promis
     options.directory
   )).slice(0, room);
   if (usageSamples.length === 0 && apiSpendSamples.length === 0) {
-    return { kind: "nothing_to_sync" };
+    return { kind: "nothing_to_sync", ...local };
   }
   let cursor = await loadCursor(options.directory, options.deviceId);
   let resumed = resumableEnvelope(cursor, usageSamples, apiSpendSamples, options.now);
@@ -798,7 +837,9 @@ async function runSyncLocked(options: RunSyncOptions, sessionOwned: () => Promis
       // Start the request under the settings lock, but never wait for the
       // network there. Off can clear either cursor while a reply is missing.
       const started = await withStateLock(options.directory, async (owned) => {
-        const current = await syncSnapshots(options);
+        // Recheck the latest scan after the lock or a lost reply. Retries
+        // still use the original event and observation time.
+        const current = await syncSnapshots({ ...options, now: options.clock?.() ?? options.now });
         if (current === null) return { kind: "providers_unreadable" } as const;
         if (canonicalJson(current) !== canonicalJson(snapshots)) return { kind: "nothing_to_sync" } as const;
         if (resumed || attempt > 0) {
@@ -837,9 +878,10 @@ async function runSyncLocked(options: RunSyncOptions, sessionOwned: () => Promis
     resumed = null;
     if (reply.status === 401) return { kind: "revoked" };
     if (!await sessionOwned()) return { kind: "unavailable" };
+    const body = parseHubJson(reply.body) ?? {};
     const outcome = classifySyncReply(
       reply.status,
-      parseHubJson(reply.body) ?? {},
+      body,
       envelope.sequence,
       cursor.sequence
     );
@@ -850,7 +892,8 @@ async function runSyncLocked(options: RunSyncOptions, sessionOwned: () => Promis
     if (outcome.kind === "accepted") {
       cursor = cursorSettled(cursor, outcome.sequence);
       await saveCursor(options.directory, cursor, sessionOwned);
-      return { kind: "accepted", rows: usageSamples.length + apiSpendSamples.length, tier: outcome.tier };
+      const sent = usageSamples.length + apiSpendSamples.length;
+      return { kind: "accepted", ...local, sent, ...storedRows(body, sent), tier: outcome.tier };
     }
     if (outcome.kind === "reconcile") {
       cursor = cursorSettled(cursor, outcome.sequence);

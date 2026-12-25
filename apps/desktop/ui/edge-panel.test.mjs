@@ -33,7 +33,6 @@ function panel({ cache, sessions = [], windows, event, content = 300, cardOpen =
       if (source.cache === "fail") throw UNREADABLE;
       return JSON.stringify(source.cache ?? fixtures.projected);
     }
-    if (command === "read_manual") return "";
     if (command === "claude_poll_enabled") return { state: source.poll ? "enabled" : "disabled", enabled: source.poll, mirrorFailed: false };
     if (command === "plugin:rail|rail_snapshot") return { accounts: [], flags: [], sessions, window: { cardOpen } };
     if (command === "plugin:activity|activity_locate") return "focused";
@@ -75,6 +74,17 @@ test("the panel draws Home's projection in its column form, tightest first", asy
   stop();
 });
 
+test("the panel keeps whole cents for direct balances", async () => {
+  const snapshots = [19.99, 0.29, 18.256].map((value, index) => ({
+    ...messyFixtures(NOW).projected.snapshots[0], provider: "HERMES", meter: "BALANCE", unit: "CREDITS",
+    accountId: String(index), kind: "money_balance", currency: "USD", value, window: { kind: "lifetime" }, resetAt: null,
+  }));
+  const { view, stop } = panel({ cache: { version: 2, snapshots } });
+  await flush();
+  stop();
+  assert.deepEqual(view("panel-limits").querySelectorAll(".q-val").map((node) => node.textContent), ["$19.99", "$0.29", "$18.25"]);
+});
+
 test("agents show needs you first with Show app, and the footer counts the running ones", async () => {
   const { view, calls, stop, fixtures } = panel({ sessions: messyFixtures(NOW).sessions });
   await flush();
@@ -108,34 +118,37 @@ test("honest states: loading, nothing measurable yet, and unavailable", async ()
 });
 
 test("a failed read keeps the rows it drew, stale once they expire, and only an empty hand reads as unavailable", async () => {
-  const { view, scheduled, source, stop } = panel();
+  const cache = messyFixtures(NOW).projected;
+  // Codex and Claude share a lifetime, so stagger their observations.
+  cache.snapshots.find(row => row.provider === "CODEX").observedAt = new Date(NOW - 165_000).toISOString();
+  const { listeners, event } = hearing();
+  const { view, source, stop } = panel({ cache, event });
   await flush();
   const providers = () => view("panel-limits").all((node) => "providerCard" in node.dataset).map((card) => card.dataset.provider);
   const bands = () => view("panel-limits").all((node) => node.className === "q-row").map((row) => row.dataset.band);
   assert.deepEqual(providers(), ["CODEX", "CLAUDE", "OPENROUTER"]);
   // Native code rejects a cache it cannot read or parse (a sharing violation mid replace).
   source.cache = "fail";
-  await scheduled.at(-1)();
+  await listeners["desktop-view-changed"]();
   assert.deepEqual(providers(), ["CODEX", "CLAUDE", "OPENROUTER"], "nothing drawn is dropped while it is still fresh");
   assert.equal(view("panel-limits").hidden, false);
   assert.equal(view("panel-state").hidden, true);
-  // Seven minutes after the reads the desktop Codex row has expired at its 420
-  // seconds: it stays, flat grey, beside the fresh rows, Claude at 465 seconds.
+  // The older Codex row stays grey beside the fresh rows.
   source.at = NOW + 5 * 60_000 + 1_000;
-  await scheduled.at(-1)();
+  await listeners["desktop-view-changed"]();
   assert.deepEqual(providers(), ["CODEX", "CLAUDE", "OPENROUTER"]);
   assert.equal(bands()[0], "stale");
   assert.ok(bands().slice(1).every((band) => band !== "stale"));
   // A week on the cache has let go of every row, and the panel says it cannot read.
   source.at = NOW + 7 * 86_400_000;
-  await scheduled.at(-1)();
+  await listeners["desktop-view-changed"]();
   assert.equal(view("panel-limits").hidden, true);
   assert.equal(view("panel-state-title").textContent, "Your limits are unavailable right now.");
   assert.equal(view("panel-updated").textContent, "");
   // A good read draws again.
   source.cache = undefined;
   source.at = NOW;
-  await scheduled.at(-1)();
+  await listeners["desktop-view-changed"]();
   assert.deepEqual(providers(), ["CODEX", "CLAUDE", "OPENROUTER"]);
   stop();
 });
@@ -143,16 +156,17 @@ test("a failed read keeps the rows it drew, stale once they expire, and only an 
 /* Astra fix round, finding 4: a failed read right after the Claude request
    switch changed keeps no number from the source it left. */
 test("a failed read after the Claude switch changed draws nothing from the source it left", async () => {
-  const { view, scheduled, source, stop } = panel();
+  const { listeners, event } = hearing();
+  const { view, source, stop } = panel({ event });
   await flush();
   const providers = () => view("panel-limits").all((node) => "providerCard" in node.dataset).map((card) => card.dataset.provider);
   assert.deepEqual(providers(), ["CODEX", "CLAUDE", "OPENROUTER"]);
   source.poll = false;
   source.cache = "fail";
-  await scheduled.at(-1)();
+  await listeners["desktop-view-changed"]();
   assert.deepEqual(providers(), ["CODEX", "OPENROUTER"]);
   source.poll = true;
-  await scheduled.at(-1)();
+  await listeners["desktop-view-changed"]();
   assert.deepEqual(providers(), ["CODEX", "OPENROUTER"], "nothing held comes back without a read");
   stop();
 });
@@ -170,9 +184,18 @@ test("Open app brings the main window forward and closes the panel; Escape close
   assert.equal(calls.filter(([command]) => command === "plugin:rail|rail_card_close").length, 2);
   assert.equal(await openMainWindow({}), false);
   stop();
+  // A window that did not open leaves the panel up, with the reason in it.
+  for (const getByLabel of [async () => null, async () => { throw new Error("refused"); }]) {
+    const refused = panel({ windows: { Window: { getByLabel } } });
+    await flush();
+    await refused.view("panel-open").fire("click");
+    assert.ok(!refused.calls.some(([command]) => command === "plugin:rail|rail_card_close"));
+    assert.equal(refused.view("panel-note").textContent, "OpenLimiter did not open. Use its tray icon.");
+    refused.stop();
+  }
 });
 
-test("polls serialize, keep their rows, and rewrite only the countdowns in place", async () => {
+test("visual ticks keep their rows and rewrite only the countdowns in place", async () => {
   const { view, scheduled, calls, stop, source } = panel();
   await flush();
   const rows = () => view("panel-limits").all((node) => node.className === "q-row");
@@ -180,7 +203,7 @@ test("polls serialize, keep their rows, and rewrite only the countdowns in place
   const before = { rows: rows(), countdowns: countdowns() };
   source.at += 60_000;
   await scheduled[0]();
-  assert.equal(calls.filter(([command]) => command === "read_cache").length, 2);
+  assert.equal(calls.filter(([command]) => command === "read_cache").length, 1);
   assert.ok(rows().length === before.rows.length && rows().every((row, index) => row === before.rows[index]),
     "the same nodes, so focus survives a poll");
   assert.notDeepEqual(countdowns(), before.countdowns, "a minute later the countdowns moved");
@@ -190,15 +213,15 @@ test("polls serialize, keep their rows, and rewrite only the countdowns in place
   assert.equal(scheduled.length, 2);
 });
 
-test("without an event channel the panel starts and keeps polling rather than going stale", async () => {
+test("without an event channel the panel still draws and ticks locally", async () => {
   const { calls, scheduled, stop } = panel();
   await flush();
   assert.equal(calls.filter(([command]) => command === "read_cache").length, 1);
-  assert.equal(scheduled.length, 1, "it cannot hear when it is hidden, so it polls");
+  assert.equal(scheduled.length, 1, "the timer only paints ages");
   stop();
 });
 
-test("a collector event during a read still under way gets one more read when it ends", async () => {
+test("a view event during a read still under way gets one more read when it ends", async () => {
   const listeners = {};
   const event = { listen: async (name, handler) => { listeners[name] = handler; return () => {}; } };
   let release;
@@ -206,8 +229,8 @@ test("a collector event during a read still under way gets one more read when it
   await flush();
   const reads = () => calls.filter(([command]) => command === "read_cache").length;
   assert.equal(reads(), 1, "the start read is still waiting");
-  listeners["collector-updated"]();
-  listeners["collector-updated"]();
+  listeners["desktop-view-changed"]();
+  listeners["desktop-view-changed"]();
   await flush();
   assert.equal(reads(), 1, "nothing reads beside a read under way");
   source.stall = null;
@@ -227,19 +250,20 @@ test("the panel reports the height its content needs, and only when it changes",
   assert.equal(naturalHeight(box(400.25, 12), box(300.25), box(520.391)), 645);
   // macOS: the card is the window, 480 tall, and its content needs only 200 of the 380 the scroller shows.
   assert.equal(naturalHeight(box(480), box(380), box(200)), 300);
-  const { calls, scheduled, doc, stop } = panel({ content: 520 });
+  const { listeners, event } = hearing();
+  const { calls, doc, stop } = panel({ content: 520, event });
   await flush();
   const reports = () => calls.filter(([command]) => command === "plugin:rail|rail_card_height").map(([, args]) => args.height);
   assert.deepEqual(reports(), [644]);
-  await scheduled.at(-1)();
+  await listeners["desktop-view-changed"]();
   assert.deepEqual(reports(), [644], "an unchanged height is not sent again");
   doc.getElementById("panel-content").rect = { height: 250 };
-  await scheduled.at(-1)();
+  await listeners["desktop-view-changed"]();
   assert.deepEqual(reports(), [644, 374]);
   stop();
 });
 
-test("the panel reads once at start, polls only while shown, and stops when hidden", async () => {
+test("the panel reads once at start, ticks only while shown, and stops when hidden", async () => {
   const listeners = {};
   let unlistened = 0;
   const event = { listen: async (name, handler) => { listeners[name] = handler; return () => { unlistened++; }; } };
@@ -248,22 +272,22 @@ test("the panel reads once at start, polls only while shown, and stops when hidd
   const reads = () => calls.filter(([command]) => command === "read_cache").length;
   assert.equal(reads(), 1, "the first draw sizes the panel before it is ever shown");
   assert.equal(scheduled.length, 0, "a hidden panel does not poll");
-  listeners["collector-updated"]();
+  listeners["desktop-view-changed"]();
   await flush();
-  assert.equal(reads(), 2, "a collector update triggers a read even when hidden");
+  assert.equal(reads(), 2, "a view update triggers a read even when hidden");
   listeners[PANEL_SHOWN_EVENT]({ payload: true });
   await flush();
   assert.equal(reads(), 3, "opening reads at once");
-  assert.equal(scheduled.length, 1, "and keeps reading while shown");
+  assert.equal(scheduled.length, 1, "and ticks while shown");
   await scheduled[0]();
-  assert.equal(reads(), 4);
+  assert.equal(reads(), 3, "a visible countdown tick must not read native state");
   listeners[PANEL_SHOWN_EVENT]({ payload: false });
   await flush();
   const before = scheduled.length;
   await scheduled.at(-1)();
   assert.equal(scheduled.length, before, "hidden: the poll that was due does not schedule another");
   stop();
-  assert.equal(unlistened, 4, "shown, collector, order and Escape");
+  assert.equal(unlistened, 5, "shown, view, activity, order and Escape");
 });
 
 const hearing = () => {
@@ -374,7 +398,7 @@ test("the panel measures again when the order changes", async () => {
   stop();
 });
 
-test("a panel already open when its listener arrives starts polling from the snapshot", async () => {
+test("a panel already open when its listener arrives starts ticking from the snapshot", async () => {
   // The listener registers only after the first draw, so the shown event came and went.
   const late = (onRegister) => ({ listen: async (name, handler) => {
     await flush();
@@ -385,7 +409,7 @@ test("a panel already open when its listener arrives starts polling from the sna
   await flush(); await flush(); await flush();
   const reads = (calls) => calls.filter(([command]) => command === "read_cache").length;
   assert.equal(reads(open.calls), 2, "the start draw, then a read as soon as the snapshot says open");
-  assert.equal(open.scheduled.length, 1, "and it keeps polling");
+  assert.equal(open.scheduled.length, 1, "and it keeps ticking");
   open.stop();
   const closed = panel({ event: late(), cardOpen: false });
   await flush(); await flush(); await flush();

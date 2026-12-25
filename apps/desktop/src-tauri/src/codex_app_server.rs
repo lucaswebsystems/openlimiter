@@ -6,7 +6,7 @@ use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
 
-use crate::provider_detection::{opaque_account_id, DetectedProviderId};
+use crate::provider_detection::{opaque_account_id, program, DetectedProviderId};
 
 const MAX_STDIO_BYTES: usize = 1_048_576;
 pub const TIMEOUT: Duration = Duration::from_secs(10);
@@ -94,6 +94,7 @@ fn read_rate_limits_with(
     {
         return Err(AppServerFailure::Unavailable);
     }
+    let executable = program::executable(executable).ok_or(AppServerFailure::MissingExecutable)?;
     let mut command = Command::new(executable);
     command
         .args(argument_prefix)
@@ -102,6 +103,7 @@ fn read_rate_limits_with(
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
         .envs(environment.iter().copied())
+        .env("PATH", program::search_path(program::person_path()))
         .env("CODEX_HOME", codex_home);
     suppress_window(&mut command);
     let mut child = OwnedChild(command.spawn().map_err(|error| {
@@ -256,8 +258,11 @@ mod tests {
         timeout: Duration,
     ) -> Result<RateLimitsPayload, AppServerFailure> {
         let expected = opaque_account_id(DetectedProviderId::Codex, "synthetic-chatgpt-account");
+        let path = std::env::var_os("PATH").unwrap_or_default();
+        let node = program::find(&path, if cfg!(windows) { &["node.exe"] } else { &["node"] })
+            .expect("a private or system Node install");
         read_rate_limits_with(
-            Path::new("node"),
+            &node,
             &[fixture().to_str().expect("fixture path")],
             &[("OPENLIMITER_FAKE_CODEX_SCENARIO", scenario)],
             Path::new("synthetic-codex-home"),

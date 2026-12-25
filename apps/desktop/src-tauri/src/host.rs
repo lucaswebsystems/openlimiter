@@ -23,7 +23,7 @@ use std::io::Read;
 use std::process::{Command, Stdio};
 use std::time::Duration;
 
-#[cfg(any(target_os = "macos", test))]
+use crate::provider_detection::program;
 use std::{ffi::OsString, path::PathBuf};
 
 /// The most a child may print before its answer is given up on.
@@ -138,36 +138,40 @@ fn first_line<T: Send + 'static>(
 
 /// Starts the line that carries the shell's PATH, so whatever the user's
 /// dotfiles print around it is skipped.
-#[cfg(any(target_os = "macos", test))]
 const MARK: &str = "__OPENLIMITER_LOGIN_PATH__";
 
-/// Import the login shell's PATH into this process, first thing in `run`.
-#[cfg(target_os = "macos")]
+/// Ask the login shell for its PATH, first thing in `run`. It answers in the
+/// background: a full shell profile takes a second or more, and the window
+/// shows its last bars without it.
+#[cfg(all(target_os = "macos", not(test)))]
 pub fn import_login_path() {
-    /// The longest wait for the shell: a slower one leaves PATH as it was.
-    const WAIT: Duration = Duration::from_secs(3);
-    static ONCE: std::sync::Once = std::sync::Once::new();
-    ONCE.call_once(|| {
-        if let Some(path) = first_line(login_shell(std::env::var_os("SHELL")), WAIT, marked)
-            .and_then(|login| merged(login, std::env::var_os("PATH")))
-        {
-            std::env::set_var("PATH", path);
-        }
+    std::thread::spawn(|| {
+        // Always set, or whoever waits for it would wait for ever.
+        let path = std::panic::catch_unwind(login_path).ok().flatten();
+        let _ = program::LOGIN_PATH.set(path);
     });
+}
+
+#[cfg(unix)]
+pub(crate) fn login_path() -> Option<OsString> {
+    let shell = std::env::var_os("SHELL")
+        .filter(|path| program::executable(std::path::Path::new(path)).is_some());
+    first_line(login_shell(shell), Duration::from_secs(3), marked)
+        .and_then(|login| merged(login, std::env::var_os("PATH")))
 }
 
 /// The person's own shell (`SHELL`, else zsh, the macOS default), started as
 /// a terminal starts it: login and interactive, so `.zprofile` (Homebrew) and
 /// `.zshrc` (nvm, Volta, Bun, pnpm) each run once, in this one shell. It
 /// prints PATH after the marker. Oh My Zsh is asked not to update itself.
-#[cfg(any(target_os = "macos", test))]
 fn login_shell(shell: Option<OsString>) -> Command {
     let shell = shell
         .map(PathBuf::from)
         .filter(|shell| shell.is_absolute())
-        .unwrap_or_else(|| PathBuf::from("/bin/zsh"));
+        .unwrap_or_else(|| PathBuf::from(if cfg!(target_os = "linux") { "/bin/sh" } else { "/bin/zsh" }));
     let mut command = Command::new(shell);
     command
+        .env("PATH", program::search_path(std::env::var_os("PATH")))
         .args(["-l", "-i", "-c"])
         .arg(format!("printf '\\n{MARK}%s\\n' \"$PATH\""))
         .env("DISABLE_AUTO_UPDATE", "true");
@@ -175,7 +179,6 @@ fn login_shell(shell: Option<OsString>) -> Command {
 }
 
 /// The absolute folders of a marked line; a relative folder is never taken.
-#[cfg(any(target_os = "macos", test))]
 fn marked(line: &[u8]) -> Option<Vec<PathBuf>> {
     let text = std::str::from_utf8(line).ok()?.trim_end_matches('\r');
     let folders: Vec<PathBuf> = std::env::split_paths(text.strip_prefix(MARK)?)
@@ -186,7 +189,6 @@ fn marked(line: &[u8]) -> Option<Vec<PathBuf>> {
 
 /// The login shell's folders first, then those this process already had,
 /// each folder once.
-#[cfg(any(target_os = "macos", test))]
 fn merged(login: Vec<PathBuf>, current: Option<OsString>) -> Option<OsString> {
     let mut folders = login;
     for folder in current.iter().flat_map(std::env::split_paths) {
@@ -206,7 +208,12 @@ fn merged(login: Vec<PathBuf>, current: Option<OsString>) -> Option<OsString> {
 /// running out of sight. Called off the window's thread.
 #[cfg(target_os = "linux")]
 pub fn tray_present() -> bool {
-    tray_shown(tray_answer(tray_probes(), Duration::from_secs(2)), || {
+    let path = program::search_path(std::env::var_os("PATH"));
+    let mut probes = tray_probes(|name| program::find(&path, &[name]));
+    for probe in &mut probes {
+        probe.env("PATH", &path);
+    }
+    tray_shown(tray_answer(probes, Duration::from_secs(2)), || {
         x11_session(
             std::env::var("GDK_BACKEND").ok().as_deref(),
             std::env::var_os("WAYLAND_DISPLAY").is_some(),
@@ -217,9 +224,8 @@ pub fn tray_present() -> bool {
 
 /// The two ways a desktop's session bus is asked, by the tool it may have.
 #[cfg(any(target_os = "linux", test))]
-fn tray_probes() -> [Command; 2] {
-    let mut gdbus = Command::new("gdbus");
-    gdbus.args([
+fn tray_probes(find: impl Fn(&str) -> Option<PathBuf>) -> Vec<Command> {
+    let gdbus = [
         "call",
         "--session",
         "--timeout",
@@ -232,9 +238,8 @@ fn tray_probes() -> [Command; 2] {
         "org.freedesktop.DBus.Properties.Get",
         "org.kde.StatusNotifierWatcher",
         "IsStatusNotifierHostRegistered",
-    ]);
-    let mut dbus_send = Command::new("dbus-send");
-    dbus_send.args([
+    ];
+    let dbus_send = [
         "--session",
         "--print-reply=literal",
         "--reply-timeout=1000",
@@ -243,8 +248,15 @@ fn tray_probes() -> [Command; 2] {
         "org.freedesktop.DBus.Properties.Get",
         "string:org.kde.StatusNotifierWatcher",
         "string:IsStatusNotifierHostRegistered",
-    ]);
-    [gdbus, dbus_send]
+    ];
+    [("gdbus", gdbus.as_slice()), ("dbus-send", dbus_send.as_slice())]
+        .into_iter()
+        .filter_map(|(name, args)| {
+            let mut command = Command::new(find(name)?);
+            command.args(args);
+            Some(command)
+        })
+        .collect()
 }
 
 /// The first probe that answers decides; none answering is no tray.
@@ -451,16 +463,26 @@ mod tests {
         let args: Vec<_> = shell.get_args().map(|arg| arg.to_string_lossy().into_owned()).collect();
         assert_eq!(args[..3], ["-l", "-i", "-c"]);
         assert_eq!(args[3], format!("printf '\\n{MARK}%s\\n' \"$PATH\""));
-        assert_eq!(login_shell(None).get_program(), "/bin/zsh");
-        assert_eq!(login_shell(Some("fish".into())).get_program(), "/bin/zsh", "a relative SHELL is never run");
+        let default = if cfg!(target_os = "linux") { "/bin/sh" } else { "/bin/zsh" };
+        assert_eq!(login_shell(None).get_program(), default);
+        assert_eq!(login_shell(Some("fish".into())).get_program(), default, "a relative SHELL is never run");
+    }
+
+    #[test]
+    fn tray_tools_never_rely_on_the_process_search_order() {
+        assert!(tray_probes(|_| None).is_empty());
+        let probes = tray_probes(|name| (name == "dbus-send").then(|| absolute(name)));
+        assert_eq!(probes.len(), 1);
+        assert_eq!(probes[0].get_program(), absolute("dbus-send"));
     }
 
     #[test]
     fn the_tray_is_asked_of_the_status_notifier_watcher_by_either_tool() {
-        let [gdbus, dbus_send] = tray_probes();
-        assert_eq!(gdbus.get_program(), "gdbus");
+        let probes = tray_probes(|name| Some(absolute(name)));
+        let [gdbus, dbus_send] = probes.as_slice() else { panic!("both tools") };
+        assert_eq!(gdbus.get_program(), absolute("gdbus"));
         assert!(gdbus.get_args().any(|arg| arg == "IsStatusNotifierHostRegistered"));
-        assert_eq!(dbus_send.get_program(), "dbus-send");
+        assert_eq!(dbus_send.get_program(), absolute("dbus-send"));
         assert!(dbus_send.get_args().any(|arg| arg == "string:IsStatusNotifierHostRegistered"));
     }
 

@@ -3,7 +3,7 @@
  *
  *   node scripts/capture-screenshots.mjs
  *
- * The sixteen PNG captures land in apps/web/public/screenshots, followed by
+ * The PNG captures land in apps/web/public/screenshots, followed by
  * their density-labelled WebP variants. Set OPENLIMITER_VIDEO_OUT to also
  * write tight, element-level PNGs for the promo video.
  *
@@ -14,7 +14,6 @@
  *   edge-tab*.png          the real edge tab on the left edge, dark and light
  *   edge-panel*.png        the same tab with its real panel open, dark and light
  *   desktop-home*.png      Home with the real Agents list, dark and light
- *   terminal-statusline*.png  real CLI ANSI output, dark and light
  *
  * WHAT IS IN THE PICTURES, AND WHAT IS NOT
  * ----------------------------------------
@@ -590,9 +589,8 @@ async function writeStatuslineSample(snapshots, now) {
   return sample;
 }
 
-export async function terminalPage(theme, snapshots, now, { wrap = true } = {}) {
+export async function terminalPage(theme, snapshots, now) {
   const output = await statuslineOutput(snapshots, now);
-  /* The wrapped capture groups these cells after measuring their line tops. */
   const cells = output.split(" | ");
   const body = cells.map((cell, index) => `<span class="cell">${ansiHtml(cell)}</span>${index < cells.length - 1 ? '<span class="separator" aria-hidden="true"> | </span>' : ""}`).join("");
   const lightBandColors = theme === "light"
@@ -604,60 +602,9 @@ export async function terminalPage(theme, snapshots, now, { wrap = true } = {}) 
   return `<!doctype html><html lang="en" data-theme="${theme}"><head><meta charset="utf-8">
     <link rel="stylesheet" href="engine/ui/tokens.css"><style>
       *{box-sizing:border-box}body{margin:0;padding:44px;background:var(--ol-canvas);color:var(--ol-body);font-family:var(--ol-font-sans)}
-      p{font-size:16px;color:var(--ol-muted)}pre{margin-top:34px;font:19px/2 ui-monospace,monospace;white-space:${wrap ? "pre-wrap" : "pre"};${wrap ? "" : "display:table;width:max-content;max-width:none;"}}.cell{display:${wrap ? "inline-block" : "inline"};white-space:pre}.separator{white-space:pre}
+      p{font-size:16px;color:var(--ol-muted)}pre{margin-top:34px;font:19px/2 ui-monospace,monospace;white-space:pre;display:table;width:max-content;max-width:none}.cell{white-space:pre}.separator{white-space:pre}
       ${["green", "yellow", "orange", "red"].map(b => `.band-${b}{color:var(--ol-band-${b}-label)}`).join("")}${lightBandColors}
 </style></head><body><p>openlimiter statusline</p><pre>${body}</pre></body></html>`;
-}
-
-async function fitTerminalCapture(page) {
-  await page.setViewportSize({ width: 1200, height: 1 });
-  const measurement = await page.locator("pre").evaluate((pre) => {
-    const frame = pre.getBoundingClientRect();
-    const cells = [...pre.querySelectorAll(".cell")];
-    const lines = [];
-    let lineTop = null;
-    for (const [index, cell] of cells.entries()) {
-      const rect = cell.getBoundingClientRect();
-      if (lineTop === null || Math.abs(rect.top - lineTop) > 0.5) {
-        lineTop = rect.top;
-        lines.push([]);
-      }
-      lines.at(-1).push(index);
-    }
-    const longestLine = Math.max(0, ...lines.map((line) => {
-      const last = cells[line.at(-1)];
-      return last === undefined ? 0 : last.getBoundingClientRect().right - frame.left;
-    }));
-    return { frameWidth: pre.clientWidth, longestLine, lines };
-  });
-  if (measurement.longestLine > measurement.frameWidth + 0.5) {
-    throw new Error(`The terminal status line exceeds its frame: ${measurement.longestLine} > ${measurement.frameWidth}.`);
-  }
-  await page.locator("pre").evaluate((pre, lines) => {
-    const cells = [...pre.querySelectorAll(".cell")];
-    const fragment = document.createDocumentFragment();
-    for (const [lineIndex, indexes] of lines.entries()) {
-      const line = document.createElement("span");
-      line.className = "terminal-line";
-      for (const [cellIndex, index] of indexes.entries()) {
-        const cell = cells[index];
-        if (cell === undefined) continue;
-        if (cellIndex > 0) {
-          const separator = document.createElement("span");
-          separator.className = "separator";
-          separator.setAttribute("aria-hidden", "true");
-          separator.textContent = " | ";
-          line.append(separator);
-        }
-        line.append(cell);
-      }
-      fragment.append(line);
-      if (lineIndex < lines.length - 1) fragment.append("\n");
-    }
-    pre.replaceChildren(fragment);
-  }, measurement.lines);
-  const height = await page.evaluate(() => Math.ceil(document.scrollingElement?.scrollHeight ?? document.body.scrollHeight));
-  await page.setViewportSize({ width: 1200, height });
 }
 
 async function captureProductDetails(browser, theme, port) {
@@ -675,29 +622,12 @@ async function captureProductDetails(browser, theme, port) {
     await page.goto(`${origin}/window-${theme}`, { waitUntil: "networkidle" });
     await page.locator('#usage-rows [data-provider-card]').nth(2).waitFor({ state: "attached" });
     await closeWhatsNew(page);
-    await page.getByRole('tab', { name: 'Connect Tools', exact: true }).click();
-    await page.locator('#key-rows [data-key-row]').first().waitFor({ state: "attached" });
-    await page.getByRole('tab', { name: 'Usage', exact: true }).click();
     await page.locator('#agents-section:not([hidden])').waitFor();
-    /* Reset the viewport before each tab measurement. scrollHeight cannot shrink
-       below the current viewport, so a taller tab would otherwise leave blank space. */
-    const tabHeight = async () => {
-      await page.setViewportSize({ width: 1000, height: 1 });
-      return page.evaluate(() => document.scrollingElement.scrollHeight);
-    };
-    const homeHeight = await tabHeight();
-    await page.setViewportSize({ width: 1000, height: homeHeight });
+    /* scrollHeight cannot shrink below the viewport, so measure from a flat one. */
+    await page.setViewportSize({ width: 1000, height: 1 });
+    const height = await page.evaluate(() => document.scrollingElement.scrollHeight);
+    await page.setViewportSize({ width: 1000, height });
     await shoot("desktop-home");
-    await page.getByRole('tab', { name: 'Connect Tools', exact: true }).click();
-    await page.locator('#key-rows [data-key-row]').first().waitFor({ state: "attached" });
-    const connectHeight = await tabHeight();
-    await page.setViewportSize({ width: 1000, height: connectHeight });
-    await shoot("desktop-connect");
-    await page.getByRole('tab', { name: 'Settings', exact: true }).click();
-    await page.locator('#tab-panel-settings #settings-appearance').waitFor({ state: "attached" });
-    const settingsHeight = await tabHeight();
-    await page.setViewportSize({ width: 1000, height: settingsHeight });
-    await shoot("desktop-settings");
     /* The panel reports the height its content needs at its own width, and
        native code sizes the window to it; the pictures place both windows the
        same way. Measured any wider, wrapped labels would not count. */
@@ -720,9 +650,6 @@ async function captureProductDetails(browser, theme, port) {
       await page.waitForTimeout(500);
       await shoot(open ? "edge-panel" : "edge-tab");
     }
-    await page.goto(`${origin}/terminal-${theme}`, { waitUntil: "networkidle" });
-    await fitTerminalCapture(page);
-    await shoot("terminal-statusline");
   } finally { await context.close(); }
   return names;
 }
@@ -1004,6 +931,15 @@ export function phoneRows(snapshots, now) {
   });
 }
 
+/** The plan a paired phone reads: only an account with Pro can pair one. */
+function phonePlan(now) {
+  return {
+    plan_state: "trialing",
+    features: ["alerts", "history", "api_spend_beta", "multi_account", "routing", "theme_preset"],
+    trial_ends_at: new Date(Date.parse(now) + 21 * 86_400_000).toISOString(),
+  };
+}
+
 async function capturePhone(browser, theme, snapshots, now) {
   // Build the local site with NEXT_PUBLIC_SUPABASE_URL=https://capture.openlimiter.invalid
   // and NEXT_PUBLIC_SUPABASE_ANON_KEY=capture-only. No real service is contacted.
@@ -1041,7 +977,7 @@ async function capturePhone(browser, theme, snapshots, now) {
       if (url.origin === siteOrigin && view.screen !== "pair") {
         if (url.pathname === "/app/pair/api/read") {
           phoneReads++;
-          await route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ body: { rows: pairedRows } }) });
+          await route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ body: { rows: pairedRows, entitlement: phonePlan(now) } }) });
           return;
         }
         if (url.pathname === "/app/pair/api/renew") {
@@ -1119,9 +1055,15 @@ async function capturePhone(browser, theme, snapshots, now) {
           await firstCard.locator(selector).first().waitFor({ state: "attached" });
         }
         if (!phoneReads || !phoneRenewals) throw new Error("Phone capture requires the paired read and renewal routes to answer.");
+        const gap = await page.evaluate(() => document.querySelector(".ol-phone-tabs").getBoundingClientRect().top -
+          document.querySelector(".ol-phone-refresh").getBoundingClientRect().bottom);
+        if (gap > 0) throw new Error(`The cards show through ${gap} pixels between the refresh bar and the tabs.`);
+        const uneven = await firstCard.locator(".window-meter").evaluateAll(bars =>
+          new Set(bars.map(bar => Math.round(bar.getBoundingClientRect().right))).size);
+        if (uneven !== 1) throw new Error(`The bars in one card end at ${uneven} different points.`);
         if (view.tab === "pro") {
           await page.getByRole("tab", { name: "Pro", exact: true }).click();
-          await page.locator("#ol-phone-panel-pro:not([hidden])").waitFor();
+          await page.locator("#ol-phone-panel-pro:not([hidden])").getByText("You are on the free trial", { exact: true }).waitFor();
         } else if (view.screen === "install") {
           await page.getByRole("button", { name: "Install app", exact: true }).click();
           await page.locator('[role="dialog"]').waitFor();
@@ -1192,9 +1134,6 @@ async function captureDesk(browser, theme, port) {
   const home = page.frameLocator("iframe");
   await home.locator('#usage-rows [data-provider-card]').nth(2).waitFor({ state: "attached" });
   await closeWhatsNew(home);
-  await home.getByRole('tab', { name: 'Connect Tools', exact: true }).click();
-  await home.locator('#key-rows [data-key-row]').first().waitFor({ state: "attached" });
-  await home.getByRole('tab', { name: 'Usage', exact: true }).click();
   await home.locator('#agents-section:not([hidden])').waitFor();
   /* The desk shows the window as a person uses it, after What's New is closed. */
   await fitWindowToLimits(page);
@@ -1226,8 +1165,7 @@ async function main() {
   for (const theme of ["dark", "light"]) {
     pages.set("/window-" + theme, await windowPage(theme, desktop, sessions));
     for (const entry of ["edge-tab", "edge-panel"]) pages.set(`/${entry}-${theme}`, await edgePage(entry, theme, desktop, sessions));
-    pages.set("/terminal-" + theme, await terminalPage(theme, snapshots, now));
-    pages.set("/terminal-line-" + theme, await terminalPage(theme, snapshots, now, { wrap: false }));
+    pages.set("/terminal-line-" + theme, await terminalPage(theme, snapshots, now));
   }
   const { server, port } = await startDesk(pages);
   for (const theme of ["dark", "light"]) {

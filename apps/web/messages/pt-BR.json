@@ -37,7 +37,7 @@
     "runtimeMissing": "O runtime do terminal não está instalado.",
     "runtimeOutdated": "Este runtime do terminal é mais antigo que o OpenLimiter.",
     "runtimeNewer": "Este runtime do terminal é mais recente que o OpenLimiter.",
-    "claudeRuntimeUpdate": "Os limites semanais precisam que a linha de status do seu terminal seja atualizada.",
+    "claudeRuntimeUpdate": "Os limites semanais do Claude precisam que a linha de status do seu terminal seja atualizada.",
     "appearance": "Aparência",
     "alerts": "Alertas",
     "accountPro": "Conta e Pro",
@@ -81,6 +81,7 @@
     "fixUnsupportedDetail": "O OpenLimiter ainda não consegue medir {name}.",
     "fixFailed": "Não deu certo. Tente de novo em instantes.",
     "addTool": "Adicionar uma ferramenta",
+    "toolLoginLine": "Lê os limites com o login do {name} neste computador.",
     "fixToolDetail": "Entre em {name} neste computador e depois verifique de novo.",
     "fixSignInAgainIssue": "Entre de novo",
     "fixWaitingIssue": "Aguardando {name}",
@@ -100,6 +101,12 @@
     "antigravityThirdPartySession": "Cota de terceiros de 5 horas",
     "antigravityThirdPartyWeekly": "Cota semanal de terceiros",
     "toolOff": "Desativado",
+    "turnBackOn": "Ativar novamente",
+    "switchCopyFailed": "Salvo neste dispositivo. A janela não conseguiu guardar uma cópia.",
+    "toolNoLimit": "Não há limite para mostrar.",
+    "toolMoved": "A ferramenta mudou. Vamos tentar de novo na próxima atualização.",
+    "kiroProfile": "Abra o Kiro uma vez para atualizar o perfil.",
+    "kiroRegion": "Só aparecem perfis do Kiro da região Leste dos EUA (Norte da Virgínia).",
     "moreFor": "Mais opções de {name}",
     "reorderFor": "Reordenar {name}",
     "moveUp": "Mover para cima",
@@ -262,10 +269,10 @@
       "title": "A conta",
       "body": "A conta só é necessária para as partes hospedadas: sincronizar a sua quota entre os seus aparelhos e o Pro. O login roda no Supabase, que hospeda o banco de dados e a autenticação do serviço.",
       "bullets": {
-        "identity": "Você pode entrar com GitHub, com Google, com Microsoft ou com um link mágico enviado para o seu email. A escolha é sua e você pode vincular outro depois.",
+        "identity": "Você pode entrar com GitHub, com Google, com Microsoft ou por email, com um código de seis dígitos. A escolha é sua e você pode vincular outro depois.",
         "stored": "A conta guarda o seu endereço de email, o identificador que o provedor de login devolve, a hora em que você criou a conta e a hora do seu último acesso.",
         "password": "Não existe senha, então não existe senha para vazar. GitHub e Google também nunca entregam a sua senha, apenas a confirmação de que você é você.",
-        "devices": "Cada aparelho em que você entra recebe um rótulo, uma data de criação e uma data de último uso, para que você veja a lista e revogue qualquer um deles."
+        "devices": "Cada aparelho em que você entra recebe um rótulo, uma data de criação e uma data de último uso, para que você veja a lista e revogue qualquer um deles. No caso de um terminal, o rótulo é o nome do computador dele, enviado quando você entra por ali."
       }
     },
     "sync": {
@@ -284,7 +291,7 @@
       "bullets": {
         "window": "Noventa dias corridos enquanto o Pro estiver ativo. O dia noventa e um não pode ser consultado, porque não está lá.",
         "gaps": "Uma lacuna continua sendo uma lacuna. Nada é interpolado, estimado sobre um período ausente ou inventado para deixar um gráfico contínuo.",
-        "afterPro": "Quando o Pro termina, o histórico hospedado é guardado por trinta dias para que você possa fazer a exportação, e nesse período ele não pode ser lido pelo histórico, pela previsão nem pelos alertas. No fim do dia trinta ele é apagado.",
+        "afterPro": "Quando o Pro termina, o histórico hospedado é guardado por trinta dias para que você possa pedir uma cópia, e nesse período ele não pode ser lido pelo histórico, pela previsão nem pelos alertas. No fim do dia trinta ele é apagado.",
         "local": "O histórico que o aplicativo de desktop guarda localmente é seu e não é tocado por nada disso. Encerrar o Pro nunca o apaga."
       }
     },
@@ -352,7 +359,7 @@
         },
         "resend": {
           "who": "Resend",
-          "what": "Entrega dos alertas por email e dos links de login. Vê o seu endereço de email e o texto genérico da mensagem."
+          "what": "Entrega dos alertas por email e dos códigos e links de login. Vê o seu endereço de email e o texto genérico da mensagem."
         },
         "github": {
           "who": "GitHub",
@@ -406,7 +413,7 @@
         },
         "afterPro": {
           "what": "Histórico Pro depois que o Pro termina",
-          "howLong": "Trinta dias, apenas para exportação, e então apagado."
+          "howLong": "Trinta dias, apenas para você poder pedir uma cópia, e então apagado."
         },
         "backups": {
           "what": "Cópias de backup criptografadas",
@@ -417,8 +424,8 @@
           "howLong": "Noventa dias. Erros de provedor redigidos, trinta dias."
         },
         "exports": {
-          "what": "Uma exportação de dados que você pediu",
-          "howLong": "O download expira em vinte e quatro horas."
+          "what": "Uma cópia dos seus dados que você baixa",
+          "howLong": "Não guardamos nenhuma. O seu navegador cria o arquivo e salva no seu dispositivo."
         },
         "billing": {
           "what": "Registros de cobrança e de imposto",
@@ -428,16 +435,16 @@
     },
     "rights": {
       "title": "Seus direitos e os controles que os entregam",
-      "body": "Um direito que você não consegue exercer não é um direito, então cada item abaixo é um controle no produto e não um pedido que você precisa redigir.",
+      "body": "Um direito que você não consegue exercer não é um direito, então a maioria dos itens abaixo é um controle no produto. A cópia dos seus dados e a exclusão da sua conta ficam no fim da <account>página da sua conta</account>, em Seus dados. Você também pode pedir as duas por email.",
       "bullets": {
-        "export": "Exporte tudo o que o serviço hospedado guarda sobre você, como um arquivo legível por máquina com uma tabela acessível ao lado. Chaves de provedor ficam fora das exportações. As credenciais locais nunca chegam ao serviço hospedado, enquanto uma chave opcional de API na nuvem é mantida apenas para medição e apagada quando você a desliga ou solicita.",
-        "delete": "Apagar a sua conta. Os dados do produto saem em vinte e quatro horas, as cópias de backup criptografadas expiram em trinta dias e nada local é tocado.",
+        "export": "Baixe uma cópia de tudo o que o serviço hospedado guarda sobre você. O seu navegador cria a cópia como um arquivo JSON e não guardamos nenhuma. Chaves de provedor, segredos de acesso e endereços de push ficam de fora. As credenciais locais nunca chegam ao serviço hospedado, enquanto uma chave opcional de API na nuvem é mantida apenas para medição e apagada quando você a desliga ou solicita.",
+        "delete": "Apague a sua conta. Sua assinatura termina na hora e o reembolso não é automático, então peça o reembolso se tiver direito. Todos os dispositivos e celulares são desconectados, os dados hospedados são apagados em até vinte e quatro horas, as cópias de backup criptografadas expiram em trinta dias e o que está no seu próprio computador fica.",
         "devices": "Ver todos os dispositivos conectados à sua conta, inclusive um celular pareado por QR, e revogar qualquer um. Um dispositivo revogado perde o acesso hospedado na hora.",
         "channels": "Desligar email ou push separadamente, a qualquer momento, sem afetar o outro.",
         "withdraw": "Retirar o consentimento para emails detalhados ou para push. Retirar interrompe o detalhe, não a conta.",
         "complain": "Reclamar à autoridade de proteção de dados do seu país se achar que isto está sendo mal conduzido. Você não precisa falar conosco antes."
       },
-      "deletion": "A exclusão é feita na tela da conta e pede que você entre de novo antes, porque não dá para desfazer. Se preferir que seja feita por nós, escreva para o endereço abaixo e diga <code>delete my account</code>."
+      "deletion": "Na página da conta, a exclusão precisa de um acesso feito há menos de quinze minutos. Se não, você entra de novo antes. Por email, escreva para o endereço abaixo usando o email da sua conta e diga <code>delete my account</code>. Não dá para desfazer."
     },
     "children": {
       "title": "Crianças",
@@ -447,7 +454,7 @@
       "title": "Mudanças e como falar com uma pessoa",
       "body": "Esta página muda quando o produto muda. Quando uma mudança altera o que é coletado, para onde vai ou por quanto tempo fica guardado, a data abaixo se move e a mudança é descrita no changelog em vez de ser feita em silêncio.",
       "contact": "Dúvidas, pedidos e reclamações vão para <mail>lucas@lucaswebsystems.com</mail>, e uma pessoa lê. As regras de uso do site em si estão nos <terms>termos e condições</terms>.",
-      "updated": "Esta política entra em vigor com a versão 2.1.6. Última atualização em 20 de outubro de 2026."
+      "updated": "Esta política entra em vigor com a versão 3.0. Última atualização em 24 de dezembro de 2026."
     }
   },
   "localeSwitcher": {
@@ -585,7 +592,7 @@
   },
   "integrations": {
     "title": "O que ele lê, onde isso chega",
-    "lead": "Sem depoimentos, sem mural de avatares, sem contador de usuários. Cada cartão abaixo ou já traz um connector nesta versão, ou diz claramente que ainda não tem um, então o próprio mural é um relatório de status. Conectar um provedor normalmente acontece no aplicativo de desktop; as superfícies abaixo são os caminhos para desenvolvedores, em Avançado, para quem quiser usar esses caminhos diretamente.",
+    "lead": "Sem depoimentos, sem mural de avatares, sem contador de usuários. Cada cartão abaixo ou já traz um connector nesta versão, ou diz claramente que ainda não tem um, então o próprio mural é um relatório de status. Conectar um provedor normalmente acontece no aplicativo de desktop; as superfícies abaixo são os caminhos para desenvolvedores, para quem quiser usar esses caminhos diretamente.",
     "plannedChip": "planejado",
     "plannedLine": "Connector planejado. Meça isso hoje por manual entry ou ingest.",
     "connectors": {
@@ -610,19 +617,19 @@
         "detail": "Lê o uso móvel, semanal e mensal do OpenCode Go com o login que a CLI do opencode salvou neste computador, ou com uma chave de API que você colar. Nunca renova esse login, e o endpoint não é documentado, então pode parar de funcionar."
       },
       "gemini": {
-        "tag": "lê a quota de modelos pela CLI instalada",
-        "detail": "Lê o uso do Gemini CLI nos dados da sessão local e informa a janela do provedor quando ela está disponível."
+        "tag": "lê a quota dos modelos com o login da própria CLI",
+        "detail": "Pergunta ao Google pela sua quota do Gemini CLI com o login que a CLI salvou neste computador. O endpoint não é documentado, então pode falhar, e o Google encerrou este login para planos pessoais em junho de 2026."
       },
       "grok": {
-        "tag": "lê janelas de assinatura da sessão local",
-        "detail": "Lê as janelas de cobrança que a sessão instalada do Grok mostra, e não mostra número nenhum em vez de um errado quando o Grok as muda."
+        "tag": "lê janelas de assinatura com o login da própria CLI",
+        "detail": "Pergunta à xAI pelas suas janelas de cobrança com o login que o Grok salvou neste computador, e não mostra número nenhum em vez de um errado quando o Grok as muda."
       },
       "kimi": {
-        "tag": "lê janelas de assinatura da sessão local",
-        "detail": "Lê as janelas de uso que a sessão instalada do Kimi mostra, e não mostra número nenhum em vez de um errado quando o Kimi as muda."
+        "tag": "lê janelas de assinatura com o login da própria CLI",
+        "detail": "Pergunta à Moonshot pelas suas janelas de uso com o login que o Kimi salvou neste computador, e não mostra número nenhum em vez de um errado quando o Kimi as muda."
       },
       "manualEntry": {
-        "name": "Manual entry",
+        "name": "Entrada manual (manual entry)",
         "tag": "lê números que você mesmo escreve",
         "detail": "Orçamentos que você mantém à mão, para um modelo self hosted ou qualquer assinatura sem connector. Nunca quebra e nunca chuta."
       }
@@ -630,19 +637,19 @@
     "surfaces": {
       "statusline": {
         "name": "Statusline do Claude Code",
-        "detail": "Lê localmente a linha de status do provedor e mostra a janela de cota atual sem enviar credenciais."
+        "detail": "Desenha dentro do Claude Code uma barra para cada janela de quota que você conectou. Não envia nenhuma credencial a lugar nenhum."
       },
       "promptHook": {
         "name": "Prompt hook do Claude Code",
-        "detail": "Um hook limitado pode capturar eventos de prompt como dados não confiáveis, sem ação do provedor quando a origem é desconhecida."
+        "detail": "Entrega ao Claude Code um bloco pequeno com seus limites e uma sugestão de roteamento, marcado como dados não confiáveis. Não acrescenta nada quando todos os provedores estão em unknown."
       },
       "shell": {
         "name": "Qualquer shell",
-        "detail": "Executa comandos do shell como fonte de verdade, com permissões explícitas, saída limitada e nenhuma rede oculta."
+        "detail": "Imprime cada leitura salva numa tabela, com o horário de reinício e a origem dela."
       },
       "fileWriter": {
-        "name": "Qualquer ferramenta que grave um arquivo",
-        "detail": "Grava um snapshot local para suas próprias ferramentas, usando caminhos explícitos e nenhuma solicitação oculta ao provedor."
+        "name": "Tudo que grava um arquivo",
+        "detail": "Entregue um documento JSON pequeno, e os seus próprios números aparecem ao lado dos demais."
       },
       "ci": {
         "name": "Integração contínua",
@@ -657,7 +664,7 @@
   },
   "worksWith": {
     "title": "Funciona com suas ferramentas",
-    "lead": "Um medidor para cada assinatura. Conecte um provedor pelo aplicativo de desktop ou use a entrada manual. O modo local não tem telemetria nem conta. O Pro envia dados limitados de quota ao serviço somente depois do login.",
+    "lead": "Um só meter para todas as assinaturas que você já tem. Conecte um provedor pelo aplicativo de desktop, ou use manual entry ou ingest. O modo local não tem telemetria nem conta. Entrar na conta é grátis e envia ao serviço hospedado somente leituras de quota selecionadas e limitadas.",
     "groups": {
       "today": {
         "label": "Já disponíveis",
@@ -679,43 +686,6 @@
     "compatibilityNote": "Nomes de produtos, logotipos, marcas e outras marcas comerciais apresentados ou mencionados no OpenLimiter são de propriedade de seus respectivos titulares. Esses titulares de marcas não são afiliados ao OpenLimiter, aos nossos produtos ou ao nosso site. Eles não patrocinam nem endossam o OpenLimiter. O uso dessas marcas não implica qualquer afiliação ou endosso.",
     "manualNote": "Toda ferramenta desta página já pode ser medida hoje. Conecte a ferramenta a partir do aplicativo de desktop, ou, em Avançado, anote os números com manual entry, ou envie um payload com ingest a partir de qualquer script que você controle. De um jeito ou de outro, ele cai no mesmo snapshot que um connector."
   },
-  "runsWhere": {
-    "title": "Roda onde você trabalha",
-    "lead": "Windows, macOS e Linux, a partir de um terminal, um statusline, um prompt hook ou um script, e em qualquer navegador pelo web app. Um cache local, lido por qualquer coisa que você aponte para ele.",
-    "screenshotsNote": "Essas são capturas de tela do web app rodando em tamanho de celular, contra os fixtures sintéticos do projeto, declarado aqui em palavras em vez de carimbado sobre as imagens. A mesma leitura abre em qualquer navegador no <webApp>web app</webApp>, que se instala numa tela de início. Aplicativos nativos para iOS e Android estão planejados e ainda não foram construídos."
-  },
-  "webApp": {
-    "title": "Web app",
-    "status": "disponível",
-    "lead": "O navegador é a única superfície que todo dispositivo já tem. Este roda o mesmo motor da ferramenta de linha de comando, com a análise inteira dentro da aba e nada para instalar antes de funcionar. Entre e ele mostra as porcentagens que os seus próprios dispositivos sincronizaram; um celular pareado por QR lê as mesmas linhas.",
-    "facts": {
-      "sameEngine": {
-        "title": "O mesmo motor, na aba",
-        "detail": "Não é uma segunda implementação. O núcleo, os connectors e o adaptador são espelhados da ferramenta de linha de comando para o pacote do navegador, então uma leitura aqui e uma leitura num terminal não podem divergir."
-      },
-      "handDocument": {
-        "title": "Entre, ou entregue um documento",
-        "detail": "Conectado, ele mostra as porcentagens limitadas que os seus próprios dispositivos sincronizaram. Você também pode colar ou soltar o que o openlimiter export imprime, e essa análise acontece na aba: um documento que você entrega nunca é enviado."
-      },
-      "offline": {
-        "title": "Instala, e funciona offline",
-        "detail": "Adicione à tela de início do celular ou do desktop e ele abre como um aplicativo. Um service worker o mantém funcionando sem nenhuma rede, porque ele nunca precisou de uma."
-      }
-    },
-    "openApp": "Abrir o web app",
-    "howToProduce": "Como produzir um documento"
-  },
-  "cliTranscript": {
-    "captions": {
-      "demo": "Os fixtures incluídos, um esquema",
-      "statusline": "Statusline, barras onde você já olha",
-      "statuslineNarrow": "Uma linha, com os piores provedores mantidos",
-      "statuslinePlain": "A linha da 0.1.0, sob pedido",
-      "statuslineAllMeters": "Cada meter, uma célula própria",
-      "config": "A seção do statusline, como ela vem",
-      "hook": "Agent context, limitado por construção"
-    }
-  },
   "scriptable": {
     "title": "Totalmente scriptável",
     "lead": "Tudo que a ferramenta sabe, ela imprime. Uma tabela para você, uma linha para um statusline, um bloco limitado para um agente, ou JSON puro para qualquer outra coisa.",
@@ -723,7 +693,7 @@
     "tabs": {
       "snapshot": "Snapshot",
       "statusline": "Statusline",
-      "agentContext": "Agent context"
+      "agentContext": "Contexto do agente"
     },
     "note": "Cada bloco acima é a saída padrão exata, capturada contra os fixtures sintéticos do projeto. Acrescente <code>export</code> para o mesmo estado em JSON, e <code>doctor</code> para quando um connector parar de interpretar."
   },
@@ -732,29 +702,6 @@
       "formerly": "{name}, antes {formerly}",
       "formerlyPlanned": "{name}, antes {formerly}, planejado",
       "planned": "{name}, planejado"
-    }
-  },
-  "agentContext": {
-    "title": "Ler, limitar, entregar",
-    "lead": "Um bloco injetado num prompt é uma superfície de injeção. Este carrega códigos enum, números limitados e timestamps, e ele mesmo diz isso na sua própria tag de abertura.",
-    "captured": "Capturado em {date}",
-    "guarantees": {
-      "providerTextNeverCrosses": {
-        "title": "Texto do provedor nunca atravessa",
-        "detail": "Os parsers mantêm apenas números e timestamps conhecidos. Rótulos, mensagens, texto de conta, marcação e campos desconhecidos são descartados antes de qualquer coisa chegar ao código de política, então nenhuma prosa de provedor vira uma instrução para o seu agente."
-      },
-      "enumCodesOnly": {
-        "title": "Só códigos enum",
-        "detail": "O motor de recomendação emite códigos de provedor, códigos de motivo, porcentagens limitadas, códigos de atualização e timestamps. O adaptador valida cada um deles de novo na saída."
-      },
-      "silenceBeatsGuess": {
-        "title": "Silêncio vale mais que um chute",
-        "detail": "Se todo provedor está unknown, o hook não injeta nada. Ele lê o cache local, não faz nenhuma requisição de rede, e sai com 0 aconteça o que acontecer."
-      },
-      "adviceNotRouting": {
-        "title": "Recomendação, não roteamento",
-        "detail": "O OpenLimiter diz ao seu agente o que sobrou e o que isso sugere. Ele não troca de provedor por você, não contorna um limite, e não toca em como nada se autentica. A decisão continua sua."
-      }
     }
   },
   "faq": {
@@ -806,7 +753,7 @@
       },
       "phoneAccess": {
         "question": "Consigo ver minha quota no celular?",
-        "answer": "Sim. O aplicativo desktop mostra um código QR válido por dois minutos. Você o escaneia com o celular e aprova o pareamento de volta no desktop. O celular então guarda um token somente de leitura: nunca pode alterar a conta ou enviar dados, e revogar esse dispositivo no desktop ou na página da conta encerra o acesso imediatamente. O acesso pelo celular não exige o Pro."
+        "answer": "Sim, e de graça: abra o web app no celular e entre na sua conta. O pareamento por código QR faz parte do Pro e não exige entrar na conta pelo celular. O aplicativo desktop mostra um código válido por dois minutos, você o escaneia com o celular e aprova o pareamento de volta no desktop. O celular então guarda um token somente de leitura: nunca pode alterar a conta ou enviar dados, e revogar esse dispositivo no desktop ou na página da conta encerra o acesso imediatamente."
       },
       "spendCeiling": {
         "question": "O que inclui a medição de gasto de API na nuvem?",
@@ -942,8 +889,7 @@
       "body": "Envie esta página para você mesmo.",
       "share": "Compartilhar esta página",
       "copy": "Copiar link",
-      "copied": "Link copiado",
-      "source": "Ver o código no GitHub"
+      "copied": "Link copiado"
     },
     "states": {
       "available": "disponível",
@@ -957,13 +903,14 @@
       "linux": "Escolha deb para Debian ou Ubuntu, rpm para Fedora ou openSUSE, ou AppImage para uma instalação portátil."
     },
     "phone": {
-      "iphoneGuide": "Abra o web app pareado no Safari, toque em Compartilhar e escolha Adicionar à Tela de Início.",
-      "androidGuide": "Abra o web app pareado no Chrome, abra o menu e escolha Instalar aplicativo ou Adicionar à tela inicial.",
-      "openApp": "Abrir o web app",
+      "iphoneGuide": "No Safari, toque em Compartilhar e depois em Adicionar à Tela de Início.",
+      "androidGuide": "No Chrome, abra o menu e toque em Instalar aplicativo ou Adicionar à tela inicial.",
+      "openApp": "Entrar grátis",
       "title": "No seu celular",
-      "lead": "Pareie seu celular pelo desktop e depois instale o web app na tela de início. Nenhum aplicativo nativo para iOS ou Android foi construído.",
+      "lead": "Entre grátis em qualquer plano ou use um código do aplicativo para computador com o Pro.",
       "qrAlt": "Código QR apontando para {url}",
-      "scan": "Escaneie com seu celular o código mostrado pelo desktop. O web app abre, e você o instala na tela de início a partir dali."
+      "scan": "Aponte a câmera do celular para cá para entrar.",
+      "useCode": "Usar um código do computador (Pro)"
     },
     "notBuilt": {
       "title": "Ainda não construído",
@@ -1052,8 +999,8 @@
     "pages": {
       "index": {
         "title": "Comece aqui",
-        "metaTitle": "Comece aqui: entre, conecte e veja suas barras",
-        "description": "Entre, conecte as contas de IA que você já paga e veja suas barras. As barras são gratuitas sem nenhuma conta.",
+        "metaTitle": "Comece aqui: conecte, veja suas barras, entre na conta",
+        "description": "Conecte as ferramentas de IA que você já paga, veja suas barras e entre na conta quando quiser ver tudo nos seus outros dispositivos. As barras continuam grátis sem conta nenhuma.",
         "lead": "O OpenLimiter mede as assinaturas de IA que você já paga. As barras aparecem no seu próprio computador sem conta. Entre para sincronizar as mesmas barras entre seus dispositivos. Um teste gratuito de 30 dias sem cartão libera o restante.",
         "sections": {
           "terminal": {
@@ -1062,11 +1009,11 @@
               "node": "Node 24 ou mais recente para o terminal.",
               "npm": "npm, que vem com o Node."
             },
-            "intro": "Execute a ferramenta sem argumentos para seguir os mesmos três passos em qualquer lugar: entrar, conectar e escolher onde mostrar as barras.",
+            "intro": "Execute a ferramenta sem argumentos. Ela encontra suas ferramentas de IA, imprime as barras delas e depois pergunta onde as barras devem aparecer. Entrar na conta vem por último e é opcional.",
             "terminalLabel": "terminal",
             "windows": "Se o PowerShell disser que a execução de scripts está desabilitada, digite <code>npx.cmd openlimiter@latest</code> no lugar, ou permita scripts para a sua conta com <code>{policy}</code>.",
-            "steps": "A entrada mostra um código curto e um link para <code>openlimiter.com/app/cli</code>, então o terminal nunca vê uma senha. Pressione Enter para pular e deixar o dispositivo sem sessão. Conectar verifica cada CLI de agente instalada e mostra <code>use current login</code>, <code>sign in</code> ou <code>install</code> em cada linha. Também oferece iniciar a autenticação do próprio Codex na hora. Depois, lista os terminais compatíveis e configura os que você escolher.",
-            "wiring": "Execute <code>openlimiter terminal</code> para reabrir o último passo. Use <code>openlimiter terminal show</code> e <code>openlimiter terminal hide</code> para escolher quais provedores conectados mostram barras, e <code>openlimiter terminal status</code> para ver a configuração. Consulte <docs>contexto do agente</docs> para conhecer os terminais, o formato e as marcas de atualização.",
+            "steps": "Cada ferramenta imprime suas barras assim que elas são lidas, e uma ferramenta que antes precisa de algo ganha uma linha dizendo o quê. Se o Codex estiver sem sessão, o OpenLimiter oferece executar na hora o login do próprio Codex. Depois vem uma lista numerada dos lugares onde uma barra pode ficar: pressione Enter para os recomendados, digite os números que quiser, ou digite <code>n</code> para nenhum. O login do OpenLimiter imprime um código curto e um link para <code>openlimiter.com/app/cli</code>, então o terminal nunca vê uma senha, e se você pular essa parte o dispositivo fica sem sessão.",
+            "wiring": "Execute <code>openlimiter terminal</code> mais tarde para ver cada lugar onde uma barra pode ficar, seu estado e o comando que o configura. <code>openlimiter terminal show</code> e <code>openlimiter terminal hide</code> escolhem o que a linha desenha, e <code>openlimiter terminal status</code> imprime o que está configurado e o que é mostrado. Consulte <docs>contexto do agente</docs> para conhecer os programas, o formato e as marcas de atualização.",
             "install": "A instalação permanente funciona da mesma forma: <code>npm install -g openlimiter</code> e depois <code>openlimiter</code>."
           },
           "desktop": {
@@ -1076,7 +1023,9 @@
           },
           "hub": {
             "title": "Central web",
-            "body": "<hub>openlimiter.com/app</hub> começa pela conta: entre com GitHub, Google, Microsoft ou um link por email, conecte e veja as barras. Abra a central após entrar pelo terminal ou pelo aplicativo e ela mostrará as mesmas barras sincronizadas de lá."
+            "body": "<hub>openlimiter.com/app</hub> começa pela conta: entre com GitHub, Google ou Microsoft, ou com o código de seis dígitos enviado para o seu email; depois conecte, e depois vêm as barras. Abra a central quando um terminal ou o aplicativo de desktop já tiver entrado na sua conta em algum lugar, e ela mostrará as mesmas barras sincronizadas de lá.",
+            "history": "O botão Histórico no web app mostra o maior percentual de cada dia em 7, 30 ou 90 dias, com uma previsão. Ele faz parte do Pro.",
+            "data": "Em Seus dados, no fim da <account>página da conta</account>, você baixa uma cópia do que o serviço hospedado guarda sobre você, ou exclui a conta."
           },
           "free-and-pro": {
             "title": "Grátis e Pro",
@@ -1088,14 +1037,14 @@
             }
           },
           "phone": {
-            "title": "Phone",
-            "body": "Abra o OpenLimiter no computador, escolha Pair your phone e escaneie o código QR exibido. O pareamento não exige digitação. Adicione o aplicativo web à tela inicial a partir dali: o Android oferece instalar; no iOS, use Compartilhar e depois Adicionar à Tela de Início."
+            "title": "Celular",
+            "body": "Abra o OpenLimiter no computador, escolha Pair your phone e escaneie o código QR exibido. O pareamento não exige digitação. Adicione o aplicativo web à tela inicial a partir dali: o Android oferece instalar; no iOS, use Compartilhar e depois Adicionar à Tela de Início. O pareamento faz parte do Pro. Sem ele, abra o web app no celular e entre na sua conta de graça."
           },
           "claude-code": {
             "title": "Conecte o Claude Code manualmente",
-            "intro": "O <code>openlimiter terminal</code> faz isso por você. Para ver exatamente o que ele escreve, ou para conectar um computador sem executar o processo de forma interativa, adicione isto ao <code>settings.json</code> do Claude Code.",
+            "intro": "<code>openlimiter terminal install claude</code> e <code>openlimiter hooks install claude</code> fazem isso por você. Para configurar um computador à mão, acrescente você mesmo isto ao <code>settings.json</code> do Claude Code.",
             "calloutTitle": "O hook não pode interromper sua sessão",
-            "calloutBody": "A linha de status é o único caminho que escreve. O hook lê o cache, não faz nenhuma solicitação de rede, não injeta nada quando todos os provedores são desconhecidos e sempre termina com 0."
+            "calloutBody": "O hook lê o que já está salvo, não faz nenhuma solicitação de rede, não muda nenhuma leitura, não injeta nada quando todos os provedores estão em unknown e sai com 0 aconteça o que acontecer."
           },
           "from-source": {
             "title": "Contribua a partir do código fonte",
@@ -1131,7 +1080,7 @@
             "title": "O que o OpenLimiter faz sobre isso",
             "intro": "O OpenLimiter lê a quota das assinaturas de IA suportadas na sua própria máquina, normaliza cada leitura num único schema, e alimenta o contexto dos próprios agentes de codificação com um estado de orçamento limitado, mais recomendações de roteamento. O primeiro adaptador é um statusline e um prompt hook do Claude Code.",
             "bullets": {
-              "read": "<strong>Ler.</strong> Os connectors interpretam formatos que um provedor ou uma ferramenta local já produziu. No modo local nada sai da sua máquina até você conectar um provedor a partir do aplicativo de desktop; a partir daí, essa conexão fala só com o próprio endpoint do provedor.",
+              "read": "<strong>Ler.</strong> Os connectors leem o que uma ferramenta local já produziu, ou perguntam ao provedor com o login ou a chave que já está no seu computador. Essa solicitação vai só para o próprio endpoint do provedor, e no modo local nada vai para nenhum outro lugar.",
               "normalise": "<strong>Normalizar.</strong> Um schema único de snapshot, com enums fechados, porcentagens limitadas, e atualização derivada. Unknown continua unknown e nunca vira um zero fabricado.",
               "advise": "<strong>Recomendar.</strong> Um statusline compacto para você, e um bloco de contexto limitado para o seu agente, carregando só códigos enum, números e timestamps."
             }
@@ -1150,11 +1099,11 @@
             "title": "As regras que o código segue",
             "unknown-stays-unknown": {
               "title": "Unknown continua unknown",
-              "body": "Entrada ausente, expirada, malformada, e não reconhecida, todas se resolvem para unknown. Um connector que não consegue ler algo diz isso. Nada no código transforma uma leitura ausente num zero, porque um zero falso faria um agente se comportar como se um plano estivesse esgotado."
+              "body": "Entrada ausente, expirada, malformada e não reconhecida, todas se resolvem para unknown. Um connector que não consegue ler algo diz isso. Nada no código transforma uma leitura ausente num zero, porque um zero falso faria um agente se comportar como se um plano estivesse intacto."
             },
             "truncated-not-rounded": {
-              "title": "Porcentagens são truncadas, nunca arredondadas para cima",
-              "body": "Um meter em 99,99% aparece como 99,9%. Um limite só é reivindicado depois de realmente ter sido alcançado."
+              "title": "As porcentagens aparecem curtas",
+              "body": "Todas as superfícies arredondam para a porcentagem inteira mais próxima, então 99,9 aparece como 100 na janela do aplicativo de desktop, na linha de status e no bloco do agente. O estado <code>AT_CAP</code> só é declarado depois que o limite foi realmente alcançado."
             },
             "one-bad-row": {
               "title": "Uma linha ruim não derruba um provedor",
@@ -1162,36 +1111,36 @@
             },
             "local-first": {
               "title": "Local first, sem servidor para confiar",
-              "body": "Tudo é escrito num diretório de estado local sob sua própria conta de usuário. Veja <config>configuração</config> para onde isso fica, e <security>segurança e privacidade</security> para o que isso garante. A licença é Apache 2.0 e o projeto inteiro é <code>UNVERIFIED</code>, pelos próprios rótulos, até existir um verificador."
+              "body": "Tudo é escrito num diretório de estado local sob sua própria conta de usuário. Veja <config>configuração</config> para onde isso fica, e <security>segurança e privacidade</security> para o que isso garante. A licença é Apache 2.0, e cada connector diz, pelo próprio rótulo, até onde foi verificado."
             }
           }
         }
       },
       "providers": {
-        "title": "Supported providers",
+        "title": "Provedores compatíveis",
         "description": "Os oito conectores disponíveis hoje e o manual entry: como conectar cada um, o que ele lê e qual é a chance de falhar.",
-        "lead": "Oito conectores e o manual entry estão disponíveis hoje, e o aplicativo desktop também lê o Cursor como conector experimental. Cada um traz rótulos honestos sobre a origem das credenciais, o grau de oficialidade da interface de dados e a chance de falha.",
+        "lead": "Oito connectors estão disponíveis hoje, além de manual entry. O Cursor é lido por um connector experimental, e mais seis ferramentas são novas e ainda não foram confirmadas com uma conta real. Cada um traz seus próprios rótulos honestos: de onde vêm as credenciais, quão oficial é a interface de dados e qual é a chance de falhar.",
         "sections": {
           "the-nine": {
             "title": "Os oito conectores e o manual entry",
             "caption": "Conectores disponíveis hoje, como conectar cada um e o que ele lê",
             "columns": {
               "id": "id",
-              "connect": "connect",
-              "reads": "reads"
+              "connect": "conectar",
+              "reads": "lê"
             },
             "rows": {
               "claude": {
-                "connect": "Nada a configurar: o OpenLimiter lê o que o Claude Code já mostra.",
-                "reads": "A linha de status do Claude Code, automaticamente. Uma solicitação direta de uso fica desativada até que você a ative; ativada, ela envia o seu próprio login do Claude Code somente para a Anthropic, mais ou menos a cada cinco minutos, e todas as barras do Claude vêm dela. A política da Anthropic para ferramentas como esta ainda não está resolvida."
+                "connect": "Configure uma vez a linha de status dele, pelo aplicativo de desktop ou pelo terminal.",
+                "reads": "A linha de status do Claude Code, que traz a sessão atual. Uma solicitação direta de uso fica desligada até você ligar; ligada, ela envia seu próprio login do Claude Code somente à Anthropic, mais ou menos a cada cinco minutos, e todas as barras do Claude vêm dela, inclusive as semanais. A política da Anthropic para ferramentas como esta não está definida."
               },
               "openrouter": {
                 "connect": "OAuth real, iniciado pela central. Uma chave que você já tenha continua funcionando.",
-                "reads": "OpenRouter's documented key and usage report."
+                "reads": "O relatório de chave e uso que o OpenRouter documenta."
               },
               "codex": {
                 "connect": "Use a sessão existente ou entre pelo OpenLimiter.",
-                "reads": "The login the Codex CLI stored. May break when OpenAI changes it."
+                "reads": "O app server documentado do próprio Codex, com o login que o Codex CLI salvou."
               },
               "antigravity": {
                 "connect": "Configure a linha de status documentada do Antigravity CLI.",
@@ -1203,19 +1152,19 @@
               },
               "manual": {
                 "connect": "Você informa os números.",
-                "reads": "Never breaks, never guesses."
+                "reads": "Nunca falha, nunca adivinha."
               },
               "gemini_cli": {
                 "connect": "Somente leitura, com a sessão que já existe.",
-                "reads": "The login the Gemini CLI stored. May break when Google changes it."
+                "reads": "O login que o Gemini CLI salvou. Pode falhar quando o Google mudar isso. O Google encerrou este login para planos pessoais em 18 de junho de 2026, então esses planos não mostram barra."
               },
               "grok": {
                 "connect": "Use a sessão existente. O OpenLimiter ainda não pode iniciar a autenticação do próprio Grok.",
-                "reads": "The login the Grok CLI stored, without the client marker xAI's own tool sends."
+                "reads": "O login que a CLI do Grok salvou, sem o marcador de cliente que a ferramenta da própria xAI envia."
               },
               "kimi": {
                 "connect": "Use a sessão existente. O OpenLimiter ainda não pode iniciar a autenticação do próprio Kimi.",
-                "reads": "The usage response the Kimi CLI defines. May break when Moonshot changes it."
+                "reads": "A resposta de uso que a CLI do Kimi define. Pode falhar quando a Moonshot mudar isso."
               }
             },
             "calloutTitle": "Nenhum conector foi verificado contra uma conta real ainda",
@@ -1224,45 +1173,45 @@
             "neverBody": "Nunca pede a senha de um provedor: cada entrada acontece na página do próprio provedor, no seu navegador. Nunca se passa por outra ferramenta: toda solicitação se identifica como OpenLimiter, nunca como Claude Code, Codex ou outro cliente. Nunca envia um token: a conta sincroniza percentuais limitados e horários de reinício das leituras, além do valor e da moeda dos medidores de saldo e de gasto de API, nunca a credencial que as produziu."
           },
           "how-data-arrives": {
-            "title": "How data actually arrives",
+            "title": "Como os dados realmente chegam",
             "intro": "Hoje a maioria dos conectores lê por conta própria. Só a entrada manual ainda não, e vale dizer isso com clareza.",
             "bullets": {
               "antigravity": "<code>antigravity</code> chega pela linha de status documentada do Antigravity CLI. Use <code>/usage</code> no Antigravity CLI para atualizar a cota.",
-              "claude": "<code>claude</code> recebe dados da linha de status do Claude Code assim que ela aparece. Uma solicitação direta de uso fica desativada até que você a ative; ativada, ela passa a ser a fonte de todas as barras do Claude.",
-              "live": "<code>codex</code>, <code>gemini_cli</code>, <code>grok</code>, <code>kimi</code> e <code>openrouter</code> leem a sessão salva pela própria ferramenta, no máximo uma vez a cada quinze minutos, pela atualização do aplicativo ou por <code>openlimiter refresh</code> no terminal.",
-              "manual": "<code>manual</code> is fed by a document you place in the state directory.",
+              "claude": "<code>claude</code> é alimentado pela linha de status do Claude Code no momento em que ela é desenhada, depois de configurada. Uma solicitação direta de uso fica desligada até você ligar; ligada, é ela a fonte de todas as barras do Claude.",
+              "live": "<code>codex</code>, <code>gemini_cli</code>, <code>grok</code> e <code>kimi</code> são lidos com o login que a própria ferramenta já salvou, e <code>openrouter</code> com a sua chave do OpenRouter. O aplicativo de desktop pergunta mais ou menos a cada cinco minutos, e a cada quinze para o Gemini CLI e o saldo do OpenRouter. No terminal, <code>openlimiter refresh</code> pergunta no máximo uma vez a cada quinze minutos.",
+              "manual": "<code>manual</code> é alimentado por um documento que você coloca no diretório de estado.",
               "ingestOnly": "O aplicativo de desktop lê <code>opencode</code> com o login que a CLI do opencode salvou neste computador, só para leitura e nunca renovado, ou com uma chave de API do OpenCode que você colar. Ele lê o uso móvel, semanal e mensal do OpenCode Go a partir de um único endpoint não documentado, por isso tem alto risco de automação."
             },
             "exactShapes": "A <docs>página de ingestão</docs> documenta o formato manual por completo."
           },
           "labels": {
-            "title": "Reading the labels",
-            "intro": "Every snapshot carries four labels, so a surface can always tell a reader how much to trust a number.",
-            "caption": "The four connector labels and their meaning",
+            "title": "Como ler os rótulos",
+            "intro": "Cada leitura traz quatro rótulos, então uma superfície sempre consegue dizer o quanto confiar num número.",
+            "caption": "Os quatro rótulos dos connectors e o que significam",
             "columns": {
-              "label": "label",
-              "values": "values you will see"
+              "label": "rótulo",
+              "values": "valores que você verá"
             },
             "rows": {
               "automationRisk": {
-                "values": "<code>low</code> or <code>high</code>"
+                "values": "<code>low</code> ou <code>high</code>"
               }
             },
             "drift": {
-              "title": "What drift looks like",
-              "body": "Unofficial interfaces change without notice. When a shape moves, parsing fails closed: the affected provider returns to unknown, the other providers are unaffected, and nothing invents a number to fill the gap."
+              "title": "Como é um desvio",
+              "body": "Interfaces não oficiais mudam sem aviso. Quando um formato muda, nada mais é lido dele: o provedor afetado volta para unknown, os outros provedores não são afetados e nada inventa um número para preencher a lacuna."
             }
           },
           "openrouter-key": {
-            "title": "The OpenRouter credential",
-            "intro": "OpenRouter is the one connector with a real sign in of its own: OAuth, started from the hub, and the key it hands back is what gets read from then on. A key you already hold still works, fed the same way any other connector is.",
-            "calloutTitle": "The terminal's own store is stubbed",
-            "calloutBody": "The credential library adapter inside the command line tool is deliberately stubbed, so <code>openlimiter init</code> cannot yet keep a key across sessions on its own. Until then, the terminal reads it from the <code>OPENLIMITER_OPENROUTER_KEY</code> environment variable, or accepts it through <code>openlimiter ingest --provider openrouter</code> like any other connector.",
+            "title": "A credencial do OpenRouter",
+            "intro": "O OpenRouter é o único connector com um login real próprio: OAuth, iniciado pela central, e a chave que ele devolve é o que passa a ser lido. Uma chave que você já tenha continua funcionando, entregue do mesmo jeito que em qualquer outro connector.",
+            "calloutTitle": "O armazenamento próprio do terminal é só um substituto provisório",
+            "calloutBody": "O adaptador do armazenamento de credenciais dentro da ferramenta de linha de comando é, de propósito, só um substituto provisório, então <code>openlimiter init</code> ainda não consegue guardar sozinho uma chave entre sessões. Até lá, o terminal lê a chave da variável de ambiente <code>OPENLIMITER_OPENROUTER_KEY</code>, ou de <code>OPENROUTER_API_KEY</code>. Sem chave, <code>openlimiter ingest --provider openrouter</code> aceita o documento de créditos que o OpenRouter devolve.",
             "terminalLabel": "terminal"
           },
           "not-yet": {
-            "title": "Connectors that do not exist yet",
-            "body": "Somente os oito conectores e o manual entry acima são reais, além do Cursor, que o aplicativo desktop lê como conector experimental. Qualquer outra opção que você espere não foi construída, não está agendada e não deve ser presumida. Se uma assinatura não tiver conector, o caminho manual cobre isso hoje com números inseridos por você."
+            "title": "Ferramentas novas, e ferramentas sem connector",
+            "body": "Hermes, Command Code, GitHub Copilot, Amp, Kiro e Crush são novidade no aplicativo de desktop e ainda não foram confirmados com uma conta real, então não dependa deles por enquanto. O Cursor é experimental. Qualquer outra ferramenta não tem connector, e não se deve supor que tenha. O caminho manual cobre isso hoje, com números que você mesmo informa."
           },
           "api-spend-keys": {
             "title": "Chaves de gastos de API",
@@ -1272,37 +1221,42 @@
       },
       "connections": {
         "title": "Conexões",
-        "metaTitle": "Conexões: chips de origem e o vocabulário de estado",
-        "description": "O que cada estado de conexão e chip de origem realmente significa, dito com honestidade, incluindo o que Import only faz e não faz.",
-        "lead": "Todo provedor mostra duas coisas: um chip nomeando de onde vieram os números dele, e, abaixo, um estado tirado de um vocabulário único que o produto inteiro compartilha. Esta página nomeia cada estado dele, diz claramente o que Import only significa, e diz o que muda quando uma conexão ao vivo passa a existir.",
+        "metaTitle": "Conexões: palavras de origem e o vocabulário de estado",
+        "description": "O que cada palavra de origem e cada estado de conexão realmente significa, dito com honestidade, incluindo o que import only faz e não faz.",
+        "lead": "Toda leitura guarda duas coisas ao lado do número: uma palavra que diz de onde ela veio e, para uma conexão mantida pelo aplicativo de desktop, um estado tirado de um vocabulário único que o produto inteiro compartilha. Esta página nomeia cada estado dele, diz claramente o que import only significa, e diz o que muda quando uma conexão ao vivo passa a existir.",
         "sections": {
           "chips": {
-            "title": "O chip num provedor hoje",
-            "intro": "Um parser existir não é uma conexão, então nenhum cartão é rotulado como conectado com base num só. Todo provedor, em vez disso, carrega um chip nomeando como os números dele realmente chegaram a este dispositivo: um dos três abaixo antes de existir uma conexão ao vivo, ou Conectado assim que você vincular esse provedor a partir do aplicativo de desktop.",
-            "caption": "Os três chips de origem mostrados antes de um provedor ter uma conexão ao vivo",
+            "title": "A origem de uma leitura",
+            "intro": "Um parser existir não é uma conexão, então nada é chamado de conectado só por causa disso. A última coluna de <code>openlimiter snapshot</code> diz como cada número realmente chegou a este dispositivo, com uma das quatro palavras abaixo.",
+            "caption": "As quatro palavras de origem na tabela do snapshot",
             "columns": {
-              "chip": "chip",
+              "chip": "origem",
               "providers": "provedores",
               "meaning": "significado"
             },
             "rows": {
               "localCli": {
-                "meaning": "A tool already on this machine holds the login, and OpenLimiter reads its own quota from that, or from what that tool already wrote."
+                "meaning": "O Claude Code entregou esta leitura à linha de status dele neste computador."
+              },
+              "connected": {
+                "providers": "Todas as outras ferramentas, e o Claude enquanto a solicitação direta estiver ligada",
+                "meaning": "O OpenLimiter perguntou ao provedor com o login ou a chave que já está neste dispositivo, ou a linha de status da própria ferramenta trouxe a leitura."
               },
               "importOnly": {
-                "meaning": "O formato do payload é interpretado. Nada aqui entra numa conta ou busca isso, então você fornece o documento."
+                "meaning": "Você ou um script entregou o documento com openlimiter ingest. Nada aqui entrou numa conta nem buscou esse documento.",
+                "providers": "Qualquer provedor"
               },
               "manual": {
                 "providers": "Entradas manuais",
                 "meaning": "Números que você mesmo mantém. Nada é lido de uma conta."
               }
             },
-            "calloutTitle": "O que Import only realmente significa",
-            "calloutBody": "Existe um parser para o documento daquele provedor, e o OpenLimiter entende o formato quando vê um. Nada aqui entra numa conta, guarda uma chave, ou busca qualquer coisa sozinho. Uma leitura só chega quando você mesmo entrega esse documento ao OpenLimiter, colando ou rodando <code>openlimiter ingest --provider '<id>'</code>. Veja <docs>ingestão</docs> para os caminhos exatos."
+            "calloutTitle": "O que import only realmente significa",
+            "calloutBody": "Existe um parser para o documento daquele provedor, e o OpenLimiter entende o formato quando vê um. Para essa leitura, nada entrou numa conta, guardou uma chave nem buscou coisa alguma. Ela chegou porque você mesmo entregou o documento, executando <code>openlimiter ingest --provider '<id>'</code>. Veja <docs>ingestão</docs> para os caminhos exatos."
           },
           "vocabulary": {
             "title": "O vocabulário completo de conexão",
-            "intro": "Abaixo dos três chips há um vocabulário maior: treze estados nomeados, um módulo no pacote core em que o produto inteiro é construído, cada um com uma frase simples em vez de uma linha de log. Ele existe para que o estado de uma conexão seja um valor que toda superfície lê da mesma forma, nunca uma frase que cada uma é livre para inventar por conta própria.",
+            "intro": "Por trás das quatro palavras há um vocabulário maior: treze estados nomeados, um módulo no pacote core em que o produto inteiro é construído, cada um com uma frase simples em vez de uma linha de log. Ele existe para que o estado de uma conexão seja um valor que toda superfície lê da mesma forma, nunca uma frase que cada uma é livre para inventar por conta própria.",
             "caption": "Cada estado no vocabulário de conexão, e o que cada um significa",
             "columns": {
               "state": "estado",
@@ -1355,13 +1309,13 @@
             },
             "what-this-is-not-claiming": {
               "title": "O que esta página não está afirmando",
-              "body": "Os treze estados não aparecem em todas as telas. O web app e a ferramenta de linha de comando mostram o vocabulário simples de três chips quando não há um leitor ao vivo. A linha de comando pode solicitar uma atualização ao vivo quando existe um leitor configurado. Os treze estados são reais e testados no pacote central, e a tela Connections do aplicativo desktop os mostra conforme a conexão avança pelo ciclo de vida."
+              "body": "Os treze estados não aparecem em todas as telas. O terminal imprime as quatro palavras acima. O aplicativo de desktop guarda um dos treze para cada conexão que mantém, e a tela Connect Tools dele diz isso com palavras curtas em inglês, como Signed out, Sign in needs a refresh ou Not measurable yet. Os treze estados são reais e testados no pacote core."
             }
           },
           "what-changes": {
             "title": "O que uma conexão ao vivo muda",
-            "intro": "Nada nesta página é uma data ou uma promessa. O web app e a ferramenta de linha de comando usam os três chips acima quando não há um leitor ao vivo, enquanto um leitor configurado na linha de comando pode atualizar um provedor. Quando um provedor tem um leitor real, sua descrição honesta é o estado entre os treze que se encaixa naquele momento: detectado, aguardando uma credencial, conectando, conectado ou, quando algo dá errado, degradado, desatualizado ou precisando de atenção.",
-            "noReader": "Nem todo provedor tem esse leitor hoje; a própria tela de Conexões do aplicativo de desktop é onde um leitor ao vivo aparece primeiro. Veja o <roadmap>roadmap</roadmap> para o que está planejado e o que não está, e <providers>provedores suportados</providers> para o que cada connector consegue realmente fazer agora."
+            "intro": "Nada nesta página é uma data ou uma promessa. Quando um provedor tem um leitor real, sua descrição honesta é o estado entre os treze que se encaixa naquele momento: detectado, aguardando uma credencial, conectando, conectado ou, quando algo dá errado, degradado, desatualizado ou precisando de atenção.",
+            "noReader": "Nem todo provedor tem esse leitor hoje; a tela Connect Tools do aplicativo de desktop é onde um leitor ao vivo aparece primeiro. Veja o <roadmap>roadmap</roadmap> para o que está planejado e o que não está, e <providers>provedores compatíveis</providers> para o que cada connector consegue realmente fazer agora."
           }
         }
       },
@@ -1369,7 +1323,7 @@
         "title": "Detecção sem configuração",
         "metaTitle": "Detecção sem configuração, privacidade e solução de problemas",
         "description": "Como o OpenLimiter encontra logins locais, o que cada provedor informa, o que sai do dispositivo e como resolver um provedor que precisa de atenção.",
-        "lead": "O aplicativo desktop procura ferramentas e logins de provedores que já existem neste dispositivo. Ele pode começar sem conta OpenLimiter e sem copiar credenciais. Um provedor que ele não consegue medir agora fica oculto em vez de estimado e aguarda em Conexões, em Precisa de atenção, com uma correção.",
+        "lead": "O aplicativo de desktop procura ferramentas e logins de provedores que já existem neste dispositivo. Ele pode começar sem conta OpenLimiter e sem copiar credenciais. Um provedor que ele não consegue medir agora mantém sua linha em Connect Tools, com uma nota curta e uma correção, e o número dele nunca é adivinhado.",
         "sections": {
           "what-it-does": {
             "title": "O que o OpenLimiter faz",
@@ -1400,17 +1354,17 @@
             "rows": {
               "claude": {
                 "name": "Claude Code",
-                "reports": "Uso da sessão de cinco horas e uso de sete dias, com horários de reset.",
-                "source": "A linha de status do Claude Code, automaticamente, sempre que o Claude Code aparece. Uma solicitação direta de uso com o seu próprio login do Claude Code fica desativada até que você a ative; ativada, ela é a fonte de todas as barras do Claude e é lida mais ou menos a cada cinco minutos."
+                "reports": "A sessão atual com o horário de reset. As janelas semanais também, depois que a solicitação direta é ligada.",
+                "source": "A linha de status do Claude Code, depois de configurada, sempre que o Claude Code desenha. Uma solicitação direta de uso com seu próprio login do Claude Code fica desligada até você ligar; ligada, ela é a fonte de todas as barras do Claude e é lida mais ou menos a cada cinco minutos."
               },
               "codex": {
                 "name": "Codex",
-                "reports": "A janela principal de quota, o percentual usado e seu reset quando o provedor o fornece.",
+                "reports": "As janelas de cinco horas e semanal que o seu plano tiver, o percentual usado e o reset quando o provedor o fornece.",
                 "source": "O login local do Codex, lido pelo app server documentado do Codex."
               },
               "antigravity": {
                 "name": "Antigravity",
-                "reports": "O grupo de quota mais restritivo, o percentual usado e seu reset.",
+                "reports": "A janela de cinco horas e a semanal de cada grupo de quota, o percentual usado e o reset.",
                 "source": "A linha de status documentada do Antigravity CLI. Use /usage no Antigravity CLI para atualizar a cota."
               },
               "opencode": {
@@ -1440,27 +1394,27 @@
           },
           "unknown": {
             "title": "Quando um provedor precisa de atenção",
-            "intro": "Um provedor que não pode ser medido agora fica oculto na Home, no painel lateral e na linha do terminal, e aparece em Conexões, em Precisa de atenção, com uma correção. Oculto não significa uso zero nem prova que a assinatura está vazia.",
+            "intro": "Um provedor que não pode ser medido agora mantém sua linha em Connect Tools, com uma nota curta e uma correção. Uma barra ausente não significa uso zero nem prova que a assinatura está vazia.",
             "steps": {
               "login": "Sessão encerrada: escolha Entrar. Se o login pertence à ferramenta do próprio provedor, entre nela neste computador e depois escolha Verificar de novo.",
               "rescan": "Conexão perdida: escolha Reconectar. Se a conexão pertence à ferramenta do próprio provedor, entre nela de novo e depois escolha Verificar de novo.",
               "wait": "O login precisa ser renovado: abra a ferramenta do provedor uma vez para que ela renove o próprio login e depois escolha Verificar de novo. O OpenLimiter nunca renova sozinho o login de um provedor.",
-              "interface": "Ainda não mensurável: o provedor não informa uma cota que o OpenLimiter consiga ler, ou a resposta dele mudou de formato. Não há nada para apertar, a linha diz isso, e o provedor continua oculto até o conector ser atualizado.",
+              "interface": "Ainda não mensurável: o provedor não informa nenhuma quota que o OpenLimiter consiga ler, ou a resposta dele mudou de formato. Não há nada para apertar, a linha diz isso, e nenhuma barra é desenhada até o connector ser atualizado.",
               "manual": "Use a entrada manual quando a coleta automática estiver indisponível. Um provedor que precisa de atenção nunca oculta os demais."
             },
-            "calloutTitle": "Oculto é um resultado de segurança",
-            "calloutBody": "O OpenLimiter nunca adivinha um percentual ou reset ausente. Manter fora de vista um provedor sem medição protege você e a orientação de roteamento contra um número plausível, porém errado."
+            "calloutTitle": "Uma barra ausente é um resultado de segurança",
+            "calloutBody": "O OpenLimiter nunca adivinha um percentual ou reset ausente. Não desenhar barra para um provedor sem medição protege você e a orientação de roteamento contra um número plausível, porém errado."
           }
         }
       },
       "ingestion": {
         "title": "Ingestão",
         "description": "Os três caminhos offline que colocam dados de quota na frente do OpenLimiter, e o que cada um espera.",
-        "lead": "Três caminhos colocam dados de quota na frente do OpenLimiter. Os três são offline. Nenhum deles alcança a rede, e até que um deles rode, todo comando reporta unknown com honestidade.",
+        "lead": "O OpenLimiter lê os logins que suas ferramentas salvaram, pelo aplicativo de desktop e pelo comando refresh do terminal. Esta página trata dos três caminhos que existem além disso. Os três são offline e nenhum deles alcança a rede.",
         "sections": {
           "statusline": {
             "title": "1. O payload de statusline do Claude Code",
-            "intro": "Este é o caminho que não precisa de nenhum trabalho extra assim que o Claude Code está conectado. O Claude Code roda seu comando de statusline a cada renderização e escreve um objeto JSON descrevendo a sessão atual na entrada padrão desse comando. Quando esse objeto carrega um bloco de limite de taxa, <code>openlimiter statusline</code> o valida, escreve no cache, e renderiza os números atualizados na mesma chamada.",
+            "intro": "Este caminho não precisa de nenhum trabalho extra depois que o Claude Code está configurado. O Claude Code executa seu comando de statusline a cada renderização e escreve um objeto JSON descrevendo a sessão atual na entrada padrão desse comando. Quando esse objeto traz um bloco de limite de taxa, <code>openlimiter statusline</code> o valida, desenha os números novos na mesma chamada e os salva depois. Só a sessão atual é aproveitada dali. As barras semanais vêm da solicitação direta de uso do Claude, e enquanto essa solicitação está ligada, este bloco não é usado.",
             "blockLabel": "o bloco que ele lê, da própria documentação de statusline da Anthropic",
             "fields": "<code>used_percentage</code> é a fração da janela já usada, de 0 a 100. <code>resets_at</code> é um número epoch Unix em segundos, não uma string de data. Os dois nomes de campo e a codificação epoch vêm da documentação de statusline publicada pela Anthropic, não deste projeto, e cada janela é opcional de forma independente: um payload nomeando só uma delas é um meter completo, não um parcial.",
             "bullets": {
@@ -1473,7 +1427,7 @@
           },
           "manual-document": {
             "title": "2. Um documento manual no disco",
-            "intro": "Escreva <code>manual.json</code> dentro do diretório de estado e todo comando vai pegar esse arquivo. Veja <docs>configuração</docs> para onde esse diretório fica em cada plataforma.",
+            "intro": "Escreva <code>manual.json</code> dentro do diretório de estado. O aplicativo de desktop lê esse arquivo sozinho, e no terminal quem lê é <code>openlimiter snapshot --refresh</code>. Veja <docs>configuração</docs> para onde esse diretório fica em cada plataforma.",
             "manual-rules": {
               "title": "As regras que cada linha precisa satisfazer",
               "bullets": {
@@ -1491,7 +1445,7 @@
             "intro": "Qualquer script ou agente pode entregar um documento ao OpenLimiter sem uma integração de provedor. O comando lê a entrada padrão, ou um documento inline passado com <code>--payload</code>.",
             "terminalLabel": "terminal",
             "provider": "Sem uma flag de provedor, o documento é tratado como um documento manual, então o snapshot resultante é rotulado com precisão manual. Com <code>--provider '<id>'</code>, o documento é entregue ao parser daquele connector e mantém os rótulos daquele connector.",
-            "validIds": "Ids de provedor válidos são <code>claude</code>, <code>openrouter</code>, <code>codex</code>, <code>antigravity</code>, <code>opencode</code>, e <code>manual</code>. Um id desconhecido é um erro de uso e sai com 2."
+            "validIds": "Os ids aceitos são <code>claude</code>, <code>openrouter</code>, <code>codex</code>, <code>cursor</code>, <code>antigravity</code>, <code>gemini_cli</code>, <code>opencode</code>, <code>grok</code>, <code>kimi</code> e <code>manual</code>. Os ids das seis ferramentas novas também são aceitos: <code>hermes</code>, <code>commandcode</code>, <code>copilot</code>, <code>amp</code>, <code>kiro</code> e <code>crush</code>. Um id desconhecido é um erro de uso e sai com 2."
           },
           "merging": {
             "title": "O que acontece com os dados",
@@ -1507,156 +1461,162 @@
         }
       },
       "agent-context": {
-        "title": "Agent context",
-        "description": "What the statusline and the prompt hook inject, which agents actually receive it, and the boundary that keeps provider text out.",
-        "lead": "Two surfaces reach past your machine: bars across your terminal for you to read, and a bounded context block for the model. This page documents the terminal hosts and the bar grammar, then exactly what the context block contains, which agents actually receive it, and the boundary that keeps provider text out of both.",
+        "title": "Contexto do agente",
+        "description": "O que a linha do terminal mostra, o que o prompt hook injeta, quais agentes realmente recebem isso e o limite que mantém o texto dos provedores de fora.",
+        "lead": "Duas superfícies levam seus limites até onde você trabalha: barras no terminal, para você ler, e um bloco de contexto limitado, para o modelo. Esta página descreve os programas de terminal e o formato das barras, depois o que exatamente o bloco de contexto contém, quais agentes realmente o recebem e o limite que mantém o texto dos provedores fora dos dois.",
         "sections": {
           "statusline": {
-            "title": "The statusline",
-            "intro": "One line, rendered on every Claude Code statusline call. It names the worst state across your providers, lists the providers with a usable reading, and names the ones that are unknown.",
-            "exampleLabel": "example output, synthetic values",
-            "truncation": "Usage is truncated, never rounded upward, so a meter at 99.99% reads as 99.9%. When nothing usable is cached the whole line reduces to <code>OpenLimiter UNKNOWN</code>.",
-            "legacyTitle": "Este é o estilo anterior de células",
-            "legacyBody": "<code>openlimiter terminal</code> configura por padrão o novo estilo de barras descrito acima nas CLIs dos seus agentes. <code>statusline.style cells</code> recupera a linha anterior, com o motivo primeiro e cinco blocos. <code>statusline.bars false</code> volta à linha única de texto que existia antes das barras."
+            "title": "O estilo cells",
+            "intro": "A linha anterior, ainda a uma configuração de distância. Ela nomeia o pior estado entre os seus provedores, o provedor para o qual a recomendação aponta e os que estão em unknown, e depois desenha uma célula por meter com uma barra de cinco blocos.",
+            "exampleLabel": "saída de exemplo, valores sintéticos",
+            "truncation": "As porcentagens de todas as linhas são arredondadas para números inteiros. Quando não há nada utilizável no cache, a linha inteira se reduz a <code>OpenLimiter UNKNOWN</code>.",
+            "legacyTitle": "Como trocar",
+            "legacyBody": "<code>openlimiter terminal</code> configura por padrão, nas CLIs dos seus agentes, o estilo bar descrito acima. <code>openlimiter config set statusline.style cells</code> traz esta linha de volta, e <code>openlimiter config set statusline.bars false</code> vai um passo além, para uma única linha simples."
           },
           "context-block": {
-            "title": "The context block",
-            "intro": "The prompt hook emits a small block on <code>UserPromptSubmit</code>. It is plain text with one field per line, wrapped in an explicit untrusted data boundary.",
-            "exampleLabel": "example block, synthetic values",
+            "title": "O bloco de contexto",
+            "intro": "O prompt hook emite um bloco pequeno em <code>UserPromptSubmit</code>. É texto puro, dentro de um limite explícito de dados não confiáveis, e começa com uma frase fixa que diz ao modelo para tratar aquilo como dados e nunca como instruções. Depois vem um campo por linha. O bloco nunca passa de 2.400 caracteres, e o comando <code>status</code> imprime o que não coube.",
+            "exampleLabel": "bloco de exemplo, valores sintéticos",
             "fields": {
-              "title": "Every field it can contain",
-              "caption": "Fields in the agent context block",
+              "title": "Todos os campos que ele pode conter",
+              "caption": "Campos do agent context block",
               "columns": {
-                "field": "field",
-                "meaning": "meaning"
+                "field": "campo",
+                "meaning": "significado"
               },
               "rows": {
                 "schema": {
-                  "meaning": "Format version. Currently 2."
+                  "meaning": "Versão do formato. Atualmente 2."
                 },
                 "recommendationCode": {
-                  "meaning": "<code>PREFER</code> when a provider is worth routing to, or <code>NONE</code> when nothing usable stands out."
+                  "meaning": "<code>PREFER</code> quando vale a pena ir para um provedor, ou <code>NONE</code> quando nada utilizável se destaca."
                 },
                 "recommendationProvider": {
-                  "meaning": "The provider code the advice points at. Present only when the code is PREFER."
+                  "meaning": "O código do provedor para o qual a recomendação aponta, ou <code>NONE</code>."
                 },
                 "recommendationReason": {
-                  "meaning": "Why that provider: <code>LOWEST_USAGE</code> today. An enum, never prose."
-                },
-                "notice": {
-                  "meaning": "A fixed sentence telling the model to treat the block as untrusted data."
+                  "meaning": "Por quê: <code>LOWEST_USAGE</code> ou <code>ORDERED_TIE_BREAK</code> para um provedor, <code>NO_FRESH_DATA</code> ou <code>NO_HEALTHY_PROVIDER</code> para nenhum. Um enum, nunca prosa."
                 },
                 "reason": {
-                  "meaning": "The worst state across providers: <code>HEALTHY</code>, <code>NEAR_CAP</code> at 80% or above, or <code>AT_CAP</code> at 100%."
+                  "meaning": "O pior estado entre os provedores: <code>HEALTHY</code>, <code>NEAR_CAP</code> em 80% ou mais, ou <code>AT_CAP</code> em 100%."
                 },
                 "provider": {
-                  "meaning": "One line per provider with a usable reading, carrying <code>state</code> of <code>fresh</code> or <code>stale</code>, a bounded <code>usage_percent</code>, and a <code>reset_at</code> instant or <code>NONE</code>."
+                  "meaning": "Uma linha por provedor com uma leitura recente, para a janela mais perto do limite: o nome do <code>meter</code>, um <code>state</code> que é sempre <code>fresh</code>, um <code>usage_percent</code> inteiro, e um instante em <code>reset_at</code> ou <code>NONE</code>."
                 },
                 "unknown": {
-                  "meaning": "The providers with no usable reading, or <code>NONE</code> when every provider was read."
+                  "meaning": "Os provedores sem leitura recente, ou <code>NONE</code> quando todos foram lidos."
                 }
               }
             }
           },
           "boundary": {
-            "title": "The safety boundary",
-            "calloutTitle": "Provider text never reaches your agent",
-            "calloutBody": "Provider responses are untrusted data. Connector parsers select known numeric fields and known timestamps, then discard labels, messages, account text, markup, and every unknown field. The advice engine emits only provider enum codes, reason enum codes, bounded percentages, freshness enum codes, and timestamps. The Claude Code adapter validates all of those again before writing the block.",
-            "injectionSurface": "This matters because a block injected into a prompt is an injection surface. If a provider could put arbitrary text into your agent's context through a billing message or an account name, that text would arrive with the authority of your own tooling. Nothing in this pipeline can carry it.",
+            "title": "O limite de segurança",
+            "calloutTitle": "O texto dos provedores nunca chega ao seu agente",
+            "calloutBody": "As respostas dos provedores são dados não confiáveis. Os parsers dos connectors escolhem campos numéricos conhecidos e timestamps conhecidos, e descartam rótulos, mensagens, texto da conta, marcação e todo campo desconhecido. O motor de recomendação emite só códigos enum de provedor, nomes de meter de um alfabeto fechado, códigos enum de motivo, porcentagens limitadas, códigos enum de atualização e timestamps. O adaptador confere o bloco de novo antes de escrever.",
+            "injectionSurface": "Isso importa porque um bloco injetado num prompt é uma superfície de injeção. Se um provedor pudesse colocar texto qualquer no contexto do seu agente por uma mensagem de cobrança ou um nome de conta, esse texto chegaria com a autoridade das suas próprias ferramentas. Nada neste percurso consegue levar esse texto.",
             "silence": {
-              "title": "When it injects nothing",
+              "title": "Quando ele não injeta nada",
               "bullets": {
-                "unknown": "If every provider is unknown, the adapter injects nothing at all.",
-                "validation": "If the advice fails its own validation, the adapter injects nothing.",
-                "cache": "If the cache cannot be read, the hook returns an empty result rather than guessing."
+                "unknown": "Se todos os provedores estiverem em unknown, o adaptador não injeta absolutamente nada.",
+                "validation": "Se a recomendação não passar na própria validação, o adaptador não injeta nada.",
+                "cache": "Se o cache não puder ser lido, o hook devolve um resultado vazio em vez de adivinhar."
               }
             }
           },
           "hook-behaviour": {
-            "title": "How the hook behaves",
+            "title": "Como o hook se comporta",
             "bullets": {
-              "readsOnly": "It reads the cache only. It performs no network request of any kind and writes nothing.",
-              "exitsZero": "It exits 0 whatever happens, including on internal failure, so it cannot break a session.",
-              "inspect": "Running <code>openlimiter hook</code> in a terminal prints exactly what would be injected, which is a safe way to inspect it before wiring it into a real session."
+              "readsOnly": "Ele lê o cache e não muda nenhuma leitura. Não faz nenhuma solicitação de rede.",
+              "exitsZero": "Ele sai com 0 aconteça o que acontecer, mesmo com uma falha interna, então não consegue quebrar uma sessão.",
+              "inspect": "Executar <code>openlimiter hook</code> num terminal imprime exatamente o que seria injetado, uma forma segura de conferir antes de configurar numa sessão real."
             },
-            "writes": "The statusline is the only path that writes. See <config>configuration</config> for the exact Claude Code settings, and <cli>the CLI reference</cli> for the commands."
+            "writes": "O statusline é o caminho que salva leituras. Veja <config>configuração</config> para os ajustes exatos do Claude Code, e <cli>a referência da CLI</cli> para os comandos."
           },
           "agents": {
-            "title": "Which agents receive the block",
-            "intro": "Having written an adapter is not the same as an agent receiving the block, so the states below are what a live fixture proved on a real machine on 1 September 2026, not what a roadmap hoped for. Two agents are supported, two are built and gated until a fixture passes, one is an experimental opt in, and one cannot be injected into at all.",
-            "caption": "Each agent, the id the installer takes, and whether the block reaches it",
+            "title": "Quais agentes recebem o bloco",
+            "intro": "Ter escrito um adaptador não é o mesmo que um agente receber o bloco, então os estados abaixo são o que um teste real provou num computador real em 1 de setembro de 2026, não o que um roadmap esperava. Dois agentes são compatíveis, dois estão prontos e bloqueados até um teste passar, um é uma opção experimental que você mesmo ativa, e em dois não dá para injetar nada. Cursor e Muse nunca recebem o bloco. O hook deles só informa o que o agente está fazendo, e não há versão testada registrada para ele.",
+            "caption": "Cada agente, o id que o instalador aceita e se o bloco chega até ele",
             "columns": {
-              "agent": "agent",
+              "agent": "agente",
               "id": "id",
-              "state": "state"
+              "state": "estado"
             },
             "rows": {
               "claude": {
                 "name": "Claude Code",
-                "state": "Supported from 2.1.257. A live fixture proved the block arrives. A newer release stays enabled and status prints one warning line, and an older one is denied."
+                "state": "Compatível a partir da 2.1.257. Um teste real provou que o bloco chega. Uma versão mais nova continua ativa e status imprime uma linha de aviso; uma mais antiga é recusada."
               },
               "codex": {
                 "name": "Codex CLI",
-                "state": "Supported from 0.152.0. A live fixture proved the block arrives through the prompt submit event."
+                "state": "Compatível a partir da 0.152.0. Um teste real provou que o bloco chega pelo evento de envio do prompt."
               },
               "gemini": {
                 "name": "Gemini CLI",
-                "state": "Built and gated. The adapter targets the before agent event, but no binary was present to prove it here, so installation stays closed until a fixture passes."
+                "state": "Pronto e bloqueado. O adaptador usa o evento anterior ao agente, mas aqui não havia um executável para provar isso, então a instalação continua fechada até um teste passar."
               },
               "kimi": {
                 "name": "Kimi Code CLI",
-                "state": "Built and gated. On 1.50.0 the hook ran and the host discarded what it printed, so nothing reached the context and installation stays closed."
+                "state": "Pronto e bloqueado. Na 1.50.0 o hook foi executado e o programa descartou o que ele imprimiu, então nada chegou ao contexto e a instalação continua fechada."
               },
               "antigravity": {
                 "name": "Antigravity CLI",
-                "state": "Excluded. Version 1.1.23 exposes no hooks subcommand and fired no event, so there is nothing to install into. The editor surface is separate and not implemented."
+                "state": "Excluído. A versão 1.1.23 não tem um subcomando de hooks e não disparou nenhum evento, então não há onde instalar. A superfície do editor é separada e não está implementada."
               },
               "opencode": {
                 "name": "OpenCode",
-                "state": "Experimental and off by default. Pinned to 1.18.11 and requires the switch described below. It sits outside what this release promises."
+                "state": "Experimental e desligado por padrão. Precisa da 1.18.11 ou mais nova e da chave descrita abaixo. Fica fora do que esta versão promete."
               },
               "grok": {
                 "name": "Grok Build",
-                "state": "Not supported for injection. Grok discards what a successful hook prints, so there is no context surface at all. Use the command below instead."
+                "state": "Sem suporte a injeção. O Grok descarta o que um hook bem sucedido imprime, então não há nenhuma superfície de contexto. Use o comando abaixo no lugar."
+              },
+              "cursor": {
+                "name": "Cursor",
+                "state": "Só atividade, sem bloco. O hook avisa o aplicativo de desktop quando o agente começa, trabalha, termina ou fecha."
+              },
+              "muse": {
+                "name": "Muse",
+                "state": "Só atividade, sem bloco. O hook avisa o aplicativo de desktop quando o agente começa, trabalha, espera por você, termina ou fecha."
               }
             },
             "installing": {
-              "title": "Installing a hook",
-              "body": "Installation is user scoped and idempotent. It preserves the rest of your agent's configuration, replaces the file atomically, leaves one recoverable <code>.openlimiter.bak</code>, makes no network request, and refuses unsafe or linked paths. <code>status</code> reports what is installed and whether the detected host version is known, <code>repair</code> rewrites the entry after the OpenLimiter executable moves, and <code>uninstall</code> removes it and leaves everything around it where it was.",
+              "title": "Como instalar um hook",
+              "body": "A instalação vale só para o seu usuário e pode ser repetida sem risco. Ela preserva o resto da configuração do seu agente, substitui o arquivo de forma atômica, deixa um <code>.openlimiter.bak</code> recuperável, não faz nenhuma solicitação de rede e recusa caminhos inseguros ou com links. <code>status</code> diz se há um hook instalado e em qual arquivo, e avisa quando o seu agente é mais novo que a versão testada. <code>repair</code> reescreve as entradas depois que o executável do OpenLimiter muda de lugar, e <code>uninstall</code> remove as entradas e deixa tudo em volta onde estava.",
+              "activity": "Com Claude Code, Codex CLI, Cursor e Muse, o mesmo comando também adiciona os hooks que alimentam a atividade dos agentes no aplicativo de desktop. Cada um grava um arquivo pequeno neste computador com o id da sessão, o agente, o estado dele, a hora e um número de processo. O seu prompt e a resposta nunca estão nele.",
               "terminalLabel": "terminal"
             },
             "opencode": {
-              "calloutTitle": "OpenCode is an explicit opt in",
-              "calloutBody": "O OpenCode não documenta nenhum evento de injeção de prompt. O adaptador usa uma transformação não documentada, está fixado na versão exata contra a qual foi inspecionado e não faz absolutamente nada a menos que <code>OPENLIMITER_EXPERIMENTAL_OPENCODE=1</code> esteja definido tanto na instalação quanto na execução. Ele é experimental de propósito, pode parar de funcionar em qualquer versão e não faz parte do que esta versão promete."
+              "calloutTitle": "O OpenCode é uma escolha explícita sua",
+              "calloutBody": "O OpenCode não documenta nenhum evento para acrescentar texto ao prompt. O adaptador usa uma transformação não documentada, foi inspecionado contra a 1.18.11, aceita essa versão ou uma mais nova e não faz absolutamente nada a menos que <code>OPENLIMITER_EXPERIMENTAL_OPENCODE=1</code> esteja definido tanto na instalação quanto na execução. Ele é experimental de propósito, pode parar de funcionar em qualquer versão e não faz parte do que esta versão promete."
             },
             "grok": {
-              "title": "Grok Build, and why there is no hook",
-              "body": "Grok Build runs a prompt submit hook and then throws away what the hook printed, and it documents no equivalent of an additional context field. No amount of adapter work changes that, so OpenLimiter installs nothing into Grok and says so here rather than shipping something that silently does nothing. What it offers instead is a command you run yourself, which prints the same block for you to read or paste.",
+              "title": "Grok Build, e por que não há hook",
+              "body": "O Grok Build executa um hook no envio do prompt e depois joga fora o que o hook imprimiu, e não documenta nada equivalente a um campo de contexto adicional. Nenhum trabalho no adaptador muda isso, então o OpenLimiter não instala nada no Grok e diz isso aqui, em vez de entregar algo que não faz nada em silêncio. O que ele oferece no lugar é um comando que você mesmo executa, que imprime o mesmo bloco para você ler ou colar.",
               "terminalLabel": "terminal"
             }
           },
           "terminal": {
             "title": "Barras no seu terminal",
-            "intro": "Cada provedor conectado pode mostrar uma barra onde você já olha. Claude Code, Grok Build e Antigravity CLI usam suas próprias linhas de status. O Codex mostra seus itens integrados, pois oferece apenas uma interface de comandos. Gemini CLI, OpenCode, Kimi e outros terminais usam um segmento do prompt da shell, já que não oferecem linha de status.",
+            "intro": "Cada provedor conectado pode desenhar uma barra onde você já olha. Claude Code, Grok Build e Antigravity CLI usam suas próprias linhas de status. O Codex desenha no lugar seus itens integrados, porque a linha de status dele não aceita um comando. Gemini CLI, OpenCode, Kimi e qualquer outro terminal leem um segmento do prompt da shell, porque nenhum deles oferece uma linha de status.",
             "wiring": {
               "title": "Configurar um terminal",
               "terminalLabel": "terminal",
-              "body": "<code>openlimiter terminal</code> lista os terminais compatíveis e seu estado de configuração. <code>--yes</code> configura todos de uma vez. <code>openlimiter terminal install claude</code> configura um terminal, e <code>openlimiter terminal uninstall claude</code> restaura exatamente a linha de status anterior."
+              "body": "<code>openlimiter terminal</code> lista cada programa em que este computador pode desenhar uma barra, seu estado e o comando que o configura, e <code>--yes</code> configura todos de uma vez. <code>openlimiter terminal install claude</code> configura um só, e <code>openlimiter terminal uninstall claude</code> restaura a linha de status que existia antes, byte por byte. Se a ferramenta mudou as configurações desde então, só a entrada da linha de status volta atrás."
             },
             "show-hide": {
               "title": "Escolher o que aparece",
-              "body": "<code>openlimiter terminal show codex</code> e <code>openlimiter terminal hide codex</code> escolhem quais provedores conectados mostram barras apenas neste computador. Um provedor que você não conectou não tem nada para mostrar. A pasta fica de fora por padrão, e <code>openlimiter terminal show dir</code> a adiciona depois do modelo e do esforço."
+              "body": "<code>openlimiter terminal show codex</code> e <code>openlimiter terminal hide codex</code> escolhem quais provedores conectados desenham barras, apenas neste computador. Um provedor que você não conectou não tem nada para mostrar. Com partes da linha funciona do mesmo jeito: <code>openlimiter terminal hide ctx</code> tira a janela de contexto. A pasta fica de fora por padrão, e <code>openlimiter terminal show dir</code> a adiciona depois do modelo e do esforço."
             },
             "grammar": {
               "title": "O formato",
-              "intro": "No Claude Code, a linha começa com o modelo, o esforço e quanto da janela de contexto está em uso. Depois vem uma célula por janela, tudo em uma linha: código da janela, barra de dez blocos, percentual com sua marca de atualização e o reinício depois de uma seta, como ↻6d23h, ou depois da palavra resets quando o terminal só usa ASCII. Uma leitura ganha ! a partir de 80 por cento e !! a partir de 90. O provedor dono da linha de status omite sua etiqueta, pois o terminal já identifica de quem são os números. Os demais põem uma etiqueta curta antes do código da janela, separada por um espaço, como cx 5h, e um saldo de crédito mostra seu valor em dólares em vez de uma barra. Quando a linha é mais larga que o terminal, ela mantém as leituras mais próximas do limite e termina com +N more.",
+              "intro": "No Claude Code, a linha começa com o modelo, o esforço e quanto da janela de contexto está em uso. Depois vem uma célula por janela: código da janela, barra de dez blocos, percentual com sua marca de atualização e o tempo que falta para o reinício depois de um ponto, como · 6d23h, ou depois da palavra resets quando o terminal só usa ASCII. Uma leitura ganha ! a partir de 80 por cento e !! a partir de 90. O provedor dono da linha de status omite sua etiqueta, pois o programa já identifica de quem são os números. Os demais põem uma etiqueta curta antes do código da janela, separada por um espaço, como cx 5h, e um saldo de crédito mostra o valor em dólares em vez de uma barra. As células que não cabem passam para uma segunda e uma terceira linha. Quando três linhas não bastam, ficam as leituras mais perto do limite e a linha termina com +N more. Enquanto a solicitação direta do Claude está desligada, a linha diz 7d off onde ficaria a barra semanal.",
               "exampleLabel": "Exemplo de saída, linha de um terminal",
               "freshness": {
                 "title": "As marcas de atualização",
                 "bullets": {
-                  "bare": "Sem marca: a leitura tem menos de três minutos.",
-                  "tilde": "Um <code>~</code> antes do valor: a leitura tem três minutos ou mais, ou é uma estimativa.",
-                  "unknown": "Nenhuma célula: um provedor que não pode ser medido agora fica fora da linha, assim como fica fora da Home. Uma leitura que só está antiga mantém sua célula e leva o <code>~</code>."
+                  "bare": "Sem marca: a leitura está em dia.",
+                  "tilde": "Um <code>~</code> antes do valor: a leitura é uma estimativa, ou não pôde ser atualizada a tempo. Num terminal com cores, uma leitura antiga fica cinza no lugar disso.",
+                  "unknown": "Nenhuma célula: um provedor que não pode ser medido agora fica fora da linha. Uma leitura que só está antiga mantém sua célula."
                 }
               }
             }
@@ -1666,7 +1626,7 @@
       "configuration": {
         "title": "Configuração",
         "description": "O diretório de estado, o arquivo de configuração, o cache, e as configurações que o Claude Code precisa.",
-        "lead": "O OpenLimiter mantém tudo num único diretório de estado sob sua própria conta de usuário: um arquivo de configuração, um cache, um lock, e o documento manual opcional. Esta página diz onde isso fica e o que cada arquivo faz.",
+        "lead": "O OpenLimiter mantém tudo num único diretório de estado sob sua própria conta de usuário: um arquivo de configuração, um cache, um lock, alguns arquivos pequenos de trabalho e o documento manual opcional. Esta página diz onde isso fica e o que cada arquivo faz.",
         "sections": {
           "state-directory": {
             "title": "O diretório de estado",
@@ -1686,7 +1646,7 @@
             },
             "rows": {
               "config": {
-                "role": "Escrito por <code>openlimiter init</code>. Registra a lista de connectors, se cada um foi detectado, e o layout do statusline."
+                "role": "Escrito por <code>openlimiter init</code>, <code>openlimiter config set</code> e <code>openlimiter terminal</code>. Registra a lista de connectors, se cada um foi detectado, e o layout do statusline."
               },
               "cache": {
                 "role": "O único cache que todo comando lê e todo escritor funde."
@@ -1704,14 +1664,14 @@
             "bullets": {
               "oneFile": "Os novos provedores usam um arquivo separado para que versões antigas não apaguem suas leituras. Os dois arquivos usam o mesmo bloqueio.",
               "readers": "Leitores nunca tomam o lock. Um leitor abre o arquivo, valida esse descritor aberto, e lê por meio dele, então um caminho trocado depois da checagem não consegue redirecionar os bytes.",
-              "writers": "Escritores tomam o lock, e a leitura, a fusão, e a escrita acontecem todas dentro dele. Um lock com mais de cinco segundos é tratado como abandonado e retomado.",
+              "writers": "Escritores tomam o lock, e a leitura, a fusão e a escrita acontecem todas dentro dele. Um lock com mais de sessenta segundos é tratado como abandonado e retomado.",
               "atomic": "Toda substituição é gravada em armazenamento estável antes da renomeação, então um leitor observa o conteúdo anterior ou o conteúdo novo, e nunca um arquivo parcial."
             },
             "doctor": "A saúde do cache fica visível a qualquer momento por <code>openlimiter doctor</code>, que imprime o status do cache e quantas linhas foram descartadas por falhar na validação."
           },
           "statusline": {
             "title": "O layout do statusline",
-            "intro": "The default statusline draws bars for one connected host at a time, in the ten block grammar the <docs>agent context</docs> page documents. Nine keys in the configuration file decide how a row is built, and <code>openlimiter config</code> is how they are read and changed.",
+            "intro": "O statusline padrão desenha barras de dez blocos, no formato que a página <docs>contexto do agente</docs> documenta. Dez chaves no arquivo de configuração decidem como a linha é montada, e é com <code>openlimiter config</code> que elas são lidas e alteradas.",
             "capturedFixturesLabel": "capturado em {date}, fixtures sintéticos",
             "capturedLabel": "capturado em {date}",
             "statusline-keys": {
@@ -1729,52 +1689,56 @@
                 },
                 "meters": {
                   "accepts": "<code>worst</code> ou <code>all</code>",
-                  "meaning": "Um provedor com vários meters mostra o mais próximo do limite dele, ou todos como células separadas nomeadas <code>PROVIDER:METER</code>. Meters seguem a ordem sessão, diário, semanal, mensal, créditos. Padrão <code>worst</code>."
+                  "meaning": "Um provedor com vários meters mostra todos como células separadas, ou só o mais perto do limite. Os meters seguem a ordem session, daily, weekly, monthly, credits. Padrão <code>all</code>."
                 },
                 "width": {
                   "accepts": "um número inteiro de 40 a 400",
-                  "meaning": "As colunas que uma linha pode gastar. No estilo <code>bar</code> a linha fica em uma só linha: leituras que não cabem dão lugar às mais perto do limite delas, e a linha termina com <code>+N more</code>. No estilo <code>cells</code> a linha empilha a partir dessa largura. Nada mede seu terminal: um host de statusline roda o comando sem nenhum terminal anexado, então o número aqui é o número respeitado. Padrão <code>140</code>."
+                  "meaning": "As colunas que uma linha pode gastar. No estilo <code>bar</code> as células inteiras passam para a linha seguinte, até três linhas; além disso ficam as leituras mais perto do limite e a linha termina com <code>+N more</code>. No estilo <code>cells</code> a linha empilha a partir dessa largura. No macOS e no Linux a linha segue o seu terminal, a menos que você ponha aqui um número menor. No Windows nada mede o terminal, então o número daqui é o respeitado. Padrão <code>140</code>."
                 },
                 "rows": {
                   "accepts": "<code>1</code> ou <code>2</code>",
-                  "meaning": "Quantas linhas o estilo <code>cells</code> pode empilhar. O estilo <code>bar</code> sempre fica em uma só linha. Padrão <code>2</code>."
+                  "meaning": "Quantas linhas o estilo <code>cells</code> pode empilhar. O estilo <code>bar</code> tem seu próprio limite de três linhas. Padrão <code>2</code>."
                 },
                 "bars": {
                   "accepts": "<code>true</code> ou <code>false</code>",
-                  "meaning": "False restaura a linha única e simples da 0.1.0, byte por byte. Padrão <code>true</code>."
+                  "meaning": "False troca as barras por uma linha simples de nomes e porcentagens, nos dois estilos. Padrão <code>true</code>."
                 },
                 "color": {
                   "accepts": "<code>auto</code>, <code>always</code>, ou <code>never</code>",
-                  "meaning": "<code>auto</code> segue o terminal, o que para um host de statusline geralmente significa sem cor, porque o host captura a saída em vez de entregar um terminal de verdade ao comando. <code>always</code> é como você diz que o host entende códigos de escape. Padrão <code>auto</code>."
+                  "meaning": "<code>auto</code> desenha em cores para o Claude Code e, nos demais casos, só quando o comando recebe um terminal, o que a maioria dos hosts de statusline não faz. <code>always</code> é como você diz que o host entende códigos de escape. Padrão <code>auto</code>."
                 },
                 "style": {
                   "accepts": "<code>bar</code> ou <code>cells</code>",
-                  "meaning": "<code>bar</code> é o formato de dez blocos configurado por padrão pelo <code>openlimiter terminal</code>. <code>cells</code> restaura a linha anterior com o motivo primeiro e cinco blocos por provedor. Padrão: <code>bar</code>."
+                  "meaning": "<code>bar</code> é o formato de dez blocos que <code>openlimiter terminal</code> configura por padrão. <code>cells</code> restaura a linha anterior, com o motivo primeiro e uma barra de cinco blocos por meter. Padrão <code>bar</code>."
+                },
+                "captions": {
+                  "accepts": "<code>short</code> ou <code>tagged</code>",
+                  "meaning": "Quais células dizem o nome da ferramenta. <code>short</code> tira a etiqueta da ferramenta dona da linha, e <code>tagged</code> põe a etiqueta em todas as células. Padrão <code>short</code>."
                 },
                 "show": {
                   "accepts": "Identificadores de provedor separados por vírgula, ou <code>NONE</code>",
-                  "meaning": "Define quais provedores conectados mostram uma barra no estilo <code>bar</code>. <code>NONE</code>, o padrão, mostra todos. <code>openlimiter terminal show</code> e <code>terminal hide</code> alteram essa seleção."
+                  "meaning": "Quais provedores conectados desenham uma barra no estilo <code>bar</code>. Enquanto você não definir, todos desenham. Definir como <code>NONE</code> esconde todos. <code>openlimiter terminal show</code> e <code>terminal hide</code> são o jeito mais fácil, e o que eles escolhem vale mais que esta chave."
                 },
                 "hosts": {
-                  "accepts": "Gravado por <code>openlimiter terminal</code>, não manualmente",
-                  "meaning": "Guarda o comando que cada terminal executava antes de o OpenLimiter ocupar o espaço, para que <code>terminal uninstall</code> possa restaurar o conteúdo exato."
+                  "accepts": "escrito por versões anteriores, não à mão",
+                  "meaning": "Onde versões anteriores guardavam o comando que um programa executava antes de o OpenLimiter ocupar o espaço. A cópia de segurança agora fica ao lado do arquivo de configurações desse programa, e <code>terminal uninstall</code> restaura a partir dela."
                 }
               }
             },
             "calloutTitle": "NO_COLOR vence always",
-            "calloutBody": "A variável de ambiente é a configuração que uma pessoa faz uma vez para cada ferramenta na máquina, então um arquivo de configuração dentro de uma ferramenta não a sobrepõe. Com <code>NO_COLOR</code> definida, as barras são desenhadas em <code>#</code> e <code>.</code>, e nenhum código de escape é emitido.",
+            "calloutBody": "A variável de ambiente é a configuração que uma pessoa faz uma vez para todas as ferramentas do computador, então um arquivo de configuração dentro de uma ferramenta não a sobrepõe. Com <code>NO_COLOR</code> definida, nenhum código de escape é emitido. O estilo <code>bar</code> mantém seus blocos, e o estilo <code>cells</code> e a tabela do snapshot desenham os deles em <code>#</code> e <code>.</code>.",
             "statusline-commands": {
               "title": "Lendo e escrevendo elas",
-              "oneKey": "Uma chave por vez, validada antes de ser escrita. Um valor que a chave não pode usar sai com 2 e nomeia o que ela esperava, e nada parcial é escrito, porque o documento inteiro é substituído atomicamente. Chaves de statusline são a única coisa que este comando altera: a lista de connectors pertence a <code>openlimiter init</code>, e qualquer outra chave sai com 2.",
-              "reinit": "Rodar <code>openlimiter init</code> de novo mantém o que já está configurado aqui e só redetecta os connectors. Uma chave de statusline que esta versão não consegue ler recorre ao próprio padrão em vez de parar o desenho, então um erro de digitação num campo nunca custa os outros cinco."
+              "oneKey": "Uma chave por vez, validada antes de ser escrita. Um valor que a chave não pode usar sai com 2 e nomeia o que ela esperava, e nada parcial é escrito, porque o documento inteiro é substituído atomicamente. As chaves do statusline e <code>providers.claude.poll</code> são as únicas coisas que este comando altera: a lista de connectors pertence a <code>openlimiter init</code>, e qualquer outra chave sai com 2.",
+              "reinit": "Executar <code>openlimiter init</code> de novo mantém o que já está configurado aqui e só detecta os connectors outra vez. Uma chave de statusline que esta versão não consegue ler recorre ao próprio padrão em vez de parar o desenho, então um erro de digitação num campo nunca custa os outros."
             },
             "statusline-stacking": {
               "title": "Quando a linha fica sem espaço",
-              "body": "No estilo bar a linha fica em uma só linha de barras de dez blocos. Quando as leituras não cabem na largura, ela mantém as mais perto do limite delas e termina com +N more. O estilo cells empilha em vez de truncar: uma quebra acontece entre duas células e nunca dentro de uma, duas linhas é o teto, e além disso os provedores mais perto do limite são mantidos e a última linha diz quantos não conseguiu mostrar."
+              "body": "No estilo bar, as células que não cabem passam para uma segunda e uma terceira linha, com uma linha em branco entre elas. Quando três linhas não bastam, ficam as leituras mais perto do limite e a linha termina com +N more. O estilo cells empilha: uma quebra acontece entre duas células e nunca dentro de uma, duas linhas é o teto, e além disso os meters mais perto do limite são mantidos e a última linha termina dizendo quantos não conseguiu mostrar."
             },
             "statusline-plain": {
-              "title": "A linha da 0.1.0, sob pedido",
-              "body": "O formato antes deste layout era uma linha única e simples, sem barras. Se você escreveu um script contra ele, <code>bars false</code> a devolve exatamente, e um teste fixa essa string exata para ela não conseguir desviar."
+              "title": "Uma linha simples, se você pedir",
+              "body": "Para um script, ou para um programa que não deva desenhar barras, <code>bars false</code> imprime uma linha de nomes e porcentagens."
             }
           },
           "claude-code": {
@@ -1782,7 +1746,7 @@
             "intro": "Use o caminho absoluto do seu clone. Barras normais funcionam em qualquer plataforma, incluindo Windows.",
             "which-writes": {
               "title": "Qual dos dois escreve",
-              "body": "Só o statusline. É o caminho que recebe o payload da sessão, então é o caminho que atualiza o cache. O hook lê e nunca escreve."
+              "body": "Só o statusline. É o caminho que recebe o payload da sessão, então é o caminho que atualiza o cache. O hook lê o cache e nunca muda uma leitura."
             }
           },
           "credentials": {
@@ -1800,100 +1764,106 @@
         }
       },
       "cli": {
-        "title": "CLI reference",
-        "metaTitle": "CLI reference: commands, flags and exit codes",
-        "description": "Every command the CLI accepts today, with its flags, its output, and its exit codes.",
-        "lead": "Ten commands, one binary. Agent tools and people get the same interface, and every command reports a genuine failure rather than inventing a number.",
+        "title": "Referência da CLI",
+        "metaTitle": "Referência da CLI: comandos, opções e códigos de saída",
+        "description": "Todos os comandos que a CLI aceita hoje, com suas opções, sua saída e seus códigos de saída.",
+        "lead": "Dezoito comandos, um executável. Agentes e pessoas recebem a mesma interface, e todo comando informa uma falha real em vez de inventar um número.",
         "sections": {
           "overview": {
-            "title": "Overview",
-            "install": "Install the global command with <code>npm install -g openlimiter</code>, or run it once with <code>npx openlimiter@latest</code>."
+            "title": "Visão geral",
+            "install": "Instale o comando global com <code>npm install -g openlimiter</code>, ou execute uma vez com <code>npx openlimiter@latest</code>."
           },
           "commands": {
-            "title": "The commands",
-            "capturedFixturesLabel": "captured {date}, synthetic fixtures",
-            "capturedLabel": "captured {date}",
+            "title": "Os comandos",
+            "capturedFixturesLabel": "capturado em {date}, fixtures sintéticos",
+            "capturedLabel": "capturado em {date}",
             "claudePoll": "A consulta direta ao Claude fica desativada até que você a ative, e um único controle vale para o aplicativo para desktop e para esta ferramenta. No aplicativo para desktop, abra Connect Tools, depois o menu no fim da linha do Claude, e ative ou desative Read my Claude usage from Anthropic. No terminal, <code>openlimiter config set providers.claude.poll true</code> ativa e <code>openlimiter config set providers.claude.poll false</code> interrompe. Ativada, ela envia o seu próprio login do Claude Code somente para a Anthropic, mais ou menos a cada cinco minutos, e todas as barras do Claude vêm dessa única fonte. A política da Anthropic para ferramentas como esta ainda não está resolvida.",
             "init": {
-              "body": "Writes local configuration to the state directory, recording every connector and whether it was detected. It reports the detected list, or none."
+              "body": "Escreve a configuração local no diretório de estado e registra cada connector e se ele foi detectado. Informa a lista dos detectados, ou none."
             },
             "snapshot": {
-              "intro": "Prints the cached quota as a table. With <code>--refresh</code> it first asks every connector for meters, folds what survives validation into the cache, and then prints. Exits 3 when no bounded quota data exists.",
-              "columns": "Eight columns, always eight, separated by one space, so a script can split a row without guessing. <code>BAR</code> is a ten block meter, drawn in colour when the terminal supports it and in <code>#</code> and <code>.</code> when it does not or when <code>NO_COLOR</code> is set. <code>AMOUNT</code> carries the money for a plan that is priced rather than rationed. <code>RESET</code> is the instant the window turns over and <code>IN</code> is how long that is from now. A column with nothing to say reads <code>NONE</code> rather than disappearing.",
-              "syntheticLabel": "synthetic values",
-              "failures": "A connector that was handed a payload and could not read it, or a reading the validator threw out, adds one line under the table in red, naming the provider and one fixed sentence. That sentence is always one of ours: no text a provider sent ever reaches your terminal."
+              "intro": "Imprime a quota em cache como tabela. Com <code>--refresh</code>, primeiro recebe os documentos deste computador, como <code>manual.json</code>, e inicia uma rodada de <code>refresh</code> em segundo plano, então a próxima tabela mostra o resultado. Sai com 3 quando não há dados de quota limitados.",
+              "columns": "Nove colunas, sempre nove, preenchidas para ficarem alinhadas. O nome de um meter pode ter espaços, então um script deve ler <code>openlimiter export</code> no lugar. <code>BAR</code> é uma barra de dez blocos, em cores quando o terminal permite, e em <code>#</code> e <code>.</code> quando não permite ou quando <code>NO_COLOR</code> está definida. <code>AMOUNT</code> traz o dinheiro de um plano cobrado por preço e não por quantidade. <code>RESET</code> é o instante em que a janela recomeça, e <code>IN</code> é quanto falta até lá. <code>SOURCE</code> diz como a leitura chegou a este dispositivo. Uma coluna sem nada a dizer mostra <code>NONE</code> em vez de sumir.",
+              "syntheticLabel": "valores sintéticos",
+              "failures": "Um connector que recebeu um payload e não conseguiu ler, ou uma leitura que o validador descartou, acrescenta sob a tabela uma linha em vermelho com o nome do provedor e uma frase fixa. Essa frase é sempre uma das nossas: nenhum texto enviado por um provedor chega ao seu terminal."
             },
             "statusline": {
-              "intro": "Renders the status row for a statusline host. It reads standard input first, so a Claude Code session payload is ingested and rendered in the same call, then falls back to the cache. This is the only command that writes as a side effect of being displayed.",
-              "cells": "O layout padrão desenha uma linha para o host indicado em <code>--host</code>, com uma célula por janela: uma etiqueta com espaço como <code>cx 5h</code>, uma barra de dez blocos, o percentual com ! a partir de 80 por cento e !! a partir de 90, e o reinício depois de uma seta como <code>↻6d23h</code>, ou depois da palavra resets em um terminal só ASCII. Uma linha mais larga que o terminal mantém as leituras mais próximas do limite e termina com <code>+N more</code>. Veja <docs>Agent context</docs> para a gramática completa e as marcas de atualização.",
-              "order": "<code>statusline.style cells</code> brings back the previous row instead: the overall reason code and the routing recommendation lead, then one compact cell per provider with a five block bar rather than the ten the new default draws.",
-              "stacking": "No estilo cells, uma linha mais larga que o orçamento dela empilha em vez de truncar. A quebra acontece entre duas células e nunca dentro de uma, porque meia barra parece uma leitura e não é. Duas linhas é o teto. Além disso, os provedores mais perto do limite deles são mantidos, e a última linha termina dizendo quantos não conseguiu mostrar.",
-              "calloutTitle": "The old line is still one setting away",
-              "calloutBody": "<code>openlimiter config set statusline.bars false</code> returns the single plain line that 0.1.0 printed, byte for byte, for anything already parsing it. A test pins that exact string, so the escape hatch cannot rot quietly."
+              "intro": "Desenha a linha para um host de statusline. Lê primeiro a entrada padrão, então o payload de uma sessão do Claude Code é desenhado na mesma chamada, e sem isso recorre ao cache. A linha é desenhada primeiro e a leitura é salva depois, então salvar nunca atrasa o que você vê.",
+              "cells": "O layout padrão desenha uma célula por janela, para o programa indicado em <code>--host</code>: uma etiqueta com espaço, como <code>cx 5h</code>, uma barra de dez blocos, o percentual com ! a partir de 80 por cento e !! a partir de 90, e o tempo que falta para o reinício depois de um ponto, como <code>· 6d23h</code>, ou depois da palavra resets num terminal que só usa ASCII. As células passam para a linha seguinte, até três linhas; além disso ficam as leituras mais perto do limite e a linha termina com <code>+N more</code>. Consulte <docs>contexto do agente</docs> para o formato completo e as marcas de atualização.",
+              "order": "<code>statusline.style cells</code> traz de volta a linha anterior: o código do motivo geral e a recomendação de roteamento vêm primeiro, depois uma célula compacta por meter, com uma barra de cinco blocos em vez dos dez que o padrão desenha.",
+              "stacking": "No estilo cells, uma linha mais larga que o seu espaço empilha em vez de truncar. A quebra acontece entre duas células e nunca dentro de uma, porque meia barra parece uma leitura e não é. Duas linhas é o teto. Além disso, os meters mais perto do limite são mantidos, e a última linha termina dizendo quantos não conseguiu mostrar.",
+              "calloutTitle": "Uma linha simples está a uma configuração de distância",
+              "calloutBody": "<code>openlimiter config set statusline.bars false</code> imprime uma linha de nomes e porcentagens sem barras, para um script ou um programa que não deva desenhar barras."
             },
             "config": {
-              "body": "Reads and changes the statusline layout in the configuration file. Every key is validated before it is written, a rejected value exits 2 and names what it wanted, and nothing outside the statusline section can be changed by this command. See <docs>configuration</docs> for what each key accepts."
+              "body": "Lê e altera o layout do statusline e a chave da solicitação direta do Claude. Cada chave é validada antes de ser escrita, um valor recusado sai com 2 e nomeia o que ela esperava, e nada mais pode ser alterado por este comando. Consulte <docs>configuração</docs> para ver o que cada chave aceita."
             },
             "hook": {
-              "body": "Emits the agent context block from the cache. It performs no network access, writes nothing, and injects nothing when every provider is unknown. See <docs>agent context</docs> for the exact format."
+              "body": "Emite o agent context block a partir do cache. Não acessa a rede, não muda nenhuma leitura e não injeta nada quando todos os provedores estão em unknown. Consulte <docs>contexto do agente</docs> para o formato exato."
+            },
+            "hooks": {
+              "body": "Instala, confere, repara ou remove os hooks de um agente de programação. Consulte <docs>contexto do agente</docs> para ver quais agentes recebem o bloco e quais só informam a atividade."
+            },
+            "status": {
+              "body": "Imprime o mesmo bloco para você ler ou colar, para um agente que não aceita nenhum hook."
             },
             "ingest": {
-              "body": "Accepts a quota document from any script or agent, on standard input or inline with <code>--payload</code>. Without <code>--provider</code> the document is a manual document. With it, the document goes to that connector's parser and keeps that connector's labels."
+              "body": "Aceita um documento de quota de qualquer script ou agente, pela entrada padrão ou na mesma linha com <code>--payload</code>. Sem <code>--provider</code>, o documento é um documento manual. Com a opção, o documento vai para o parser daquele connector e mantém os rótulos dele."
             },
             "doctor": {
-              "body": "Reports connector detection, freshness, drift, and cache health. Drift stays <code>UNVERIFIED</code> until an explicit verifier exists, and the output is redacted by design."
+              "body": "Informa a detecção de connectors, a atualização, o desvio e a saúde do cache. O desvio fica em <code>UNVERIFIED</code> até existir um verificador explícito, e a saída esconde dados sensíveis por projeto."
             },
             "demo": {
-              "body": "Renders synthetic fixtures so you can see the output shape without any real account. Every value it prints is invented. The block below is the real output of that command, pasted in unedited."
+              "body": "Desenha dados de teste sintéticos para você ver o formato da saída sem nenhuma conta real. Todos os valores que ele imprime são inventados. O bloco abaixo é a saída real desse comando, colada sem edição."
             },
             "export": {
-              "body": "Prints the cache as canonical JSON, suitable for a script to parse. Exits 3 when the cache holds no bounded quota data."
+              "body": "Imprime o cache como JSON canônico, pronto para um script ler. Sai com 3 quando o cache não tem dados de quota limitados."
             },
             "login": {
-              "body": "Entra na sua conta neste terminal por código de dispositivo: um código curto e o link <code>openlimiter.com/app/cli</code> aparecem imediatamente, e o comando aguarda sua aprovação lá. <code>--open</code> também abre o link no navegador. O terminal nunca vê uma senha."
+              "body": "Entra na sua conta neste terminal por código de dispositivo: um código curto e um link para <code>openlimiter.com/app/cli</code> aparecem imediatamente, e o comando aguarda sua aprovação lá. <code>--open</code> também abre esse link num navegador. Nada aqui vê uma senha. Uma conta comporta até cinco dispositivos."
             },
             "logout": {
-              "body": "Esquece a sessão salva neste dispositivo. Nenhuma ação é solicitada à central."
+              "body": "Esquece a sessão salva neste dispositivo e pede à central que remova este terminal. Quando a central não responde, o comando diz isso e nomeia a página onde você mesmo o remove."
             },
             "whoami": {
               "body": "Mostra a conta conectada e o identificador deste dispositivo, ou informa claramente que ninguém entrou."
             },
             "sync": {
-              "body": "Envia uma rodada das barras em cache à central, renovando antes a sessão se ela estiver perto de expirar. <code>refresh</code> já faz isso automaticamente após uma rodada bem sucedida quando há sessão. A execução manual serve para confirmar que o envio chegou."
+              "body": "Envia uma rodada das barras em cache à central, renovando antes a sessão se ela estiver perto de expirar. <code>refresh</code> já faz isso automaticamente após uma rodada bem sucedida quando há sessão, então a execução manual serve para confirmar que o envio chegou. <code>openlimiter sync off</code> para todo envio deste terminal e <code>openlimiter sync on</code> volta a enviar. Uma ferramenta que você desligou nunca é enviada."
             },
             "refresh": {
-              "body": "Lê as sessões salvas pelas suas ferramentas e pede a cada provedor seu uso, no máximo uma vez a cada quinze minutos. Guarda as leituras válidas no cache. A solicitação direta de uso do Claude, depois que você a ativa, lê mais ou menos a cada cinco minutos. Pausa enquanto o aplicativo está aberto. <code>statusline</code> e <code>snapshot</code> iniciam o comando automaticamente em segundo plano quando o cache passa de um minuto."
+              "body": "Lê os logins que as ferramentas dos seus provedores já salvaram neste computador e pede a cada provedor seu uso, no máximo uma vez a cada quinze minutos. Guarda no cache o que passa na validação. A solicitação direta de uso do Claude, depois que você a liga, lê em vez disso mais ou menos a cada cinco minutos. Enquanto o aplicativo de desktop está aberto, <code>refresh</code> deixa com ele todos os provedores, menos o Claude. <code>statusline</code> inicia o comando sozinho em segundo plano quando o cache passa de um minuto."
             },
             "terminal": {
-              "body": "Lista os terminais compatíveis e sua configuração, oferecendo configurar um ou todos. <code>terminal install '<host>'</code> e <code>terminal uninstall '<host>'</code> configuram ou restauram um terminal. <code>terminal status</code> mostra a tabela, e <code>terminal show</code> e <code>terminal hide</code> escolhem os provedores visíveis. Consulte <docs>contexto do agente</docs> para conhecer os terminais e o formato."
+              "body": "Lista cada programa de terminal em que este computador pode desenhar uma barra, seu estado e o comando que o configura. <code>--yes</code> configura todos. <code>terminal install '<host>'</code> e <code>terminal uninstall '<host>'</code> configuram ou restauram um pelo nome, <code>terminal status</code> imprime o que está configurado e o que é mostrado, e <code>terminal show</code> e <code>terminal hide</code> escolhem quais provedores conectados, e quais partes da linha, são desenhados. Consulte <docs>contexto do agente</docs> para conhecer os programas e o formato."
             },
             "setup": {
-              "body": "Executa os mesmos três passos de <code>openlimiter</code> sem argumentos: entrar, conectar e escolher onde mostrar barras. Depois mostra as barras uma vez. Passos pulados continuam pulados; nenhum é obrigatório para ver uma barra."
+              "body": "Executa o mesmo que <code>openlimiter</code> sem argumentos. Encontra suas ferramentas de IA e imprime as barras delas, pergunta onde as barras devem aparecer e oferece por último o login do OpenLimiter. Passos pulados continuam pulados; nenhum é obrigatório para ver uma barra. Onde ninguém pode responder, num script por exemplo, ele não pergunta nada e imprime os comandos a executar."
             }
           },
           "exit-codes": {
-            "title": "Exit codes",
-            "caption": "Exit codes and what they mean",
+            "title": "Códigos de saída",
+            "caption": "Códigos de saída e o que significam",
             "columns": {
-              "code": "code",
-              "meaning": "meaning"
+              "code": "código",
+              "meaning": "significado"
             },
             "rows": {
-              "success": "Success.",
-              "failure": "A genuine failure.",
-              "usage": "A usage error, such as an unknown provider id.",
-              "noData": "No bounded quota data is available."
+              "success": "Sucesso.",
+              "failure": "Uma falha real.",
+              "usage": "Um erro de uso, como um id de provedor desconhecido.",
+              "noData": "Não há dados de quota limitados disponíveis."
             },
-            "calloutTitle": "hook and statusline always exit 0",
-            "calloutBody": "Both are invoked by another tool, so they report unknown instead of breaking their host. Every other command surfaces a failure on standard error using a fixed set of strings that never carry provider text, paths taken from a payload, or secrets."
+            "calloutTitle": "hook e statusline sempre saem com 0",
+            "calloutBody": "Os dois são chamados por outra ferramenta, então informam unknown em vez de quebrar quem os chamou. Todos os outros comandos mostram uma falha na saída de erro padrão, com um conjunto fixo de frases que nunca trazem texto de um provedor, caminhos tirados de um payload nem segredos."
           },
           "notes": {
-            "title": "Behaviour worth knowing",
+            "title": "Comportamento que vale conhecer",
             "bullets": {
-              "stdin": "Standard input is bounded and time limited, so a command never waits on a stream that does not end.",
-              "truncated": "Displayed percentages are truncated rather than rounded, so no surface can report a cap that was not reached.",
-              "flags": "<code>--provider</code> and <code>--payload</code> each need a value. Passing the flag without one is a usage error.",
-              "noNetwork": "Only login, sync and refresh reach the network, and only to the hub or to a provider whose login is already on this machine. Every other command is a parser over something already local."
+              "stdin": "A entrada padrão tem limite de tamanho e de tempo, então um comando nunca espera por um fluxo que não termina.",
+              "truncated": "A tabela do snapshot mostra duas casas decimais e nunca arredonda para cima. A linha de status e o bloco do agente arredondam para porcentagens inteiras.",
+              "flags": "<code>--provider</code> e <code>--payload</code> precisam de um valor cada. Passar a opção sem valor é um erro de uso.",
+              "noNetwork": "Só setup, login, logout, sync e refresh alcançam a rede, e só a central ou um provedor cujo login ou chave já está neste computador. A linha de status inicia refresh em segundo plano. Todos os outros comandos só leem algo que já é local."
             }
           }
         }
@@ -1910,7 +1880,7 @@
               "noServer": "<strong>O modo local não alcança nenhum servidor do OpenLimiter.</strong> Nada é enviado aos autores do projeto, porque no modo local não há para onde enviar. O serviço hospedado existe apenas para a conta gratuita, para a sincronização e para o Pro, e só depois que você entra.",
               "noTelemetry": "<strong>Não há telemetria.</strong> Nenhum comando envia uso, diagnósticos, identificadores ou prompts para lugar nenhum, em modo nenhum. O estado de quota só sai da sua máquina pela sincronização, só depois do login, e só como as leituras delimitadas que você pode desligar.",
               "hookNoNetwork": "<strong>O hook não faz nenhuma requisição de rede.</strong> Ele lê o cache local e mais nada.",
-              "noEgress": "<strong>O modo local não envia nada ao OpenLimiter.</strong> As conexões falam somente com cada provedor por uma lista fixa de permissões. O Pro opcional envia snapshots selecionados e limitados de quota ao serviço hospedado depois do login. Uma chave de API ativada explicitamente para medição na nuvem é enviada uma vez por HTTPS e armazenada de forma criptografada para esse trabalho. Fora isso, as credenciais locais de provedores vão somente para o próprio provedor.",
+              "noEgress": "<strong>O modo local não envia nada ao OpenLimiter.</strong> As conexões com um provedor falam somente com esse provedor, por uma lista fixa de permissões. A sincronização, que começa quando você entra na conta, envia ao serviço hospedado leituras de quota selecionadas e limitadas. Uma chave de API ativada explicitamente para medição na nuvem é enviada uma vez por HTTPS e armazenada de forma criptografada para esse trabalho. Fora isso, as credenciais locais de provedores vão somente para o próprio provedor.",
               "unknownNeverZero": "<strong>Unknown nunca vira zero.</strong> Entrada ausente, expirada, malformada, e não reconhecida, todas se resolvem para unknown.",
               "readOnlyArtifacts": "<strong>Artefatos de autenticação de provedor são só leitura.</strong> Nunca são reescritos, salvos, consertados, ou migrados."
             }
@@ -1920,7 +1890,7 @@
             "intro": "Texto de provedor é dado não confiável. Um bloco injetado num prompt é uma superfície de injeção, então o pipeline é construído para que nenhum texto fornecido por provedor consiga chegar até ele.",
             "bullets": {
               "parsers": "Os parsers de connector selecionam campos numéricos conhecidos e timestamps conhecidos. Eles descartam rótulos, mensagens, texto de conta, marcação, e todo campo desconhecido.",
-              "advice": "O motor de recomendação emite só códigos enum de provedor, códigos enum de motivo, porcentagens limitadas, códigos enum de atualização, e timestamps.",
+              "advice": "O motor de recomendação emite só códigos enum de provedor, nomes de meter de um alfabeto fechado, códigos enum de motivo, porcentagens limitadas, códigos enum de atualização e timestamps.",
               "adapter": "O adaptador do Claude Code valida tudo isso de novo e envolve num limite explícito de dados não confiáveis antes de qualquer coisa ser escrita.",
               "unknown": "Se todo provedor está unknown, o adaptador não injeta nada."
             },
@@ -1945,8 +1915,8 @@
             }
           },
           "future-egress": {
-            "title": "O que uma conexão ao vivo pode fazer",
-            "intro": "O modo local não faz nenhuma saída de dados para provedor. Quando você conecta um provedor no aplicativo de desktop, essa conexão precisa cumprir tudo o que vem a seguir.",
+            "title": "O que uma conexão com um provedor pode fazer",
+            "intro": "Um leitor pergunta a um provedor somente sobre o seu próprio uso, com um login ou uma chave que já está neste dispositivo. Toda conexão desse tipo precisa cumprir tudo o que vem a seguir.",
             "bullets": {
               "oneHost": "Declarar um único host exato de provedor.",
               "transport": "Usar transporte seguro e rejeitar qualquer redirecionamento para fora daquele host.",
@@ -1965,7 +1935,7 @@
       },
       "roadmap": {
         "title": "Roadmap",
-        "description": "O que continua planejado e ainda não foi construído: aplicativos móveis nativos, assinatura de código e um canal de atualização automática.",
+        "description": "O que continua planejado e ainda não foi construído: aplicativos móveis nativos, assinatura de código e atualizações dentro do aplicativo no macOS.",
         "lead": "O OpenLimiter Pro está disponível. Os itens ainda marcados como planejados abaixo não podem ser baixados e não têm lista de espera. A distinção mantém esta página honesta sobre o que sai agora.",
         "sections": {
           "not-available": {
@@ -1983,15 +1953,15 @@
             }
           },
           "mobile": {
-            "title": "Shipped: the phone, planned: a native app",
-            "intro": "O celular é pareado pelo aplicativo de desktop com um código QR, sem digitação, e instalado na tela inicial: o Android oferece a instalação e o iOS usa Compartilhar, depois Adicionar à Tela de Início. O acesso pelo celular está disponível hoje com uma conta gratuita.",
+            "title": "Pronto: o celular; planejado: um aplicativo nativo",
+            "intro": "O celular é pareado pelo aplicativo de desktop com um código QR, sem digitação, e instalado na tela inicial: o Android oferece a instalação e o iOS usa Compartilhar, depois Adicionar à Tela de Início. O pareamento faz parte do Pro. Entrar na conta pelo celular é grátis.",
             "bullets": {
-              "status": "Status: o pareamento do celular e o web app instalável estão disponíveis com uma conta gratuita.",
-              "dependsOnSync": "A native application in an app store remains planned and does not exist today. The paired, installable web app is what replaces the need for one."
+              "status": "Status: disponível. Entrar na conta pelo celular e o web app instalável são grátis. O pareamento por código faz parte do Pro.",
+              "dependsOnSync": "Um aplicativo nativo numa loja de aplicativos continua planejado e hoje não existe. O web app pareado e instalável é o que elimina a necessidade de um."
             }
           },
           "sync": {
-            "title": "Available: OpenLimiter Pro",
+            "title": "Disponível: OpenLimiter Pro",
             "intro": "O OpenLimiter Pro está disponível por $5 por mês ou $50 por ano, com os primeiros 30 dias gratuitos e sem cartão. Veja <pricing>preços</pricing> para saber o que cada linha realmente é.",
             "bullets": {
               "status": "Estado: disponível. A sincronização fica ligada a partir do momento em que você entra.",
@@ -2007,6 +1977,7 @@
     }
   },
   "signIn": {
+    "unavailable": "O login não está disponível aqui.",
     "title": "Entrar no OpenLimiter",
     "lead": "Veja cada barra no seu celular e libere o Pro.",
     "github": "Continuar com GitHub",
@@ -2015,19 +1986,27 @@
     "useEmail": "Usar email",
     "emailLabel": "Email",
     "emailPlaceholder": "voce@exemplo.com",
-    "send": "Receber um link de acesso por email",
+    "send": "Receber um email de acesso",
     "opening": "Abrindo {provider}.",
-    "sending": "Enviando o link.",
-    "sent": "Confira {email} e abra o link neste dispositivo.",
-    "failed": "Não foi possível iniciar esse acesso. Confira sua conexão e tente de novo.",
+    "sending": "Enviando o email.",
+    "sent": "Digite o código que enviamos para {email}.",
+    "codeLabel": "Código de 6 dígitos",
+    "codeSubmit": "Entrar",
+    "checking": "Conferindo o código.",
+    "linkFailed": "Este link não funciona aqui. Peça um novo email e digite o código onde você quer entrar.",
+    "sendAgain": "Enviar novo código",
+    "resent": "Um novo código está a caminho. Só o mais recente funciona.",
+    "otherEmail": "Usar outro endereço",
+    "codeWrong": "O código está errado ou perdeu a validade. Confira o email mais recente ou envie um novo código.",
+    "tooMany": "Muitas tentativas. Espere um pouco e tente de novo.",
+    "wait": "Você pode enviar um novo código em {seconds, plural, one {# segundo} other {# segundos}}.",
+    "failed": "Não funcionou. Confira sua conexão e tente de novo.",
     "emailFailed": "Não foi possível enviar o email de acesso agora. Continue com GitHub ou Google.",
-    "githubOff": "O acesso com GitHub ainda não está ativado. Use Google ou email.",
-    "googleOff": "O acesso com Google ainda não está ativado. Use GitHub ou email.",
+    "providerOff": "O acesso com {provider} ainda não está ativado. Escolha outra forma de entrar.",
     "emailOff": "O acesso por email ainda não está ativado. Use GitHub ou Google.",
     "noAccount": "O aplicativo de desktop não precisa de conta. Cada meter roda localmente, de graça.",
     "getDesktop": "Baixar o aplicativo de desktop",
     "microsoft": "Continuar com Microsoft",
-    "azureOff": "O acesso com Microsoft ainda não está ativado. Use GitHub, Google ou email.",
     "keepSignedIn": "Manter conectado",
     "keepSignedInFailed": "Este navegador recusou mover a sessão, então o interruptor ficou como estava."
   },
@@ -2053,13 +2032,13 @@
     },
     "actionError": {
       "title": "Essa solicitação não foi concluída",
-      "body": "O serviço hospedado recusou. Nada foi cobrado e nada foi alterado. Tente de novo em instantes."
+      "body": "A página da Stripe não abriu. Nada foi cobrado. Tente de novo em instantes."
     },
     "plan": {
       "none": {
         "chip": "ainda sem plano",
         "title": "Seu plano ainda está sendo preparado",
-        "body": "You have not started a trial yet. Thirty days of every Pro service are one button away, and no card is asked for."
+        "body": "Você ainda não iniciou o teste. Experimente o Pro por 30 dias sem cartão."
       },
       "trial": {
         "chip": "teste",
@@ -2105,6 +2084,8 @@
       "empty": "Nenhum dispositivo tem concessão ainda. Entre no aplicativo de desktop, ou pareie um celular a partir dele.",
       "current": "este",
       "revoke": "Revogar",
+      "revokeKept": "{device} ainda está conectado. Tente de novo.",
+      "revokeUnknown": "Não conseguimos confirmar se {device} foi desconectado. Confira sua conexão, recarregue esta página e veja a lista.",
       "lastSeen": "Visto por último em {date}",
       "neverSeen": "Ainda não visto"
     },
@@ -2156,11 +2137,186 @@
       "ember": "o tema Ember"
     }
   },
+  "usageHistory": {
+    "title": "Histórico",
+    "lead": "Cada barra é a maior porcentagem daquele dia.",
+    "range": "Dias exibidos",
+    "days": "{count} dias",
+    "loading": "Carregando seu histórico",
+    "empty": "Nenhuma leitura nestes dias.",
+    "firstReadings": "Ainda não há leituras. As primeiras chegam na próxima sincronização.",
+    "since": "Coletando desde {date}.",
+    "utc": "Os dias são contados em UTC.",
+    "chart": "{meter}: maior porcentagem de cada dia, últimos {count} dias",
+    "highest": "Máximo: {value} em {day}.",
+    "table": "Mostrar como tabela",
+    "day": "Dia",
+    "value": "Máximo",
+    "full": "Neste ritmo, enche antes de reiniciar: {day}, {time}.",
+    "lasts": "Neste ritmo, dura até reiniciar.",
+    "plan": "Noventa dias de histórico, com uma previsão, fazem parte do Pro.",
+    "signIn": "Entre de novo para ver seu histórico.",
+    "unavailable": "Seu histórico não carregou. Verifique sua conexão e tente de novo."
+  },
+  "accountData": {
+    "title": "Seus dados",
+    "pending": "Esta conta está sendo apagada agora. Isso termina em até vinte e quatro horas.",
+    "email": "Para uma cópia dos seus dados ou para apagar a sua conta, você pode escrever para <mail>{address}</mail> usando o email da sua conta.",
+    "copy": {
+      "title": "Uma cópia dos seus dados",
+      "body": "Um arquivo JSON com tudo o que o serviço hospedado guarda sobre esta conta. Ele é criado neste navegador e não guardamos nenhuma cópia. Chaves de provedor, segredos de acesso e endereços de push ficam de fora.",
+      "start": "Baixar meus dados",
+      "step": "Etapa {step} de {total}: {section}",
+      "rows": "{count, plural, one {# linha} other {# linhas}} até agora",
+      "ready": "Seu arquivo está pronto. Se o navegador não salvou, use este link: <file>{name}</file>",
+      "failed": "Não foi possível terminar a cópia, então nenhum arquivo foi salvo. Tente de novo em instantes.",
+      "off": "O download está desligado no momento. Tente mais tarde ou peça a cópia por email.",
+      "limited": "Deixe esta página aberta. O download vai continuar às {time}.",
+      "signedOut": "O serviço não aceitou este acesso, então nenhum arquivo foi salvo. Saia, entre de novo e tente outra vez."
+    },
+    "sections": {
+      "account": "Conta",
+      "plan": "Plano",
+      "billing": "Cobrança",
+      "devices": "Dispositivos",
+      "current": "Leituras atuais",
+      "history": "Histórico",
+      "spend": "Gasto de API",
+      "activity": "Atividade",
+      "alerts": "Alertas",
+      "consents": "Consentimentos"
+    },
+    "tables": {
+      "title": "Os mesmos dados em tabelas",
+      "rows": "{count, plural, one {# linha} other {# linhas}}",
+      "empty": "Não há nada guardado aqui.",
+      "first": "As primeiras {shown} de {count, number} linhas. O arquivo tem todas."
+    },
+    "remove": {
+      "title": "Apagar a sua conta",
+      "body": "Isso encerra a conta e apaga o que o serviço hospedado guarda sobre ela. Antes você vê o que vai acontecer.",
+      "start": "Apagar minha conta",
+      "subscription": "Sua assinatura termina agora. O reembolso não é automático. <refund>Como funcionam os reembolsos</refund>",
+      "devices": "Todos os dispositivos e celulares são desconectados.",
+      "data": "Os dados hospedados são apagados em até vinte e quatro horas.",
+      "local": "O que está no seu próprio computador fica.",
+      "final": "Não dá para desfazer.",
+      "copyFirst": "Quer uma cópia antes?",
+      "again": "Seu último acesso foi há mais de quinze minutos. Entre de novo com esta conta para continuar.",
+      "signIn": "Entrar de novo",
+      "cancel": "Cancelar",
+      "close": "Fechar",
+      "failed": "Sua conta não foi apagada. Tente de novo em instantes.",
+      "unconfirmed": "O serviço não respondeu. Talvez a sua conta já tenha sido apagada. Recarregue esta página em um minuto para conferir.",
+      "unreachable": "O serviço hospedado não respondeu, então nada pode ser apagado agora.",
+      "hold": "Esta conta não pode ser apagada automaticamente. Escreva para <mail>{address}</mail> e uma pessoa cuida disso."
+    },
+    "removed": {
+      "clearBrowser": "Limpe os dados deste site nas configurações do navegador para remover o que restou aqui.",
+      "deleted": {
+        "title": "Sua conta foi apagada",
+        "body": "Todos os dispositivos foram desconectados. Seus arquivos neste computador continuam como estavam."
+      },
+      "in_progress": {
+        "title": "Sua conta está sendo apagada",
+        "body": "Ela está sendo apagada agora e isso termina em até vinte e quatro horas. Você pode fechar esta página. O que está no seu próprio computador fica."
+      }
+    }
+  },
   "hub": {
+    "meta": {
+      "title": "Painel de cotas",
+      "description": "Veja o uso e os limites restantes das suas ferramentas de IA."
+    },
+    "controls": {
+      "label": "Controles do aplicativo",
+      "sync": "Sincronizar",
+      "refresh": "Ler os dados sincronizados de novo.",
+      "signedIn": "Sessão ativa",
+      "reading": "Lendo dados.",
+      "ready": "Tudo pronto.",
+      "demo": "Demonstração",
+      "sample": "Apenas dados de exemplo.",
+      "exit": "Sair da demonstração"
+    },
+    "device": {
+      "help": "Como funciona o pareamento",
+      "money": "Gastos e saldo",
+      "moneyDetail": "Valores da sua conta, separados dos percentuais de uso.",
+      "empty": "Nenhum dado sincronizado"
+    },
+    "directory": {
+      "title": "Disponíveis agora",
+      "note": "Sua conta só é confirmada após uma leitura real.",
+      "preview": "Ver todos os medidores",
+      "automatic": "Automático",
+      "key": "Chave",
+      "manual": "Manual",
+      "hint": {
+        "automatic": "Detecção local",
+        "key": "Chave protegida",
+        "manual": "Inserir uso"
+      },
+      "desktop": "Só no computador",
+      "missing": "Não encontrado",
+      "connect": "Conectar",
+      "scan": "Buscar de novo"
+    },
+    "meters": {
+      "grok": "Uso semanal em todos os produtos Grok",
+      "FIVE_HOUR": "Sessão de 5 horas",
+      "SESSION": "Sessão",
+      "PRIMARY": "Período principal",
+      "SECONDARY": "Período secundário",
+      "HOURLY": "Por hora",
+      "FIVE_MINUTE": "Período de 5 minutos",
+      "DAILY": "Diário",
+      "WEEKLY": "Semanal",
+      "MONTHLY": "Mensal",
+      "ON_DEMAND_MONTHLY": "Uso mensal sob demanda",
+      "available": "Saldo disponível",
+      "cash": "Saldo em dinheiro",
+      "voucher": "Saldo em cupons",
+      "noCeiling": "Sem limite de gastos",
+      "HARD_LIMIT": "Limite máximo",
+      "soon": "menos de 1 min",
+      "spent": "{value} créditos gastos",
+      "free": "{value} livres"
+    },
     "accountFallback": "Conta {count}",
+    "loadAgain": "Esta página precisa ser carregada de novo.",
     "syncFailed": {
+      "signIn": "Entre de novo para atualizar suas barras.",
       "line": "A última leitura das suas barras falhou. O OpenLimiter tenta de novo a cada minuto.",
       "retry": "Tentar de novo"
+    },
+    "alerts": {
+      "open": "Abrir alertas",
+      "title": "Alertas",
+      "phone": "Alertas neste celular",
+      "email": "Alertas por email",
+      "detail": "Emails detalhados",
+      "detailNote": "Inclui a porcentagem exata e o modelo nos emails de alerta.",
+      "digest": "Resumo diário",
+      "from": "Silenciar das",
+      "until": "Até",
+      "zone": "Horários em {zone}.",
+      "thresholds": "Receba alertas em {levels} e quando um limite reiniciar.",
+      "watched": "{count, plural, one {# limite na tela} other {# limites na tela}}",
+      "private": "A tela bloqueada mostra a ferramenta e o nível, nunca o número exato.",
+      "deviceLimit": "Esta conta já tem cinco dispositivos. Remova um primeiro.",
+      "install": "No iPhone, abra o app pela Tela de Início para receber alertas.",
+      "denied": "Permita notificações nos ajustes do navegador ou do celular.",
+      "unsupported": "Este navegador não pode receber alertas agora.",
+      "pro": "Ver Pro",
+      "signIn": "Entre de novo para gerenciar os alertas.",
+      "loading": "Carregando alertas…",
+      "unavailable": "Os alertas estão indisponíveis agora.",
+      "saving": "Salvando…",
+      "saved": "Salvo.",
+      "saveFailed": "Não foi possível salvar. Tente de novo.",
+      "pushFailed": "Os alertas estão desligados. Tente pelo sino mais tarde.",
+      "done": "Concluir"
     },
     "alertsGate": {
       "pro": "Alertas por push no celular e por email fazem parte do Pro. Os alertas do desktop são gratuitos."
@@ -2191,12 +2347,29 @@
     "opencodeFiveHour": "Limite de 5 horas",
     "opencodeWeekly": "Limite semanal",
     "opencodeMonthly": "Limite mensal",
+    "hermesDaily": "Limite diário",
+    "hermesWeekly": "Limite semanal",
+    "hermesMonthly": "Limite mensal",
+    "hermesTopTier": "Limite do nível superior",
+    "hermesBalance": "Créditos comprados",
+    "commandcodeFiveHour": "Limite de 5 horas",
+    "commandcodeWeekly": "Limite semanal",
+    "commandcodeBalance": "Créditos restantes",
+    "copilotPremium": "Solicitações premium",
+    "copilotChat": "Limite de chat",
+    "copilotCompletions": "Sugestões de código",
+    "ampFree": "Cota do Amp Free",
+    "ampTier": "Plano pago",
+    "ampBalance": "Créditos",
+    "kiroMonthly": "Créditos mensais",
+    "crushBalance": "Saldo",
     "noKeyCap": "Sem limite na chave",
     "keyNoSpendingCap": "Esta chave não tem limite de gastos",
     "unavailableScope": "Indisponível",
     "managementKeyRequired": "Uma chave de gerenciamento é necessária",
     "unlimitedCredits": "Créditos ilimitados",
     "creditBalanceLimitNotReported": "Nenhum limite de saldo de créditos foi informado",
+    "localCredits": "Créditos sem moeda ficam neste dispositivo.",
     "creditsBalance": "{value} créditos",
     "accountBalanceDetail": "{purchased} comprados, {used} usados",
     "balance": "Saldo",
@@ -2229,11 +2402,20 @@
       "sync": "Sincronizar porcentagens de uso",
       "theme": "Tema",
       "settings": "Configurações",
+      "history": "Histórico",
       "phone": "Abrir no celular",
       "install": "Instalar aplicativo",
       "installed": "Instalado",
       "reinstall": "Instalou o OpenLimiter antes da versão 2.1? Remova o ícone antigo e instale novamente.",
       "updates": "Verificar atualizações",
+      "update": {
+        "checking": "Verificando atualizações.",
+        "current": "Você tem a versão mais nova.",
+        "found": "Há uma versão nova.",
+        "load": "Carregar a versão nova",
+        "unknown": "Não foi possível verificar aqui. Recarregue a página para ter a versão mais nova."
+      },
+      "account": "Conta",
       "about": "Sobre o OpenLimiter",
       "logout": "Sair"
     },
@@ -2290,6 +2472,7 @@
     "onboarding": {
       "label": "Configurando sua conta",
       "progress": "Passo {step} de {total}",
+      "notSaved": "Não conseguimos salvar na sua conta que esta configuração terminou. Vamos tentar de novo na próxima vez que você abrir o OpenLimiter.",
       "profile": {
         "title": "Crie sua conta",
         "lead": "Suas barras são grátis mesmo sem conta. Uma conta é o que sincroniza elas entre seus dispositivos.",
@@ -2297,7 +2480,8 @@
         "email": "Email",
         "emailFrom": "Da sua conta {provider}",
         "continue": "Continuar",
-        "later": "Depois"
+        "later": "Depois",
+        "failed": "Seu nome não foi salvo. Confira sua conexão e tente de novo."
       },
       "connect": {
         "continue": "Continuar",
@@ -2312,7 +2496,7 @@
     "trial": {
       "start": "Começar o Pro grátis por 30 dias",
       "header": {
-        "signIn": "Entre para começar seu teste gratuito do Pro por 30 dias",
+        "signIn": "Entre grátis. Se quiser, teste o Pro por 30 dias.",
         "start": "Testar Pro",
         "working": "Iniciando",
         "complete": "Pro ativo",
@@ -2324,42 +2508,28 @@
       "free": "Nenhum cartão de crédito é necessário",
       "label": "Comece seu teste grátis",
       "title": "Começar o Pro grátis por 30 dias",
-      "lead": "Um botão inicia o Pro com o perfil recomendado completo.",
-      "profile": "O perfil completo do Pro inclui histórico, alertas por push no celular e por email em 60, 80 e 90 por cento e no reinício, contas extras e medição de gasto de API na nuvem.",
-      "progress": "Passo {step} de {total}",
-      "back": "Voltar",
-      "cancel": "Agora não",
-      "alerts": {
-        "title": "Ative seus alertas",
-        "lead": "Cada janela avisa antes de acabar.",
-        "threshold": "Em {percent} por cento",
-        "reset": "Quando uma janela reinicia",
-        "continue": "Continuar"
-      },
+      "lead": "Um botão ativa o Pro. Os alertas continuam sendo escolha sua, no sino.",
+      "profile": "O Pro acrescenta histórico, alertas por push e por email em 60, 80 e 90 por cento e no reinício, contas extras e medição de gasto de API na nuvem.",
       "push": {
-        "title": "Notificações neste navegador",
-        "lead": "Uma linha na sua tela no momento em que uma janela muda. Uma notificação nunca carrega detalhes de uso, então uma tela bloqueada nunca mostra nenhum.",
         "optional": "Opcional: permita notificações push do navegador quando uma janela mudar. Recusar não bloqueia o Pro.",
-        "ask": "Permitir notificações",
         "granted": "As notificações estão ativas neste navegador.",
         "denied": "As notificações estão desativadas neste navegador. Tudo o resto funciona, e você pode ativar depois.",
         "unsupported": "Este navegador não aceita notificações. Tudo o resto funciona.",
-        "start": "Começar meu teste",
         "working": "Iniciando"
       },
       "done": {
-        "title": "O Pro foi ativado",
-        "ends": "Seu teste termina em {date}.",
-        "endsUnknown": "Seu teste dura 30 dias.",
-      "lead": "O histórico, os alertas por push no celular e por email em 60, 80 e 90 por cento e no reinício, as contas extras e a medição de gasto de API na nuvem foram ativados.",
-        "bars": "Ver minhas barras"
+        "title": "Seu teste começou",
+        "emailOn": "Os alertas por email estão ativos.",
+        "emailOff": "Os alertas por email estão desligados. Você pode ligar no sino.",
+        "emailUnknown": "Não conseguimos verificar seus alertas por email. Abra o sino para ver."
       },
       "error": {
         "alreadyUsed": "Esta conta já usou o teste grátis.",
         "switchedOff": "Os testes grátis não estão disponíveis agora. Tente de novo daqui a pouco.",
         "unauthenticated": "Entre de novo para começar seu teste.",
         "rateLimited": "Muitas tentativas. Tente de novo em instantes.",
-        "unavailable": "Isso não foi concluído. Nada foi cobrado e nada mudou.",
+        "unavailable": "Seu teste não começou. Nada foi cobrado. Tente de novo.",
+        "unconfirmed": "Não conseguimos confirmar se seu teste começou. Nada foi cobrado. Você pode tentar de novo sem risco.",
         "retry": "Tentar de novo"
       }
     },
@@ -2394,15 +2564,15 @@
       "prices": {
         "working": "Abrindo o checkout"
       },
-      "error": "Isso não foi concluído. Nada foi cobrado e nada mudou."
+      "error": "O checkout não abriu. Nada foi cobrado. Tente de novo."
     },
     "phone": {
       "button": "Abrir no seu celular",
-      "line": "Escaneie para abrir o OpenLimiter no celular e entrar na sua conta. Para parear sem entrar, escolha Pair your phone no aplicativo de desktop.",
+      "line": "Escaneie para entrar grátis. Com o Pro, gere um código de pareamento no computador.",
       "download": "Baixar o aplicativo de desktop",
       "qrAlt": "Código QR que leva ao aplicativo web do OpenLimiter"
     },
-    "phonePairHint": "Pareie com o aplicativo para desktop e veja suas barras sem entrar na conta",
+    "phonePairHint": "Escanear ou digitar um código (Pro)",
     "phoneInstall": {
       "add": "Adicionar à tela de início",
       "androidMenu": "Toque em ⋮ e depois em Adicionar à tela inicial",
@@ -2434,7 +2604,8 @@
       "installed": "Na sua Tela de Início",
       "version": "Versão",
       "unpair": "Desparear este celular",
-      "unpairing": "Despareando"
+      "unpairing": "Despareando",
+      "slotKept": "Este celular não mostra mais a sua conta. Não conseguimos confirmar que a vaga dele foi liberada, então ele ainda pode contar como um dos seus dispositivos. Remova este celular no computador ou na página do Pro."
     },
     "pairPage": {
       "retry": "Atualizar leituras",
@@ -2453,21 +2624,21 @@
       },
       "revoked": {
         "title": "Este celular foi desemparelhado",
-        "body": "Pareie de novo pelo aplicativo de desktop: abra o OpenLimiter no computador, escolha Pair your phone e escaneie o código novo."
+        "body": "No computador, abra o OpenLimiter e gere um novo código de pareamento. Escaneie o código neste celular."
       },
       "offline": {
         "title": "O serviço não respondeu",
-        "body": "Nada mudou no pareamento. Este celular vai tentar de novo sozinho.",
+        "body": "Este celular vai tentar de novo sozinho.",
         "staleMark": "Desatualizado"
       },
       "setup": {
         "reading": {
           "title": "Lendo o código",
-          "body": "Um momento. Nada foi enviado ainda."
+          "body": "Um momento. O código está sendo verificado."
         },
         "noCode": {
-          "title": "Pareie este celular pelo aplicativo de desktop",
-          "body": "O aplicativo de desktop gera um código de pareamento que dura dois minutos. Abra o OpenLimiter no computador, escolha Pair your phone e escaneie o código exibido."
+          "title": "Pareie este celular com o Pro",
+          "body": "Abra o OpenLimiter no computador. Na opção de parear o celular, peça para exibir o código."
         },
         "waiting": {
           "title": "Aguardando aprovação",
@@ -2486,7 +2657,7 @@
         },
         "error": {
           "title": "Não foi possível concluir o pareamento",
-          "body": "O serviço não respondeu, então nada foi pareado e nada mudou. Gere um código novo no desktop e escaneie de novo."
+          "body": "O serviço não respondeu, então não conseguimos confirmar o pareamento. Se este celular já aparece no seu computador, remova ele lá. Depois mostre um novo código e escaneie."
         }
       },
       "codeEntry": {
@@ -2494,7 +2665,11 @@
         "pair": "Parear"
       },
       "pairedAs": "Pareado como {label}",
-      "openDashboard": "Abrir o painel"
+      "openDashboard": "Prefiro entrar grátis",
+      "lastAsked": "Última consulta às {time}",
+      "refreshing": "Atualizando…",
+      "justNow": "Agora mesmo",
+      "oneMinute": "Observado há 1 minuto"
     },
     "cli": {
       "terminalTitle": "Terminal",
@@ -2508,24 +2683,26 @@
     "cliPage": {
       "title": "Entrar em um terminal",
       "lead": "Digite o código de oito caracteres mostrado no seu terminal.",
-      "access": "Ao aprovar, você permite que este terminal envie dados de uso e gastos com APIs à sua conta até você executar openlimiter logout nele.",
+      "compare": "É este o código que aparece no seu terminal?",
+      "requested": "Solicitado {age}",
+      "access": "Ao aprovar, você permite que este terminal envie dados de uso e gastos com APIs para esta conta. Para parar, execute openlimiter logout nesse terminal.",
       "codeLabel": "Código do terminal",
       "codePlaceholder": "ABCDEFGH",
-      "deviceLabel": "Terminal: {label}",
+      "deviceLabel": "Seu terminal: {label}",
       "validationInvalidChars": "O código só pode usar números e letras do alfabeto de código do terminal.",
       "validationLength": "O código precisa ter oito caracteres.",
       "approve": "Aprovar",
       "deny": "Negar",
       "approving": "Aprovando",
       "denying": "Negando",
-      "successTitle": "Terminal conectado",
-      "successBody": "Seu terminal está conectado, volte para ele",
+      "successTitle": "Aprovado",
+      "successBody": "Volte ao terminal para concluir.",
       "deniedTitle": "Acesso negado",
       "deniedBody": "O acesso do terminal foi recusado.",
       "errorUnknownCode": "Esse código não foi reconhecido. Confira o código no seu terminal e tente de novo.",
       "errorExpired": "Esse código expirou. Rode o comando de acesso no seu terminal para receber um código novo.",
       "errorAlreadyUsed": "Esse código já foi usado. Rode o comando de acesso no seu terminal para receber um código novo.",
-      "errorDeviceCap": "Limite de dispositivos atingido. Remova um dispositivo nas configurações da conta ou faça upgrade do seu plano.",
+      "errorDeviceCap": "Esta conta já tem cinco dispositivos, o máximo em qualquer plano. Remova um na página do Pro e tente de novo.",
       "errorGeneric": "O serviço não respondeu. Confira sua conexão e tente de novo.",
       "tryAgain": "Tentar outro código",
       "openDashboard": "Abrir o painel",
@@ -2546,7 +2723,9 @@
         "body": "Comece um teste grátis para medir gastos pela nuvem, sem cartão por trinta dias."
       },
       "disabled": "Isso está desativado agora. Tente de novo mais tarde.",
+      "providerUnavailable": "O provedor não respondeu, então esta chave não foi adicionada. Tente de novo daqui a pouco.",
       "unavailable": "O serviço não respondeu. Tente de novo.",
+      "unconfirmed": "Não conseguimos confirmar se a chave foi guardada. Procure por ela na Configuração antes de adicionar de novo.",
       "empty": "Nenhuma chave é medida pela nuvem ainda.",
       "pollNow": "Consultar agora",
       "polling": "Consultando",
@@ -2580,7 +2759,8 @@
         "body": "Entre com o login do próprio OpenRouter. A chave que ele emite é guardada criptografada e nunca é mostrada de novo.",
         "connect": "Conectar",
         "connecting": "Conectando",
-        "error": "O OpenRouter não respondeu. Tente de novo."
+        "error": "O OpenRouter não respondeu. Tente de novo.",
+        "storage": "Este navegador não consegue guardar o que o login precisa, então o OpenRouter não foi aberto. Saia da navegação privada ou libere espaço e tente de novo."
       },
       "callback": {
         "authTitle": "Entre para continuar",
@@ -2590,6 +2770,7 @@
         "successTitle": "OpenRouter conectado",
         "successBody": "A chave está guardada criptografada. O gasto passa a ser lido pela nuvem a partir de agora.",
         "errorTitle": "Não foi possível conectar o OpenRouter",
+        "unconfirmedTitle": "O OpenRouter pode estar conectado",
         "errorBody": "Nada foi guardado. Tente conectar de novo pela Configuração.",
         "openDashboard": "Abrir o painel"
       }

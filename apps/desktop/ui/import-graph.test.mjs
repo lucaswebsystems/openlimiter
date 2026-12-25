@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -8,10 +8,23 @@ import { checkImportGraph } from "../scripts/import-graph.mjs";
 import { moduleReferences, rewriteJsonImports } from "../scripts/ui-modules.mjs";
 
 const dist = fileURLToPath(new URL("./dist/", import.meta.url));
-for (const entry of ["index.html", "tray.html", "edge-tab.html", "edge-panel.html"]) {
+test("every shipped script is reachable from a window page", () => {
+  const reached = checkImportGraph(dist);
+  const unused = readdirSync(dist, { recursive: true })
+    .filter((file) => file.endsWith(".js") && !reached.has(path.join(dist, file)));
+  assert.deepEqual(unused, []);
+});
+
+for (const entry of ["index.html", "edge-tab.html", "edge-panel.html"]) {
   test(`built ${entry} imports only existing JavaScript`, () => {
     const files = checkImportGraph(dist, [entry]);
     assert.ok(files.size > 3);
+    /* Named in the page, so the browser fetches them together and not one level after another. */
+    const page = readFileSync(path.join(dist, entry), "utf8");
+    for (const file of files) {
+      const name = path.relative(dist, file).split(path.sep).join("/");
+      if (name !== entry && !name.includes(".inline-")) assert.ok(page.includes(`<link rel="modulepreload" href="./${name}" />`), name);
+    }
     if (entry === "index.html") {
       for (const file of ["whats-new-data.js", "whats-new.en.json.js", "provider_specs/provider-specs.json.js", "agents.en.json.js"]) {
         assert.ok(files.has(path.join(dist, file)), `${file} must be reachable`);

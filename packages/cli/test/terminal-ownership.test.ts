@@ -1,10 +1,10 @@
 import "./fixtures/launcher.js";
-import { chmod, mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, readFile, readdir, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { prepareStateDirectory, writeFileAtomically } from "@openlimiter/core";
-import { installHost, uninstallHost, type TerminalHostContext } from "../src/terminal.js";
+import { installHost, repairWindowsCommand, uninstallHost, type TerminalHostContext } from "../src/terminal.js";
 import { driftedOriginal } from "../src/terminal-backup.js";
 import { editToml, tomlValue } from "../src/terminal-toml.js";
 
@@ -176,30 +176,6 @@ it("retries after ENOSPC between backup and settings writes", async () => {
   expect(await readFile(file, "utf8")).toBe(original);
 });
 
-it("installs dotted Codex settings at the root before features", async () => {
-  const file = path.join(home, ".codex", "config.toml");
-  await mkdir(path.dirname(file));
-  const original = "tui.notifications = true\n[features]\nshell_tool = true\n";
-  await writeFile(file, original);
-  expect((await installHost("codex", ctx)).ok).toBe(true);
-  const installed = await readFile(file, "utf8");
-  expect(tomlValue(installed, ["tui", "status_line"])).toContain("weekly-limit");
-  expect(tomlValue(installed, ["features", "tui", "status_line"])).toBeUndefined();
-  expect((await uninstallHost("codex", ctx)).ok).toBe(true);
-  expect(await readFile(file, "utf8")).toBe(original);
-});
-
-it("rolls back the written Codex file when its status line is misplaced", async () => {
-  const file = path.join(home, ".codex", "config.toml");
-  await mkdir(path.dirname(file));
-  const original = "[features]\nshell_tool = true\n";
-  await writeFile(file, original);
-  vi.mocked(editToml).mockReturnValueOnce(original + "# openlimiter managed\ntui.status_line = []\n");
-  expect((await installHost("codex", ctx)).ok).toBe(false);
-  expect(await readFile(file, "utf8")).toBe(original);
-  expect((await installHost("codex", ctx)).ok).toBe(true);
-});
-
 it("a full disk during an upgrade leaves the backup true to the file", async () => {
   const file = path.join(home, ".claude", "settings.json");
   await mkdir(path.dirname(file));
@@ -224,4 +200,78 @@ it("a full disk during an upgrade leaves the backup true to the file", async () 
   expect((await installHost("claude", moved)).ok).toBe(true);
   expect((await uninstallHost("claude", moved)).ok).toBe(true);
   expect(await readFile(file, "utf8")).toBe(original);
+});
+
+it.each([null, "C:\\SHORT~1"])("asks for a short name before touching a percent path, answer %s", async short => {
+  const root = path.join(home, "100%");
+  await mkdir(root);
+  const windowsShortPath = vi.fn(async () => short);
+  const result = await installHost("claude", { ...ctx, homeDirectory: root, windowsShortPath });
+  expect(windowsShortPath).toHaveBeenCalledWith(root);
+  if (short === null) {
+    expect(result).toMatchObject({ ok: false, message: expect.stringMatching(/percent sign/) });
+    expect(await readdir(root)).toEqual([]);
+  } else {
+    expect(result.ok).toBe(true);
+    expect(JSON.parse(await readFile(path.join(root, ".claude", "settings.json"), "utf8")).statusLine.command).toContain("C:/SHORT~1/");
+  }
+});
+
+it.runIf(process.platform === "win32").each([false, true])("installs Claude fallback in the same shell with Git Bash %s", async bash => {
+  const file = path.join(home, ".claude", "settings.json");
+  const shell = path.join(home, "custom", "bash.exe");
+  await mkdir(path.dirname(file));
+  if (bash) {
+    await mkdir(path.dirname(shell));
+    await writeFile(shell, "fixture");
+  }
+  const command = bash ? "[[ -n $BASH_VERSION ]] && cat" : "Write-Output hello";
+  await writeFile(file, JSON.stringify({ statusLine: { type: "command", command } }));
+  const environment = { ProgramFiles: home, CLAUDE_CODE_GIT_BASH_PATH: shell };
+  expect((await installHost("claude", { ...ctx, environment, wrap: true })).ok).toBe(true);
+  const saved = JSON.parse(await readFile(file, "utf8")).statusLine.command;
+  const script = await readFile(saved.split(" statusline ")[0].replace(/\.cmd$/, ".ps1"), "utf8");
+  expect(script).toContain(bash ? shell : "powershell.exe");
+  expect(script).toContain(bash ? '-c "[[ -n $BASH_VERSION ]] && cat"' :
+    "-NoProfile -NonInteractive -EncodedCommand " + Buffer.from(command, "utf16le").toString("base64"));
+});
+
+it("renews the earlier bare Windows batch command and keeps wrapping", async () => {
+  const file = path.join(home, ".claude", "settings.json");
+  await mkdir(path.dirname(file));
+  const original = JSON.stringify({ statusLine: "Write-Output hello" });
+  const wrap = Buffer.from("Write-Output hello").toString("base64url");
+  const command = `C:/old/openlimiter.cmd statusline --host claude --wrap ${wrap}`;
+  const installed = JSON.stringify({ "openlimiter managed": true, statusLine: { type: "command", command } });
+  await writeFile(file, installed);
+  await writeFile(file + ".openlimiter-backup.json", JSON.stringify({ version: 1, original, installed }));
+  expect(await repairWindowsCommand("claude", ctx)).toMatchObject({ ok: true });
+  const updated = JSON.parse(await readFile(file, "utf8")).statusLine.command;
+  expect(updated).not.toBe(command);
+  expect(updated).toContain(`openlimiter.cmd statusline --host claude --wrap ${wrap}`);
+  expect(await repairWindowsCommand("claude", ctx)).toBeNull();
+});
+
+it("installs dotted Codex settings at the root before features", async () => {
+  const file = path.join(home, ".codex", "config.toml");
+  await mkdir(path.dirname(file));
+  const original = "tui.notifications = true\n[features]\nshell_tool = true\n";
+  await writeFile(file, original);
+  expect((await installHost("codex", ctx)).ok).toBe(true);
+  const installed = await readFile(file, "utf8");
+  expect(tomlValue(installed, ["tui", "status_line"])).toContain("weekly-limit");
+  expect(tomlValue(installed, ["features", "tui", "status_line"])).toBeUndefined();
+  expect((await uninstallHost("codex", ctx)).ok).toBe(true);
+  expect(await readFile(file, "utf8")).toBe(original);
+});
+
+it("rolls back the written Codex file when its status line is misplaced", async () => {
+  const file = path.join(home, ".codex", "config.toml");
+  await mkdir(path.dirname(file));
+  const original = "[features]\nshell_tool = true\n";
+  await writeFile(file, original);
+  vi.mocked(editToml).mockReturnValueOnce(original + "# openlimiter managed\ntui.status_line = []\n");
+  expect((await installHost("codex", ctx)).ok).toBe(false);
+  expect(await readFile(file, "utf8")).toBe(original);
+  expect((await installHost("codex", ctx)).ok).toBe(true);
 });

@@ -272,7 +272,7 @@ export interface SmokeDependencies {
 export async function collectSmoke(
   dependencies: SmokeDependencies
 ): Promise<readonly SmokeProvider[]> {
-  const cached = await readSnapshotCache(dependencies.stateDirectory);
+  const cached = await readSnapshotCache(dependencies.stateDirectory, undefined, [], Date.parse(dependencies.now));
   const cachedRows = cached.ok ? cached.snapshots : [];
   const entries: SmokeProvider[] = [];
   for (const connector of connectors) {

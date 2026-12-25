@@ -1,6 +1,6 @@
 import { act, type ReactElement } from "react";
 import { createRoot } from "react-dom/client";
-import { expect } from "vitest";
+import { expect, vi } from "vitest";
 import messages from "../messages/en.json";
 
 /**
@@ -50,6 +50,7 @@ export interface Mounted {
 export async function flush(times = 2): Promise<void> {
   for (let index = 0; index < times; index += 1) {
     await act(async () => {
+      await vi.dynamicImportSettled();
       await Promise.resolve();
     });
   }

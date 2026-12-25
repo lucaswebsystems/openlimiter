@@ -1,7 +1,9 @@
 "use client";
 
-import type { SupabaseClient } from "@supabase/supabase-js";
-import { useTranslations } from "next-intl";
+import { formatAmount } from "@/lib/device-snapshots";
+import type { SupabaseClient } from "@/lib/account-sdk";
+import { currentProSession } from "@/lib/pro";
+import { useLocale, useTranslations } from "next-intl";
 import { useCallback, useEffect, useState } from "react";
 import {
   buildOpenRouterAuthorization,
@@ -19,7 +21,7 @@ import {
 } from "@/lib/cloud-meter";
 import { Button, DollarRow, Panel, observationAgeMinutes } from "./pieces";
 import { ProviderMark } from "./marks";
-import { StartTrialButton } from "./trial";
+import { StartTrialButton, TrialOffer } from "./trial";
 
 /**
  * "Meter from the cloud", the Pro surface that reads spend with no device
@@ -33,9 +35,21 @@ import { StartTrialButton } from "./trial";
  * finishes, success or not.
  */
 
+/* OpenRouter has its own sign in below. xAI spend cannot be read yet and the
+   server refuses its key, so it is not offered; a key stored earlier still shows. */
 const CLOUD_KEY_PROVIDERS: readonly CloudMeterProvider[] = CLOUD_METER_PROVIDERS.filter(
-  (provider) => provider !== "openrouter",
+  (provider) => provider !== "openrouter" && provider !== "xai",
 );
+
+const FAILURE_MESSAGE_KEY: Record<CloudMeterFailure, string> = {
+  needsPro: "cloud.needsPro.title",
+  disabled: "cloud.disabled",
+  providerUnavailable: "cloud.providerUnavailable",
+  invalidKey: "cloud.form.error",
+  rateLimited: "trial.error.rateLimited",
+  unconfirmed: "cloud.unconfirmed",
+  unavailable: "cloud.unavailable",
+};
 
 /** The provider mark this panel already has artwork for. */
 const MARK_CODE: Record<CloudMeterProvider, string> = {
@@ -52,18 +66,15 @@ function CloudSpendRow({ row, now, failed, t }: {
   failed: boolean;
   t: ReturnType<typeof useTranslations>;
 }) {
+  const locale = useLocale();
   const age = observationAgeMinutes(row.observedAt, now);
   const stale = failed || row.lastStatus !== "ok" || row.amount === null || row.currency === null || age === null || age > 5;
   return (
     <DollarRow
       key={row.id}
       icon={<CloudGlyph className="h-3.5 w-3.5" />}
-      name={row.observedAt === null ? row.label : `${row.label} (${t("cloud.observed", { time: new Date(row.observedAt).toLocaleString() })})`}
-      amountText={
-        row.amount !== null && row.currency !== null
-          ? formatCloudAmount(row.amount, row.currency)
-          : t("cloud.status.pending")
-      }
+      name={row.observedAt === null ? row.label : `${row.label} (${t("cloud.observed", { time: new Date(row.observedAt).toLocaleString(locale) })})`}
+      amountText={formatAmount(row, locale) ?? t("cloud.status.pending")}
       stale={stale}
       freshLabel={t("cloud.fresh")}
       staleLabel={t("cloud.stale")}
@@ -129,20 +140,20 @@ function CloudKeyRow({
   t,
 }: {
   row: CloudMeterKey;
-  onPollNow: (id: string) => Promise<boolean>;
-  onDelete: (id: string) => Promise<boolean>;
+  onPollNow: (id: string) => Promise<CloudMeterFailure | null>;
+  onDelete: (id: string) => Promise<CloudMeterFailure | null>;
   t: ReturnType<typeof useTranslations>;
 }) {
   const [busy, setBusy] = useState<"poll" | "delete" | null>(null);
-  const [error, setError] = useState(false);
+  const [error, setError] = useState<CloudMeterFailure | null>(null);
   const operate = async (action: "poll" | "delete") => {
     if (busy !== null) return;
     setBusy(action);
-    setError(false);
+    setError(null);
     try {
-      setError(!await (action === "poll" ? onPollNow(row.id) : onDelete(row.id)));
+      setError(await (action === "poll" ? onPollNow(row.id) : onDelete(row.id)));
     } catch {
-      setError(true);
+      setError("unavailable");
     } finally {
       setBusy(null);
     }
@@ -159,8 +170,8 @@ function CloudKeyRow({
         </span>
       </div>
       <StatusChip status={row.lastStatus} t={t} />
-      <div>{error && <p role="alert">{t("cloud.unavailable")}</p>}</div>
-      <div className="flex items-center justify-end gap-2">
+      <div>{error && <p role="alert">{t(FAILURE_MESSAGE_KEY[error])}</p>}</div>
+      <div className="flex flex-wrap items-center justify-end gap-2">
         <Button
           tone="ghost"
           disabled={busy !== null}
@@ -184,10 +195,12 @@ function CloudKeyRow({
 
 function CloudKeyForm({
   client,
+  known,
   onAdded,
   t,
 }: {
   client: SupabaseClient;
+  known: readonly CloudMeterKey[];
   onAdded: (row: CloudMeterKey) => void;
   t: ReturnType<typeof useTranslations>;
 }) {
@@ -206,7 +219,7 @@ function CloudKeyForm({
     if (key.trim() === "" || label.trim() === "" || busy) return;
     setBusy(true);
     setError(null);
-    void storeCloudKey(client, { provider, label: label.trim(), key: key.trim() }).then((result) => {
+    void storeCloudKey(client, { provider, label: label.trim(), key: key.trim() }, known).then((result) => {
       setBusy(false);
       setKey("");
       if (result.ok) {
@@ -216,7 +229,7 @@ function CloudKeyForm({
       }
       setError(result.reason);
     });
-  }, [busy, client, key, label, onAdded, provider]);
+  }, [busy, client, key, known, label, onAdded, provider]);
 
   return (
     <form
@@ -268,13 +281,7 @@ function CloudKeyForm({
       <p className="text-xs leading-relaxed text-muted">{t("cloud.form.sentOnce")}</p>
       {error !== null && (
         <p role="alert" className="text-xs font-medium text-heading">
-          {error === "needsPro"
-            ? t("cloud.needsPro.body")
-            : error === "disabled"
-              ? t("cloud.disabled")
-              : error === "invalidKey"
-                ? t("cloud.form.error")
-                : t("cloud.unavailable")}
+          {t(FAILURE_MESSAGE_KEY[error])}
         </p>
       )}
       <Button
@@ -290,23 +297,32 @@ function CloudKeyForm({
 
 /* -------------------------------------------------------- Connect OpenRouter */
 
-function ConnectOpenRouter({ t }: { t: ReturnType<typeof useTranslations> }) {
+function ConnectOpenRouter({ client, t }: { client: SupabaseClient; t: ReturnType<typeof useTranslations> }) {
   const [busy, setBusy] = useState(false);
-  const [error, setError] = useState(false);
+  const [error, setError] = useState<"storage" | "error" | null>(null);
 
   const connect = useCallback(() => {
     setBusy(true);
-    setError(false);
-    void buildOpenRouterAuthorization()
-      .then(({ url, nonce, verifier }) => {
-        storeOpenRouterVerifier(nonce, verifier);
-        window.location.assign(url);
+    setError(null);
+    void Promise.all([currentProSession(client), buildOpenRouterAuthorization()])
+      .then(async ([session, { url, nonce, verifier }]) => {
+        if (!session || (await currentProSession(client))?.user.id !== session.user.id) {
+          setBusy(false);
+          setError("error");
+          return;
+        }
+        if (storeOpenRouterVerifier(nonce, verifier, session.user.id)) {
+          window.location.assign(url);
+          return;
+        }
+        setBusy(false);
+        setError("storage");
       })
       .catch(() => {
         setBusy(false);
-        setError(true);
+        setError("error");
       });
-  }, []);
+  }, [client]);
 
   return (
     <div className="mt-4 flex items-center justify-between gap-4 border-t border-hairline pt-4">
@@ -315,11 +331,11 @@ function ConnectOpenRouter({ t }: { t: ReturnType<typeof useTranslations> }) {
         <p className="text-xs leading-relaxed text-muted">{t("cloud.openRouter.body")}</p>
         {error && (
           <p role="alert" className="mt-1 text-xs font-medium text-heading">
-            {t("cloud.openRouter.error")}
+            {t(`cloud.openRouter.${error}`)}
           </p>
         )}
       </div>
-      <Button tone="ghost" onClick={connect} disabled={busy}>
+      <Button tone="ghost" className="flex-none" onClick={connect} disabled={busy}>
         {busy ? t("cloud.openRouter.connecting") : t("cloud.openRouter.connect")}
       </Button>
     </div>
@@ -363,8 +379,10 @@ export function CloudMeterPanel({
 
       {state.kind === "failed" && state.reason === "needsPro" && (
         <div className="space-y-3">
-          <p className="text-sm text-muted">{t("cloud.needsPro.body")}</p>
-          <StartTrialButton onStart={onStartTrial} />
+          <TrialOffer client={client}>
+            <p className="text-sm text-muted">{t("cloud.needsPro.body")}</p>
+            <StartTrialButton onStart={onStartTrial} />
+          </TrialOffer>
         </div>
       )}
 
@@ -372,9 +390,9 @@ export function CloudMeterPanel({
         <p className="text-sm text-muted">{t("cloud.disabled")}</p>
       )}
 
-      {state.kind === "failed" && state.reason === "unavailable" && (
+      {state.kind === "failed" && state.reason !== "needsPro" && state.reason !== "disabled" && (
         <div className="space-y-3">
-          <p className="text-sm text-muted">{t("cloud.unavailable")}</p>
+          <p className="text-sm text-muted">{t(FAILURE_MESSAGE_KEY[state.reason])}</p>
           <Button tone="ghost" onClick={refresh}>
             {t("trial.error.retry")}
           </Button>
@@ -394,22 +412,24 @@ export function CloudMeterPanel({
                   t={t}
                   onPollNow={(id) => {
                     return pollCloudKeyNow(client, id).then((result) => {
-                      if (result.ok) refresh();
-                      return result.ok;
+                      if (!result.ok) return result.reason;
+                      refresh();
+                      return null;
                     });
                   }}
                   onDelete={(id) => {
                     return deleteCloudKey(client, id).then((result) => {
-                      if (result.ok) refresh();
-                      return result.ok;
+                      if (!result.ok) return result.reason;
+                      refresh();
+                      return null;
                     });
                   }}
                 />
               ))}
             </ul>
           )}
-          <CloudKeyForm client={client} onAdded={refresh} t={t} />
-          <ConnectOpenRouter t={t} />
+          <CloudKeyForm client={client} known={state.rows} onAdded={refresh} t={t} />
+          <ConnectOpenRouter client={client} t={t} />
         </>
       )}
     </Panel>
@@ -439,16 +459,4 @@ export function CloudSpendRows({ rows, now, failed = false }: { rows: CloudMeter
       {rows.map((row) => <CloudSpendRow key={row.id} row={row} now={now} failed={failed} t={t} />)}
     </div>
   );
-}
-
-function formatCloudAmount(amount: number, currency: string): string {
-  try {
-    return new Intl.NumberFormat(undefined, {
-      style: "currency",
-      currency,
-      maximumFractionDigits: 2,
-    }).format(amount);
-  } catch {
-    return `${amount.toFixed(2)} ${currency}`;
-  }
 }
