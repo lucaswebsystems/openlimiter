@@ -40,8 +40,8 @@ const props = {
     share: "Share this page",
     copy: "Copy link",
     copied: "Link copied",
-    source: "View source on GitHub",
-    sourceHref: "https://example.test/source",
+    onPhone: "On your phone",
+    onPhoneHref: "#phone-install",
   },
 };
 
@@ -142,7 +142,7 @@ describe("download choice", () => {
     mounted = render(createElement(DownloadChoice, props));
     expect(mounted.container.querySelectorAll("article")).toHaveLength(0);
     expect(mounted.container.querySelector("#mobile h2")?.textContent).toBe(props.mobile.title);
-    expect(mounted.container.querySelector(`a[href="${props.mobile.sourceHref}"]`)?.textContent).toContain(props.mobile.source);
+    expect(mounted.container.querySelector(`#mobile a[href="${props.mobile.onPhoneHref}"]`)?.textContent).toBe(props.mobile.onPhone);
     const button = mounted.container.querySelector<HTMLButtonElement>("#mobile button");
     expect(button?.textContent).toBe(props.mobile.share);
     button?.click();

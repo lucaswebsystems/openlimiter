@@ -262,7 +262,7 @@ export function SignInCard({
       <div className="grid justify-items-center gap-3 text-center">
         <BrandLockup markClassName="h-7 w-7 flex-none text-brand" />
         <Heading className="text-xl font-medium tracking-tight text-heading">{t("title")}</Heading>
-        <p className="max-w-xs text-sm leading-relaxed text-muted">{t("lead")}</p>
+        <p className="max-w-xs text-balance text-sm leading-relaxed text-muted">{t("lead")}</p>
       </div>
 
       {sentTo === null && (

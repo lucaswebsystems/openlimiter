@@ -889,8 +889,7 @@
       "body": "Send this page to yourself.",
       "share": "Share this page",
       "copy": "Copy link",
-      "copied": "Link copied",
-      "source": "View source on GitHub"
+      "copied": "Link copied"
     },
     "states": {
       "available": "available",

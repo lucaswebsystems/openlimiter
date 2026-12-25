@@ -77,8 +77,8 @@ export default async function DownloadPage({ params }: LocaleParams) {
             share: t("mobile.share"),
             copy: t("mobile.copy"),
             copied: t("mobile.copied"),
-            source: t("mobile.source"),
-            sourceHref: REPO_URL,
+            onPhone: t("phone.title"),
+            onPhoneHref: "#phone-install",
           }}
         >
           {/* The browser warning, the two system prompts by name, and where
@@ -92,6 +92,31 @@ export default async function DownloadPage({ params }: LocaleParams) {
             ),
           })}
         </DownloadChoice>
+        <section className="mx-auto mt-12 max-w-4xl text-center" aria-labelledby="phone-install">
+          <h2 id="phone-install" className="heading-face text-xl text-heading">{t("phone.title")}</h2>
+          <p className="mx-auto mt-3 max-w-2xl text-soft">{t("phone.lead")}</p>
+          <figure className="mt-6 hidden md:block">
+            <div className="mx-auto w-40 overflow-hidden rounded-lg">
+              <QrSvg matrix={encodeQr(phoneUrl)} label={t("phone.qrAlt", { url: phoneUrl })} />
+            </div>
+            <figcaption className="mt-2 text-sm text-muted">{t("phone.scan")}</figcaption>
+          </figure>
+          <div className="mx-auto mt-6 grid max-w-3xl grid-cols-1 items-stretch gap-4 sm:grid-cols-2">
+            {(["iphone", "android"] as const).map((phone) => (
+              <article key={phone} id={phone} className="flex h-full flex-col items-center rounded-xl border border-hairline bg-surface p-6 text-center">
+                <h3 className="heading-face text-lg font-semibold text-heading">{t(`targets.${phone}.name`)}</h3>
+                <p className="mt-3 flex-1 text-sm leading-relaxed text-muted">{t(`phone.${phone}Guide`)}</p>
+                <Link className="focus-ring mt-5 inline-flex min-h-11 items-center justify-center rounded-xl bg-primary px-4 py-2.5 text-sm font-semibold text-on-primary hover:bg-primary-hover" href="/app">
+                  {t("phone.openApp")}
+                </Link>
+                <Link className="focus-ring mt-1 inline-flex min-h-11 items-center text-sm font-medium text-muted underline decoration-hairline-strong underline-offset-4 hover:text-heading" href="/app/pair">
+                  {t("phone.useCode")}
+                </Link>
+              </article>
+            ))}
+          </div>
+        </section>
+
         <section className="mx-auto mt-12 max-w-3xl text-center" aria-labelledby="package-details">
           <h2 id="package-details" className="heading-face text-xl text-heading">{t("packages.title")}</h2>
           <p className="mx-auto mt-3 max-w-2xl text-soft">{t("packages.lead")}</p>
@@ -115,31 +140,6 @@ export default async function DownloadPage({ params }: LocaleParams) {
               <p className="mt-5 text-sm text-muted">{t("targets.linux.instructions.appImage")}</p>
               <code className="mt-2 inline-block max-w-full overflow-x-auto rounded-xl border border-hairline bg-frame px-4 py-3 text-left text-xs text-heading">chmod +x OpenLimiter-linux-x86_64.AppImage && ./OpenLimiter-linux-x86_64.AppImage</code>
             </div>
-          </div>
-        </section>
-
-        <section className="mx-auto mt-12 max-w-4xl text-center" aria-labelledby="phone-install">
-          <h2 id="phone-install" className="heading-face text-xl text-heading">{t("phone.title")}</h2>
-          <p className="mx-auto mt-3 max-w-2xl text-soft">{t("phone.lead")}</p>
-          <figure className="mt-6 hidden md:block">
-            <div className="mx-auto w-40 overflow-hidden rounded-lg">
-              <QrSvg matrix={encodeQr(phoneUrl)} label={t("phone.qrAlt", { url: phoneUrl })} />
-            </div>
-            <figcaption className="mt-2 text-sm text-muted">{t("phone.scan")}</figcaption>
-          </figure>
-          <div className="mx-auto mt-6 grid max-w-3xl grid-cols-1 items-stretch gap-4 sm:grid-cols-2">
-            {(["iphone", "android"] as const).map((phone) => (
-              <article key={phone} id={phone} className="flex h-full flex-col items-center rounded-xl border border-hairline bg-surface p-6 text-center">
-                <h3 className="heading-face text-lg font-semibold text-heading">{t(`targets.${phone}.name`)}</h3>
-                <p className="mt-3 flex-1 text-sm leading-relaxed text-muted">{t(`phone.${phone}Guide`)}</p>
-                <Link className="focus-ring mt-5 inline-flex min-h-11 items-center justify-center rounded-xl bg-primary px-4 py-2.5 text-sm font-semibold text-on-primary hover:bg-primary-hover" href="/app">
-                  {t("phone.openApp")}
-                </Link>
-                <Link className="focus-ring mt-1 inline-flex min-h-11 items-center text-sm font-medium text-muted underline decoration-hairline-strong underline-offset-4 hover:text-heading" href="/app/pair">
-                  {t("phone.useCode")}
-                </Link>
-              </article>
-            ))}
           </div>
         </section>
 

@@ -27,6 +27,7 @@ import { SITE_URL } from "@/lib/site";
  */
 
 export const metadata: Metadata = {
+  title: "Page not found, OpenLimiter",
   metadataBase: new URL(SITE_URL),
   robots: { index: false, follow: true },
 };
@@ -40,7 +41,7 @@ export default async function GlobalNotFound() {
   return (
     <SiteHtml locale={DEFAULT_LOCALE} localised={false}>
       <PageShell title={t("title")} lead={t("lead")}>
-        <p className="flex flex-wrap items-center gap-x-4 gap-y-2 text-sm" {...reveal}>
+        <p className="flex flex-wrap items-center justify-center gap-x-4 gap-y-2 text-sm" {...reveal}>
           <Link href="/" className={linkClass}>
             {t("home")}
           </Link>
