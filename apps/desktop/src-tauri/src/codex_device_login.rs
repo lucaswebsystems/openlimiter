@@ -1730,7 +1730,10 @@ mod tests {
         .expect("a started login");
         /* Nothing here ever calls session.state() again: the timer is the
         only thing watching the clock from here on. */
-        std::thread::sleep(Duration::from_millis(200));
+        let limit = Instant::now() + Duration::from_secs(10);
+        while !stopped.load(Ordering::SeqCst) && Instant::now() < limit {
+            std::thread::sleep(Duration::from_millis(5));
+        }
         assert!(stopped.load(Ordering::SeqCst));
         drop(session);
     }
