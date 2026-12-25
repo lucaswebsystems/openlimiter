@@ -44,7 +44,6 @@ mod pro;
 mod provider_detection;
 mod provider_order;
 mod provider_switches;
-mod providers_plugin;
 mod rail;
 mod reader_registry;
 mod request_policy;
@@ -88,18 +87,6 @@ use tauri::{AppHandle, Emitter, Manager, Runtime, WindowEvent};
 async fn read_cache(app: AppHandle) -> Result<String, String> {
     tauri::async_runtime::spawn_blocking(move || desktop_view::first(&app)?.payload.clone())
         .await.map_err(|e| e.to_string())?
-}
-
-#[tauri::command(async)]
-async fn connection_flags(app: AppHandle) -> Result<Vec<data_rules::ConnectionFlag>, String> {
-    tauri::async_runtime::spawn_blocking(move || Ok(desktop_view::first(&app)?.projection.flags.clone()))
-        .await.map_err(|e| e.to_string())?
-}
-
-/// Where the cache is looked for, so the window can say so plainly.
-#[tauri::command]
-fn state_directory() -> Option<String> {
-    state::state_directory().map(|path| path.to_string_lossy().into_owned())
 }
 
 /// Open the trial page, or say in the window that no browser took it. The
@@ -179,11 +166,8 @@ pub fn run() {
         .plugin(tauri_plugin_opener::init())
         .plugin(activity::init())
         .plugin(rail::init())
-        .plugin(providers_plugin::init())
         .invoke_handler(tauri::generate_handler![
             read_cache,
-            connection_flags,
-            state_directory,
             cli_config::terminal_captions,
             cli_config::set_terminal_captions,
             cli_config::terminal_runtime_status,
@@ -203,10 +187,8 @@ pub fn run() {
             commands::refresh_home,
             commands::disabled_providers,
             commands::set_provider_enabled,
-            commands::collector_status,
             commands::disconnect_provider,
             commands::list_connections,
-            commands::update_connection,
             commands::reconcile_connection_plan,
             commands::set_connection_paused,
             commands::detect_local_tools,
@@ -229,13 +211,10 @@ pub fn run() {
             account::account_oauth_reopen,
             account::account_set_sync,
             account::account_logout,
-            account::account_sync_snapshot,
             account::account_sync_configured_snapshot,
             pro::pro_status,
             pro::pro_refresh,
             pro::pro_service,
-            pro::pro_sync_agent_context,
-            pro::pro_sync_hosted,
             pro::pro_disconnect,
             pro::pro_checkout_url,
             pro::pro_portal_url,
@@ -246,7 +225,6 @@ pub fn run() {
             pairing::pairing_cancel,
             pairing::devices_list,
             pairing::device_revoke,
-            notifications::notification_events,
             notifications::notification_settings,
             notifications::set_notification_settings,
             updates::check_for_update,

@@ -2,6 +2,8 @@ use std::{collections::BTreeSet, path::PathBuf, sync::Mutex};
 
 use crate::provider_detection::DetectedProviderId;
 
+const EXTRA_SWITCHES: &str = "provider-switches-extra.json";
+
 /// User removals are independent of detection and collection state.
 pub struct ProviderSwitches {
     file: Option<PathBuf>,
@@ -16,17 +18,22 @@ impl ProviderSwitches {
         let file = directory.map(|dir| dir.join("provider-switches.json"));
         let mut unknown = BTreeSet::new();
         let disabled = file.as_ref().map_or_else(BTreeSet::new, |path| {
-            match crate::fsx::bounded_read_result(path, crate::fsx::MAX_STATE_FILE_BYTES) {
-                Err(crate::fsx::ReadFailure::Missing) => BTreeSet::new(),
-                result => result.ok()
-                    .and_then(|text| serde_json::from_str::<BTreeSet<String>>(&text).ok())
-                    .map(|names| {
-                        let known = |name: &String| DetectedProviderId::from_saved(name);
-                        unknown = names.iter().filter(|name| known(name).is_none()).cloned().collect();
-                        names.iter().filter_map(known).collect()
-                    })
-                    .unwrap_or_else(|| DetectedProviderId::ALL.into_iter().collect()),
+            let mut disabled = BTreeSet::new();
+            for file in [path.clone(), path.with_file_name(EXTRA_SWITCHES)] {
+                let names = match crate::fsx::bounded_read_result(&file, crate::fsx::MAX_STATE_FILE_BYTES) {
+                    Err(crate::fsx::ReadFailure::Missing) => continue,
+                    result => result.ok().and_then(|text| serde_json::from_str::<BTreeSet<String>>(&text).ok()),
+                };
+                let Some(names) = names else { return DetectedProviderId::ALL.into_iter().collect() };
+                for name in names {
+                    if let Some(id) = DetectedProviderId::from_saved(&name) {
+                        disabled.insert(id);
+                    } else {
+                        unknown.insert(name);
+                    }
+                }
             }
+            disabled
         });
         Self {
             file,
@@ -60,15 +67,17 @@ impl ProviderSwitches {
             next.insert(provider);
         }
         let path = self.file.as_ref().ok_or_else(error)?;
-        let known = serde_json::to_value(&next).map_err(|_| error())?;
-        let mut names: Vec<_> = known.as_array().ok_or_else(error)?.iter().filter_map(|name| name.as_str()).collect();
-        names.extend(self.unknown.iter().map(String::as_str));
-        let text = serde_json::to_string(&names).map_err(|_| error())?;
+        let (legacy, extra): (Vec<_>, Vec<_>) = next.iter().copied().partition(|id| id.legacy());
+        let main = serde_json::to_string(&legacy).map_err(|_| error())?;
+        let mut names = serde_json::to_value(extra).map_err(|_| error())?;
+        names.as_array_mut().ok_or_else(error)?.extend(self.unknown.iter().cloned().map(serde_json::Value::String));
         crate::cli_config::with_lock(path.parent().ok_or_else(error)?, |held| {
             if !held.owned() {
                 return Err(error());
             }
-            crate::fsx::atomic_write_guarded(path, &text, &|| held.owned()).map_err(|_| error())
+            crate::fsx::atomic_write_guarded(&path.with_file_name(EXTRA_SWITCHES), &names.to_string(), &|| held.owned())
+                .map_err(|_| error())?;
+            crate::fsx::atomic_write_guarded(path, &main, &|| held.owned()).map_err(|_| error())
         }).map_err(|_| error())??;
         *held = next;
         self.changed.notify();
@@ -79,6 +88,24 @@ impl ProviderSwitches {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn released_switches_can_enable_codex_without_enabling_amp() {
+        use crate::test_support::ReleasedProvider;
+        let dir = crate::test_support::TempDir::new();
+        let path = dir.path().join("provider-switches.json");
+        let switches = ProviderSwitches::at(Some(dir.path().into()));
+        switches.set(DetectedProviderId::Codex, false).unwrap();
+        switches.set(DetectedProviderId::Amp, false).unwrap();
+        let mut old = crate::fsx::bounded_read(&path)
+            .and_then(|text| serde_json::from_str::<BTreeSet<ReleasedProvider>>(&text).ok())
+            .expect("2.1.14 would disable every provider");
+        assert!(old.remove(&ReleasedProvider::Codex));
+        std::fs::write(path, serde_json::to_string(&old).unwrap()).unwrap();
+        assert_eq!(ProviderSwitches::at(Some(dir.path().into())).disabled(), [DetectedProviderId::Amp]);
+        std::fs::write(dir.path().join("provider-switches-extra.json"), "{").unwrap();
+        assert_eq!(ProviderSwitches::at(Some(dir.path().into())).disabled(), DetectedProviderId::ALL);
+    }
 
     #[test]
     fn switches_default_on_and_remember_each_provider_across_restarts() {
@@ -101,7 +128,8 @@ mod tests {
         let switches = ProviderSwitches::at(Some(dir.path().into()));
         assert_eq!(switches.disabled(), [DetectedProviderId::Codex]);
         switches.set(DetectedProviderId::Codex, true).unwrap();
-        assert_eq!(std::fs::read_to_string(&file).unwrap(), r#"["a_newer_tool"]"#);
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "[]");
+        assert_eq!(std::fs::read_to_string(dir.path().join(EXTRA_SWITCHES)).unwrap(), r#"["a_newer_tool"]"#);
     }
 
     #[test]

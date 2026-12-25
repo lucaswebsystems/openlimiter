@@ -1,1 +1,1 @@
-pub const COMMANDS: &[&str] = &["activity_snapshot", "activity_sessions"];
+pub const COMMANDS: &[&str] = &["activity_sessions"];

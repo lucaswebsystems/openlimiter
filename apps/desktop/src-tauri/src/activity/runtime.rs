@@ -101,8 +101,6 @@ pub(super) struct Tick {
     pub sessions: Vec<ActivityDisplayRecord>,
     pub targets: std::collections::BTreeMap<String, super::contract::Process>,
     pub transitions: Vec<Transition>,
-    pub skipped: Option<usize>,
-    pub inspected: usize,
 }
 
 impl Consumer {
@@ -151,8 +149,6 @@ impl Consumer {
                 })
                 .collect(),
             transitions,
-            skipped: scan.complete.then_some(scan.skipped),
-            inspected: scan.inspected,
         })
     }
 }
@@ -161,12 +157,6 @@ pub(super) fn publish<R: Runtime>(app: &AppHandle<R>, tick: Tick) {
     let state = app.state::<ActivityState>();
     if let Ok(mut targets) = state.targets.lock() {
         *targets = tick.targets;
-    }
-    state
-        .inspected_entries
-        .store(tick.inspected, Ordering::Relaxed);
-    if let Some(skipped) = tick.skipped {
-        state.skipped_files.store(skipped, Ordering::Relaxed);
     }
     if let Ok(mut sessions) = state.sessions.lock() {
         if *sessions != tick.sessions {

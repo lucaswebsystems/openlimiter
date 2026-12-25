@@ -48,7 +48,7 @@ const MAX_KIRO_VALUE_BYTES: i64 = 65_536;
 // Deliberately neither Debug nor Serialize: credentials never enter diagnostics.
 pub(crate) struct ToolLogin {
     pub token: Zeroizing<String>,
-    /// Command Code states an id. Copilot states a name for the masked label only.
+    /// Command Code and named Amp keys state an id. Copilot supplies a label only.
     pub account: Option<String>,
     pub expires_at_ms: Option<u64>,
     /// The one non secret value a request needs beside the token: Kiro's
@@ -144,13 +144,13 @@ fn amp(root: &Map<String, Value>) -> Option<ToolLogin> {
         name.strip_prefix(AMP_API_KEY).is_some_and(|suffix| suffix.is_empty() ||
             suffix.strip_prefix(AMP_ACCOUNT_MARK).is_some_and(|account| !account.is_empty()))
     });
-    let (_, key) = keys.next()?;
+    let (name, key) = keys.next()?;
     if keys.next().is_some() {
         return None;
     }
     Some(ToolLogin {
         token: token(Some(key))?,
-        account: None,
+        account: name.strip_prefix(AMP_API_KEY)?.strip_prefix(AMP_ACCOUNT_MARK).map(str::to_owned),
         expires_at_ms: None,
         provider_account_id: None,
     })

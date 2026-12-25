@@ -13,6 +13,7 @@ use crate::fsx;
 use crate::provider_detection::DetectedProviderId;
 
 pub const REQUEST_POLICY_FILE_NAME: &str = "request-policy.json";
+const EXTRA_POLICY: &str = "request-policy-extra.json";
 const REQUEST_POLICY_LOCK_FILE_NAME: &str = "request-policy.lock";
 const REQUEST_POLICY_VERSION: u8 = 1;
 const MAX_ACCOUNTS_PER_PROVIDER: usize = 128;
@@ -912,15 +913,16 @@ fn prune_expired(document: &mut RequestPolicyDocument, now_ms: u64) {
 
 fn load_document(directory: Option<&PathBuf>) -> Result<RequestPolicyDocument, ()> {
     let directory = directory.ok_or(())?;
-    let file = directory.join(REQUEST_POLICY_FILE_NAME);
-    let Some(text) = fsx::bounded_read(&file) else {
-        return match std::fs::symlink_metadata(&file) {
-            Ok(_) => Err(()),
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                Ok(RequestPolicyDocument::default())
-            }
-            Err(_) => Err(()),
-        };
+    let mut document = load_part(&directory.join(REQUEST_POLICY_FILE_NAME))?;
+    document.providers.extend(load_part(&directory.join(EXTRA_POLICY))?.providers);
+    Ok(document)
+}
+
+fn load_part(file: &std::path::Path) -> Result<RequestPolicyDocument, ()> {
+    let text = match fsx::bounded_read_result(file, fsx::MAX_STATE_FILE_BYTES) {
+        Ok(text) => text,
+        Err(fsx::ReadFailure::Missing) => return Ok(RequestPolicyDocument::default()),
+        Err(_) => return Err(()),
     };
     let mut document: serde_json::Value = serde_json::from_str(&text).map_err(|_| ())?;
     // Someone who goes back from a newer version may still have waits for tools
@@ -968,8 +970,15 @@ fn persist_document(
     let directory = directory.ok_or(())?;
     validate_document(document)?;
     fsx::ensure_private_dir(directory).map_err(|_| ())?;
-    let text = serde_json::to_string(document).map_err(|_| ())?;
-    fsx::atomic_write(&directory.join(REQUEST_POLICY_FILE_NAME), &text).map_err(|_| ())
+    // Both writes run under request-policy.lock. Save new waits before removing
+    // them from a mixed document left by an earlier build.
+    for (file, legacy) in [(EXTRA_POLICY, false), (REQUEST_POLICY_FILE_NAME, true)] {
+        let mut part = document.clone();
+        part.providers.retain(|provider, _| provider.legacy() == legacy);
+        let text = serde_json::to_string(&part).map_err(|_| ())?;
+        fsx::atomic_write(&directory.join(file), &text).map_err(|_| ())?;
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -978,6 +987,32 @@ mod tests {
     use crate::test_support::TempDir;
 
     const NOW: u64 = 1_787_136_000_000;
+
+    #[test]
+    fn released_policy_can_update_one_wait_without_erasing_new_tools() {
+        use crate::test_support::ReleasedProvider;
+        #[derive(Deserialize, Serialize)]
+        #[serde(deny_unknown_fields)]
+        struct ReleasedPolicy {
+            version: u8,
+            #[serde(default)]
+            providers: BTreeMap<ReleasedProvider, ProviderPolicyState>,
+        }
+        let dir = TempDir::new();
+        let path = dir.path().join(REQUEST_POLICY_FILE_NAME);
+        for provider in DetectedProviderId::ALL {
+            policy(&dir).begin(provider, "account", NOW).unwrap();
+        }
+        let mut old: ReleasedPolicy = serde_json::from_str(&fsx::bounded_read(&path).unwrap()).unwrap();
+        assert_eq!(old.providers.len(), 9);
+        old.providers.remove(&ReleasedProvider::Codex);
+        std::fs::write(path, serde_json::to_string(&old).unwrap()).unwrap();
+        let saved = load_document(Some(&dir.path().into())).unwrap();
+        assert!(!saved.providers.contains_key(&DetectedProviderId::Codex));
+        assert!(saved.providers[&DetectedProviderId::Amp].accounts["account"] > NOW);
+        std::fs::write(dir.path().join("request-policy-extra.json"), "{").unwrap();
+        assert!(load_document(Some(&dir.path().into())).is_err());
+    }
 
     fn millis(value: &serde_json::Value) -> u64 {
         chrono::DateTime::parse_from_rfc3339(value.as_str().unwrap())

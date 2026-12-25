@@ -10,6 +10,13 @@ use crate::net::{
 };
 use crate::reader_registry::AuthApplication;
 
+// The closed set used to deserialize both files in 2.1.14.
+#[derive(Debug, PartialEq, Eq, PartialOrd, Ord, serde::Deserialize, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum ReleasedProvider {
+    Claude, Codex, Antigravity, GeminiCli, Opencode, Openrouter, Grok, Kimi, Cursor,
+}
+
 /// Doubles for the tests, and only for the tests.
 ///
 /// The credential double keeps secrets in memory so no test ever touches the
