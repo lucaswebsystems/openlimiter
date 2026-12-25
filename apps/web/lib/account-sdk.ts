@@ -21,12 +21,15 @@ export function createClient(
   { fetch: send, ...options }: GoTrueClientOptions & { fetch: typeof fetch },
 ): SupabaseClient {
   const base = url.endsWith("/") ? url : url + "/";
+  const timed: typeof fetch = (input, init) =>
+    send(input, { ...init, signal: init?.signal ?? AbortSignal.timeout(25_000) });
   const auth = new GoTrueClient({
     ...options,
     url: base + "auth/v1",
     headers: { Authorization: `Bearer ${key}`, apikey: key },
-    fetch: send,
+    fetch: timed,
   });
+  let renewal: ReturnType<typeof auth.refreshSession> | undefined;
   const functions = new FunctionsClient(base + "functions/v1", {
     customFetch: async (input, init) => {
       const { data } = await auth.getSession();
@@ -34,8 +37,23 @@ export function createClient(
       const bearer = data.session?.access_token ?? (/^sb_(publishable|secret)_/u.test(key) ? null : key);
       const headers = new Headers(init?.headers);
       if (!headers.has("apikey")) headers.set("apikey", key);
-      if (bearer && !headers.has("Authorization")) headers.set("Authorization", `Bearer ${bearer}`);
-      return send(input, { ...init, headers });
+      // A caller naming its own token must never be switched to another one.
+      if (!bearer || headers.has("Authorization")) return timed(input, { ...init, headers });
+      headers.set("Authorization", `Bearer ${bearer}`);
+      const response = await timed(input, { ...init, headers });
+      if (response.status !== 401 || !data.session || init?.signal?.aborted) return response;
+      // The server clock can expire a token before this computer would renew it.
+      const owner = data.session.user.id;
+      let { data: { session } } = await auth.getSession();
+      if (session?.user.id !== owner) return response;
+      if (session.access_token === bearer) {
+        renewal ??= auth.refreshSession().finally(() => { renewal = undefined; });
+        if ((await renewal).error) return response;
+        session = (await auth.getSession()).data.session;
+      }
+      if (session?.user.id !== owner || init?.signal?.aborted) return response;
+      headers.set("Authorization", `Bearer ${session.access_token}`);
+      return timed(input, { ...init, headers });
     },
   });
   return { auth, functions };

@@ -615,7 +615,13 @@ export function Dashboard({ lockup }: { lockup: ReactNode }) {
      an account with none is told the read failed rather than to install what
      it already runs. The poll keeps asking; the button asks now. */
   const syncFailed = syncEnabled && !demo && !isDevPreview && usageFailed;
-  const syncFailedLine = syncFailed ? (
+  const syncFailedLine = syncFailed && accountState.signInRequired && syncClient ? (
+    <div className="ol-sync-failed">
+      <p role="status">{t("syncFailed.signIn")}</p>
+      <SignInCard client={syncClient} heading="h2" keepSignedIn={keepSignedIn}
+        onKeepSignedInChange={async next => sessionRuntime.current?.changeKeepSignedIn(next) ?? false} />
+    </div>
+  ) : syncFailed ? (
     <div role="status" className="ol-sync-failed">
       <p>{t("syncFailed.line")}</p>
       <Button tone="ghost" onClick={refresh} disabled={busy} className="flex-none">

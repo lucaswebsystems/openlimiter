@@ -2230,7 +2230,7 @@
       "ready": "Seu arquivo está pronto. Se o navegador não salvou, use este link: <file>{name}</file>",
       "failed": "Não foi possível terminar a cópia, então nenhum arquivo foi salvo. Tente de novo em instantes.",
       "off": "O download está desligado no momento. Tente mais tarde ou peça a cópia por email.",
-      "limited": "Foi muita coisa em pouco tempo, então nenhum arquivo foi salvo. Volte depois das {time}.",
+      "limited": "Deixe esta página aberta. O download vai continuar às {time}.",
       "signedOut": "O serviço não aceitou este acesso, então nenhum arquivo foi salvo. Saia, entre de novo e tente outra vez."
     },
     "sections": {
@@ -2271,9 +2271,10 @@
       "hold": "Esta conta não pode ser apagada automaticamente. Escreva para <mail>{address}</mail> e uma pessoa cuida disso."
     },
     "removed": {
+      "clearBrowser": "Limpe os dados deste site nas configurações do navegador para remover o que restou aqui.",
       "deleted": {
         "title": "Sua conta foi apagada",
-        "body": "Todos os dispositivos foram desconectados e este navegador não guarda nada da conta. O que está no seu próprio computador continua lá."
+        "body": "Todos os dispositivos foram desconectados. Seus arquivos neste computador continuam como estavam."
       },
       "in_progress": {
         "title": "Sua conta está sendo apagada",
@@ -2344,6 +2345,7 @@
     "accountFallback": "Conta {count}",
     "loadAgain": "Esta página precisa ser carregada de novo.",
     "syncFailed": {
+      "signIn": "Entre de novo para atualizar suas barras.",
       "line": "A última leitura das suas barras falhou. O OpenLimiter tenta de novo a cada minuto.",
       "retry": "Tentar de novo"
     },

@@ -21,10 +21,40 @@ function client(key: string, stored: object | null) {
     const headers = new Headers(init?.headers);
     return { url: String(input), apikey: headers.get("apikey"), bearer: headers.get("authorization") };
   };
-  return { made, last };
+  return { made, last, send, kept };
 }
 
 describe("the account client", () => {
+  it.each([200, 401])("shares one renewal and retries each request only once, even on %s", async status => {
+    const { made, send } = client("sb_publishable_x", session);
+    const renew = vi.spyOn(made.auth, "refreshSession");
+    const bearers: (string | null)[] = [];
+    send.mockImplementation(async (input, init) => {
+      if (String(input).includes("/auth/v1/token")) return Response.json({ ...session, access_token: "renewed" });
+      const bearer = new Headers(init?.headers).get("authorization");
+      bearers.push(bearer);
+      return Response.json({}, { status: bearer === "Bearer renewed" ? status : 401 });
+    });
+    const results = await Promise.all(["read_usage", "read_api_spend"].map(action =>
+      made.functions.invoke("pro-service", { body: { action } })));
+    expect(renew).toHaveBeenCalledTimes(1);
+    expect(bearers).toEqual(["Bearer header.payload.signature", "Bearer header.payload.signature", "Bearer renewed", "Bearer renewed"]);
+    for (const result of results) expect(result.error?.context.status ?? 200).toBe(status);
+    await made.auth.dispose();
+  });
+
+  it("never retries as a person who signed in during a refusal", async () => {
+    const { made, send, kept } = client("sb_publishable_x", session);
+    const renew = vi.spyOn(made.auth, "refreshSession");
+    send.mockImplementation(async () => {
+      kept.set("k", JSON.stringify({ ...session, user: { id: "other" }, access_token: "other" }));
+      return Response.json({}, { status: 401 });
+    });
+    await made.functions.invoke("pro-service", { body: { action: "read_usage" } });
+    expect(renew).not.toHaveBeenCalled();
+    expect(send).toHaveBeenCalledTimes(1);
+  });
+
   it("calls a function as the person signed in", async () => {
     const { made, last } = client("sb_publishable_x", session);
     await made.functions.invoke("pro-service", { body: { action: "status" } });

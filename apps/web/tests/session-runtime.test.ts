@@ -60,6 +60,16 @@ describe("the shared visible session lifecycle", () => {
     expect(await pending).toEqual({ kind: action === "new pairing" ? "superseded" : "unpaired" });
   });
 
+  it("shares one pending phone removal", async () => {
+    const fetcher = vi.fn(async () => json({ freed: true }));
+    vi.stubGlobal("fetch", fetcher);
+    const first = endPhoneSession();
+    const second = endPhoneSession();
+    await Promise.all([first, second]);
+    expect(fetcher).toHaveBeenCalledTimes(1);
+    expect(second).toBe(first);
+  });
+
   it("invalidates a direct read even when shared storage refuses logout", async () => {
     let finish!: (response: Response) => void;
     vi.stubGlobal("fetch", vi.fn(async (_input, init) => init?.method === "DELETE"

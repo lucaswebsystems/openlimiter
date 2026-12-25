@@ -4,6 +4,7 @@ import type { Session, SupabaseClient } from "@/lib/account-sdk";
 import { NextIntlClientProvider, useMessages, useTranslations } from "next-intl";
 import { useCallback, useEffect, useId, useMemo, useRef, useState, type ReactNode } from "react";
 import type { Locale } from "@/i18n/locales";
+import { storedAccountId } from "@/lib/account-storage";
 import {
   canExport,
   deleteAccount,
@@ -66,15 +67,18 @@ export function AccountRemoved({ state, locale }: { state: Removed; locale: Loca
 
 function Goodbye({ state }: { state: Removed }) {
   const t = useTranslations("accountData.removed");
+  const removal = typeof state === "string" ? state : state.state;
   const title = useRef<HTMLHeadingElement>(null);
   useEffect(() => title.current?.focus(), []);
   return (
     <div data-account-removed="" className="mx-auto w-full max-w-md">
       <SectionPanel>
         <h1 ref={title} tabIndex={-1} className="text-xl font-medium tracking-tight text-heading outline-none">
-          {t(`${state}.title`)}
+          {t(`${removal}.title`)}
         </h1>
-        <p className="mt-2 text-sm leading-relaxed text-muted">{t(`${state}.body`)}</p>
+        <p className="mt-2 text-sm leading-relaxed text-muted">
+          {t(typeof state === "string" ? `${state}.body` : "clearBrowser")}
+        </p>
       </SectionPanel>
     </div>
   );
@@ -84,9 +88,9 @@ const mail = (chunks: ReactNode) => <DocLink href={`mailto:${AUTHOR_EMAIL}`}>{ch
 
 type Copy =
   | { kind: "idle" }
-  | { kind: "busy"; step: number; rows: number }
+  | { kind: "busy"; step: number; rows: number; until?: Date }
   | { kind: "ready"; name: string; url: string; sections: AccountCopy }
-  | { kind: "refused"; reason: CopyRefusal; until: Date };
+  | { kind: "refused"; reason: CopyRefusal };
 
 function YourData({ client, session, locale, keepSignedIn, onKeepSignedInChange, onRemoved }: Props) {
   const t = useTranslations("accountData");
@@ -128,21 +132,30 @@ function YourData({ client, session, locale, keepSignedIn, onKeepSignedInChange,
     return () => { reading.current += 1; };
   }, [readStatus, session.access_token]);
 
-  useEffect(() => (copy.kind === "ready" ? () => URL.revokeObjectURL(copy.url) : undefined), [copy]);
+  useEffect(() => {
+    if (copy.kind !== "ready") return;
+    const check = () => { if (storedAccountId() !== userId) setCopy({ kind: "idle" }); };
+    window.addEventListener("storage", check);
+    return () => {
+      window.removeEventListener("storage", check);
+      URL.revokeObjectURL(copy.url);
+    };
+  }, [copy, userId]);
 
   async function saveCopy() {
-    const result = await exportAccount(client, userId, (step, rows) => {
-      if (mounted.current) setCopy({ kind: "busy", step, rows });
+    const result = await exportAccount(client, userId, (step, rows, until) => {
+      if (mounted.current) setCopy({ kind: "busy", step, rows, until });
       return mounted.current;
     });
     if (result === null || !mounted.current) return;
     if (!result.ok) {
-      setCopy({ kind: "refused", reason: result.reason, until: new Date(Date.now() + (result.retryAfter ?? 0) * 1000) });
+      setCopy({ kind: "refused", reason: result.reason });
       return;
     }
     const now = new Date();
     const day = new Date(now.getTime() - now.getTimezoneOffset() * 60_000).toISOString().slice(0, 10);
     const file = JSON.stringify({ exported_at: now.toISOString(), sections: result.sections }, null, 2);
+    if (storedAccountId() !== userId) return setCopy({ kind: "refused", reason: "signedOut" });
     const name = `openlimiter-data-${day}.json`;
     const url = URL.createObjectURL(new Blob([file], { type: "application/json" }));
     Object.assign(document.createElement("a"), { href: url, download: name }).click();
@@ -189,8 +202,10 @@ function YourData({ client, session, locale, keepSignedIn, onKeepSignedInChange,
           remove={async () => {
             const answer = await deleteAccount(client, userId);
             if (answer === "deleted" || answer === "in_progress") {
-              if (!await forgetAccount(client, userId)) return null;
-              onRemoved(answer);
+              const cleanup = await forgetAccount(client, userId);
+              const owner = storedAccountId();
+              if (cleanup === "changed" || (owner && owner !== userId)) return null;
+              if (mounted.current) onRemoved(cleanup === "cleared" ? answer : { state: answer, clearBrowser: true });
               await client.auth.signOut({ scope: "local" });
             } else if (answer === "again") {
               setStatus((now) => (typeof now === "object" && now !== null ? { ...now, fresh: false } : now));
@@ -245,13 +260,14 @@ function Download({ copy, locale, onStart }: { copy: Copy; locale: Locale; onSta
           />
           <p>{t("step", { step: copy.step + 1, total: EXPORT_SECTIONS.length, section: section(EXPORT_SECTIONS[copy.step]) })}</p>
           {copy.rows > 0 && <p>{t("rows", { count: copy.rows })}</p>}
+          {copy.until && <p role="status">{t("limited", {
+            time: new Intl.DateTimeFormat(locale, { hour: "numeric", minute: "2-digit" }).format(copy.until),
+          })}</p>}
         </div>
       )}
       {copy.kind === "refused" && (
         <p role="alert" className="mt-3 text-sm font-medium leading-relaxed text-heading">
-          {t(copy.reason, {
-            time: new Intl.DateTimeFormat(locale, { hour: "numeric", minute: "2-digit" }).format(copy.until),
-          })}
+          {t(copy.reason)}
         </p>
       )}
       <div role="status" className="text-sm leading-relaxed text-body">

@@ -182,13 +182,20 @@ describe("moving a live session between the two stores", () => {
     expect(inner.map.get("sb-project-auth-token")).toBe("session");
   });
 
-  it("moves nothing when there is nowhere to move it", () => {
-    expect(moveAuthSession(null, fakeStore(), PREFIX)).toEqual({ ok: true, moved: 0 });
-    expect(moveAuthSession(fakeStore({ "sb-project-auth-token": "x" }), null, PREFIX)).toEqual({
-      ok: true,
-      moved: 0,
-    });
-    expect(moveAuthSession(fakeStore(), fakeStore(), null)).toEqual({ ok: true, moved: 0 });
+  it("distinguishes an inaccessible store from an empty one", () => {
+    expect(moveAuthSession(null, fakeStore(), PREFIX)).toEqual({ ok: false });
+    expect(moveAuthSession(fakeStore({ [PREFIX]: "x" }), null, PREFIX)).toEqual({ ok: false });
+    expect(moveAuthSession(fakeStore(), fakeStore(), PREFIX)).toEqual({ ok: true, moved: 0 });
+    expect(moveAuthSession(fakeStore(), fakeStore(), null)).toEqual({ ok: false });
+  });
+
+  it("refuses the move if enumeration or removal silently fails", () => {
+    const from = fakeStore({ [PREFIX]: "x" });
+    const to = fakeStore();
+    expect(moveAuthSession({ ...from, key: () => { throw new Error("denied"); } }, to, PREFIX)).toEqual({ ok: false });
+    expect(moveAuthSession({ ...from, removeItem: () => undefined }, to, PREFIX)).toEqual({ ok: false });
+    expect(to.getItem(PREFIX)).toBeNull();
+    expect(from.getItem(PREFIX)).toBe("x");
   });
 });
 

@@ -959,7 +959,7 @@
       "title": "On your phone",
       "lead": "Sign in for free on any plan, or use a code from the desktop app with Pro.",
       "qrAlt": "QR code linking to {url}",
-      "scan": "Point your phone’s camera here to sign in.",
+      "scan": "Point your phone's camera here to sign in.",
       "iphoneGuide": "In Safari, tap Share, then Add to Home Screen.",
       "androidGuide": "In Chrome, open the menu and tap Install app or Add to Home screen.",
       "openApp": "Sign in for free",
@@ -2230,7 +2230,7 @@
       "ready": "Your file is ready. If your browser did not save it, use this link: <file>{name}</file>",
       "failed": "The copy could not be finished, so no file was saved. Try again in a moment.",
       "off": "The download is switched off at the moment. Try again later, or ask by email.",
-      "limited": "That was too much in a short time, so no file was saved. Come back after {time}.",
+      "limited": "Keep this page open. Your download will resume at {time}.",
       "signedOut": "The service did not accept this sign in, so no file was saved. Sign out, sign in and try again."
     },
     "sections": {
@@ -2271,9 +2271,10 @@
       "hold": "This account cannot be removed automatically. Write to <mail>{address}</mail> and a person takes care of it."
     },
     "removed": {
+      "clearBrowser": "Clear this site's data in your browser settings to remove what is left here.",
       "deleted": {
         "title": "Your account is deleted",
-        "body": "Every device is signed out, and this browser keeps nothing of the account. What is on your own computer is still there."
+        "body": "Every device is signed out. Your files on this computer are unchanged."
       },
       "in_progress": {
         "title": "Your account is being deleted",
@@ -2344,6 +2345,7 @@
     "accountFallback": "Account {count}",
     "loadAgain": "This page needs to load again.",
     "syncFailed": {
+      "signIn": "Sign in again to update your bars.",
       "line": "The last read of your bars failed. OpenLimiter tries again every minute.",
       "retry": "Try again"
     },

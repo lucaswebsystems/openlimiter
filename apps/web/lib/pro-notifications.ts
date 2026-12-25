@@ -455,10 +455,13 @@ export async function phonePreferences(client: SupabaseClient, session: Session)
 }
 
 /** For a deleted account. Its rows went with it, so nothing is left to owe and this browser only stops listening. */
-export async function forgetPhonePush(owner: string): Promise<void> {
-  generation++;
+export async function forgetPhonePush(owner: string, stillOwner: () => Promise<boolean>): Promise<boolean> {
+  const turn = ++generation;
   if (debt()?.owner === owner) owe(owner);
-  await (await browserSubscription())?.unsubscribe();
+  const subscription = await (await pushManager())?.getSubscription();
+  if (!subscription) return debt()?.owner !== owner;
+  if (!await stillOwner() || turn !== generation || (binding()?.owner ?? owner) !== owner) return false;
+  return await subscription.unsubscribe() && debt()?.owner !== owner;
 }
 
 /** Auth callbacks run under a lock. Use the departing session directly and never wait on it. */

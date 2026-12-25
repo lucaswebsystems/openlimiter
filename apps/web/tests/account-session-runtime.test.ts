@@ -1,6 +1,7 @@
 import type { AuthChangeEvent, Session, SupabaseClient } from "@/lib/account-sdk";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { createAccountSessionRuntime, type AccountSessionRuntime } from "@/lib/session-runtime";
+import { saveAccountBars, WEB_SYNC_KEY } from "@/lib/account-bars";
 
 const fixture = vi.hoisted(() => ({
   create: vi.fn(), usage: vi.fn(), spend: vi.fn(), cloud: vi.fn(), plan: vi.fn(),
@@ -127,6 +128,34 @@ it("asks for no cloud meters before somebody is signed in", async () => {
   expect(fixture.cloud).toHaveBeenCalledTimes(1);
 });
 
+it("reads immediately after signing in, including after a token refusal", async () => {
+  initial = null;
+  runtime.start();
+  await drain();
+  localStorage.setItem("sb-app-auth-token", JSON.stringify({ user: { id: "first" }, access_token: "access", refresh_token: "refresh" }));
+  fixture.usage.mockResolvedValueOnce({ ok: false, reason: "unauthorized" });
+  auth("SIGNED_IN", account("first"));
+  await drain();
+  expect(runtime.current().signInRequired).toBe(true);
+  auth("SIGNED_IN", account("first"));
+  await drain();
+  expect(runtime.current().syncedUsage?.ok).toBe(true);
+  expect(runtime.current().signInRequired).toBe(false);
+});
+
+it("drops answers if another account arrives before its auth event", async () => {
+  const signIn = (id: string) => localStorage.setItem("sb-app-auth-token",
+    JSON.stringify({ user: { id }, access_token: "access", refresh_token: "refresh" }));
+  signIn("first");
+  runtime.start();
+  await drain();
+  const plan = runtime.refreshEntitlement();
+  const read = runtime.refresh();
+  signIn("other");
+  await Promise.all([plan, read]);
+  expect(runtime.current().entitlement).toBeUndefined();
+});
+
 it("coalesces account reads and rejects every old result synchronously on account switch", async () => {
   let finish!: (result: unknown) => void;
   fixture.usage.mockResolvedValueOnce({ ok: false, reason: "signed_out" })
@@ -191,6 +220,72 @@ it("invalidates quota reads when sync is disabled", async () => {
   expect(fixture.usage).toHaveBeenCalledTimes(1);
 });
 
+it("drops pending reads when another tab stops sync and resumes only when enabled", async () => {
+  let finish!: (result: unknown) => void;
+  fixture.usage.mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+  runtime.start();
+  await drain();
+  const change = (next: string) => {
+    localStorage.setItem(WEB_SYNC_KEY, next);
+    window.dispatchEvent(new StorageEvent("storage", { key: WEB_SYNC_KEY, newValue: next }));
+  };
+  change("false");
+  finish({ ok: true, providers: [] });
+  await vi.advanceTimersByTimeAsync(300_000);
+  expect(runtime.current().syncEnabled).toBe(false);
+  expect(runtime.current().syncedUsage?.ok).toBe(false);
+  expect(fixture.usage).toHaveBeenCalledTimes(1);
+  change("true");
+  await drain();
+  expect(fixture.usage).toHaveBeenCalledTimes(2);
+});
+
+it("cannot save bars between the other tab disabling sync and the storage event", () => {
+  localStorage.setItem("sb-app-auth-token", JSON.stringify({ user: { id: "first" }, access_token: "access", refresh_token: "refresh" }));
+  localStorage.setItem(WEB_SYNC_KEY, "false");
+  saveAccountBars("first", [{ provider: "CODEX", accountId: "codex", accountLabel: null, windows: [
+    { windowName: "FIVE_HOUR", percentage: 42, resetAt: null, observedAt: new Date().toISOString(), stale: false },
+  ] }]);
+  expect(localStorage.getItem("openlimiter-app-live")).toBeNull();
+});
+
+it("finishes quota refresh independently and times out stalled spend and cloud", async () => {
+  fixture.spend.mockReturnValue(new Promise(() => {}));
+  fixture.cloud.mockReturnValue(new Promise(() => {}));
+  runtime.start();
+  await drain();
+  let done = false;
+  void runtime.refresh().then(() => { done = true; });
+  await drain();
+  expect(done).toBe(true);
+  expect(fixture.usage).toHaveBeenCalledTimes(2);
+  await vi.advanceTimersByTimeAsync(60_000);
+  expect(runtime.current()).toMatchObject({ spendFailed: true, cloudFailed: true });
+});
+
+it("retires a stalled quota read and ignores its late answer", async () => {
+  let finish!: (result: unknown) => void;
+  fixture.usage.mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+  runtime.start();
+  await vi.advanceTimersByTimeAsync(60_000);
+  expect(runtime.current().usageFailed).toBe(true);
+  await runtime.refresh();
+  finish({ ok: false, reason: "signed_out" });
+  await drain();
+  expect(runtime.current().syncedUsage?.ok).toBe(true);
+});
+
+it("waits five minutes between idle polls and one minute after a recent write", async () => {
+  runtime.start();
+  await vi.advanceTimersByTimeAsync(299_999);
+  expect(fixture.usage).toHaveBeenCalledTimes(1);
+  fixture.usage.mockResolvedValue({ ok: true, providers: [{ windows: [{ observedAt: new Date().toISOString() }] }] });
+  await vi.advanceTimersByTimeAsync(1);
+  expect(fixture.usage).toHaveBeenCalledTimes(2);
+  await vi.advanceTimersByTimeAsync(60_000);
+  expect(fixture.usage).toHaveBeenCalledTimes(3);
+});
+
 /*
  * A failed read is not an empty account. The hub keeps drawing the last rows
  * that did arrive, under their own freshness rules, says the read failed, and
@@ -229,7 +324,7 @@ it("flags a first read that fails, so the hub never reads it as an empty account
 });
 
 it("lets a definite signed out answer replace the rows, with nothing to retry", async () => {
-  fixture.usage.mockResolvedValue({ ok: true, providers: [{ provider: "CODEX" }] });
+  fixture.usage.mockResolvedValue({ ok: true, providers: [{ provider: "CODEX", windows: [] }] });
   runtime.start();
   await drain();
   fixture.usage.mockResolvedValue({ ok: false, reason: "signed_out" });

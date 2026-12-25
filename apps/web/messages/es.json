@@ -2230,7 +2230,7 @@
       "ready": "Tu archivo está listo. Si tu navegador no lo guardó, usa este enlace: <file>{name}</file>",
       "failed": "No se pudo terminar la copia, así que no se guardó ningún archivo. Inténtalo de nuevo en un momento.",
       "off": "La descarga está desactivada por ahora. Inténtalo más tarde o pide la copia por correo.",
-      "limited": "Fue demasiado en poco tiempo, así que no se guardó ningún archivo. Vuelve después de las {time}.",
+      "limited": "Deja esta página abierta. La descarga continuará a las {time}.",
       "signedOut": "El servicio no aceptó esta sesión, así que no se guardó ningún archivo. Cierra la sesión, vuelve a iniciarla e inténtalo de nuevo."
     },
     "sections": {
@@ -2271,9 +2271,10 @@
       "hold": "Esta cuenta no se puede borrar automáticamente. Escribe a <mail>{address}</mail> y una persona se encarga."
     },
     "removed": {
+      "clearBrowser": "Borra los datos de este sitio en los ajustes del navegador para eliminar lo que queda aquí.",
       "deleted": {
         "title": "Tu cuenta está borrada",
-        "body": "Se cerró la sesión en todos los dispositivos y este navegador no conserva nada de la cuenta. Lo que está en tu propia computadora sigue ahí."
+        "body": "Se cerró la sesión en todos los dispositivos. Tus archivos en esta computadora siguen como estaban."
       },
       "in_progress": {
         "title": "Tu cuenta se está borrando",
@@ -2344,6 +2345,7 @@
     "accountFallback": "Cuenta {count}",
     "loadAgain": "Esta página necesita cargarse de nuevo.",
     "syncFailed": {
+      "signIn": "Vuelve a iniciar sesión para actualizar tus barras.",
       "line": "La última lectura de tus barras falló. OpenLimiter vuelve a intentarlo cada minuto.",
       "retry": "Intentar de nuevo"
     },

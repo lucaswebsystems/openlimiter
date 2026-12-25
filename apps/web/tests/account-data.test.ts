@@ -236,16 +236,26 @@ describe("a copy of everything", () => {
     expect(button(copy.copy.start)!.getAttribute("aria-disabled")).toBe("false");
   });
 
-  it("says when to come back after too many pages, and does not ask again", async () => {
-    vi.useFakeTimers({ toFake: ["Date"], now: new Date(2026, 11, 24, 14, 20) });
+  it("waits as told and carries on from the same page without losing rows", async () => {
+    vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"], now: new Date(2026, 11, 24, 14, 20) });
     expires = inAnHour();
     localStorage.setItem(authStorageKey()!, JSON.stringify(session("person")));
-    exportAnswer = ({ section }) => section === "history" ? refuse(429, "rate_limited", { retry_after: 900 }) : page(section);
+    let limited = true;
+    exportAnswer = ({ section, after }) => section !== "history" ? page(section)
+      : !after ? page(section, rows(2), "a")
+      : limited ? refuse(429, "rate_limited", { retry_after: 900 }) : page(section, rows(1, 2));
     await open();
     await press(copy.copy.start);
-    expect(pages.filter(({ section }) => section === "history")).toHaveLength(1);
-    expect(text(mounted!.container.querySelector('[role="alert"]'))).toMatch(/2:35/u);
+    expect(text()).toContain("2 rows so far");
+    expect(text()).toMatch(/resume.*2:35/u);
+    limited = false;
+    await mounted!.run(async () => { await vi.advanceTimersByTimeAsync(899_999); });
+    expect(pages.filter(({ section }) => section === "history")).toHaveLength(2);
     expect(saved).toEqual([]);
+    await mounted!.run(async () => { await vi.advanceTimersByTimeAsync(1); });
+    await settle();
+    expect(pages.filter(({ section }) => section === "history").map(row => row.after)).toEqual([undefined, "a", "a"]);
+    expect((await contents(saved[0].blob)).sections.history).toEqual(rows(3));
   });
 
   it.each([
@@ -304,6 +314,29 @@ describe("a copy of everything", () => {
     expect(pages.map(({ section }) => section)).toEqual(["account", "plan"]);
     expect(saved).toEqual([]);
     expect(text()).toContain(copy.copy.signedOut);
+  });
+
+  it("withholds the file and preview if storage changes during the last page", async () => {
+    exportAnswer = ({ section }) => {
+      if (section === "consents") localStorage.setItem(authStorageKey()!, JSON.stringify(session("other")));
+      return page(section, rows(1));
+    };
+    await open();
+    await press(copy.copy.start);
+    expect(saved).toHaveLength(0);
+    expect(mounted!.container.querySelector("a[download], details")).toBeNull();
+    expect(text()).toContain(copy.copy.signedOut);
+  });
+
+  it("drops the preview and download link on an account change before the auth event", async () => {
+    await open();
+    await press(copy.copy.start);
+    expect(mounted!.container.querySelector("a[download]")).not.toBeNull();
+    await mounted!.run(async () => {
+      localStorage.setItem(authStorageKey()!, JSON.stringify(session("other")));
+      window.dispatchEvent(new StorageEvent("storage", { key: authStorageKey() }));
+    });
+    expect(mounted!.container.querySelector("a[download], details")).toBeNull();
   });
 });
 
@@ -454,6 +487,69 @@ describe("deleting the account", () => {
     await press(copy.remove.start, dialog());
     expect(localStorage.getItem(authStorageKey()!)).toBe(other);
     expect(text()).not.toContain(copy.removed.deleted.title);
+  });
+
+  it("leaves a different login in the other store intact", async () => {
+    const other = JSON.stringify(session("other"));
+    sessionStorage.setItem(authStorageKey()!, other);
+    await openDialog();
+    await press(copy.remove.start, dialog());
+    expect(sessionStorage.getItem(authStorageKey()!)).toBe(other);
+    expect(localStorage.getItem(authStorageKey()!)).toBeNull();
+  });
+
+  it("does not remove another account's saved bars or push binding", async () => {
+    await openDialog();
+    const keys = ["openlimiter-app-live", "openlimiter-browser-push", "openlimiter-onboarded-other", "openlimiter-card-order-v1:user:other"];
+    const other = JSON.stringify({ owner: "other", endpoint: "other" });
+    for (const key of keys) localStorage.setItem(key, other);
+    await press(copy.remove.start, dialog());
+    for (const key of keys) expect(localStorage.getItem(key)).toBe(other);
+  });
+
+  it.each(["push", "worker", "cache"])("stops cleanup if a login arrives during %s", async step => {
+    const other = JSON.stringify(session("other"));
+    const change = (at: string) => {
+      if (at === step) localStorage.setItem(authStorageKey()!, other);
+    };
+    const unsubscribe = vi.fn(async () => true);
+    const unregister = vi.fn(async () => { change("worker"); return true; });
+    const drop = vi.fn(async () => true);
+    await openDialog();
+    Object.defineProperty(navigator, "serviceWorker", { configurable: true, value: {
+      getRegistration: async () => ({ unregister, pushManager: {
+        getSubscription: async () => { change("push"); return { unsubscribe }; },
+      } }),
+    } });
+    vi.stubGlobal("caches", { keys: async () => { change("cache"); return ["openlimiter-app-private"]; }, delete: drop });
+    await press(copy.remove.start, dialog());
+    expect(localStorage.getItem(authStorageKey()!)).toBe(other);
+    if (step === "push") expect(unsubscribe).not.toHaveBeenCalled();
+    expect(drop).not.toHaveBeenCalled();
+    expect(text()).not.toContain(copy.removed.deleted.title);
+  });
+
+  it.each(["storage", "cache", "worker", "push"])("says to clear browser data when %s cleanup fails", async step => {
+    await openDialog();
+    if (step === "storage") {
+      localStorage.setItem("openlimiter-private", "left");
+      const remove = Storage.prototype.removeItem;
+      vi.spyOn(Storage.prototype, "removeItem").mockImplementation(function (this: Storage, key) {
+        if (key !== "openlimiter-private") remove.call(this, key);
+      });
+    }
+    if (step === "cache") vi.stubGlobal("caches", { keys: async () => ["openlimiter-app-private"], delete: async () => false });
+    if (step === "worker" || step === "push") Object.defineProperty(navigator, "serviceWorker", {
+      configurable: true, value: { getRegistration: async () => ({
+        unregister: async () => step !== "worker",
+        pushManager: { getSubscription: async () => step === "push" ? { unsubscribe: async () => false } : null },
+      }) },
+    });
+    await press(copy.remove.start, dialog());
+    expect(text()).toContain(copy.removed.deleted.title);
+    expect(text()).toContain("Clear this site");
+    expect(text()).not.toContain(copy.removed.deleted.body);
+    expect(localStorage.getItem(authStorageKey()!)).toBeNull();
   });
 
   it("sends an account on hold to a person", async () => {

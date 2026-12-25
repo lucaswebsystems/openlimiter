@@ -2230,7 +2230,7 @@
       "ready": "Deine Datei ist fertig. Falls dein Browser sie nicht gespeichert hat, nimm diesen Link: <file>{name}</file>",
       "failed": "Die Kopie wurde nicht fertig, deshalb wurde keine Datei gespeichert. Versuche es gleich noch einmal.",
       "off": "Der Download ist im Moment abgeschaltet. Versuche es später noch einmal oder bitte per Mail darum.",
-      "limited": "Das war zu viel in kurzer Zeit, deshalb wurde keine Datei gespeichert. Komm nach {time} wieder.",
+      "limited": "Lass diese Seite offen. Der Download geht um {time} weiter.",
       "signedOut": "Der Dienst hat diese Anmeldung nicht angenommen, deshalb wurde keine Datei gespeichert. Melde dich ab, melde dich wieder an und versuche es noch einmal."
     },
     "sections": {
@@ -2271,9 +2271,10 @@
       "hold": "Dieses Konto lässt sich nicht automatisch entfernen. Schreibe an <mail>{address}</mail>, dann kümmert sich ein Mensch darum."
     },
     "removed": {
+      "clearBrowser": "Lösche die Daten dieser Website in den Einstellungen deines Browsers, um die übrigen Daten zu entfernen.",
       "deleted": {
         "title": "Dein Konto ist gelöscht",
-        "body": "Jedes Gerät ist abgemeldet, und dieser Browser behält nichts von dem Konto. Was auf deinem eigenen Rechner liegt, ist noch da."
+        "body": "Alle Geräte sind abgemeldet. Deine Dateien auf diesem Rechner bleiben unverändert."
       },
       "in_progress": {
         "title": "Dein Konto wird gelöscht",
@@ -2344,6 +2345,7 @@
     "accountFallback": "Konto {count}",
     "loadAgain": "Diese Seite muss neu geladen werden.",
     "syncFailed": {
+      "signIn": "Melde dich erneut an, um deine Balken zu aktualisieren.",
       "line": "Das letzte Abrufen deiner Balken ist fehlgeschlagen. OpenLimiter versucht es jede Minute erneut.",
       "retry": "Erneut versuchen"
     },

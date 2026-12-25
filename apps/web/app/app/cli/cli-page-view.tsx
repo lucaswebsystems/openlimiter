@@ -15,7 +15,7 @@ import {
 import type { Session, SupabaseClient } from "@/lib/account-sdk";
 import { BrandLockup } from "@/components/brand";
 import { SignInCard } from "@/components/sign-in-card";
-import { readKeepSignedIn, writeKeepSignedIn } from "@/lib/account-storage";
+import { readKeepSignedIn } from "@/lib/account-storage";
 import { useAccountStart } from "../use-account-start";
 import { stripQueryParam, stripQueryParams } from "@/lib/browser-history";
 import { clearIntent, pendingIntent, rememberIntent } from "@/lib/pending-intent";
@@ -196,13 +196,13 @@ export function CliPageView({
       const client = syncClient === undefined ? await request() : syncClient;
       const { stopAccountClient, resumeAccountClient, applyKeepSignedIn } = await import("@/lib/account-client");
       await stopAccountClient(client);
-      authListener.current?.unsubscribe();
-      authListener.current = null;
       if (!applyKeepSignedIn(next)) {
         await resumeAccountClient(client);
         return false;
       }
-      writeKeepSignedIn(next);
+      authListener.current?.unsubscribe();
+      authListener.current = null;
+      void client?.auth.dispose();
       setKeepSignedIn(next);
       return true;
     },

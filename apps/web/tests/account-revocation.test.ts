@@ -120,4 +120,6 @@ it.each([true, false].flatMap((keep) => ["logout", "switch", "code"].flatMap((ac
   expect((await client.auth.getSession()).data.session?.user.id ?? null).toBe(action === "logout" ? null : "next");
   expect(revocations).toBe(1);
   expect(scope).toBe("local");
+  expect(vi.mocked(fetch).mock.calls.filter(([url, init]) =>
+    url === "/app/pair/api/session" && init?.method === "DELETE")).toHaveLength(1);
 });

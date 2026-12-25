@@ -1,6 +1,5 @@
 import type { AuthChangeEvent, Session, SupabaseClient } from "@/lib/account-sdk";
-import { applyKeepSignedIn, clearPrivateSessionState, createAccountClient, pendingAccountCleanup, resumeAccountClient, stopAccountClient, writeKeepSignedIn } from "./account-client";
-import { endPhoneSession } from "./phone-marker";
+import { applyKeepSignedIn, createAccountClient, pendingAccountCleanup, resumeAccountClient, stopAccountClient } from "./account-client";
 import { createSessionRuntime, type SessionRuntime } from "./session-poll";
 import { listCloudKeys, type CloudMeterKey } from "./cloud-meter";
 import { clearIntent, pendingIntent } from "./pending-intent";
@@ -10,6 +9,7 @@ import { readSyncedApiSpend, readSyncedUsage, type SyncedApiSpend, type SyncedUs
 import type { Snapshot } from "../app/app/engine";
 import { clearAccountBars, openingAccountState, readLiveSnapshots, saveAccountBars, WEB_SYNC_KEY } from "./account-bars";
 import { storedAccountId } from "./account-storage";
+import { hubPollIntervalMilliseconds, mostRecentObservedAt, HUB_POLL_ACTIVE_MILLISECONDS } from "./hub-polling";
 
 export { createPhoneSessionRuntime, createSessionRuntime, SESSION_POLL_MS, type SessionRuntime } from "./session-poll";
 
@@ -22,9 +22,6 @@ export function observeAccountSession(
   let revision = 0;
   const accept = (event: AuthChangeEvent, session: Session | null) => {
     if (!active) return;
-    if (event === "SIGNED_OUT") {
-      clearPrivateSessionState(session);
-    }
     listener(event, session);
   };
   const { data } = client.auth.onAuthStateChange((event, session) => {
@@ -50,6 +47,7 @@ export interface AccountSessionState {
   syncedUsage: SyncedUsageResult | null;
   /** The newest usage read failed. `syncedUsage` still holds the last good rows, if any. */
   usageFailed: boolean;
+  signInRequired: boolean;
   syncedSpend: SyncedApiSpend[];
   cloudRows: CloudMeterKey[];
   spendFailed: boolean;
@@ -66,6 +64,15 @@ export interface AccountSessionRuntime extends SessionRuntime<AccountSessionStat
   logout(): Promise<void>;
 }
 
+// Include time waiting on auth and response bodies, even if the transport ignores cancellation.
+function bounded<T>(read: Promise<T>): Promise<T> {
+  let timer: ReturnType<typeof setTimeout>;
+  const timeout = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => reject(new Error("Read timed out")), 30_000);
+  });
+  return Promise.race([read, timeout]).finally(() => clearTimeout(timer));
+}
+
 /** The freeze boundary: identity, clients, private results and storage move together. */
 export function createAccountSessionRuntime(): AccountSessionRuntime {
   let state = openingAccountState();
@@ -73,6 +80,7 @@ export function createAccountSessionRuntime(): AccountSessionRuntime {
   let generation = 0;
   let authRevision = 0;
   let entitlementRevision = 0;
+  let readRevision = 0;
   let askingPlanOf: string | null = null;
   let subscription: { unsubscribe(): void } | undefined;
   let poll: SessionRuntime<void> | undefined;
@@ -84,6 +92,7 @@ export function createAccountSessionRuntime(): AccountSessionRuntime {
     state = { ...state, ...patch };
     for (const listener of listeners) listener(state);
   };
+  const current = (turn: number) => active && turn === generation && storedAccountId() === state.liveOwner;
   const invalidate = () => {
     generation += 1;
     entitlementRevision += 1;
@@ -93,7 +102,7 @@ export function createAccountSessionRuntime(): AccountSessionRuntime {
     poll = undefined;
   };
   const clearResults = () => publish({
-    syncedUsage: null, usageFailed: false, syncedSpend: [], cloudRows: [], spendFailed: false,
+    syncedUsage: null, usageFailed: false, signInRequired: false, syncedSpend: [], cloudRows: [], spendFailed: false,
     cloudFailed: false, entitlement: undefined,
   });
   const read = (): Promise<void> => {
@@ -105,39 +114,41 @@ export function createAccountSessionRuntime(): AccountSessionRuntime {
     if (flight) return flight;
     const turn = generation;
     const client = state.client;
+    const revision = ++readRevision;
     // Slow spend sources must never delay fresh bars or a session refusal.
-    const quota = readSyncedUsage(client).catch((): SyncedUsageResult => ({
+    const quota = bounded(readSyncedUsage(client)).catch((): SyncedUsageResult => ({
       ok: false, reason: "unavailable",
     })).then(answer => {
-      if (!active || turn !== generation) return;
+      if (!current(turn) || revision !== readRevision) return;
       /* A failed read is not an empty account. The last rows that arrived stay,
          aging under their own freshness rules, the failure is flagged for the
          hub to say, and the poll asks again. Only a definite answer replaces
          them. */
-      const failed = !answer.ok && answer.reason === "unavailable";
+      const signInRequired = !answer.ok && answer.reason === "unauthorized";
+      const failed = signInRequired || (!answer.ok && answer.reason === "unavailable");
       const refused = !answer.ok && answer.reason === "signed_out";
       if (state.session && answer.ok) saveAccountBars(state.session.user.id, answer.providers);
       if (refused) clearAccountBars();
       publish({
         ...((answer.ok || refused) && { live: [] }),
         syncedUsage: failed && state.syncedUsage?.ok === true ? state.syncedUsage : answer,
-        usageFailed: failed,
+        usageFailed: failed, signInRequired,
       });
-    });
-    const request = Promise.allSettled([
-      quota, readSyncedApiSpend(client),
-      client === null || !state.session ? Promise.resolve(null) : listCloudKeys(client),
-    ]).then(([, spend, cloud]) => {
-      if (!active || turn !== generation) return;
+    }).finally(() => { if (flight === quota) flight = undefined; });
+    void Promise.allSettled([
+      bounded(readSyncedApiSpend(client)),
+      client === null || !state.session ? Promise.resolve(null) : bounded(listCloudKeys(client)),
+    ]).then(([spend, cloud]) => {
+      if (!current(turn) || revision !== readRevision) return;
       publish({
         ...(spend.status === "fulfilled" && spend.value.ok
           ? { syncedSpend: spend.value.sources, spendFailed: false } : { spendFailed: true }),
         ...(cloud.status === "fulfilled" && cloud.value?.ok
           ? { cloudRows: cloud.value.value, cloudFailed: false } : { cloudFailed: true }),
       });
-    }).finally(() => { if (flight === request) flight = undefined; });
-    flight = request;
-    return request;
+    });
+    flight = quota;
+    return quota;
   };
   const refreshEntitlement = async () => {
     const turn = generation;
@@ -147,20 +158,39 @@ export function createAccountSessionRuntime(): AccountSessionRuntime {
     if (client === null) { publish({ entitlement: null }); return; }
     askingPlanOf = state.session?.user.id ?? null;
     try {
-      const result = await readProAccount(client);
-      if (active && turn === generation && revision === entitlementRevision) {
+      const result = await bounded(readProAccount(client));
+      if (current(turn) && revision === entitlementRevision) {
         publish({ entitlement: result.ok ? result.value.entitlement : undefined });
       }
     } catch {
-      if (active && turn === generation && revision === entitlementRevision) publish({ entitlement: undefined });
+      if (current(turn) && revision === entitlementRevision) publish({ entitlement: undefined });
     } finally {
       if (revision === entitlementRevision) askingPlanOf = null;
     }
   };
   const startPoll = () => {
     if (!active || !state.syncEnabled || !state.session || poll || pendingAccountCleanup(state.client)) return;
-    poll = createSessionRuntime({ read });
+    poll = createSessionRuntime({
+      read, wakeOnStorage: false,
+      interval: () => state.syncedUsage?.ok && !state.usageFailed
+        ? hubPollIntervalMilliseconds(mostRecentObservedAt(state.syncedUsage.providers))
+        : HUB_POLL_ACTIVE_MILLISECONDS,
+    });
     poll.start();
+  };
+  const applySync = (next: boolean) => {
+    invalidate();
+    clearResults();
+    if (!next) publish({ live: [] });
+    publish({ syncEnabled: next });
+    startPoll();
+    if (!next) void read();
+    void refreshEntitlement();
+  };
+  const syncChanged = (event: StorageEvent) => {
+    if (event.key !== WEB_SYNC_KEY) return;
+    const next = event.newValue !== "false";
+    if (next !== state.syncEnabled) applySync(next);
   };
   const attach = () => {
     const revision = ++authRevision;
@@ -177,7 +207,7 @@ export function createAccountSessionRuntime(): AccountSessionRuntime {
       if (changed || event === "SIGNED_OUT" || !next) {
         clearAccountBars();
         publish({ live: [], liveOwner });
-      } else if (state.session === undefined && !pendingAccountCleanup(client)) {
+      } else if (state.syncEnabled && state.session === undefined && !pendingAccountCleanup(client)) {
         publish({ liveOwner, live: readLiveSnapshots(liveOwner, true) });
       }
       if (previous !== identity || event === "SIGNED_OUT") {
@@ -187,7 +217,7 @@ export function createAccountSessionRuntime(): AccountSessionRuntime {
       if (event === "SIGNED_OUT" || (previous !== null && previous !== identity)) {
         clearIntent();
       } else if (next) pendingIntent(next.user.id);
-      publish({ session: next });
+      publish({ session: next, liveOwner });
       const cleanup = pendingAccountCleanup(client);
       if (cleanup) {
         const turn = generation;
@@ -199,6 +229,7 @@ export function createAccountSessionRuntime(): AccountSessionRuntime {
         return;
       }
       startPoll();
+      if (event === "SIGNED_IN" && state.signInRequired) void poll?.refresh();
       // No request leaves for nobody. This only says that no account is here.
       if (!next) void read();
       // Supabase awaits auth callbacks under its lock. Reads must start afterwards.
@@ -232,7 +263,7 @@ export function createAccountSessionRuntime(): AccountSessionRuntime {
         if (active && turn === generation) { attach(); startPoll(); }
         return false;
       }
-      writeKeepSignedIn(next);
+      void client?.auth.dispose();
       clearResults();
       publish({ keepSignedIn: next, client: createAccountClient(next) });
       attach();
@@ -246,6 +277,7 @@ export function createAccountSessionRuntime(): AccountSessionRuntime {
     start() {
       if (active) return;
       active = true;
+      window.addEventListener("storage", syncChanged);
       try {
         const store = window.localStorage;
         // These older snapshots had no account identity.
@@ -253,25 +285,26 @@ export function createAccountSessionRuntime(): AccountSessionRuntime {
         store.removeItem("openlimiter-app-sample");
         state = { ...state, syncEnabled: store.getItem(WEB_SYNC_KEY) !== "false" };
       } catch { /* Storage is optional. */ }
-      if (state.client) void resumeAccountClient(state.client);
-      publish({ client: state.client ?? createAccountClient(state.keepSignedIn) });
+      publish({ client: createAccountClient(state.keepSignedIn) });
       attach();
     },
     stop() {
       active = false;
+      window.removeEventListener("storage", syncChanged);
       invalidate();
       authRevision += 1;
       subscription?.unsubscribe();
       subscription = undefined;
-      void stopAccountClient(state.client);
+      if (state.client?.auth.dispose) void state.client.auth.dispose();
+      else void stopAccountClient(state.client);
     },
     current: () => state,
     subscribe(listener) { listeners.add(listener); return () => { listeners.delete(listener); }; },
     refresh() {
-      if (!locallySignedOut && state.session && !pendingAccountCleanup(state.client)) {
+      if (state.syncEnabled && !locallySignedOut && state.session && !pendingAccountCleanup(state.client)) {
         publish({ live: readLiveSnapshots(state.session.user.id, true) });
       }
-      return read();
+      return poll?.refresh() ?? read();
     },
     refreshEntitlement,
     acceptEntitlement(userId, entitlement) {
@@ -279,14 +312,9 @@ export function createAccountSessionRuntime(): AccountSessionRuntime {
     },
     changeKeepSignedIn,
     setSyncEnabled(next) {
-      invalidate();
-      clearResults();
-      if (!next) { clearAccountBars(); publish({ live: [] }); }
       try { window.localStorage.setItem(WEB_SYNC_KEY, String(next)); } catch { /* Keep the choice in memory. */ }
-      publish({ syncEnabled: next });
-      startPoll();
-      if (!next) void read();
-      void refreshEntitlement();
+      if (!next) clearAccountBars();
+      applySync(next);
     },
     async logout() {
       locallySignedOut = true;
@@ -295,14 +323,10 @@ export function createAccountSessionRuntime(): AccountSessionRuntime {
       clearResults();
       clearAccountBars();
       publish({ session: null, live: [], liveOwner: null });
-      // Invalidate phone reads now, but leave the account token for Supabase's revocation.
-      void endPhoneSession();
       try {
         await state.client?.auth.signOut({ scope: "local" });
       } catch {
-        // An unreachable auth server must not prevent local logout.
-      } finally {
-        clearPrivateSessionState();
+        // The account client also clears local state on network failure.
       }
     },
   };

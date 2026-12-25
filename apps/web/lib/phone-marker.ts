@@ -104,10 +104,12 @@ async function releasePhone(): Promise<boolean> {
   }
 }
 
+let ending: Promise<void> | undefined;
+
 /** End the pairing at once, because the account or the grant behind it is gone. */
-export async function endPhoneSession(): Promise<void> {
+export function endPhoneSession(): Promise<void> {
   forgetPhone();
-  await releasePhone();
+  return ending ??= releasePhone().then(() => { ending = undefined; });
 }
 
 /**

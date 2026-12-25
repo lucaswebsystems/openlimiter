@@ -1,4 +1,5 @@
 import { LOGIN_TOOL_NAMES, isLoginMoneyBalance, loginMeterUnit } from "@/app/app/engine/generated/core";
+import { heldReading } from "@/app/app/live-usage";
 import type { SupabaseClient } from "@/lib/account-sdk";
 import { callProFunction } from "@/lib/pro";
 
@@ -49,11 +50,11 @@ export interface SyncedApiSpend {
 
 export type SyncedUsageResult =
   | { ok: true; providers: SyncedProviderUsage[] }
-  | { ok: false; reason: "unconfigured" | "signed_out" | "unavailable" };
+  | { ok: false; reason: "unconfigured" | "signed_out" | "unauthorized" | "unavailable" };
 
 export type SyncedApiSpendResult =
   | { ok: true; sources: SyncedApiSpend[] }
-  | { ok: false; reason: "unconfigured" | "signed_out" | "unavailable" };
+  | { ok: false; reason: "unconfigured" | "signed_out" | "unauthorized" | "unavailable" };
 
 interface UsageRow {
   device_id: string | null;
@@ -173,24 +174,27 @@ function rowOf(value: unknown): UsageRow | null {
 export function groupLatestSyncedUsage(values: unknown[]): SyncedProviderUsage[] {
   const latest = new Map<string, UsageRow>();
   const resolved = new Map<string, string>();
+  const now = new Date().toISOString();
+  const meter = (row: UsageRow) => `${row.device_id}/${row.provider}/${row.window_id}`;
   const rows: UsageRow[] = [];
   for (const value of values) {
     const row = rowOf(value);
     if (row === null) continue;
     rows.push(row);
-    // A 2.x device can still report both saved and detected accounts. Only a
-    // complete 3.x snapshot retires its own earlier connection identifiers.
+    // A 2.x device can still report both saved and detected accounts. Only
+    // a usable 3.x reading replaces its own earlier meter.
     if (row.device_id && Number(row.client_version?.split(".")[0]) >= 3 &&
         /^(CODEX|OPENCODE|GROK|KIMI|CURSOR)$/u.test(row.provider) &&
         row.account_id.startsWith(row.provider.toLowerCase() + "-") &&
-        /-[a-f0-9]{24}$/u.test(row.account_id)) {
-      const key = row.device_id + "/" + row.provider;
+        /-[a-f0-9]{24}$/u.test(row.account_id) &&
+        heldReading({ observedAt: row.observed_at, resetAt: row.resets_at }, now)) {
+      const key = meter(row);
       if ((resolved.get(key) ?? "") < row.observed_at) resolved.set(key, row.observed_at);
     }
   }
   for (const row of rows) {
     if (row.device_id && /^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/u.test(row.account_id) &&
-        (resolved.get(row.device_id + "/" + row.provider) ?? "") >= row.observed_at) continue;
+        (resolved.get(meter(row)) ?? "") > row.observed_at) continue;
     const key = `${row.provider}${row.account_id}${row.window_id}`;
     const previous = latest.get(key);
     if (previous === undefined || Date.parse(row.observed_at) > Date.parse(previous.observed_at)) {
@@ -300,7 +304,7 @@ export async function readSyncedUsage(
     action: "read_usage",
   });
   if (!result.ok) {
-    return { ok: false, reason: result.status === 401 ? "signed_out" : "unavailable" };
+    return { ok: false, reason: result.status === 401 ? "unauthorized" : "unavailable" };
   }
   if (!Array.isArray(result.value.rows)) {
     return { ok: false, reason: "unavailable" };
@@ -320,7 +324,7 @@ export async function readSyncedApiSpend(
     action: "read_api_spend",
   });
   if (!result.ok) {
-    return { ok: false, reason: result.status === 401 ? "signed_out" : "unavailable" };
+    return { ok: false, reason: result.status === 401 ? "unauthorized" : "unavailable" };
   }
   if (!Array.isArray(result.value.rows)) {
     return { ok: false, reason: "unavailable" };

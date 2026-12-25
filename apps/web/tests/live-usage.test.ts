@@ -59,6 +59,17 @@ const OWNER_SCREEN: readonly SyncedProviderUsage[] = [
 ];
 
 describe("live synced usage", () => {
+  it("keeps a default weekly reading until a newer visible weekly reading arrives", () => {
+    const weekly = { windowName: "SEVEN_DAY", percentage: 36, resetAt: null, observedAt: "2026-10-01T11:00:00Z", stale: true };
+    const newer = { ...weekly, observedAt: "2026-10-01T11:50:00Z" };
+    const visible = (replacement: SyncedProviderUsage["windows"][number]) =>
+      snapshotsFromSyncedUsage([provider("CODEX", "default", [weekly]), provider("CODEX", IDENTIFIED_CODEX, [replacement])], NOW)
+        .map(row => row.accountId);
+    expect(visible({ ...newer, windowName: "FIVE_HOUR" })).toContain("default");
+    expect(visible({ ...newer, resetAt: NOW })).toContain("default");
+    expect(visible(newer)).toEqual([IDENTIFIED_CODEX]);
+  });
+
   it("shows every percentage meter emitted from the connector fixture families", () => {
     const connectorNow = "2026-08-07T12:00:00.000Z";
     const claude = connectorFixture("claude.usage.json");

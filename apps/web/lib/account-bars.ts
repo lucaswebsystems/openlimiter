@@ -16,6 +16,9 @@ export function clearAccountBars(departing?: string) {
 
 export function saveAccountBars(owner: string, providers: SyncedProviderUsage[]) {
   if (owner !== storedAccountId()) return;
+  // Another tab can disable sync before its storage event reaches this one.
+  try { if (window.localStorage.getItem(WEB_SYNC_KEY) === "false") return; }
+  catch { return; }
   // A shared computer keeps nothing once its tab is closed.
   if (!readKeepSignedIn()) return clearAccountBars();
   const snapshots = snapshotsFromSyncedUsage(providers, new Date().toISOString())
@@ -47,7 +50,7 @@ export function openingAccountState(): AccountSessionState {
   return {
     client: null, session: undefined, keepSignedIn: readKeepSignedIn(), syncEnabled,
     liveOwner, live: syncEnabled && !returningToAccount() ? readLiveSnapshots(liveOwner) : [],
-    syncedUsage: null, usageFailed: false, syncedSpend: [], cloudRows: [],
+    syncedUsage: null, usageFailed: false, signInRequired: false, syncedSpend: [], cloudRows: [],
     spendFailed: false, cloudFailed: false, entitlement: undefined,
   };
 }

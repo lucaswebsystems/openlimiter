@@ -137,11 +137,12 @@ export function readKeepSignedIn(store: SessionStore | null = localStore()): boo
 export function writeKeepSignedIn(
   value: boolean,
   store: SessionStore | null = localStore(),
-): void {
-  if (store === null) return;
+): boolean {
+  if (store === null) return false;
   try {
-    store.setItem(KEEP_SIGNED_IN_KEY, value ? "true" : "false");
+    store.setItem(KEEP_SIGNED_IN_KEY, String(value));
+    return store.getItem(KEEP_SIGNED_IN_KEY) === String(value);
   } catch {
-    /* The choice still applies to this client, which was already built. */
+    return false;
   }
 }

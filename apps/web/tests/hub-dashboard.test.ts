@@ -147,6 +147,7 @@ function makeClient(keep: boolean): unknown {
       client.starts += 1;
       order.push("start");
     },
+    dispose: async () => { order.push("dispose"); },
     updateUser: async (data: Record<string, unknown>) => {
       // The real client sends this as JSON, so what cannot be sent fails here too.
       client.updates.push(JSON.parse(JSON.stringify(data)));
@@ -502,6 +503,20 @@ describe("a read that fails after a good one", () => {
     expect(codexRow(view)).not.toBeNull();
     expect(view.container.textContent).not.toContain(hub.syncFailed.line);
   });
+
+  it("keeps the last bars and asks for a sign in after the renewed token was refused", async () => {
+    currentRead = async () => rows();
+    currentSession = signedIn({ [ONBOARDED_METADATA_KEY]: true });
+    const view = await open();
+    currentRead = async () => ({ ok: false, reason: "unauthorized" });
+    await view.run(async () => {
+      window.dispatchEvent(new Event("focus"));
+      await flush(3);
+    });
+    expect(codexRow(view)).not.toBeNull();
+    expect(view.container.textContent).toContain("Sign in again");
+    expect(view.container.textContent).not.toContain(hub.empty.desktop.title);
+  });
 });
 
 describe("a read that has not answered yet", () => {
@@ -649,6 +664,7 @@ describe("moving the session switch", () => {
     /* One client refreshing, never two: the first is stopped and its listener
        dropped before a single key is touched. */
     expect(order.slice(0, 3)).toEqual(["stop", "unsubscribe", "move"]);
+    expect(order).toContain("dispose");
     expect(built[0]?.stops).toBe(1);
     expect(built[0]?.starts).toBe(0);
     expect(built[0]?.unsubscribes).toBeGreaterThanOrEqual(1);
@@ -673,6 +689,7 @@ describe("moving the session switch", () => {
        refreshing and listening again, exactly as it was a moment earlier. */
     expect(built).toHaveLength(1);
     expect(built[0]?.starts).toBe(1);
+    expect(order).not.toContain("dispose");
     expect(built[0]?.listens).toBe(listensBefore + 1);
     expect(window.localStorage.getItem("openlimiter-keep-signed-in")).toBeNull();
     expect(
