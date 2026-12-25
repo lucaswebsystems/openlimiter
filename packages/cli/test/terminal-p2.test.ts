@@ -539,10 +539,11 @@ describe("P2 shell profiles", () => {
       expect(drawn.stdout).toBe("prior\nlocal bar\n");
     }
     await writeFile(file, installed + "\n# later user edit\n");
-    expect((await uninstallHost("shell", ctx)).ok).toBe(false);
-    expect(await readFile(file, "utf8")).toBe(installed + "\n# later user edit\n");
-    await writeFile(file, installed);
-    await uninstallHost("shell", ctx);
+    expect((await uninstallHost("shell", ctx)).ok).toBe(true);
+    expect(await readFile(file, "utf8")).toBe(original + "\n# later user edit\n");
+    await writeFile(file, original);
+    expect((await installHost("shell", ctx)).ok).toBe(true);
+    expect((await uninstallHost("shell", ctx)).ok).toBe(true);
     expect(await readFile(file, "utf8")).toBe(original);
   }, 20_000);
   it("11 preserves the PowerShell prompt script and avoids wrapping it twice", async () => {

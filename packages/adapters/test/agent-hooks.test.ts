@@ -190,6 +190,19 @@ async function seed(agent: Exclude<AgentId, "grok">, home: string): Promise<stri
 }
 
 describe("hook configuration mutation", () => {
+  it("preserves preexisting empty and populated matchers", async () => {
+    const options = await fixtureOptions();
+    const file = configPath("claude", options.homeDirectory);
+    await mkdir(path.dirname(file));
+    const groups = [{ matcher: "keep", hooks: [] }, { hooks: [] }, { hooks: [{ type: "command", command: "echo mine" }] }];
+    const original = { hooks: { UserPromptSubmit: groups } };
+    await writeFile(file, JSON.stringify(original));
+    for (const action of ["install", "uninstall"] as const) {
+      expect((await changeAgentHookFixture("claude", action, options)).changed).toBe(true);
+    }
+    expect(JSON.parse(await readFile(file, "utf8"))).toEqual(original);
+  });
+
   it("quotes Windows arguments with spaces, quotes, Unicode, and trailing slashes", () => {
     expect(quoteHookArgument("plain", "win32")).toBe("plain");
     expect(quoteHookArgument("C:\\Program Files\\OpenLimiter\\node.exe", "win32"))

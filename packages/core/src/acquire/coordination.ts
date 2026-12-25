@@ -252,10 +252,13 @@ export type RefreshLockResult =
 export async function acquireRefreshLock(
   directory = resolveStateDirectory(),
   nowMilliseconds = Date.now(),
-  name = REFRESH_LOCK_NAME
+  name = REFRESH_LOCK_NAME,
+  parent: "state" | "settings" = "state"
 ): Promise<RefreshLockResult> {
   try {
-    await prepareStateDirectory(directory);
+    // Settings can live in the person's home. Refuse links without changing its permissions.
+    if (parent === "state") await prepareStateDirectory(directory);
+    else if (!(await lstat(directory)).isDirectory()) return { ok: false, reason: "unavailable" };
   } catch {
     return { ok: false, reason: "unavailable" };
   }

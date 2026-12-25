@@ -31,7 +31,7 @@ import { MONEY_TAGS } from "./api-spend.js";
 import { parseToml, editToml, restoreToml, tomlValue } from "./terminal-toml.js";
 import { installLauncher, launcherCommand } from "./terminal-launcher.js";
 import { fallbackLauncherCommand, type FallbackLauncherOptions } from "./terminal-fallback.js";
-import { classifyInstallOwnership, driftedOriginal, isOwned, originalConfiguration, readOptional, restoreOwned, writeDriftedOwned, writeOwned } from "./terminal-backup.js";
+import { backup, classifyInstallOwnership, driftedOriginal, readOptional, restoreOwned, writeOwned } from "./terminal-backup.js";
 
 export const TERMINAL_HOST_NAMES: readonly string[] = [
   "claude",
@@ -368,20 +368,25 @@ async function changeConfigHost(host: ConfigHost, context: TerminalHostContext, 
         if (!marker || !statusLineIsOurs(host, spec.json, original)) {
           return { ok: false, message: `The status line in ${file} was replaced by something that is not OpenLimiter` };
         }
-        // Host edited the file but kept our marker. Patch the current content
-        // instead of restoring exact bytes: restore the original statusLine
-        // value (or remove it), strip our marker, keep every other key.
+        // Only the command is ours. Keep the options as the person left them.
         let driftedContent: string;
         if (spec.json) {
           const data = JSON.parse(original) as Record<string, unknown>;
-          const restoredOriginalData = firstConfiguration !== null
-            ? JSON.parse(firstConfiguration) as Record<string, unknown>
-            : null;
-          if (restoredOriginalData !== null && "statusLine" in restoredOriginalData) {
-            data["statusLine"] = restoredOriginalData["statusLine"];
-          } else {
-            delete data["statusLine"];
-          }
+          const before = JSON.parse(firstConfiguration ?? "{}") as Record<string, unknown>;
+          const previous = before["statusLine"];
+          const line = data["statusLine"];
+          const options = typeof line === "object" && line !== null ? { ...line } as Record<string, unknown> : {};
+          delete options["command"];
+          const wasObject = typeof previous === "object" && previous !== null && !Array.isArray(previous);
+          if (options["type"] === "command" && !(wasObject && "type" in previous)) delete options["type"];
+          if (wasObject) {
+            if ("command" in previous) options["command"] = previous.command;
+            data["statusLine"] = options;
+          } else if (typeof previous === "string" && Object.keys(options).length) {
+            data["statusLine"] = { type: "command", command: previous, ...options };
+          } else if ("statusLine" in before) data["statusLine"] = previous;
+          // Options that name no command would make the agent refuse the whole file.
+          else delete data["statusLine"];
           delete data["openlimiter managed"];
           driftedContent = JSON.stringify(data, null, 2) + "\n";
         } else if (host === "grok") {
@@ -423,8 +428,6 @@ async function changeConfigHost(host: ConfigHost, context: TerminalHostContext, 
     if (ownership.kind === "replaced_by_other") {
       return { ok: false, message: `The status line in ${file} was replaced by something that is not OpenLimiter` };
     }
-
-    const isDrifted = ownership.kind === "drifted";
 
     // Use backup.original (the pre-install snapshot) to recover the user's
     // original command so wrap logic works correctly on reinstall. In the
@@ -475,17 +478,7 @@ async function changeConfigHost(host: ConfigHost, context: TerminalHostContext, 
     }
 
     await mkdir(path.dirname(file), { recursive: true });
-    if (isDrifted) {
-      // Preserve backup.original; update backup.installed to the new content.
-      // writeDriftedOwned handles the case where updated === current gracefully
-      // (updates backup but skips the file write).
-      await writeDriftedOwned(file, original, updated);
-    } else {
-      // writeOwned re-reads the file under the lock. When updated === text it
-      // returns early (no write needed) but still validates the concurrency
-      // guard so a concurrent change is detected and refused.
-      await writeOwned(file, original, updated);
-    }
+    await writeOwned(file, original, updated, host === "codex" ? { verify: written => statusLineIsOurs(host, false, written) } : {});
     return { ok: true, message: message + warning };
   } catch (error) {
     const msg = error instanceof Error ? error.message : String(error);
@@ -602,18 +595,32 @@ function uniqueShellName(text: string, base: string, powershell: boolean): strin
   }
 }
 
-const MANAGED_SHELL_BLOCK = /(^|\r?\n)# openlimiter managed\r?\n[\s\S]*?\r?\n# end openlimiter managed/g;
+/** Our separator and final newline belong to the block, including in older releases. */
+const SHELL_BLOCK = /(?:\r?\n\r?\n)?^# openlimiter managed\r?\n[\s\S]*?\r?\n# end openlimiter managed(?:\r?\n|$(?![\s\S]))/mu;
+class ShellBlockChangedError extends Error {}
 
-function hasManagedShellBlock(text: string): boolean {
-  return /(?:^|\r?\n)# openlimiter managed\r?\n[\s\S]*?\r?\n# end openlimiter managed/.test(text);
+/** Our block as it stands in the profile, "" without one. An editor may have changed its line ends, never its lines. */
+async function managedShellBlock(file: string, text: string): Promise<string> {
+  if (!ownedMarker(text, false)) return "";
+  const lines = (part: string | undefined): string | undefined => part && SHELL_BLOCK.exec(part)?.[0].replaceAll("\r\n", "\n").trim();
+  const block = SHELL_BLOCK.exec(text)?.[0];
+  if (!block || lines(block) !== lines((await backup(file))?.installed)) throw new ShellBlockChangedError();
+  return block;
 }
 
-function withoutManagedShellBlock(text: string): string {
-  return text.replace(MANAGED_SHELL_BLOCK, "$1");
+/** The profile without our block. A last line that had no end before us gets one when something follows it now. */
+function withoutShellBlock(text: string, block: string): string {
+  if (!block) return text;
+  const at = text.indexOf(block);
+  const before = text.slice(0, at);
+  const after = text.slice(at + block.length);
+  return before + (before && after && !before.endsWith("\n") ? "\n" : "") + after;
 }
 
-function replaceManagedShellBlock(text: string, snippet: string): string {
-  return text.replace(MANAGED_SHELL_BLOCK, `$1${snippet}`);
+function shellFailure(error: unknown, file: string | undefined): TerminalOperationResult {
+  return { ok: false, message: error instanceof ShellBlockChangedError
+    ? `Left ${file} unchanged, because the lines in it from "# openlimiter managed" to "# end openlimiter managed" were edited. Remove them there, then try again.`
+    : "Could not write configuration." };
 }
 
 function shellSnippet(kind: ShellKind, command: string, source = ""): string {
@@ -678,8 +685,10 @@ async function manualShellSnippetPath(context: TerminalHostContext): Promise<str
 }
 
 export async function installShell(context: TerminalHostContext): Promise<TerminalOperationResult> {
+  let file: string | undefined;
   try {
     const target = await shellTarget(context);
+    file = target.file;
     if (target.blocked) {
       await uninstallShell(context); // An earlier version may have written it there.
       return { ok: true, message: "Skipped the shell prompt. PowerShell on this computer does not run profile files. To allow yours, run Set-ExecutionPolicy -Scope CurrentUser RemoteSigned, then openlimiter terminal install shell." };
@@ -691,22 +700,13 @@ export async function installShell(context: TerminalHostContext): Promise<Termin
     const powerShellCommand = launcherCommand(runtime, "powershell");
     const command = target.kind === "powershell" ? powerShellCommand : posixCommand;
     const snippets = shellSnippets(posixCommand, powerShellCommand);
-    const alreadyOwned = original !== null && await isOwned(target.file, original, ownedMarker(original, false));
-    const source = withoutManagedShellBlock(original ?? "");
-    const snippet = shellSnippet(target.kind, command, source);
-    const marker = original !== null && ownedMarker(original, false);
-    if (alreadyOwned || (marker && hasManagedShellBlock(original ?? ""))) {
-      const updated = replaceManagedShellBlock(original!, snippet);
-      if (updated !== original) {
-        await writeOwned(target.file, original, updated);
-      }
-    } else if (marker) {
-      return { ok: false, message: `Could not write ${target.file}.` };
-    } else {
-      const updated = (original ?? "") + "\n\n" + snippet + "\n";
-      await mkdir(path.dirname(target.file), { recursive: true });
-      await writeOwned(target.file, original, updated);
-    }
+    const text = original ?? "";
+    const block = await managedShellBlock(target.file, text);
+    const snippet = shellSnippet(target.kind, command, withoutShellBlock(text, block));
+    const replacement = "\n\n" + snippet + "\n";
+    const updated = block ? text.replace(block, () => replacement) : text + replacement;
+    await mkdir(path.dirname(target.file), { recursive: true });
+    await writeOwned(target.file, original, updated, { patchOnly: true });
     const message = [
       "Wired shell prompt integration.", "",
       "Starship snippet (~/.config/starship.toml):", snippets.starship, "",
@@ -719,26 +719,26 @@ export async function installShell(context: TerminalHostContext): Promise<Termin
       const file = await manualShellSnippetPath(context);
       return { ok: true, message: `Skipped ${error.shell} shell. See ${file} for the manual snippet.` };
     }
-    return { ok: false, message: "Could not write configuration." };
+    return shellFailure(error, file);
   }
 }
 
 export async function uninstallShell(context: TerminalHostContext): Promise<TerminalOperationResult> {
+  let file: string | undefined;
   try {
     const target = await shellTarget(context);
+    file = target.file;
     const original = await readOptional(target.file);
-    // originalConfiguration is used here only to validate that no unexpected
-    // state exists; the shell profile does not drift the same way config hosts do.
-    await originalConfiguration(target.file, original);
     if (original !== null) {
-      const marker = ownedMarker(original, false);
-      const result = await restoreOwned(target.file, original, marker);
+      const block = await managedShellBlock(target.file, original);
+      const marker = block !== "";
+      const result = await restoreOwned(target.file, original, marker, withoutShellBlock(original, block));
       if (result.kind === "concurrent_change") return { ok: false, message: `The file ${result.path} changed during the operation, try again` };
       if (marker && result.kind === "not_owned") return { ok: false, message: `Could not update ${target.file}.` };
     }
     return { ok: true, message: "Uninstalled shell prompt integration." };
-  } catch {
-    return { ok: false, message: "Could not write configuration." };
+  } catch (error) {
+    return shellFailure(error, file);
   }
 }
 
@@ -858,7 +858,7 @@ export async function hostStatus(
     try {
       const target = await shellTarget(context);
       const text = await readOptional(target.file);
-      return text !== null && await isOwned(target.file, text, ownedMarker(text, false)) ? STATUS_WIRED : STATUS_NOT_WIRED;
+      return text !== null && await managedShellBlock(target.file, text) ? STATUS_WIRED : STATUS_NOT_WIRED;
     } catch { return STATUS_NOT_WIRED; }
   }
 

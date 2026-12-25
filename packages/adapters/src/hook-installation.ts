@@ -481,7 +481,7 @@ function activityJson(original: string | null, agent: AgentId, action: "install"
     });
     const updated = agent === "cursor" ? update(entries) : entries.flatMap((entry): unknown[] => {
       const group = record(entry);
-      if (!group || !Array.isArray(group["hooks"])) return [entry];
+      if (!group || !Array.isArray(group["hooks"]) || !group["hooks"].length) return [entry];
       const handlers = update(group["hooks"] as unknown[]);
       return handlers.length ? [{ ...group, hooks: handlers }] : [];
     });
@@ -550,7 +550,7 @@ function jsonInstall(
   let changed = false;
   const updated = groups.flatMap((candidate): unknown[] => {
     const group = record(candidate);
-    if (group === null || !Array.isArray(group["hooks"])) return [candidate];
+    if (group === null || !Array.isArray(group["hooks"]) || !group["hooks"].length) return [candidate];
     const handlers: unknown[] = [];
     for (const handler of group["hooks"] as unknown[]) {
       if (!managedHandler(handler, agent)) {
@@ -586,7 +586,7 @@ function jsonUninstall(
   let removed = false;
   for (const candidate of hooks[target.event] as unknown[]) {
     const group = record(candidate);
-    if (group === null || !Array.isArray(group["hooks"])) {
+    if (group === null || !Array.isArray(group["hooks"]) || !group["hooks"].length) {
       groups.push(candidate);
       continue;
     }
