@@ -1,7 +1,8 @@
 import { cp, link, mkdir, mkdtemp, open, readFile, realpath, rename, rm, stat, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { spawn } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
+import { existsSync } from "node:fs";
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { acquireRefreshLock, windowsSystemTool } from "@openlimiter/core";
 import { installHost, uninstallHost, hostStatus, STATUS_NOT_WIRED, STATUS_WIRED, validateToml, type TerminalHostContext } from "../src/terminal.js";
@@ -528,6 +529,15 @@ describe("P2 shell profiles", () => {
     expect(installed.startsWith(original)).toBe(true);
     expect(installed).toContain(shell === "bash" ? "PROMPT_COMMAND+=" : "add-zsh-hook precmd");
     expect(installed).not.toContain("function prompt");
+    if (existsSync(`/bin/${shell}`)) {
+      // The real shell reads the profile twice, with a local bar, and draws one prompt.
+      const script = path.join(home, "offline");
+      await writeFile(script, installed.replace(/\{ .* statusline --host shell; \}/, "{ echo local bar; }"));
+      const prompt = shell === "bash" ? 'eval "$PROMPT_COMMAND"' : "precmd; for f in $precmd_functions; do $f; done";
+      const drawn = spawnSync(`/bin/${shell}`, [shell === "bash" ? "--norc" : "-f", "-c", `. "$0"; . "$0"; ${prompt}`, script], { encoding: "utf8" });
+      expect(drawn.stderr).toBe("");
+      expect(drawn.stdout).toBe("prior\nlocal bar\n");
+    }
     await writeFile(file, installed + "\n# later user edit\n");
     expect((await uninstallHost("shell", ctx)).ok).toBe(false);
     expect(await readFile(file, "utf8")).toBe(installed + "\n# later user edit\n");

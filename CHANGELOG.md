@@ -16,6 +16,8 @@ Sync off means off. The choice now holds on the desktop and in the terminal, dow
 
 The bar above your PowerShell prompt is no longer added when Windows blocks PowerShell profile files, which is how a new computer comes. It could not run there, and every new window opened with a red error. OpenLimiter now says how to allow it, and takes the lines back out when you run openlimiter again.
 
+On a Mac the bar above your prompt works in zsh, the shell every new Mac opens. Before, most people got an error in each new window and no bar. Run openlimiter once and it is repaired.
+
 On Windows OpenLimiter gives you npx.cmd openlimiter@latest to copy, because PowerShell on a new computer refuses plain npx.
 
 The desktop window no longer scrolls when everything fits, and its scrollbars are slim and match the theme.
