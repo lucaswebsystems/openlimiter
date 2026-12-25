@@ -2,7 +2,7 @@ import { createClient, type Session, type SupabaseClient } from "@/lib/account-s
 import { SUPABASE_ANON_KEY, SUPABASE_URL } from "@/lib/pro";
 import { releasePhonePush } from "./pro-notifications";
 import { endPhoneSession, PHONE_DISABLED_KEY, PHONE_REVISION_KEY } from "./phone-marker";
-import { accountCallback, authStorageKey, KEEP_SIGNED_IN_KEY, localStore, rejectedSignInLinks, rememberSentAddress, sessionStore, writeKeepSignedIn, type SessionStore } from "./account-storage";
+import { accountCallback, authStorageKey, KEEP_SIGNED_IN_KEY, localStore, rejectedSignInLinks, rememberSentAddress, sessionStore, WEB_SYNC_KEY, writeKeepSignedIn, type SessionStore } from "./account-storage";
 import { cliReturnPath } from "./cli-login";
 import { CODE_EMAIL } from "./sign-in";
 import { THEME_STORAGE_KEY } from "./theme";
@@ -281,7 +281,7 @@ export function clearPrivateStorage(next: Session | null, departing?: string): b
       const keys = Array.from({ length: store.length }, (_, index) => store.key(index));
       for (const key of keys) {
         if (!key) { cleared = false; continue; }
-        if (key === KEEP_SIGNED_IN_KEY || key === THEME_STORAGE_KEY || key === PHONE_DISABLED_KEY ||
+        if (key === KEEP_SIGNED_IN_KEY || key === WEB_SYNC_KEY || key === THEME_STORAGE_KEY || key === PHONE_DISABLED_KEY ||
             key === PHONE_REVISION_KEY || key.startsWith("openlimiter-phone-renew:")) continue;
         if (next && key === prefix && owner === next.user.id) continue;
         if (!(prefix && key.startsWith(prefix)) && !key.startsWith("openlimiter-")) continue;

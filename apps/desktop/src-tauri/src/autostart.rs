@@ -296,9 +296,11 @@ fn moved_program(saved: &str, current: &str, render: fn(&Path) -> Option<String>
             } else {
                 !path.contains(['"', '<', '>'])
             });
-    // An escaped path cannot be looked up as written, so it counts as still there.
+    // The two file formats escape a path, and an escaped one cannot be looked up
+    // as written, so it counts as still there. The Run value holds it plain.
+    let escapes = before != "\"";
     saved != current && ours(current) && ours(saved)
-        && !program(saved).is_some_and(|path| path.contains(['&', '%']) || Path::new(&path).exists())
+        && !program(saved).is_some_and(|path| escapes && path.contains(['&', '%']) || Path::new(&path).exists())
 }
 
 /// An entry that is one file in a directory: the Linux desktop file or the
@@ -912,6 +914,7 @@ mod tests {
         let command = windows_run_command(Path::new("new.exe")).unwrap();
         assert!(moved_program(r#""old.exe" --autostart"#, &command, windows_run_command));
         assert!(!moved_program(r#""old.exe" --other"#, &command, windows_run_command));
+        assert!(moved_program(r#""C:\R&D\100%\old.exe" --autostart"#, &command, windows_run_command));
         for (make, check) in [
             (desktop_entry as fn(&Path) -> Option<String>, desktop_entry_enabled as fn(&str) -> bool),
             (launch_agent_plist, |_| true),

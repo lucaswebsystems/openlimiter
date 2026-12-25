@@ -793,10 +793,10 @@ impl OpenDeviceLogin {
         if let Ok(mut held) = self.open.lock() {
             if let Some((_, session)) = held.take() {
                 // Signed in, and the app closes before it took the login over:
-                // the next start finishes it.
-                if credential_written(session.home()) {
-                    session.stop_child();
-                } else {
+                // the next start finishes it. The client stops first, or it
+                // could still sign in between the look and the clean up.
+                session.stop_child();
+                if !credential_written(session.home()) {
                     session.cancel();
                 }
             }
@@ -1835,6 +1835,27 @@ mod tests {
         open.cancel_open();
         assert!(stopped.load(Ordering::SeqCst));
         assert!(credential_written(&home), "the finished login was deleted");
+    }
+
+    #[test]
+    fn a_client_that_signs_in_while_the_app_closes_keeps_its_login() {
+        struct Finishing(PathBuf, std::vec::IntoIter<&'static str>);
+        impl DeviceLoginChild for Finishing {
+            fn next_line(&mut self, _: Instant) -> Option<String> { self.1.next().map(str::to_string) }
+            fn finished(&mut self) -> bool { false }
+            fn stop(&mut self) { std::fs::write(self.0.join(CREDENTIAL_FILE), "{}").unwrap(); }
+        }
+        struct Runner;
+        impl DeviceLoginRunner for Runner {
+            fn start(&self, home: &Path) -> Result<Box<dyn DeviceLoginChild>, DeviceLoginFailure> {
+                let lines = vec!["Open https://auth.openai.com/codex/device", "BDXK-9QTZ"];
+                Ok(Box::new(Finishing(home.to_path_buf(), lines.into_iter())))
+            }
+        }
+        let (session, _) = DeviceLoginSession::start(&Runner, &session_id(), Instant::now()).expect("a started login");
+        let home = session.home().to_path_buf();
+        OpenDeviceLogin { open: Mutex::new(Some(("whatever-id".to_string(), session))) }.cancel_open();
+        assert!(credential_written(&home), "the login written while closing was deleted");
     }
 
     #[test]

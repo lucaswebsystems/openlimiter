@@ -188,7 +188,7 @@ export function createAccountSessionRuntime(): AccountSessionRuntime {
     void refreshEntitlement();
   };
   const syncChanged = (event: StorageEvent) => {
-    // A sign out in another tab clears the choice. That switches nothing on here.
+    // A tab from before 3.0 clears the choice when it signs out. That switches nothing on here.
     if (event.key !== WEB_SYNC_KEY || event.newValue === null) return;
     const next = event.newValue !== "false";
     if (next !== state.syncEnabled) applySync(next);
@@ -237,8 +237,9 @@ export function createAccountSessionRuntime(): AccountSessionRuntime {
       const turn = generation;
       window.setTimeout(() => {
         if (!active || revision !== authRevision || turn !== generation) return;
-        // One opening brings two events for the same person.
-        if (next && askingPlanOf !== next.user.id) void refreshEntitlement();
+        // One opening brings two events for the same person. A renewed token changes
+        // no plan, and asking could itself be what renewed it.
+        if (next && askingPlanOf !== next.user.id && (event !== "TOKEN_REFRESHED" || previous !== identity)) void refreshEntitlement();
         void finishPhonePush(next);
       }, 0);
     });

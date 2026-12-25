@@ -261,6 +261,19 @@ it("reads for the new person although sync was switched while the old one was si
   expect(fixture.plan).toHaveBeenCalledTimes(1);
 });
 
+it("does not ask for the plan again because a token was renewed", async () => {
+  runtime.start();
+  await drain();
+  await vi.advanceTimersByTimeAsync(0);
+  fixture.plan.mockClear();
+  auth("TOKEN_REFRESHED", account("first"));
+  await vi.advanceTimersByTimeAsync(0);
+  expect(fixture.plan).not.toHaveBeenCalled();
+  auth("TOKEN_REFRESHED", account("second"));
+  await vi.advanceTimersByTimeAsync(0);
+  expect(fixture.plan).toHaveBeenCalledTimes(1);
+});
+
 it("cannot save bars between the other tab disabling sync and the storage event", () => {
   localStorage.setItem("sb-app-auth-token", JSON.stringify({ user: { id: "first" }, access_token: "access", refresh_token: "refresh" }));
   localStorage.setItem(WEB_SYNC_KEY, "false");

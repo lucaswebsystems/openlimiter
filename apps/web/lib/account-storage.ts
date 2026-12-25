@@ -4,6 +4,8 @@ import { SUPABASE_URL } from "./pro";
 
 /** Where the answer to the switch is kept. Not a credential, not an account. */
 export const KEEP_SIGNED_IN_KEY = "openlimiter-keep-signed-in";
+/** Off is a choice about this browser. It names no account and outlives a sign out. */
+export const WEB_SYNC_KEY = "openlimiter-web-sync-enabled";
 
 /** What the switch reads as before anybody has touched it. */
 export const KEEP_SIGNED_IN_DEFAULT = true;

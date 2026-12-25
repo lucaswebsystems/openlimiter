@@ -1,11 +1,11 @@
 import { normalizeReadings } from "@/app/app/engine/readings";
 import { snapshotsFromSyncedUsage } from "@/app/app/live-usage";
-import { readKeepSignedIn, returningToAccount, storedAccountId } from "./account-storage";
+import { readKeepSignedIn, returningToAccount, storedAccountId, WEB_SYNC_KEY } from "./account-storage";
 import type { AccountSessionState } from "./session-runtime";
 import type { SyncedProviderUsage } from "./synced-usage";
 
 const LIVE_KEY = "openlimiter-app-live";
-export const WEB_SYNC_KEY = "openlimiter-web-sync-enabled";
+export { WEB_SYNC_KEY };
 
 export function clearAccountBars(departing?: string) {
   try {

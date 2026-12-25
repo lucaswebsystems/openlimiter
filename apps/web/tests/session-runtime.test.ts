@@ -447,6 +447,7 @@ describe("account persistence and isolation", () => {
       store.setItem("openlimiter-device-session", "legacy token");
       store.setItem("openlimiter-phone-pair-meta", "private marker");
       store.setItem("unrelated", "keep");
+      store.setItem("openlimiter-web-sync-enabled", "false");
     }
     if (next) localStorage.setItem(key, JSON.stringify(next));
     const fetcher = vi.fn(async () => json({ ok: true }));
@@ -461,6 +462,7 @@ describe("account persistence and isolation", () => {
       expect(store.getItem(PHONE_PAIR_META_KEY)).toBeNull();
       expect(store.getItem(`${key}-code-verifier`)).toBeNull();
       expect(store.getItem("unrelated")).toBe("keep");
+      expect(store.getItem("openlimiter-web-sync-enabled")).toBe("false");
     }
     expect(fetcher).toHaveBeenCalledWith("/app/pair/api/session", expect.objectContaining({ method: "DELETE", cache: "no-store" }));
     expect(await readCurrentPhoneBars()).toEqual({ kind: "unpaired" });
