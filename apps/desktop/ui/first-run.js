@@ -371,7 +371,8 @@ export function initFirstRun(input = {}) {
   const screen = document.getElementById("first-run");
   if (!screen) return;
   const finishedBefore = storedFirstRunComplete();
-  if (finishedBefore && (readConfiguredProviders().length > 0 || input.status?.sources?.length > 0)) {
+  // Null is a spending list that could not be read, which is not an empty one.
+  if (finishedBefore && (readConfiguredProviders().length > 0 || input.status === null || input.status?.sources?.length > 0)) {
     completeFirstRun(screen, options);
     return;
   }

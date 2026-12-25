@@ -94,7 +94,7 @@ export interface ScannedLine {
 export function scanLine(line: string, found: ScannedLine): void {
   const bounded = stripVTControlCharacters(line.slice(0, MAX_LINE_BYTES)).trim();
   // Codex prints the code alone after the address. Warnings can arrive on either stream.
-  if (found.url !== null && found.code === null && bounded.length <= 16 && /^(?=.*[A-Z])[A-Z0-9]+(?:-[A-Z0-9]+)+$/u.test(bounded)) {
+  if (found.url !== null && found.code === null && /^(?=.*[A-Z])[A-Z0-9]{4}-[A-Z0-9]{4,5}$/u.test(bounded)) {
     found.code = bounded;
   }
   for (const rawToken of bounded.split(/\s+/u)) {

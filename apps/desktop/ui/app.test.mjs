@@ -137,6 +137,26 @@ for (const sleep of [false, true]) {
   });
 }
 
+test("a plan that ended while its answers were on their way asks once more", async (t) => {
+  const answer = Promise.withResolvers();
+  let reads = 0;
+  const { byId } = await startWindow(t, {
+    account_status: () => first,
+    pro_status: () => reads ? free : trial,
+    pro_refresh: () => { reads++; return free; },
+    pro_service: () => answer.promise,
+  });
+  const end = new Date(Date.now() + 5000).toISOString();
+  t.mock.timers.setTime(Date.now() + 6000);
+  answer.resolve({ entitlement: { plan_state: "trialing", trial_ends_at: end } });
+  await settled();
+  assert.equal(reads, 1, "the ended plan was not asked about again");
+  assert.doesNotMatch(byId("pro-mount").innerHTML, /day left|Active/u);
+  t.mock.timers.tick(120_000);
+  await settled();
+  assert.equal(reads, 1, "an ended plan kept refreshing");
+});
+
 test("a plan change replaces the deadline and a plan without an end stops it", async (t) => {
   let end, reads = 0;
   const { replies, byId } = await startWindow(t, {

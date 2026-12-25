@@ -121,7 +121,7 @@ describe("startCodexDeviceLogin", () => {
     const home = await temporaryDirectory("device-");
     const { runner } = stubRunner({
       lines: ["WARNING: version check failed", code.length === 9 ? "https://auth.openai.com/codex/device" : "   \x1b[94mhttps://auth.openai.com/codex/device\x1b[0m",
-        "NOTICE: update available", "WARNING", "Your code is ABCD-1234", `   \x1b[94m${code}\x1b[0m`],
+        "NOTICE: update available", "WARNING", "UPDATE-AVAILABLE", "Your code is ABCD-1234", `   \x1b[94m${code}\x1b[0m`],
       writesCredential: false
     });
     const { start, session } = await startCodexDeviceLogin(runner, home, Date.now());

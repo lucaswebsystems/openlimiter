@@ -923,6 +923,17 @@ test("a completed install with one saved spending key skips setup without a CLI"
   assert.equal(returning.screen.hidden, true);
 });
 
+test("a completed install whose spending keys could not be read is not set up again", () => {
+  const returning = firstRunDom(false);
+  returning.values.set("openlimiter-first-run-complete-v1", "complete");
+  returning.values.set("openlimiter-configured-providers-v1", "[]");
+  installFirstRunGlobals(returning);
+  headProbe(returning);
+  initFirstRun({ status: null });
+  assert.equal(returning.doc.documentElement.dataset.firstRun, "complete");
+  assert.equal(returning.screen.hidden, true);
+});
+
 test("a returning person whose tools were all removed is asked again, never left on a blank screen", () => {
   const returning = firstRunDom(false);
   returning.values.set("openlimiter-first-run-complete-v1", "complete");

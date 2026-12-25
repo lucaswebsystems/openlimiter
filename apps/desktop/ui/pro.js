@@ -224,6 +224,7 @@ export async function renderPro(mount, note = "") {
 
   const owner = card;
   const read = ++card.read;
+  const asked = Date.now();
   const [proResult, devicesResult, accountResult] = await Promise.all([
     proStatus(),
     proService("device_status", {}),
@@ -256,7 +257,8 @@ export async function renderPro(mount, note = "") {
   // Rust honours a signed grant through grace, even after its refresh is due.
   const localEnd = proEntitled(pro) ? (pro.grace_until ?? pro.expires_at) * 1000 : null;
   if (card.timer != null) window.clearTimeout(card.timer);
-  card.end = Math.min(...[hostedEnd, localEnd].filter((end) => end > Date.now()));
+  // An end that passed while the answers were on their way asks once more.
+  card.end = Math.min(...[hostedEnd, localEnd].filter((end) => end > asked));
   checkPlanEnd();
 
   mount.innerHTML =

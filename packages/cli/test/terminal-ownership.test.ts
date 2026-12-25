@@ -176,6 +176,32 @@ it("retries after ENOSPC between backup and settings writes", async () => {
   expect(await readFile(file, "utf8")).toBe(original);
 });
 
+it("a full disk during an upgrade leaves the backup true to the file", async () => {
+  const file = path.join(home, ".claude", "settings.json");
+  await mkdir(path.dirname(file));
+  const original = "{}\n";
+  await writeFile(file, original);
+  expect((await installHost("claude", ctx)).ok).toBe(true);
+  const before = await readFile(file, "utf8");
+  const saved = await readFile(file + ".openlimiter-backup.json", "utf8");
+  const real = vi.mocked(writeFileAtomically).getMockImplementation()!;
+  vi.mocked(writeFileAtomically).mockImplementation(async (...args) => {
+    if (args[0] === file) throw Object.assign(new Error("ENOSPC"), { code: "ENOSPC" });
+    await real(...args);
+  });
+  const moved = { ...ctx, stateDirectory: path.join(home, "moved") };
+  try {
+    expect((await installHost("claude", moved)).message).toContain("ENOSPC");
+  } finally {
+    vi.mocked(writeFileAtomically).mockImplementation(real);
+  }
+  expect(await readFile(file, "utf8")).toBe(before);
+  expect(await readFile(file + ".openlimiter-backup.json", "utf8")).toBe(saved);
+  expect((await installHost("claude", moved)).ok).toBe(true);
+  expect((await uninstallHost("claude", moved)).ok).toBe(true);
+  expect(await readFile(file, "utf8")).toBe(original);
+});
+
 it.each([null, "C:\\SHORT~1"])("asks for a short name before touching a percent path, answer %s", async short => {
   const root = path.join(home, "100%");
   await mkdir(root);
