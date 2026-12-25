@@ -95,7 +95,7 @@ describe("agent context snapshot policy", () => {
     created.push(directory);
     const now = "2026-09-01T12:00:00.000Z";
     await recordAcquisitionAvailability("CODEX", availability, now, retryAt, directory);
-    const cached = await readSnapshotCache(directory);
+    const cached = await readSnapshotCache(directory, undefined, [], Date.parse(now));
     expect(cached.ok).toBe(true);
     if (!cached.ok) return;
     await writeAgentContextSnapshot(cached.snapshots, directory, now, ["CODEX"]);

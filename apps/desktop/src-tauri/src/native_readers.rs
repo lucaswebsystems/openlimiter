@@ -157,8 +157,12 @@ fn openrouter_window(
         _ => return None,
     };
     let reset_ms = reset.timestamp_millis();
-    let now_ms = i64::try_from(now_ms).ok()?;
-    let duration_seconds = u64::try_from((reset_ms - now_ms + 999) / 1_000).ok()?;
+    let start = if value.and_then(Value::as_str) == Some("monthly") {
+        Utc.with_ymd_and_hms(current.year(), current.month(), 1, 0, 0, 0).single()?
+    } else {
+        current
+    };
+    let duration_seconds = u64::try_from((reset_ms - start.timestamp_millis() + 999) / 1_000).ok()?;
     if duration_seconds == 0 {
         return None;
     }
@@ -1536,11 +1540,13 @@ fn parse_amp(body: &str, now_ms: u64, account_id: &str) -> Option<Vec<Snapshot>>
         let left = amp_amount(found.get(1)?.as_str())?;
         let total = amp_amount(found.get(2)?.as_str()).filter(|total| *total > 0.0)?;
         let used = ((total - left) / total * 100.0).clamp(0.0, 100.0);
-        rows.push(tool_percent(
+        let mut tier = tool_percent(
             "AMP", "TIER", (used * 1e12).round() / 1e12,
             SnapshotWindow { kind: "unknown".to_string(), duration_seconds: None },
             None, &observed_at, account_id,
-        ));
+        );
+        tier.kind = Some("quota_percent".into());
+        rows.push(tier);
     }
     if let Some(balance) = credits
         .captures(&text)
@@ -1742,6 +1748,16 @@ mod tests {
     }
 
     #[test]
+    fn amp_paid_tier_survives_projection_without_a_known_period() {
+        let fixture: Value = serde_json::from_str(include_str!(
+            "../../../../packages/connectors/fixtures/cases/amp/paid-tier.json"
+        )).unwrap();
+        let rows = parse_body(ReaderId::AmpBalance, &fixture["body"].to_string(), now(), ACCOUNT).unwrap();
+        assert_eq!(rows[0].value, 7.15);
+        assert_eq!(crate::data_rules::reason(&rows[0], now() as i64), None);
+    }
+
+    #[test]
     fn openrouter_key_uses_remaining_balance_and_preserves_reset_shape() {
         let monthly = serde_json::json!({
             "data": {
@@ -1766,6 +1782,7 @@ mod tests {
         assert_eq!(rows[0].used_amount, Some(10.0));
         assert_eq!(rows[0].limit_amount, Some(100.0));
         assert_eq!(rows[0].window.kind, "fixed");
+        assert_eq!(rows[0].window.duration_seconds, Some(31 * 86_400));
         assert_eq!(
             rows[0].reset_at.as_deref(),
             Some("2026-09-01T00:00:00.000Z")

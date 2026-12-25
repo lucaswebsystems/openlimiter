@@ -1,5 +1,5 @@
 import { freshness } from "./freshness.js";
-import { isSnapshotDisplayEligible, resetPassed } from "./data-rules.js";
+import { hasUsageWindow, isSnapshotDisplayEligible, resetPassed } from "./data-rules.js";
 import { LOGIN_TOOL_NAMES, providerMeterPresentation } from "./provider-presentation.js";
 import {
   PROVIDER_CODES,
@@ -52,7 +52,7 @@ function isAdviceQuota(snapshot: Snapshot): boolean {
     snapshot.availability === undefined &&
     (snapshot.kind === undefined || snapshot.kind === "quota_percent") &&
     snapshot.meter !== "ACQUISITION" &&
-    snapshot.window.kind !== "unknown";
+    hasUsageWindow(snapshot);
 }
 
 export function buildAdvice(

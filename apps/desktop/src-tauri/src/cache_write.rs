@@ -45,16 +45,20 @@ pub(crate) fn removed_accounts(directory: &Path) -> Result<Removals, CacheWriteE
             return Ok(Removals::new()),
         Err(_) => return Err(CacheWriteError::Io),
     };
-    let removed: Removals = serde_json::from_str(&text).unwrap_or_default();
-    for (provider, ids) in &removed {
+    // One damaged entry must not bring back every account a person removed.
+    let saved: BTreeMap<String, Value> = serde_json::from_str(&text).unwrap_or_default();
+    Ok(saved.into_iter().filter_map(|(provider, ids)| {
         if !provider.as_bytes().first().is_some_and(u8::is_ascii_uppercase) || provider.len() > 32
             || !provider.bytes().all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || c == b'_')
-            || !ids.iter().all(|(id, &at)| crate::connections::valid_id(id) && at <= 253_402_300_799_999)
         {
-            return Ok(Removals::new());
+            return None;
         }
-    }
-    Ok(removed)
+        let ids = ids.as_object()?.iter().filter_map(|(id, at)| {
+            let at = at.as_u64().filter(|&at| at <= 253_402_300_799_999)?;
+            crate::connections::valid_id(id).then(|| (id.clone(), at))
+        }).collect();
+        Some((provider, ids))
+    }).collect())
 }
 
 pub(crate) fn removed(removed: &Removals, provider: &str, account: Option<&str>, observed: Option<&str>) -> bool {
@@ -967,7 +971,9 @@ mod tests {
     fn removal_filters_through_the_cutoff_on_reads_and_writes() {
         let dir = TempDir::new();
         let at = crate::connections::now_epoch_ms();
-        fs::write(dir.path().join(REMOVED_ACCOUNTS_FILE_NAME), json!({"CODEX":{"login":at}}).to_string()).unwrap();
+        fs::write(dir.path().join(REMOVED_ACCOUNTS_FILE_NAME), json!({
+            "CODEX": {"login": at, "other": "yesterday", "No id!": at}, "codex": {"login": at}, "KIMI": 7,
+        }).to_string()).unwrap();
         let rows = ["bad".into(), policy_iso(at - 1), policy_iso(at), policy_iso(at + 1)]
             .map(|stamp| json!({"provider":"CODEX", "accountId":"login", "observedAt":stamp}));
         let text = json!({"version":3, "snapshots":rows}).to_string();

@@ -154,25 +154,18 @@ function legacySessionError(directory: string): StorageDiagnosticError {
     action: "check the old login file" }, LEGACY_SESSION_WARNING);
 }
 
-export async function removeLegacySession(directory: string, preserveLogin = false): Promise<void> {
-  const old = path.join(directory, LEGACY_SESSION_FILE_NAME);
-  // Off must not wait for a sync in flight. Migrate only if the lock is free.
-  if (preserveLogin && (await lstat(old).catch(() => null))?.isFile()) {
-    const lock = await acquireRefreshLock(directory, Date.now(), SESSION_LOCK_NAME);
-    if (lock.ok) {
-      try {
-        await readSession(directory, lock.stillOwned);
-      } catch (error) {
-        // A failed move still allows Off to retire the old name below.
-        if (!(error instanceof StorageDiagnosticError)) throw error;
-      } finally {
-        await lock.release();
-      }
-    }
+export async function removeLegacySession(directory: string, owned?: () => Promise<boolean>): Promise<void> {
+  // Off preserves a usable login, but only after an older renewal has finished.
+  if (!owned) {
+    return withSessionLock(directory, async held => {
+      await readSession(directory, held).catch(() => null);
+      await removeLegacySession(directory, held);
+    }).catch(() => { throw legacySessionError(directory); });
   }
   // Unlink the entry itself even when the contents cannot be read.
+  if (!await owned()) throw legacySessionError(directory);
   try {
-    await unlink(old);
+    await unlink(path.join(directory, LEGACY_SESSION_FILE_NAME));
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw legacySessionError(directory);
   }
@@ -346,12 +339,16 @@ export async function withSessionLock<T>(directory: string, action: (owned: () =
   }
 }
 
-/** Forget the current session. Logout also retires any older terminal login. */
-export async function deleteSession(directory = resolveStateDirectory()): Promise<void> {
+/** A revoked login must not be restored by the next legacy migration. */
+export async function deleteSession(directory = resolveStateDirectory(), owned?: () => Promise<boolean>): Promise<void> {
+  if (!owned) return withSessionLock(directory, held => deleteSession(directory, held));
   try {
-    await unlink(path.join(directory, SESSION_FILE_NAME));
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+    await removeLegacySession(directory, owned);
+  } finally {
+    if (!await owned()) throw legacySessionError(directory);
+    await unlink(path.join(directory, SESSION_FILE_NAME)).catch(error => {
+      if (error.code !== "ENOENT") throw error;
+    });
   }
 }
 

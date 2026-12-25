@@ -113,7 +113,7 @@ describe("P1 audit regressions", () => {
     expect(managed).not.toBe("");
     const found = await readAcquisitionCredential("CODEX", { stateDirectory: d.stateDirectory!, homeDirectory: d.homeDirectory, environment: {}, platform: "linux", now: NOW });
     expect(found.ok).toBe(true);
-    const cache = await readSnapshotCache(d.stateDirectory);
+    const cache = await readSnapshotCache(d.stateDirectory, undefined, [], Date.parse(NOW));
     expect(cache.ok && cache.snapshots.some((snapshot) => snapshot.provider === "CODEX")).toBe(true);
     const invalid = path.join(d.stateDirectory!, "accounts", "codex", "invalid");
     await mkdir(invalid, { recursive: true });
@@ -133,7 +133,7 @@ describe("P1 audit regressions", () => {
       spawnDetached: (_exe, args) => calls.push([...args]),
       readStandardInput: async () => JSON.stringify(claudeFixture(NOW))
     });
-    const cache = await readSnapshotCache(d.stateDirectory);
+    const cache = await readSnapshotCache(d.stateDirectory, undefined, [], Date.parse(NOW));
     expect(cache.ok && cache.snapshots.some((snapshot) => snapshot.provider === "CLAUDE" && snapshot.observedAt === NOW)).toBe(true);
     expect(calls).toHaveLength(1);
   });
@@ -169,7 +169,7 @@ describe("P1 audit regressions", () => {
     expect(acquired).toBeGreaterThan(0);
     expect(block).toBeGreaterThan(acquired);
     expect(timeline.findIndex(entry => entry.startsWith("prompt:"))).toBeGreaterThan(block);
-    const cache = await readSnapshotCache(d.stateDirectory);
+    const cache = await readSnapshotCache(d.stateDirectory, undefined, [], Date.parse(NOW));
     expect(cache.ok && cache.snapshots.length > 0).toBe(true);
   }, 20_000);
 

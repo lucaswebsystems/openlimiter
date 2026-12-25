@@ -3,8 +3,8 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { detectAgentInstallation, type AgentId } from "@openlimiter/adapters";
-import { FIXTURE_NOW } from "@openlimiter/connectors";
-import { acquireRefreshLock, readAcquisitionCredential, readSnapshotCache, writeSnapshotCache } from "@openlimiter/core";
+import { FIXTURE_NOW, parseAmpPayload, parseCrushPayload } from "@openlimiter/connectors";
+import { acquireRefreshLock, normalizeMeters, readAcquisitionCredential, readSnapshotCache, writeSnapshotCache } from "@openlimiter/core";
 import { runCli, type CliDependencies } from "../src/cli.js";
 import { readSession, writeSession } from "../src/session.js";
 import { credentialDocuments, recordedResponses } from "./fixtures/acquisition.js";
@@ -392,7 +392,7 @@ it("prints saved readings before the first request, each new block before the ne
   await runCli([], { ...m.options, acquisitionTransport: async request => {
     peak = Math.max(peak, ++inFlight);
     before.push(m.output());
-    const cache = await readSnapshotCache(state);
+    const cache = await readSnapshotCache(state, undefined, [], Date.parse(FIXTURE_NOW));
     if (cache.ok) saved.push(...cache.snapshots.filter(row => row.writer === "cli").map(row => row.provider));
     const result = await m.options.acquisitionTransport(request);
     inFlight--;
@@ -528,6 +528,25 @@ it("lines up windows and shows safe account labels, stale age, unknown readings 
   expect(new Set(bars.map(row => row.indexOf("#"))).size).toBe(1);
   expect(new Set(bars.map(row => row.indexOf("%"))).size).toBe(1);
   expect(rows.every(row => row.length <= 80)).toBe(true);
+});
+
+it("shows the measured Amp paid tier without a reset", async () => {
+  const fixture = JSON.parse(await readFile("packages/connectors/fixtures/cases/amp/paid-tier.json", "utf8"));
+  await writeSnapshotCache(normalizeMeters(parseAmpPayload(fixture.body, FIXTURE_NOW)!), state);
+  const m = machine([]);
+  await runCli([], m.options);
+  expect(m.output()).toMatch(/Paid tier +[.#]+ +7%/);
+});
+
+it("shows Amp dollars and unitless Crush credits together", async () => {
+  const fixture = JSON.parse(await readFile("packages/connectors/fixtures/cases/amp/credits-only.json", "utf8"));
+  await writeSnapshotCache(normalizeMeters([
+    ...parseAmpPayload(fixture.body, FIXTURE_NOW)!, ...parseCrushPayload({ balance: 125 }, FIXTURE_NOW)!
+  ]), state);
+  const m = machine([]);
+  await runCli([], m.options);
+  expect(m.output()).toContain("$1234.50");
+  expect(m.output()).toContain("125 credits");
 });
 
 it("shows money with its currency and distinguishes spend from remaining balances", async () => {

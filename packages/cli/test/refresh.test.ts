@@ -121,7 +121,7 @@ function dependencies(
 }
 
 async function cachedProviders(directory: string): Promise<string[]> {
-  const cached = await readSnapshotCache(directory);
+  const cached = await readSnapshotCache(directory, undefined, [], Date.parse(NOW));
   return cached.ok
     ? [...new Set(cached.snapshots.map((snapshot) => snapshot.provider))].sort()
     : [];
@@ -151,7 +151,7 @@ describe("openlimiter refresh", () => {
         return recorder.transport(request);
       }
     });
-    const cache = await readSnapshotCache(state);
+    const cache = await readSnapshotCache(state, undefined, [], Date.parse(clock));
     expect(result.exitCode).toBe(0);
     expect(clock).toBe(afterPrompts);
     expect(cache.ok && cache.snapshots.length).toBeGreaterThan(0);
@@ -181,7 +181,7 @@ describe("openlimiter refresh", () => {
       expect(result.exitCode).toBe(0);
       expect(recorder.sent).toHaveLength(1);
       expect(recorder.sent[0]).toMatchObject({ endpoint: "cursor_usage", headers: { cookie: "WorkosCursorSessionToken=synthetic-auth::synthetic-token" } });
-      const cache = await readSnapshotCache(state);
+      const cache = await readSnapshotCache(state, undefined, [], Date.parse(fixture.now));
       expect(cache.ok && cache.snapshots.map(row => row.provider)).toEqual(["CURSOR", "CURSOR"]);
       expect(JSON.stringify(cache)).not.toContain("synthetic-auth");
       expect(JSON.stringify(cache)).not.toContain("synthetic-token");
@@ -272,7 +272,7 @@ describe("openlimiter refresh", () => {
     const state = await temporaryDirectory("openlimiter-state-");
     const home = await machineWithLogins();
     await runCli(["refresh"], dependencies(state, home, recordingTransport().transport));
-    const cached = await readSnapshotCache(state);
+    const cached = await readSnapshotCache(state, undefined, [], Date.parse(NOW));
     expect(cached.ok).toBe(true);
     const rows = cached.ok ? cached.snapshots : [];
     expect(rows.length).toBeGreaterThan(0);
@@ -323,7 +323,7 @@ describe("openlimiter refresh", () => {
     expect(result.stdout).toContain("kimi yes stale 2026-01-01T00:01:00.000Z");
     expect(result.stdout).toContain("codex yes stale 2026-01-02T00:00:00.000Z");
     // The agreed plan records availability without inventing usage observations.
-    const cached = await readSnapshotCache(state);
+    const cached = await readSnapshotCache(state, undefined, [], Date.parse(NOW));
     expect(cached.ok && cached.snapshots.every((row) => row.meter === "ACQUISITION" && row.availability !== undefined)).toBe(true);
   });
 
@@ -391,7 +391,7 @@ describe("openlimiter refresh", () => {
     };
     await writeSnapshotCache([desktopRow], state);
     await runCli(["refresh"], dependencies(state, home, recorder.transport));
-    const cached = await readSnapshotCache(state);
+    const cached = await readSnapshotCache(state, undefined, [], Date.parse(NOW));
     const codex = (cached.ok ? cached.snapshots : []).filter(
       (snapshot) => snapshot.provider === "CODEX" && snapshot.meter === "FIVE_HOUR"
     );
@@ -406,7 +406,7 @@ describe("openlimiter refresh", () => {
     const state = await temporaryDirectory("openlimiter-state-");
     const home = await machineWithLogins();
     await runCli(["refresh"], dependencies(state, home, recordingTransport().transport));
-    const cached = await readSnapshotCache(state);
+    const cached = await readSnapshotCache(state, undefined, [], Date.parse(NOW));
     const shared = (cached.ok ? cached.snapshots : []).filter(
       (snapshot) => snapshot.provider === "ANTIGRAVITY"
     );
@@ -443,7 +443,7 @@ describe("openlimiter refresh", () => {
       codex_usage: codexCountdownResponse()
     });
     await runCli(["refresh"], dependencies(state, home, recorder.transport));
-    const cached = await readSnapshotCache(state);
+    const cached = await readSnapshotCache(state, undefined, [], Date.parse(NOW));
     const codex = cached.ok
       ? cached.snapshots.filter((snapshot) => snapshot.provider === "CODEX")
       : [];
@@ -687,7 +687,7 @@ describe("the Claude poll switch", () => {
     expect(setting.stdout).toBe("providers.claude.poll=true");
     const recorder = recordingTransport();
     await runCli(["refresh"], dependencies(state, home, recorder.transport));
-    const cached = await readSnapshotCache(state);
+    const cached = await readSnapshotCache(state, undefined, [], Date.parse(NOW));
     const claude = cached.ok
       ? cached.snapshots.filter((snapshot) => snapshot.provider === "CLAUDE")
       : [];
@@ -711,7 +711,7 @@ describe("the Claude poll switch", () => {
     await runCli(["config", "set", "providers.claude.poll", "true"], dependencies(state, home, recordingTransport().transport));
     await runCli(["refresh"], dependencies(state, home, recordingTransport().transport));
     const weeklies = async () => {
-      const cached = await readSnapshotCache(state);
+      const cached = await readSnapshotCache(state, undefined, [], Date.parse(NOW));
       return (cached.ok ? cached.snapshots : []).filter((row) => row.provider === "CLAUDE" && row.meter.startsWith("SEVEN_DAY"))
         .map((row) => row.meter).sort();
     };
@@ -741,7 +741,7 @@ describe("the Claude poll switch", () => {
     const earlier = new Date(Date.parse(NOW) - 6 * 60_000).toISOString();
     await runCli(["refresh"], dependencies(state, home, recordingTransport(earlier).transport, earlier));
     const weeklies = async () => {
-      const cached = await readSnapshotCache(state);
+      const cached = await readSnapshotCache(state, undefined, [], Date.parse(NOW));
       return (cached.ok ? cached.snapshots : []).filter((row) => row.provider === "CLAUDE" && row.meter.startsWith("SEVEN_DAY"));
     };
     const seen = await weeklies();
@@ -780,7 +780,7 @@ describe("the Claude poll switch", () => {
     const first = new Date(Date.parse(corpus.now) - 6 * 60_000).toISOString();
     await runCli(["refresh"], dependencies(state, home, recordingTransport(first).transport, first));
     const weeklies = async () => {
-      const cached = await readSnapshotCache(state);
+      const cached = await readSnapshotCache(state, undefined, [], Date.parse(corpus.now));
       return (cached.ok ? cached.snapshots : []).filter((row) => row.provider === "CLAUDE" && row.meter.startsWith("SEVEN_DAY"))
         .map((row) => row.meter + " " + row.value).sort();
     };
@@ -803,7 +803,7 @@ describe("the Claude poll switch", () => {
       }
     });
     await runCli(["refresh"], dependencies(state, home, recorder.transport));
-    const cached = await readSnapshotCache(state);
+    const cached = await readSnapshotCache(state, undefined, [], Date.parse(NOW));
     const meters = cached.ok ? cached.snapshots.filter((row) => row.provider === "CLAUDE").map((row) => row.meter).sort() : [];
     expect(meters).toEqual(["FIVE_HOUR", "SEVEN_DAY"]);
   });
@@ -999,7 +999,7 @@ describe("the Claude poll switch", () => {
     expect(line).not.toContain("75%");
     expect(line).not.toContain("0%");
     expect(line).toContain("7d waiting");
-    const stored = await readSnapshotCache(state);
+    const stored = await readSnapshotCache(state, undefined, [], Date.parse(after));
     expect(stored.ok && stored.snapshots.filter((row) => row.meter === "SEVEN_DAY").map((row) => row.value)).toEqual([75]);
   });
 

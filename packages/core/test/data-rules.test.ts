@@ -161,6 +161,15 @@ it("measured zero survives while placeholders, stale rows and availability becom
   expect(projected.flags.map(flag => flag.fixKind)).toEqual(["open_app", "unsupported", "open_app"]);
 });
 
+it("keeps measured Amp paid use in projection and advice without a reset", () => {
+  const tier: Snapshot = { ...measured("amp"), provider: "AMP", meter: "TIER", unit: "PERCENT",
+    value: 7.15, window: { kind: "unknown" } };
+  expect(projectSnapshots([tier], now)).toMatchObject({
+    snapshots: [{ meter: "TIER", value: 7.15, resetAt: null, window: { kind: "unknown" } }], flags: []
+  });
+  expect(buildAdvice([tier], now, ["AMP"]).providers).toMatchObject([{ usagePercent: 7.15, resetAt: null }]);
+});
+
 it("a quiet Antigravity card stays, stale with its age, for seven days instead of vanishing", () => {
   // The founder's case: the status line wrote yesterday and Antigravity CLI is closed.
   const row = snapshot({
@@ -212,7 +221,7 @@ it("all cache writers prune old accounts at seven days and preserve the boundary
     const report = { provider: "CLAUDE" as const, accountId: "current", observedAt: now, ok: true as const, snapshots: [measured("current")] };
     expect(applyCollectionReport({ snapshots: [old, boundary], suppressions: [] }, report).snapshots).toHaveLength(2);
     await mergeAcquiredSnapshots(report, root);
-    const read = await readSnapshotCache(root);
+    const read = await readSnapshotCache(root, undefined, [], at);
     expect(read.ok && read.snapshots.some(row => row.accountId === "old")).toBe(false);
     const final = await mergeSnapshotCache([], root, at + RETENTION_MILLISECONDS + 1);
     expect(final.merged).toEqual([]);
@@ -337,7 +346,7 @@ describe("a reading from before its reset is never shown", () => {
       await writeFile(path.join(root, "claude-poll.json"), JSON.stringify({ version: 1, enabled: true }));
       await mergeAuthoritativeSnapshotCache([weekly()], root, "2026-09-29T13:59:00.000Z");
       const after = "2026-09-29T14:05:00.000Z";
-      const stored = await readSnapshotCache(root);
+      const stored = await readSnapshotCache(root, undefined, [], Date.parse(after));
       expect(stored.ok && stored.snapshots.map((row) => row.value)).toEqual([75]);
       expect(retainSnapshots(stored.ok ? stored.snapshots : [], Date.parse(after))).toHaveLength(1);
       expect(projectSnapshots(stored.ok ? stored.snapshots : [], after).snapshots).toEqual([]);

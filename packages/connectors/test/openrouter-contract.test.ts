@@ -158,7 +158,7 @@ describe("openrouter: finite key limits", () => {
     expect(parsed?.[0]?.value).toBe(10);
     expect(parsed?.[0]?.usedAmount).toBe(10);
     expect(parsed?.[0]?.limitAmount).toBe(100);
-    expect(parsed?.[0]?.window).toEqual({ kind: "fixed", durationSeconds: 2_116_800 });
+    expect(parsed?.[0]?.window).toEqual({ kind: "fixed", durationSeconds: 31 * 86_400 });
     expect(parsed?.[0]?.resetAt).toBe("2026-09-01T00:00:00.000Z");
     expect(parsed?.[1]).toMatchObject({ availability: "missing_credentials" });
   });

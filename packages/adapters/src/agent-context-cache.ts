@@ -491,7 +491,7 @@ export async function writeAgentContextSnapshot(
   if (await pathContainsLink(base)) throw new Error("Unsafe agent context directory");
   const file = path.join(base, AGENT_CONTEXT_FILE_NAME);
   await withContextWriteTurn(base, async () => {
-    const cached = await readSnapshotCache(base);
+    const cached = await readSnapshotCache(base, undefined, [], Date.parse(now));
     /* A cache that cannot be read falls back to the caller's rows, through the
        same Claude source predicate the reader applies. */
     const committed = cached.ok
@@ -576,7 +576,7 @@ async function localLines(
   /* The context is a view of the cache, and a 2.1.5 terminal still writes
      it from rows the Claude switch does not select. So every read checks it
      against the guarded cache, and rebuilds it when the two disagree. */
-  const cached = await readSnapshotCache(directory);
+  const cached = await readSnapshotCache(directory, undefined, [], Date.parse(now));
   if (!cached.ok) return [];
   const stamp = agentContextCacheStamp(cached.snapshots);
   if (document.cache_stamp?.digest === stamp.digest) {

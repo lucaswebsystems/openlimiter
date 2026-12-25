@@ -522,7 +522,7 @@ describe("hook CLI", () => {
     const context = await agentContextFromCache(stateDirectory, later);
     expect(context).toContain("provider=CODEX");
     expect(context).toContain("provider=CLAUDE");
-    const cached = await readSnapshotCache(stateDirectory);
+    const cached = await readSnapshotCache(stateDirectory, undefined, [], Date.parse(later));
     const document = JSON.parse(await readFile(
       path.join(stateDirectory, AGENT_CONTEXT_FILE_NAME),
       "utf8"

@@ -24,6 +24,7 @@ import {
 import { canonicalJson } from "../normalizer.js";
 import type { Snapshot, SnapshotWriter } from "../types.js";
 import { DESKTOP_OWNERSHIP_SECONDS } from "./cadence.js";
+import { ACQUISITION_PROVIDERS } from "./credentials.js";
 
 /**
  * How old the cache may be before a render starts a refresh behind itself.
@@ -176,8 +177,10 @@ export function shouldStartRefresh(
   staleSeconds = CACHE_REFRESH_STALE_SECONDS,
   claudePoll = false
 ): RefreshDecision {
-  const providers = [...new Set(snapshots.map((row) => row.provider))];
-  if (providers.length === 0) return { refresh: true };
+  if (snapshots.length === 0) return { refresh: true };
+  const providers = ACQUISITION_PROVIDERS.filter(provider =>
+    provider !== "ANTIGRAVITY" && snapshots.some(row => row.provider === provider));
+  if (providers.length === 0) return { refresh: false, reason: "fresh" };
   const decisions = providers.map((provider) => {
     const all = snapshots.filter((row) => row.provider === provider);
     const leased = provider === "CLAUDE" && claudePoll;

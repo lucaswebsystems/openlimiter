@@ -325,11 +325,11 @@ async function removedAccounts(directory: string): Promise<Removals | null> {
   if (!isRecord(document)) return {};
   const removed: Removals = {};
   for (const [code, ids] of Object.entries(document)) {
-    if (!/^[A-Z][A-Z0-9_]{0,31}$/u.test(code) || !isRecord(ids)) return {};
+    if (!/^[A-Z][A-Z0-9_]{0,31}$/u.test(code) || !isRecord(ids)) continue;
     const entries: Record<string, number> = {};
     for (const [id, at] of Object.entries(ids)) {
       if (!ACCOUNT_ID_PATTERN.test(id) || typeof at !== "number" || !Number.isSafeInteger(at) ||
-          at < 0 || at > MAX_POLICY_TIMESTAMP) return {};
+          at < 0 || at > MAX_POLICY_TIMESTAMP) continue;
       entries[id] = at;
     }
     if (Object.keys(entries).length) removed[code] = entries;
@@ -449,7 +449,8 @@ export async function readSnapshotCache(
      input with one value; read here when not given. */
   selected?: boolean,
   // Host input is part of this read, even if the later cache write fails.
-  incoming: readonly Snapshot[] = []
+  incoming: readonly Snapshot[] = [],
+  now = Date.now()
 ): Promise<CacheReadResult> {
   try {
     await rejectSymlink(directory);
@@ -475,7 +476,7 @@ export async function readSnapshotCache(
   // What the host sent in this very call is still drawn.
   const additions = [...(unreadable ? [] : authoritative.state.snapshots), ...incoming].filter(counts);
   // A desktop login follows the current spec even if an older build stamped the file.
-  const rows = saved.readings(primary, additions).map(row =>
+  const rows = retainSnapshots(saved.readings(primary, additions), now).map(row =>
     row.writer === "desktop" && !legacy(row) ? withPolicyFreshness(row) : row);
   const suppressions = state.suppressions.map(saved.resolve);
   const snapshots = visibleSnapshots({
@@ -1343,7 +1344,7 @@ const stateFiles = new Set([
 
 /** Startup maintenance uses the same lock as all writers and never repairs unreadable state. */
 export async function pruneSnapshotCache(directory = resolveStateDirectory(), now = Date.now()): Promise<number> {
-  const expired = ({ state, opaqueRows }: CacheParts) =>
+  const expired = ({ state, opaqueRows }: Pick<CachePart, "state" | "opaqueRows">) =>
     state.snapshots.length - retainSnapshots(state.snapshots, now).length +
     opaqueRows.filter(row =>
       Date.parse(String(row["observedAt"])) < now - RETENTION_MILLISECONDS).length;
@@ -1373,21 +1374,26 @@ export async function pruneSnapshotCache(directory = resolveStateDirectory(), no
     }
     return changed ? kept : null;
   };
-  const [before, removed] = await Promise.all([readParts(directory), removedAccounts(directory)]);
-  if (!expired(before)) {
+  const [before, poll, removed] = await Promise.all([
+    readParts(directory), readPart(directory, AUTHORITATIVE_CACHE_FILE_NAME), removedAccounts(directory)
+  ]);
+  if (!expired(before) && !expired(poll)) {
     if (!removed || !Object.keys(removed).length) return 0;
     const stale = (row: Snapshot) => withdrawn(removed, row);
-    if (!trimmed(removed) && !before.state.snapshots.some(stale) &&
-        !(await readPart(directory, AUTHORITATIVE_CACHE_FILE_NAME)).state.snapshots.some(stale)) return 0;
+    if (!trimmed(removed) && !before.state.snapshots.some(stale) && !poll.state.snapshots.some(stale)) return 0;
   }
   return withCacheLock(directory, async (turn) => {
-    const cached = await readParts(directory);
+    const [cached, authoritative] = await Promise.all([readParts(directory), readPart(directory, AUTHORITATIVE_CACHE_FILE_NAME)]);
     const count = expired(cached);
     if (count) await replaceCache(turn, directory, cached, {
       ...cached.state, snapshots: retainSnapshots(cached.state.snapshots, now)
     }, now);
+    const pollCount = expired(authoritative);
+    if (pollCount) await writePart(turn, path.join(directory, AUTHORITATIVE_CACHE_FILE_NAME), authoritative,
+      { ...authoritative.state, snapshots: retainSnapshots(authoritative.state.snapshots, now) },
+      authoritative.opaqueRows.filter(row => Date.parse(String(row["observedAt"])) >= oldest), authoritative.opaqueSuppressions);
     const kept = trimmed(turn.removed);
     if (kept) await writeFileAtomically(path.join(directory, REMOVED_ACCOUNTS_FILE_NAME), canonicalJson(kept), turn.owned);
-    return count;
+    return count + pollCount;
   });
 }
