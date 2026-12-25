@@ -113,7 +113,13 @@ export async function writeOwned(
     } else if (saved.installed !== installed || saved.drifted !== next.drifted) {
       await writeFileAtomically(backupPath(file), JSON.stringify(next));
     }
-    if (current !== installed) await writeFileAtomically(file, installed);
+    try {
+      if (current !== installed) await writeFileAtomically(file, installed);
+    } catch (error) {
+      // The backup must keep describing the file as it is, or the next try calls our own lines edited.
+      if (saved !== null) await writeFileAtomically(backupPath(file), JSON.stringify(saved)).catch(() => undefined);
+      throw error;
+    }
     const written = await readFile(file, "utf8");
     if (written !== installed) throw new Error("File changed during the operation, try again");
     if (options.verify && !options.verify(written)) {

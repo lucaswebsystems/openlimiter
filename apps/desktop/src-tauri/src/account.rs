@@ -563,6 +563,13 @@ pub(crate) fn migrate_sync_settings(store: &dyn SecretStore) {
     let _ = sync_choice(store, changed.then_some(false));
 }
 
+/// Once per start, and before anything is sent or shown: the first upload
+/// does not wait for the work at start.
+pub(crate) fn settle_sync_choice(store: &dyn SecretStore) {
+    static SETTLED: std::sync::Once = std::sync::Once::new();
+    SETTLED.call_once(|| migrate_sync_settings(store));
+}
+
 fn normalize_configured_providers(values: Vec<String>) -> Vec<String> {
     let mut seen = HashSet::new();
     values
@@ -1606,6 +1613,7 @@ fn prepare_upload(
 pub(crate) async fn sync_snapshot(store: &dyn SecretStore) -> Result<bool, AccountFailure> {
     static UPLOAD: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
     let _upload = UPLOAD.lock().await;
+    settle_sync_choice(store);
     if !sync_choice(store, None)? {
         return Ok(false);
     }
@@ -1715,6 +1723,7 @@ where
 
 fn status_for(store: &dyn SecretStore, backend_reachable: bool) -> AccountStatus {
     let session = stored_session(store).ok();
+    settle_sync_choice(store);
     let choice = sync_choice(store, None);
     AccountStatus {
         configured: configured(),
@@ -2930,8 +2939,8 @@ mod tests {
     fn sync_consent_startup_migrates_in_the_background() {
         let setup = include_str!("lib.rs").split_once(".setup(|app|").unwrap().1;
         let (before, worker) = setup.split_once("spawn_blocking(move || {").unwrap();
-        assert!(!before.contains("account::migrate_sync_settings"), "migration blocks window setup");
-        assert!(worker.split_once("})").unwrap().0.contains("account::migrate_sync_settings"));
+        assert!(!before.contains("account::settle_sync_choice"), "migration blocks window setup");
+        assert!(worker.split_once("})").unwrap().0.contains("account::settle_sync_choice"));
     }
 
     #[test]
