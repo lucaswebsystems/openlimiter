@@ -2656,7 +2656,7 @@ async function setupLines(
   dependencies: CliDependencies, context: TerminalHostContext,
   active: Set<StatuslineHost>, choices: StatuslineHost[], foreign: Set<StatuslineHost>
 ): Promise<void> {
-  const { ANTIGRAVITY_CANNOT_RUN, installHost, repairAntigravityCommand } = await import("./terminal.js");
+  const { ANTIGRAVITY_CANNOT_RUN, installHost, repairWindowsCommand } = await import("./terminal.js");
   const { installLauncher, launcherDirectory } = await import("./terminal-launcher.js");
   if (dependencies.interruptSignal?.aborted) return;
   for (const warning of await checkInstalledHooks(dependencies, true)) dependencies.emit(warning);
@@ -2669,7 +2669,7 @@ async function setupLines(
     if (dependencies.interruptSignal?.aborted) return;
     const update = active.has(host);
     const result = !update || host === "shell" ? await installHost(host, context)
-      : host === "antigravity" ? await repairAntigravityCommand(context) : null;
+      : host === "codex" ? null : await repairWindowsCommand(host, context);
     if (!result) continue;
     if (!result.ok) {
       active.delete(host);
@@ -2679,7 +2679,7 @@ async function setupLines(
       dependencies.emit(result.message);
     } else {
       active.add(host);
-      if (update && host === "antigravity") dependencies.emit("Updated the Antigravity status line.");
+      if (update && host !== "shell") dependencies.emit(`Updated the ${hostName(host)} status line.`);
     }
   }
 }

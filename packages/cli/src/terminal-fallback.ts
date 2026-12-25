@@ -193,7 +193,7 @@ exit 0
 
 export async function fallbackLauncherCommand(
   runtime: Launcher,
-  shell: "posix" | "cmd" | "powershell",
+  shell: "posix" | "cmd",
   original: string | null,
   options: FallbackLauncherOptions = {}
 ): Promise<string> {
@@ -215,7 +215,7 @@ export async function fallbackLauncherCommand(
   }
   if (shell === "posix") return `/bin/sh ${posixQuote(file)}`;
   const executable = windowsSystemTool("WindowsPowerShell", "v1.0", "powershell.exe");
-  if (shell === "powershell") return `& ${psQuote(executable)} -NoProfile -NonInteractive -ExecutionPolicy Bypass -File ${psQuote(file)}`;
-  if (/["%\r\n]/.test(file + executable)) throw new Error("Invalid launcher");
-  return `"${executable}" -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "${file}"`;
+  if (/["%\r\n]/.test(file) || /[\s"%]/.test(executable)) throw new Error("Invalid launcher");
+  // The program bare: PowerShell, which Claude Code uses without Git Bash, reads a leading quoted path as text.
+  return `${executable} -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "${file}"`.replaceAll("\\", "/");
 }

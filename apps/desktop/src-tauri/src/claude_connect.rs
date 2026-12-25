@@ -1743,6 +1743,10 @@ mod tests {
                 false,
             ),
             (
+                "C:/Users/Person/.openlimiter/terminal-runtime/node.exe C:/Users/Person/.openlimiter/terminal-runtime/openlimiter.cjs statusline --host claude",
+                false,
+            ),
+            (
                 "/bin/sh '/home/person/.openlimiter/terminal-launchers/abc/openlimiter.sh' statusline --host claude",
                 false,
             ),
