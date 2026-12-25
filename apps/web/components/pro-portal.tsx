@@ -387,7 +387,7 @@ export function ProPortal({
         </SectionPanel>
       )}
 
-      {accountState === "ready" && proCanUpgrade(state) && !canStartTrial && (
+      {accountState === "ready" && proCanUpgrade(state, entitlement?.hasSubscription) && !canStartTrial && (
         <SectionPanel>
           <h2 className="text-lg font-medium text-heading">{t("upgrade.title")}</h2>
           <p className="mt-2 text-sm leading-relaxed text-muted">{t("upgrade.body")}</p>
@@ -407,7 +407,7 @@ export function ProPortal({
 
       {/* A complimentary plan reads as active but has no card, no invoices
           and no paid period, so it gets no billing panel. */}
-      {accountState === "ready" && proCanManageBilling(state) && entitlement?.planState !== "comped" && (
+      {accountState === "ready" && proCanManageBilling(state, entitlement?.hasSubscription) && entitlement?.planState !== "comped" && (
         <SectionPanel>
           <h2 className="text-lg font-medium text-heading">{t("billing.title")}</h2>
           <p className="mt-2 text-sm leading-relaxed text-muted">{t("billing.body")}</p>

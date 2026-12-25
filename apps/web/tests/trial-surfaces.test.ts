@@ -86,6 +86,7 @@ function entitlement(overrides: Partial<ProEntitlement> = {}): ProEntitlement {
     trialEndsAt: YESTERDAY,
     currentPeriodEnd: null,
     cancelAtPeriodEnd: false,
+    hasSubscription: false,
     pastDueUntil: null,
     activeDeviceCount: 0,
     deviceCap: 5,

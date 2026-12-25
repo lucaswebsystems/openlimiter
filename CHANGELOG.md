@@ -10,6 +10,8 @@ Pairing a phone works from start to finish. The desktop shows the code, and a co
 
 OpenLimiter now sends the Pro trial, Checkout, Manage billing, Get key and Docs links to your browser. Before, a press did nothing, and Checkout even said it was open.
 
+On the website, buying Pro during the trial now shows Manage billing. Before, the page offered the purchase again.
+
 Signing in to a Codex account from the desktop works. OpenLimiter now recognizes the page and the code the codex command prints.
 
 Sync off means off. The choice now holds on the desktop and in the terminal, down to a single tool you switched off. When the setting cannot be read, nothing is uploaded, and an upload that was still waiting is dropped. The terminal has its own switch: openlimiter sync off and openlimiter sync on. Turning sync off also signs out terminals from 2.1.14 or earlier, because they do not know this switch. Switching off the usage check for Claude stops one that is already under way, too.
