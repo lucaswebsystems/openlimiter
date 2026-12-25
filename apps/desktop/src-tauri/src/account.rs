@@ -598,33 +598,31 @@ fn sync_choice(store: &dyn SecretStore, requested: Option<bool>) -> Result<bool,
         write(reset)?;
         let enabled = enabled.ok_or(AccountFailure::Storage)?;
         let retired = if enabled { Ok(()) } else { retire_legacy_session(&directory) };
-        // A downgrade still reads this copy. It never overrides the file.
-        let _ = store.store_secret(SYNC_SETTING_CREDENTIAL_ID, if enabled { "true" } else { "false" });
+        // The only copy 2.1.14 reads. Until it is written the reset stays
+        // open, so the next pass writes it again.
+        let copied = store.store_secret(SYNC_SETTING_CREDENTIAL_ID, if enabled { "true" } else { "false" }).is_ok();
         if !enabled {
             retired.and(check_terminal_cursor(&directory, true, held))?;
         }
-        if reset && discard_desktop_pending(store).is_ok() {
+        if reset && copied && discard_desktop_pending(store).is_ok() {
             write(false)?;
         }
         Ok(enabled)
     }).map_err(|_| AccountFailure::Storage)?
 }
 
+/// A settled choice and its 2.1.14 copy always agree, whoever made it. When
+/// they do not, the person went back to that version and changed it there:
+/// then sync is off until they say otherwise here.
 pub(crate) fn migrate_sync_settings(store: &dyn SecretStore) {
-    let _ = sync_choice(store, None);
-    let Some(directory) = crate::state::state_directory() else { return };
-    let _ = crate::cli_config::with_lock(&directory, |held| {
-        // The terminal cannot update the downgrade copy. Retry a refused
-        // write here too, without using the old entry to decide consent.
-        if let Ok(Some(choice)) = read_consent(&directory) {
-            let value = if choice.enabled { "true" } else { "false" };
-            if !store.read_secret(SYNC_SETTING_CREDENTIAL_ID).is_ok_and(|old| old.as_str() == value)
-                && held.owned()
-            {
-                let _ = store.store_secret(SYNC_SETTING_CREDENTIAL_ID, value);
-            }
-        }
+    let settled = crate::state::state_directory()
+        .and_then(|directory| read_consent(&directory).ok().flatten())
+        .filter(|choice| !choice.reset_desktop);
+    let changed = settled.is_some_and(|choice| {
+        let other = if choice.enabled { "false" } else { "true" };
+        store.read_secret(SYNC_SETTING_CREDENTIAL_ID).is_ok_and(|copy| copy.as_str() == other)
     });
+    let _ = sync_choice(store, changed.then_some(false));
 }
 
 fn normalize_configured_providers(values: Vec<String>) -> Vec<String> {
@@ -3740,10 +3738,46 @@ mod tests {
         let store = InMemorySecrets::new();
         store.store_secret(SYNC_SETTING_CREDENTIAL_ID, "false").unwrap();
         let file = crate::state::state_directory().unwrap().join(SYNC_CONSENT_FILE);
-        std::fs::write(file, r#"{"version":1,"enabled":true,"resetDesktop":false}"#).unwrap();
+        std::fs::write(file, r#"{"version":1,"enabled":true,"resetDesktop":true}"#).unwrap();
         migrate_sync_settings(&store);
         assert_eq!(store.read_secret(SYNC_SETTING_CREDENTIAL_ID).unwrap().as_str(), "true",
             "downgrade kept the old choice");
+    }
+
+    #[test]
+    fn sync_consent_off_chosen_in_an_older_version_stays_off_after_the_update() {
+        let store = InMemorySecrets::new();
+        assert!(sync_choice(&store, Some(true)).unwrap());
+        migrate_sync_settings(&store);
+        assert!(sync_choice(&store, None).unwrap(), "an agreed On was undone");
+        // 2.1.14 writes only its own copy.
+        store.store_secret(SYNC_SETTING_CREDENTIAL_ID, "false").unwrap();
+        migrate_sync_settings(&store);
+        assert!(!sync_choice(&store, None).unwrap(), "an update turned sync back on");
+        // Off here is never undone by a copy that says On.
+        store.store_secret(SYNC_SETTING_CREDENTIAL_ID, "true").unwrap();
+        migrate_sync_settings(&store);
+        assert!(!sync_choice(&store, None).unwrap());
+        assert_eq!(store.read_secret(SYNC_SETTING_CREDENTIAL_ID).unwrap().as_str(), "false");
+    }
+
+    #[test]
+    fn sync_consent_waits_for_its_copy_before_it_is_settled() {
+        struct Refusing(InMemorySecrets);
+        impl SecretStore for Refusing {
+            fn read_secret(&self, id: &str) -> Result<zeroize::Zeroizing<String>, CredentialError> { self.0.read_secret(id) }
+            fn store_secret(&self, _: &str, _: &str) -> Result<(), CredentialError> { Err(CredentialError::Store) }
+            fn delete_secret(&self, id: &str) -> Result<(), CredentialError> { self.0.delete_secret(id) }
+        }
+        let store = Refusing(InMemorySecrets::new());
+        store.0.store_secret(SYNC_SETTING_CREDENTIAL_ID, "false").unwrap();
+        assert!(sync_choice(&store, Some(true)).unwrap());
+        // The copy still says Off, but nobody chose that, so On holds.
+        migrate_sync_settings(&store);
+        assert!(sync_choice(&store, None).unwrap());
+        migrate_sync_settings(&store.0);
+        assert!(sync_choice(&store.0, None).unwrap());
+        assert_eq!(store.0.read_secret(SYNC_SETTING_CREDENTIAL_ID).unwrap().as_str(), "true");
     }
 
     #[test]
