@@ -551,23 +551,29 @@ fn sync_choice(store: &dyn SecretStore, requested: Option<bool>) -> Result<bool,
 
 /// A settled choice and its 2.1.14 copy always agree, whoever made it. When
 /// they do not, the person went back to that version and changed it there:
-/// then sync is off until they say otherwise here.
-pub(crate) fn migrate_sync_settings(store: &dyn SecretStore) {
+/// then sync is off until they say otherwise here. False means that a locked
+/// store hid the copy, so the question is still open.
+pub(crate) fn migrate_sync_settings(store: &dyn SecretStore) -> bool {
     let settled = crate::state::state_directory()
         .and_then(|directory| read_consent(&directory).ok().flatten())
         .filter(|choice| !choice.reset_desktop);
+    let copy = store.read_secret(SYNC_SETTING_CREDENTIAL_ID);
     let changed = settled.is_some_and(|choice| {
         let other = if choice.enabled { "false" } else { "true" };
-        store.read_secret(SYNC_SETTING_CREDENTIAL_ID).is_ok_and(|copy| copy.as_str() == other)
+        copy.as_ref().is_ok_and(|copy| copy.as_str() == other)
     });
     let _ = sync_choice(store, changed.then_some(false));
+    !matches!(copy, Err(CredentialError::Store))
 }
 
 /// Once per start, and before anything is sent or shown: the first upload
 /// does not wait for the work at start.
 pub(crate) fn settle_sync_choice(store: &dyn SecretStore) {
-    static SETTLED: std::sync::Once = std::sync::Once::new();
-    SETTLED.call_once(|| migrate_sync_settings(store));
+    static SETTLED: std::sync::Mutex<bool> = std::sync::Mutex::new(false);
+    let mut settled = SETTLED.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    if !*settled {
+        *settled = migrate_sync_settings(store);
+    }
 }
 
 fn normalize_configured_providers(values: Vec<String>) -> Vec<String> {
@@ -2612,6 +2618,7 @@ mod tests {
                 panic!("migration must not remove the old choice")
             }
         }
+        assert!(!migrate_sync_settings(&Locked), "a locked store counted as settled");
         assert!(!status_for(&Locked, true).sync_enabled, "locked store enabled sync");
         let restarted = status_for(&InMemorySecrets::new(), true);
         assert!(!restarted.sync_enabled);
