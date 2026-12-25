@@ -247,7 +247,7 @@ describe("writing what a round acquired", () => {
     }, directory);
     expect(written.deferred).toBe(1);
     expect(written.taken).toBe(0);
-    const cached = await readSnapshotCache(directory);
+    const cached = await readSnapshotCache(directory, undefined, [], Date.parse(NOW));
     const kept = cached.ok ? cached.snapshots : [];
     expect(kept).toHaveLength(1);
     expect(kept[0]?.writer).toBe("desktop");
@@ -267,7 +267,7 @@ describe("writing what a round acquired", () => {
       snapshots: [row("FIVE_HOUR", "2026-01-01T00:09:00.000Z", "cli")]
     }, directory);
     expect(written.deferred).toBe(0);
-    const cached = await readSnapshotCache(directory);
+    const cached = await readSnapshotCache(directory, undefined, [], Date.parse(NOW));
     expect(cached.ok ? cached.snapshots[0]?.writer : null).toBe("cli");
   });
 
@@ -284,7 +284,7 @@ describe("writing what a round acquired", () => {
       snapshots: [row("FIVE_HOUR", "2026-01-01T00:05:00.000Z", "cli")]
     }, directory);
     expect(written.deferred).toBe(1);
-    const cached = await readSnapshotCache(directory);
+    const cached = await readSnapshotCache(directory, undefined, [], Date.parse(NOW));
     expect(cached.ok ? cached.snapshots[0]?.writer : null).toBe("desktop");
   });
 
@@ -301,7 +301,7 @@ describe("writing what a round acquired", () => {
       snapshots: [row("SEVEN_DAY", "2026-01-01T00:05:00.000Z", "cli")]
     }, directory);
     expect(written.deferred).toBe(0);
-    const cached = await readSnapshotCache(directory);
+    const cached = await readSnapshotCache(directory, undefined, [], Date.parse(NOW));
     const meters = (cached.ok ? cached.snapshots : [])
       .map((entry) => entry.meter)
       .sort();
@@ -376,6 +376,19 @@ describe("starting a refresh behind a render", () => {
     })).toEqual({ spawned: false, reason: "already_running" });
     expect(spawned).toBe(0);
     if (held.ok) await held.release();
+  });
+
+  it("starts nothing for thirty minutes of prompts with only desktop Amp usage", async () => {
+    const stateDirectory = await temporaryDirectory();
+    const amp = { ...rowObservedAt(NOW, "desktop"), provider: "AMP" as const, meter: "TIER" };
+    const started: number[] = [];
+    for (let minute = 0; minute <= 30; minute++) {
+      await spawnDetachedRefresh({ ...spawnOptions, stateDirectory, snapshots: [amp],
+        now: new Date(Date.parse(NOW) + minute * 60_000).toISOString(),
+        spawn: () => { started.push(minute); } });
+    }
+    expect(started).toEqual([]);
+    expect(shouldStartRefresh([amp, rowObservedAt("2026-01-01T00:00:00.000Z")], NOW)).toEqual({ refresh: true });
   });
 
   it("starts one refresh per interval at most, even when the child never takes the lock", async () => {

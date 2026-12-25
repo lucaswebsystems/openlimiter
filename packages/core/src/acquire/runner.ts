@@ -17,7 +17,7 @@ import type {
   CollectionReport
 } from "../collection.js";
 import { normalizeMeters } from "../normalizer.js";
-import { acquireMachineLease, recordAcquisitionAvailability, withPolicyFreshness, type MachineLease } from "../cache.js";
+import { acquireMachineLease, readClaudePoll, recordAcquisitionAvailability, withPolicyFreshness, withStateLock, type MachineLease } from "../cache.js";
 import type { ProviderCode, RawMeter, Snapshot } from "../types.js";
 import {
   ACQUISITION_OUTCOME_SENTENCE,
@@ -234,7 +234,7 @@ async function attempt(
   spec: AcquisitionSpec,
   credential: AcquiredCredential,
   options: AcquisitionRunOptions
-): Promise<Attempt> {
+): Promise<Attempt | null> {
   const previous: unknown[] = [];
   const started = Date.now();
   let retryAfter: number | null = null;
@@ -259,7 +259,20 @@ async function attempt(
     const request = decided;
     let reply;
     try {
-      reply = await options.transport(request);
+      if (spec.provider === "CLAUDE" && options.stateDirectory !== undefined) {
+        // Serialize dispatch with the switch, never the wait for the answer.
+        const dispatch = await withStateLock(options.stateDirectory, async owned => {
+          const now = options.clock?.() ?? Date.parse(options.now) + Date.now() - started;
+          if (options.lease && !await options.lease.stillOwned(now)) return null;
+          if (!await readClaudePoll(options.stateDirectory) || !await owned()) return null;
+          return { reply: options.transport(request).catch(() => null) };
+        });
+        if (!dispatch) return null;
+        reply = await dispatch.reply;
+        if (!reply) return { outcome: "transport", meters: [], retryAfterSeconds: null, phase: "request" };
+      } else {
+        reply = await options.transport(request);
+      }
     } catch {
       /* The error object is never inspected and never formatted. A transport
          failure carries a URL and sometimes a header, and neither belongs
@@ -374,7 +387,7 @@ export async function runAcquisition(
   const readOne = async (spec: AcquisitionSpec): Promise<void> => {
     const existing = schedule[spec.provider];
     phase = "credential";
-    if (spec.enabled === false) {
+    const off = () => {
       rows.push({
         provider: spec.provider,
         detected: false,
@@ -383,8 +396,8 @@ export async function runAcquisition(
         nextAttemptAt: null,
         disclosure: spec.disclosure
       });
-      return;
-    }
+    };
+    if (spec.enabled === false) return off();
     const current = existing?.refusalRevision !== undefined && refused(existing.outcome)
       ? await revisionNow(spec)
       : undefined;
@@ -440,7 +453,7 @@ export async function runAcquisition(
      * recorded against the old one. Rust twin: claude_oauth.rs,
      * collect_with_reread.
      */
-    if (result.outcome === "unauthorized" && result.expiredCredentials !== true && result.missingCredential !== true) {
+    if (result?.outcome === "unauthorized" && result.expiredCredentials !== true && result.missingCredential !== true) {
       phase = "credential";
       const reread = await readCredential(spec.credentialProvider);
       phase = "request";
@@ -450,6 +463,7 @@ export async function runAcquisition(
         result = await attempt(spec, sent, options);
       }
     }
+    if (!result) return off();
     const accountId = spec.accountIdFor?.(sent) ?? acquisitionAccountId(spec.provider, sent);
     const accountLabel = spec.accountLabelFor?.(sent) ?? null;
     const disclosure = spec.disclosureFor?.(sent) ?? spec.disclosure;
@@ -556,6 +570,7 @@ export async function runAcquisition(
   const roundStarted = Date.now();
   for (const spec of specs) {
     let lease: MachineLease | null = null;
+    const before = reports.length;
     const waiting: AcquisitionRow = { provider: spec.provider, detected: true, status: "waiting", reason: "another acquisition owns this provider or its retry deadline is pending", nextAttemptAt: null, disclosure: spec.disclosure };
     /* Losing the lease is a cancellation, never a failure: the round leaves
        no local deadline, publishes nothing and reports nothing, and the
@@ -564,7 +579,7 @@ export async function runAcquisition(
     const lost = async (): Promise<boolean> => lease !== null &&
       await lease.stillOwned(options.clock?.() ?? Date.parse(options.now) + Date.now() - roundStarted).then((owned) => !owned, () => false);
     try {
-      if (options.stateDirectory !== undefined && spec.enabled !== false) {
+      if (options.stateDirectory !== undefined && !options.lease && spec.enabled !== false) {
         phase = "lease";
         lease = await acquireMachineLease(spec.provider, options.stateDirectory, options.clock?.() ?? Date.parse(options.now), await revisionNow(spec));
         if (lease === null) {
@@ -572,7 +587,7 @@ export async function runAcquisition(
           continue;
         }
         // Read and persist each provider while its shared machine lease is held.
-        const { stateDirectory: _directory, persist: _persist, ...localOptions } = options;
+        const { persist: _persist, ...localOptions } = options;
         const previous = schedule[spec.provider];
         const localSchedule = previous ? { ...schedule, [spec.provider]: { ...previous, attempts: Math.max(previous.attempts ?? 0, lease.attempts) } } : schedule;
         const single = await runAcquisition([spec], { ...localOptions, readCredential, now: options.clock ? new Date(options.clock()).toISOString() : options.now, schedule: localSchedule, lease });
@@ -589,17 +604,23 @@ export async function runAcquisition(
         if (entry) schedule[spec.provider] = entry;
         else delete schedule[spec.provider];
         reports.push(...single.reports);
-        for (const report of single.reports) await options.persist?.(withFreshness(report));
         for (const row of single.rows) {
           if (row.availability) await recordAcquisitionAvailability(spec.provider, row.availability, options.now, row.retryAt, options.stateDirectory, row.accountId);
         }
       } else {
-        const before = reports.length;
         await readOne(spec);
-        for (const report of reports.slice(before)) await options.persist?.(withFreshness(report));
       }
+      phase = "persist";
+      for (const report of reports.slice(before)) await options.persist?.(withFreshness(report));
     } catch (error) {
+      // A successful parse earns its read row only once the cache has it.
+      const unsaved = reports.length > before;
+      if (unsaved) {
+        reports.pop();
+        rows.pop();
+      }
       if (await lost()) {
+        if (unsaved) delete schedule[spec.provider];
         rows.push(waiting);
         continue;
       }
@@ -616,10 +637,13 @@ export async function runAcquisition(
       } catch {
         /* A clock that throws too keeps the round's own instant. */
       }
+      const outcome = unsaved ? "save_failed" : "drift";
+      const nextAttemptAt = nextAttemptInstant(outcome, failedAt) ?? failedAt;
+      if (unsaved && lease) await lease.complete(Date.parse(nextAttemptAt), 0).catch(() => undefined);
       schedule[spec.provider] = {
         lastAttemptAt: failedAt,
-        nextAttemptAt: nextAttemptInstant("drift", failedAt) ?? failedAt,
-        outcome: "drift",
+        nextAttemptAt,
+        outcome,
         phase,
         errorClass: errorClassOf(error)
       };
@@ -627,8 +651,8 @@ export async function runAcquisition(
         provider: spec.provider,
         detected: true,
         status: "stale",
-        reason: ACQUISITION_OUTCOME_SENTENCE.drift,
-        nextAttemptAt: null,
+        reason: ACQUISITION_OUTCOME_SENTENCE[outcome],
+        nextAttemptAt: unsaved ? nextAttemptAt : null,
         disclosure: spec.disclosure
       });
     } finally {

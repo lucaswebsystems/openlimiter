@@ -74,7 +74,7 @@ it("does not send an expired injected credential and persists availability", asy
     });
     expect(calls).toBe(0);
     expect(result.rows[0]?.availability).toBe("expired_credentials");
-    const cached = await readSnapshotCache(dir);
+    const cached = await readSnapshotCache(dir, undefined, [], now);
     expect(cached.ok && cached.snapshots[0]?.availability).toBe("expired_credentials");
   } finally { await rm(dir, { recursive: true, force: true }); }
 });
@@ -86,7 +86,7 @@ it("parses an HTTP date and retains a blocked reading's observation time on rest
     const observed = new Date(now).toISOString();
     const retry = new Date(now + 8 * 86400_000).toISOString();
     await recordAcquisitionAvailability("CLAUDE", "rate_limited", observed, retry, dir);
-    const cached = await readSnapshotCache(dir);
+    const cached = await readSnapshotCache(dir, undefined, [], now);
     expect(cached.ok && cached.snapshots[0]?.observedAt).toBe(observed);
     expect(cached.ok && cached.snapshots[0]?.retryAt).toBe(retry);
   } finally { await rm(dir, { recursive: true, force: true }); }
@@ -136,7 +136,7 @@ it("caps a persisted rate limit at seven days and keeps the provider rate limite
     expect(result.rows[0]?.retryAt).toBe(new Date(deadline).toISOString());
     await runAcquisition([spec], { ...options, now: new Date(deadline - 1).toISOString() });
     expect(calls).toBe(1);
-    const cached = await readSnapshotCache(dir);
+    const cached = await readSnapshotCache(dir, undefined, [], deadline - 1);
     expect(cached.ok && cached.snapshots[0]?.availability).toBe("rate_limited");
     expect(cached.ok && cached.snapshots[0]?.retryAt).toBe(new Date(deadline).toISOString());
     await runAcquisition([spec], { ...options, now: new Date(deadline).toISOString() });
@@ -163,7 +163,7 @@ for (const refusal of [401, 403, "not_signed_in"] as const) {
       expect(first.rows[0]?.availability).toBe(availability);
       await writeAcquisitionSchedule(first.schedule, dir);
       const schedule = await readAcquisitionSchedule(dir);
-      const cached = await readSnapshotCache(dir);
+      const cached = await readSnapshotCache(dir, undefined, [], now);
       expect(cached.ok && cached.snapshots[0]?.availability).toBe(availability);
       await runAcquisition([spec], { ...options, schedule, now: new Date(now + 86399_000).toISOString() });
       expect(calls).toBe(1);
@@ -236,7 +236,7 @@ describe("a failed Claude read leaves the poll's readings aging with a flag", ()
         }
         await runAcquisition([spec], { stateDirectory: dir, now: new Date(now + 300_000).toISOString(), schedule: first.schedule, readCredential,
           transport: async () => ({ status, body, retryAfterSeconds: null }) });
-        const read = await readSnapshotCache(dir);
+        const read = await readSnapshotCache(dir, undefined, [], now + 300_000);
         const rows = read.ok ? read.snapshots : [];
         expect(rows.filter((row) => row.availability === undefined).map((row) => row.meter + " " + String(row.value)).sort())
           .toEqual(["EXTRA_USAGE 9", "FIVE_HOUR 23", "SEVEN_DAY 41"]);
@@ -279,6 +279,30 @@ describe("refusal interoperability", () => {
   const leaseFile = (dir: string) => JSON.parse(readFileSync(path.join(dir, "acquisition-claude.json"), "utf8")) as Record<string, unknown>;
   const round = (dir: string, machine: ReturnType<typeof harness>, at: number, schedule = {}) =>
     runAcquisition([claude], { stateDirectory: dir, now: new Date(at).toISOString(), schedule, readCredential: machine.readCredential, transport: machine.transport as never });
+
+  it.each([0, 1])("checks Claude consent after lookup before request %i", async allowed => {
+    const dir = await directory();
+    try {
+      const machine = harness([401, 200], true);
+      const lookup = Promise.withResolvers<void>();
+      const resume = Promise.withResolvers<void>();
+      const pending = round(dir, { ...machine, readCredential: async () => {
+        if (machine.sent.length === allowed) {
+          lookup.resolve();
+          await resume.promise;
+        }
+        return machine.readCredential();
+      } }, now);
+      await lookup.promise;
+      await writeFile(path.join(dir, "claude-poll.json"), JSON.stringify({ version: 1, enabled: false }));
+      resume.resolve();
+      const result = await pending;
+      expect(machine.sent).toHaveLength(allowed);
+      expect(result.rows[0]?.status).toBe("off");
+      expect(result.reports).toEqual([]);
+      expect(result.schedule).toEqual({});
+    } finally { await rm(dir, { recursive: true, force: true }); }
+  });
 
   it("the shared revision is the SHA-256 of the token, in both languages", () => {
     for (const vector of pollVectors.revision.vectors) expect(credentialRevision(vector.token)).toBe(vector.expected);
@@ -434,7 +458,7 @@ it("a desktop on schedule and a status line every ten seconds read Claude at mos
     const windows = new Set<number>();
     for (let at = now; at <= now + 3_600_000; at += 10_000) {
       if ((at - now) % 60_000 === 0) await desktopTick(at, ((at - now) / 60_000 % 7) * 9_000);
-      const cached = await readSnapshotCache(dir);
+      const cached = await readSnapshotCache(dir, undefined, [], at);
       const decision = shouldStartRefresh(cached.ok ? cached.snapshots : [], new Date(at).toISOString(), 60, true);
       const window = Math.floor(at / 120_000);
       if (!decision.refresh || windows.has(window)) continue;

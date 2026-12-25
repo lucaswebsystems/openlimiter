@@ -104,7 +104,9 @@ pub(crate) fn reason(row: &Snapshot, now: i64) -> Option<&str> {
     let bounded_spend = row.used_amount.is_some_and(|used| used.is_finite() && used >= 0.0)
         && row.limit_amount.is_some_and(|limit| limit.is_finite() && limit > 0.0)
         && row.currency.as_deref() == Some("USD");
-    if row.window.kind == "unknown" && !bounded_spend
+    let measured_quota = row.kind.as_deref() == Some("quota_percent") && row.unit == "PERCENT"
+        && crate::reader_registry::login_meter_unit(&row.provider, &row.meter) == Some("percent_used");
+    if row.window.kind == "unknown" && !bounded_spend && !measured_quota
         || row.kind.as_deref() == Some("runtime_info")
         || row.meter == "ACQUISITION"
     {

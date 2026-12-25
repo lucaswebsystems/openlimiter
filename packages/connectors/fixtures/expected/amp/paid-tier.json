@@ -14,7 +14,7 @@
         "resetAt": null,
         "precision": "exact",
         "source": "internal_payload",
-        "kind": null,
+        "kind": "quota_percent",
         "availability": null,
         "currency": null,
         "usedAmount": null,

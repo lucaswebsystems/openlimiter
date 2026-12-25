@@ -301,6 +301,7 @@ export const ACQUISITION_OUTCOMES = [
   "blocked",
   "remote_error",
   "transport",
+  "save_failed",
   "too_large",
   "drift",
   "identity_refused",

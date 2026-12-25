@@ -605,7 +605,7 @@ describe("CLI", () => {
     for (const now of [FIXTURE_NOW, new Date(Date.parse(FIXTURE_NOW) + 60000).toISOString()]) {
       const result = await runCli(["snapshot", "--refresh"], { stateDirectory: directory, now: () => now, spawnDetached: () => undefined });
       expect(result.stdout).toContain("35.00PERCENT");
-      const cache = await readSnapshotCache(directory);
+      const cache = await readSnapshotCache(directory, undefined, [], Date.parse(now));
       const rows = cache.ok ? cache.snapshots : [];
       const { expiresAt } = freshnessPolicy({ sourceClass: "manual_entry", observedAt: edited, now });
       expect(rows).toMatchObject([{ provider: "MANUAL", observedAt: edited, expiresAt }]);
@@ -626,7 +626,7 @@ describe("CLI", () => {
       await writeFile(file, JSON.stringify({ version: 1, meters: [{ name: "MONTHLY", used_percent, reset_at: "2026-02-01T00:00:00.000Z" }] }));
       await utimes(file, new Date(at), new Date(at));
       await runCli(["snapshot", "--refresh"], { stateDirectory: directory, now: () => FIXTURE_NOW, spawnDetached: () => undefined });
-      const cache = await readSnapshotCache(directory);
+      const cache = await readSnapshotCache(directory, undefined, [], Date.parse(FIXTURE_NOW));
       return cache.ok ? cache.snapshots : [];
     };
     const first = await edit(10, "2025-12-31T12:00:00.000Z");
@@ -635,7 +635,7 @@ describe("CLI", () => {
     const latest = await edit(51, FIXTURE_NOW);
     expect(latest).toMatchObject([{ value: 51 }]);
     await persistSnapshots(first, directory, FIXTURE_NOW, earlier);
-    expect(await readSnapshotCache(directory)).toMatchObject({ snapshots: latest });
+    expect(await readSnapshotCache(directory, undefined, [], Date.parse(FIXTURE_NOW))).toMatchObject({ snapshots: latest });
   });
 
   it("corrects the refresh time left by a legacy manual reader", async () => {

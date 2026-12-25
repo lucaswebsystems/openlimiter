@@ -28,6 +28,7 @@ import {
   freshness,
   geminiCliSpec,
   grokSpec,
+  hasUsageWindow,
   isProviderDue,
   kimiSpec,
   mergeSnapshotCache,
@@ -43,6 +44,7 @@ import {
   runAcquisition,
   spawnDetachedRefresh,
   trustedHelperWorkingDirectory,
+  withStateLock,
   writeAcquisitionSchedule,
   windowsSystemTool,
   type AcquisitionProvider,
@@ -604,8 +606,8 @@ function withFailures(
   return [body, ...failureLines(dedupeFailures(failures), color)].join("\n");
 }
 
-async function cachedSnapshots(directory?: string): Promise<Snapshot[]> {
-  const cached = await readSnapshotCache(directory);
+async function cachedSnapshots(dependencies: CliDependencies): Promise<Snapshot[]> {
+  const cached = await readSnapshotCache(dependencies.stateDirectory, undefined, [], Date.parse(dependencies.now()));
   return cached.ok ? cached.snapshots : [];
 }
 
@@ -987,7 +989,7 @@ async function refreshCommand(dependencies: CliDependencies, setup?: SetupRefres
   }
   try {
     const claudePoll = await readClaudePoll(dependencies.stateDirectory);
-    const settled = await readSnapshotCache(dependencies.stateDirectory, claudePoll);
+    const settled = await readSnapshotCache(dependencies.stateDirectory, claudePoll, [], Date.parse(dependencies.now()));
     if (setup && !setup.codexOnly) setup.onCache(settled.ok ? settled.snapshots : [], true);
     const now = dependencies.now();
     /* No desktop row stands this tool down for Claude: the shared lease and its
@@ -1033,16 +1035,11 @@ async function refreshCommand(dependencies: CliDependencies, setup?: SetupRefres
         return;
       }
       if (!report.ok) return;
-      try {
-        await persistAcquiredReport(report, dependencies.stateDirectory, dependencies.now());
-        if (setup) {
-          // The cache honours removals, other accounts and newer desktop readings.
-          const saved = await readSnapshotCache(dependencies.stateDirectory, claudePoll);
-          if (saved.ok) setup.onCache(saved.snapshots.filter(row => row.provider === report.provider));
-        }
-      } catch {
-        /* One provider's write failing is that provider's problem. The rest of
-           the round still has readings worth keeping. */
+      await persistAcquiredReport(report, dependencies.stateDirectory, dependencies.now());
+      if (setup) {
+        // The cache honours removals, other accounts and newer desktop readings.
+        const saved = await readSnapshotCache(dependencies.stateDirectory, claudePoll, [], Date.parse(dependencies.now()));
+        if (saved.ok) setup.onCache(saved.snapshots.filter(row => row.provider === report.provider));
       }
     };
     const readCredential: ReturnType<typeof credentialReader> = setup
@@ -1101,7 +1098,7 @@ async function refreshCommand(dependencies: CliDependencies, setup?: SetupRefres
       ].join(NEWLINE));
     }
     await writeAcquisitionSchedule(schedule, dependencies.stateDirectory);
-    const merged = await cachedSnapshots(dependencies.stateDirectory);
+    const merged = await cachedSnapshots(dependencies);
     await writeAgentContextSnapshot(
       merged,
       dependencies.stateDirectory,
@@ -1352,7 +1349,7 @@ async function snapshotCommand(
       return fail(EXIT_FAILURE, "openlimiter snapshot: the cache could not be written.");
     }
   }
-  const cached = await readSnapshotCache(dependencies.stateDirectory);
+  const cached = await readSnapshotCache(dependencies.stateDirectory, undefined, [], Date.parse(dependencies.now()));
   if (!cached.ok && cached.reason !== "missing") {
     await writeAgentContextSnapshot(
       [],
@@ -1391,7 +1388,7 @@ async function snapshotCommand(
 }
 
 async function exportCommand(dependencies: CliDependencies): Promise<CliResult> {
-  const cached = await readSnapshotCache(dependencies.stateDirectory);
+  const cached = await readSnapshotCache(dependencies.stateDirectory, undefined, [], Date.parse(dependencies.now()));
   if (!cached.ok && cached.reason !== "missing") {
     return fail(EXIT_FAILURE, "openlimiter export: quota state could not be read.");
   }
@@ -1433,7 +1430,7 @@ async function doctorCommand(dependencies: CliDependencies): Promise<CliResult> 
     dependencies.environment,
     dependencies.stateDirectory
   );
-  const cached = await readSnapshotCache(dependencies.stateDirectory);
+  const cached = await readSnapshotCache(dependencies.stateDirectory, undefined, [], Date.parse(dependencies.now()));
   const snapshots = cached.ok ? cached.snapshots : [];
   const status = cached.ok ? "ok" : cached.reason;
   const dropped = cached.ok ? cached.dropped : 0;
@@ -1557,7 +1554,7 @@ async function statuslineCommand(
   const pollOn = await readClaudePoll(directory);
   const { incoming, payload, now, error } = await ingestStandardInput(dependencies, host, pollOn);
   const [cached, stored, disabled, apiSpend] = await Promise.all([
-    readSnapshotCache(directory, pollOn, incoming), readStatuslineConfig(directory),
+    readSnapshotCache(directory, pollOn, incoming, Date.parse(now)), readStatuslineConfig(directory),
     disabledProviders(directory), readApiSpend(directory)
   ]);
   const rows = cached.ok ? cached.snapshots : [];
@@ -2177,14 +2174,14 @@ async function persistLoginSession(dependencies: CliDependencies, session: HubSe
   const directory = dependencies.stateDirectory ?? resolveStateDirectory();
   const previous = await withSessionLock(directory, async (owned) => {
     const saved = await readSession(directory, owned);
-    await removeLegacySession(directory);
+    await removeLegacySession(directory, owned);
     await persistSession(dependencies, session, owned);
     return saved;
   });
   return () => withSessionLock(directory, async (owned) => {
     if (!await sessionMatches(directory, session, owned)) return;
     if (previous) await persistSession(dependencies, previous, owned);
-    else await deleteSession(directory);
+    else await deleteSession(directory, owned);
   });
 }
 
@@ -2240,11 +2237,7 @@ async function logoutCommand(dependencies: CliDependencies): Promise<CliResult> 
   const directory = dependencies.stateDirectory ?? resolveStateDirectory();
   const session = await withSessionLock(directory, async owned => {
     const saved = await readSession(directory, owned).catch(() => null);
-    try {
-      await removeLegacySession(directory);
-    } finally {
-      await deleteSession(directory);
-    }
+    await deleteSession(directory, owned);
     return saved;
   });
   if (!session) return succeed("Signed out.");
@@ -2333,9 +2326,17 @@ async function syncCommandLocked(dependencies: CliDependencies, owned: () => Pro
   if (session === null) {
     return fail(EXIT_FAILURE, "openlimiter sync: not signed in, run openlimiter login.");
   }
-  const renewal = await ensureFreshSession(session, dependencies.now(), dependencies.environment, dependencies.hubTransport);
+  const started = await withStateLock(directory, async held => {
+    const latest = await readSyncConsent(directory);
+    if (latest !== true) return latest;
+    if (!await owned() || !await held()) return null;
+    return { renewal: ensureFreshSession(session, dependencies.now(), dependencies.environment, dependencies.hubTransport) };
+  });
+  if (started === false) return succeed(SYNC_OFF);
+  if (!started) return fail(EXIT_FAILURE, started === null ? SYNC_UNREADABLE : SYNC_UNKNOWN);
+  const renewal = await started.renewal;
   if (renewal.kind === "revoked") {
-    if (await sessionMatches(directory, session, owned)) await deleteSession(directory);
+    if (await sessionMatches(directory, session, owned)) await deleteSession(directory, owned);
     return fail(EXIT_FAILURE, REVOKED_SENTENCE);
   }
   if (renewal.kind === "error") {
@@ -2343,7 +2344,7 @@ async function syncCommandLocked(dependencies: CliDependencies, owned: () => Pro
   }
   if (renewal.kind === "renewed") await persistSession(dependencies, renewal.session, () => sessionMatches(directory, session, owned));
   const active = renewal.session;
-  const snapshots = await cachedSnapshots(dependencies.stateDirectory);
+  const snapshots = await cachedSnapshots(dependencies);
   const result = await runSync({
     directory,
     environment: dependencies.environment,
@@ -2373,7 +2374,7 @@ async function syncCommandLocked(dependencies: CliDependencies, owned: () => Pro
   if (result.kind === "providers_unreadable") return fail(EXIT_FAILURE, PROVIDERS_UNREADABLE);
   if (result.kind === "nothing_to_sync") return succeed("openlimiter sync: nothing to sync yet." + local);
   if (result.kind === "revoked") {
-    if (await sessionMatches(directory, active, owned)) await deleteSession(directory);
+    if (await sessionMatches(directory, active, owned)) await deleteSession(directory, owned);
     return fail(EXIT_FAILURE, REVOKED_SENTENCE);
   }
   if (result.kind === "rejected") {
@@ -2444,15 +2445,16 @@ function setupBlock(provider: ProviderCode, snapshots: Snapshot[], dependencies:
     } else if (snapshot.availability !== undefined) {
       text = availabilityText(snapshot, now);
     } else if (state === "unknown" || snapshot.kind === "runtime_info" ||
-      (snapshot.window.kind === "unknown" && !money && !balance)) {
+      (!hasUsageWindow(snapshot) && !money && !balance)) {
       text = "unknown";
     } else {
+      const amount = (n: number) => (currency === "CNY" ? "CNY " : "$") + floorFixed(n, 2);
       if (money) {
-        const amount = (n: number) => (currency === "USD" ? "$" : "CNY ") + floorFixed(n, 2);
         text = balance ? amount(Math.max(0, limitAmount - usedAmount)) : amount(usedAmount) + " of " + amount(limitAmount);
+      } else if (balance && unit === "CREDITS" && (currency !== undefined || provider === "OPENROUTER")) {
+        text = amount(value);
       } else if (balance || unit !== "PERCENT" || snapshot.kind === "spend") {
-        text = provider === "OPENROUTER" && balance && unit === "CREDITS" ? "$" + floorFixed(value, 2)
-          : unit === "PERCENT" ? "unknown" : String(value) + " " + unit.toLowerCase();
+        text = unit === "PERCENT" ? "unknown" : String(value) + " " + unit.toLowerCase();
       } else {
         bar = tenBlockBar(value, unicode).slice(1, -1);
         if (color) bar = paintBand(bar, value, state, statuslineWide(environment));
@@ -2758,7 +2760,8 @@ async function setupCommand(dependencies: CliDependencies): Promise<CliResult> {
       if (row.status === "waiting" && !printed.has(row.provider)) emit(name + " is waiting for the next update.");
       return;
     }
-    const reason = entry.outcome === "rate_limited" ? " asked us to wait."
+    const reason = entry.outcome === "save_failed" ? " could not save the reading on this machine."
+      : entry.outcome === "rate_limited" ? " asked us to wait."
       : entry.outcome === "transport" || entry.outcome === "remote_error" ? " did not answer."
       : " could not provide usage this time.";
     // Never round a vendor's wait down to an earlier retry.
@@ -2778,7 +2781,7 @@ async function setupCommand(dependencies: CliDependencies): Promise<CliResult> {
     if (interruptSignal?.aborted) return;
     refreshed ||= refresh.snapshots !== undefined;
     if (result.exitCode !== EXIT_OK) emit("Could not update usage. Run openlimiter refresh to try again.");
-    onCache(refresh.snapshots ?? await cachedSnapshots(local.stateDirectory));
+    onCache(refresh.snapshots ?? await cachedSnapshots(local));
   };
   await collect();
   if (interruptSignal?.aborted) return done;
@@ -2885,6 +2888,7 @@ export async function runCli(
     // The desktop asks only whether this program runs: answer, and read, write or start nothing.
     if (command === "statusline" && argumentsList.includes("--probe")) return succeed(packageJson.version);
     if (command === "setup") dependencies.emit("Looking for your AI tools");
+    if (command === "sync" && argumentsList[1] === "off") return await syncCommand(dependencies, argumentsList.slice(1));
     // Only quota commands and the detached refresh maintain the cache.
     if (["setup", "sync", "snapshot", "config", "hooks", "terminal", "status",
       "refresh", "doctor", "export", "ingest", "init"].includes(command)) {

@@ -83,7 +83,7 @@ describe("snapshot cache", () => {
     const parent = await temporaryDirectory();
     const directory = path.join(parent, "state");
     await writeSnapshotCache([snapshot()], directory);
-    expect(await readSnapshotCache(directory)).toEqual({
+    expect(await readSnapshotCache(directory, undefined, [], Date.parse(snapshot().observedAt))).toEqual({
       ok: true,
       snapshots: [snapshot()],
       dropped: 0,
@@ -108,8 +108,8 @@ describe("snapshot cache", () => {
       ]
     }));
 
-    const first = await readSnapshotCache(directory);
-    const second = await readSnapshotCache(directory);
+    const first = await readSnapshotCache(directory, undefined, [], Date.parse(snapshot().observedAt));
+    const second = await readSnapshotCache(directory, undefined, [], Date.parse(snapshot().observedAt));
     expect(first.ok && first.snapshots.map((row) => row.provider)).toEqual(["CLAUDE"]);
     expect(second).toEqual(first);
   });
@@ -137,7 +137,7 @@ describe("snapshot cache", () => {
       }),
     ];
     await writeSnapshotCache(rows, directory);
-    expect(await readSnapshotCache(directory)).toMatchObject({
+    expect(await readSnapshotCache(directory, undefined, [], Date.parse(snapshot().observedAt))).toMatchObject({
       ok: true,
       snapshots: rows,
       dropped: 0,
@@ -172,7 +172,7 @@ describe("snapshot cache", () => {
     );
     /* A version 1 document is still read, and read correctly: it carries no
        suppressions, which is true of it rather than merely assumed. */
-    expect(await readSnapshotCache(directory)).toEqual({
+    expect(await readSnapshotCache(directory, undefined, [], Date.parse(snapshot().observedAt))).toEqual({
       ok: true,
       suppressed: 0,
       suppressions: [],
@@ -191,7 +191,7 @@ describe("snapshot cache", () => {
       }),
       "utf8"
     );
-    expect(await readSnapshotCache(directory)).toEqual({
+    expect(await readSnapshotCache(directory, undefined, [], Date.parse(snapshot().observedAt))).toEqual({
       ok: true,
       suppressed: 0,
       suppressions: [],
@@ -213,7 +213,7 @@ describe("snapshot cache", () => {
       }),
       "utf8",
     );
-    expect(await readSnapshotCache(directory)).toMatchObject({
+    expect(await readSnapshotCache(directory, undefined, [], Date.parse(snapshot().observedAt))).toMatchObject({
       ok: true,
       snapshots: [snapshot({ provider: "OPENROUTER", meter: "KEY_LIMIT", value: 25 })],
       dropped: 1,
@@ -240,7 +240,7 @@ describe("snapshot cache", () => {
       snapshot({ meter: "FIVE_HOUR", value: 20 }),
       incoming
     ]);
-    expect(await readSnapshotCache(directory)).toMatchObject({
+    expect(await readSnapshotCache(directory, undefined, [], Date.parse(snapshot().observedAt))).toMatchObject({
       ok: true,
       snapshots: result.merged,
       dropped: 0
@@ -280,7 +280,7 @@ describe("snapshot cache", () => {
       }
       const read = async (enabled: boolean) => {
         await writeFile(path.join(directory, "claude-poll.json"), JSON.stringify({ version: 1, enabled }));
-        const result = await readSnapshotCache(directory);
+        const result = await readSnapshotCache(directory, undefined, [], Date.parse(snapshot().observedAt));
         return result.ok ? result.snapshots.map((row) => row.meter + " " + String(row.value)) : [];
       };
       /* On: the poll's weekly stands over a newer payload weekly, and the
@@ -354,7 +354,7 @@ describe("snapshot cache", () => {
       "utf8"
     );
     await writeSnapshotCache([snapshot()], directory);
-    const result = await readSnapshotCache(directory);
+    const result = await readSnapshotCache(directory, undefined, [], Date.parse(snapshot().observedAt));
     expect(result.ok).toBe(true);
     await expect(access(lockPath)).rejects.toThrow();
   });
@@ -375,7 +375,7 @@ describe("snapshot cache", () => {
       writeSnapshotCache([snapshot({ value: index + 1 })], directory));
     const settled = await Promise.allSettled(writers);
     expect(settled.filter((entry) => entry.status === "fulfilled")).toHaveLength(8);
-    const result = await readSnapshotCache(directory);
+    const result = await readSnapshotCache(directory, undefined, [], Date.parse(snapshot().observedAt));
     expect(result.ok).toBe(true);
     expect(result.ok ? result.snapshots : []).toHaveLength(1);
   });
@@ -604,7 +604,7 @@ describe("shared Claude source vectors", () => {
         await writeFile(path.join(directory, AUTHORITATIVE_CACHE_FILE_NAME), JSON.stringify({ version: 3, snapshots: stored("authoritative") }));
       }
       if (vector.switch !== "missing") await writeFile(path.join(directory, "claude-poll.json"), switches[vector.switch]);
-      const read = await readSnapshotCache(directory);
+      const read = await readSnapshotCache(directory, undefined, [], Date.parse(contract.rowDefaults.observedAt));
       expect(read.ok ? read.snapshots.map(key).sort() : ["unreadable"])
         .toEqual(vector.rows.filter((row) => vector.visible.includes(row.ref)).map((row) => key(expand(row))).sort());
     });

@@ -160,12 +160,14 @@ describe("acquisition cadence", () => {
       version: 1,
       providers: {
         ANTIGRAVITY: { lastAttemptAt: NOW, nextAttemptAt: "2026-01-01T00:15:00.000Z", outcome: "not_running", phase: "probe", errorClass: "not_running" },
-        KIMI: { lastAttemptAt: NOW, nextAttemptAt: "2026-01-01T00:15:00.000Z", outcome: "drift", phase: "somewhere", errorClass: "C:\\Users\\someone token" }
+        KIMI: { lastAttemptAt: NOW, nextAttemptAt: "2026-01-01T00:15:00.000Z", outcome: "drift", phase: "somewhere", errorClass: "C:\\Users\\someone token" },
+        GEMINI_CLI: { lastAttemptAt: NOW, nextAttemptAt: "2026-01-01T00:15:00.000Z", outcome: "quota_unavailable" }
       }
     }), "utf8");
     expect(await readAcquisitionSchedule(directory)).toEqual({
       ANTIGRAVITY: { lastAttemptAt: NOW, nextAttemptAt: "2026-01-01T00:15:00.000Z", outcome: "not_running", phase: "probe", errorClass: "not_running" },
-      KIMI: { lastAttemptAt: NOW, nextAttemptAt: "2026-01-01T00:15:00.000Z", outcome: "drift" }
+      KIMI: { lastAttemptAt: NOW, nextAttemptAt: "2026-01-01T00:15:00.000Z", outcome: "drift" },
+      GEMINI_CLI: { lastAttemptAt: NOW, nextAttemptAt: "2026-01-01T00:15:00.000Z", outcome: "quota_unavailable" }
     });
   });
 

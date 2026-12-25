@@ -362,7 +362,10 @@ export function parseAmpPayload(payload: unknown, now: string): RawMeter[] | nul
     const total = ampAmount(paid[2]);
     if (left === null || total === null || total <= 0) return null;
     const percent = Math.min(100, Math.max(0, (total - left) / total * 100));
-    meters.push(percentMeter("AMP", "TIER", Math.round(percent * 1e12) / 1e12, { kind: "unknown" }, null, now));
+    meters.push({
+      ...percentMeter("AMP", "TIER", Math.round(percent * 1e12) / 1e12, { kind: "unknown" }, null, now),
+      kind: "quota_percent"
+    });
   }
   const credits = AMP_CREDITS.exec(text);
   const dollars = credits === null ? null : ampAmount(credits[1]);
