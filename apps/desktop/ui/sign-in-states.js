@@ -13,20 +13,12 @@
  * it, the same way pairing-states.js is checked.
  */
 
-/** The three providers the body offers, in the order it draws them. Microsoft
-    travels as azure, the name the authentication service knows it by. */
-export const SIGN_IN_PROVIDERS = Object.freeze(["github", "google", "azure"]);
-
-/** The tones a status line can take. Each one has a shape in surfaces.css. */
-export const SIGN_IN_TONES = Object.freeze(["working", "error", "success", "sent"]);
-
 /** How long the success state stays on screen before the body is put away. */
 export const SIGNED_IN_DWELL_MILLISECONDS = 1200;
 
 /** How long a browser tab is given before the link is offered again. */
 export const REOPEN_AFTER_MILLISECONDS = 10_000;
 
-export const REOPEN_LABEL = "Open the link again";
 export const REOPEN_FAILED =
   "The link could not be opened again. Finish in the tab that is already open.";
 

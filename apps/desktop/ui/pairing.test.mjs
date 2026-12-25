@@ -3,7 +3,6 @@ import { readFileSync } from "node:fs";
 import test from "node:test";
 
 import {
-  PAIRING_PHASES,
   SETTLED_COPY,
   WAITING_COPY,
   claimHeadline,
@@ -37,7 +36,7 @@ test("a signed out person is told to sign in rather than shown a dead button", (
 
 test("every phase a pairing can reach has a drawn state", () => {
   const source = panelSource();
-  for (const phase of PAIRING_PHASES) {
+  for (const phase of ["pending", "claimed", "deciding", "approved", "delivered", "denied", "expired"]) {
     if (phase === "pending") {
       assert.match(source, /pendingState\(panel, session\)/u);
       continue;

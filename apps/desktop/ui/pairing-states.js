@@ -12,20 +12,6 @@
  * checked without a window, a webview or the compiled engine anywhere near it.
  */
 
-/** The phases the desktop can be shown, in the order a pairing meets them. */
-export const PAIRING_PHASES = Object.freeze([
-  "pending",
-  "claimed",
-  /* Not a server status. It is the moment between pressing Approve and the
-     service answering, and it is a state a person can be left sitting in, so
-     it gets a shape of its own rather than falling back to the code screen. */
-  "deciding",
-  "approved",
-  "delivered",
-  "denied",
-  "expired",
-]);
-
 /** Phases that cannot change again, so the panel stops asking about them.
     Approved is not one: the phone still has to pick up its access. */
 export const SETTLED_PHASES = Object.freeze([

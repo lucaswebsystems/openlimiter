@@ -90,15 +90,13 @@ body {
   user-select: none;
 }
 
-/* The first run surface owns the first pixel. The inline storage probe in the
-   document head marks a completed setup before body paint, so neither state
-   flashes through the other. */
+/* "loading" keeps setup hidden until the window has checked the saved keys. */
 html[data-first-run="pending"] .chrome,
 html[data-first-run="pending"] body > main {
   display: none;
 }
 
-html[data-first-run="complete"] .first-run {
+html:not([data-first-run="pending"]) .first-run {
   display: none;
 }
 

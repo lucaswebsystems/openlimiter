@@ -9,9 +9,6 @@ import {
   NEW_CODE_SENT,
   REOPEN_AFTER_MILLISECONDS,
   REOPEN_FAILED,
-  REOPEN_LABEL,
-  SIGN_IN_PROVIDERS,
-  SIGN_IN_TONES,
   SENDING_EMAIL,
   SIGNED_IN_DWELL_MILLISECONDS,
   codeSentSentence,
@@ -38,7 +35,7 @@ function signInBody() {
 
 test("names every provider the way it spells itself, and never Gmail", () => {
   /* The body draws all three now, Microsoft included, in this order. */
-  assert.deepEqual([...SIGN_IN_PROVIDERS], ["github", "google", "azure"]);
+  assert.deepEqual([...app().matchAll(/continueWith\("(\w+)"\)/gu)].map((match) => match[1]), ["github", "google", "azure"]);
   assert.equal(providerName("github"), "GitHub");
   assert.equal(providerName("google"), "Google");
   assert.equal(providerName("azure"), "Microsoft");
@@ -209,12 +206,12 @@ test("the working and success sentences say what is happening and to whom", () =
   assert.equal(SIGNED_IN_DWELL_MILLISECONDS, 1200);
   /* A browser tab gets ten seconds before the link is offered again. */
   assert.equal(REOPEN_AFTER_MILLISECONDS, 10_000);
-  assert.equal(REOPEN_LABEL, "Open the link again");
+  assert.match(signInBody(), /id="account-oauth-reopen"[^>]*>Open the link again<\/button>/u);
 });
 
 test("every tone has a drawn shape in the stylesheet", () => {
   const sheet = css();
-  for (const tone of SIGN_IN_TONES) {
+  for (const tone of ["working", "error", "success", "sent"]) {
     const selector = ".sign-in-status[data-tone=\"" + tone + "\"]";
     assert.ok(sheet.includes(selector), "no shape for the " + tone + " tone");
   }

@@ -82,7 +82,7 @@ test("snapshot requests serialize and teardown prevents late rendering", async (
   resolve({ accounts: [], sessions: [] });
   await flush();
   assert.equal(calls.length, 2, "a change during a read is read once more");
-  resolve({ accounts: [], sessions: [] });
+  resolve({ accounts: [], sessions: [{ state: "busy" }] });
   await flush();
   assert.equal(scheduled.length, 1);
   scheduled[0]();
@@ -92,6 +92,55 @@ test("snapshot requests serialize and teardown prevents late rendering", async (
   assert.equal(nodes.attention.hidden, true);
   assert.equal(scheduled.length, 1);
   assert.deepEqual(handlers, {});
+});
+
+test("empty and hidden rail snapshots stop polling until shown or changed", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const { doc, handlers } = fixture();
+  let changed, reads = 0;
+  const tauri = bridge(async () => ++reads === 1 ? { accounts: [], sessions: [] } : { accounts: [{}] });
+  tauri.event.listen = async (_, fn) => { changed = fn; return () => {}; };
+  const stop = startEdge(doc, tauri);
+  t.after(stop);
+  await flush();
+  t.mock.timers.tick(120_000);
+  await flush();
+  assert.equal(reads, 1, "empty rail polled");
+  await changed();
+  doc.visibilityState = "hidden";
+  handlers.visibilitychange();
+  await changed();
+  t.mock.timers.tick(120_000);
+  assert.equal(reads, 2, "hidden rail polled");
+  doc.visibilityState = "visible";
+  handlers.visibilitychange();
+  await flush();
+  assert.equal(reads, 3);
+});
+
+test("a rail hidden by native preferences or suppression has no slow timer", async () => {
+  for (const window of [{ visible: false }, { suppressed: true }]) {
+    const { doc } = fixture();
+    const waits = [];
+    const stop = startEdge(doc, bridge(async () => ({ window, accounts: [{}] })), (_, wait) => waits.push(wait));
+    await flush();
+    stop();
+    assert.deepEqual(waits, []);
+  }
+});
+
+test("rail failures back off to a minute and a good read resets the delay", async () => {
+  const { doc } = fixture();
+  let retry, reads = 0;
+  const waits = [];
+  const stop = startEdge(doc, bridge(async () => {
+    if (++reads === 9) return { sessions: [{ state: "waiting" }] };
+    throw Error();
+  }), (next, wait) => { retry = next; waits.push(wait / 1000); }, () => {});
+  await flush();
+  for (let i = 0; i < 9; i++) await retry();
+  stop();
+  assert.deepEqual(waits, [1, 2, 4, 8, 16, 32, 60, 60, 30, 1]);
 });
 
 test("snapshot failure keeps the last state and recovers", async () => {

@@ -99,6 +99,8 @@
     "antigravityThirdPartySession": "Third party 5 hour quota",
     "antigravityThirdPartyWeekly": "Third party weekly quota",
     "toolOff": "Off",
+    "turnBackOn": "Turn back on",
+    "switchCopyFailed": "Saved on this device. The window could not keep a copy.",
     "toolNoLimit": "There is no limit to show.",
     "toolMoved": "The tool changed. Trying again at the next update.",
     "kiroProfile": "Open Kiro once to update its profile.",

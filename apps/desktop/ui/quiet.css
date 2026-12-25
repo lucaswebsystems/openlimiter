@@ -256,6 +256,15 @@ button.q-show {
   border-top: 1px solid var(--ol-hairline);
 }
 
+/* A pending custom slot takes the same room as its eventual action. */
+.q-usage .q-group:not(:has(.q-row)) .q-prov {
+  min-height: 1.875rem;
+}
+
+.q-usage [data-pending] .q-group:not(:has(.q-row)) {
+  visibility: hidden;
+}
+
 .q-prov {
   display: flex;
   min-width: 0;
@@ -1108,7 +1117,7 @@ button.q-flow-choice:focus-visible {
   margin: 0;
 }
 
-/* The update line under Claude's bars: the dialog's command box, on the
+/* The update line below the bars: the dialog's command box, on the
    bars' indent and across the whole card. */
 .q-runtime-notice {
   display: grid;

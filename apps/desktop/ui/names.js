@@ -8,6 +8,7 @@
  * the answer: an unfamiliar code is read out of its own parts instead.
  */
 import { PROVIDER_SPECS } from "./provider-specs.generated.js";
+import { floorFixed } from "../../../packages/core/dist/format.js";
 import catalog from "./readings.en.json" with { type: "json" };
 import {
   providerMeterLabel,
@@ -23,13 +24,13 @@ export function say(key, values = {}) {
   return (READINGS_COPY[key] ?? "").replace(/\{(\w+)\}/gu, (_, name) => String(values[name] ?? ""));
 }
 
-export const money = (amount, currency) => new Intl.NumberFormat("en-US", { style: "currency", currency }).format(amount);
+export const money = (amount, currency) =>
+  new Intl.NumberFormat("en-US", { style: "currency", currency }).format(floorFixed(amount, 2));
 
 export function balanceText(row) {
-  const amount = Math.floor(row.value * 100) / 100;
   return row.kind === "money_balance" && typeof row.currency === "string"
-    ? money(amount, row.currency)
-    : say("creditsBalance", { value: String(amount) });
+    ? money(row.value, row.currency)
+    : say("creditsBalance", { value: floorFixed(row.value, 2) });
 }
 
 /** "Updated 3 min ago" for one observation instant, at `now`. */
@@ -82,13 +83,6 @@ function words(code, title) {
   }
   return out.map((part, index) => PROPER.get(part) ??
     (title || index === 0 ? part.charAt(0) + part.slice(1).toLowerCase() : part.toLowerCase())).join(" ");
-}
-
-/** How a provider is read: "automatic" (its own sign in on this computer),
-    "key" (a key a person pasted) or "manual" (numbers a person entered). */
-export function providerAccess(value) {
-  const code = providerCode(value);
-  return SPECS.get(code)?.directory?.access ?? (code === "MANUAL" ? "manual" : "automatic");
 }
 
 /** The name the registry's directory gives a provider (the one Connections

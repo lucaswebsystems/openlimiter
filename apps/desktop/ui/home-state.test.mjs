@@ -43,10 +43,10 @@ test("Home keeps no second freshness policy and draws only through the shared pr
   assert.doesNotMatch(app, /showConnections|connectedProviders|attentionFlags\(/u);
   // A failed read ages out what is on screen by the same policy and says why.
   assert.match(app, /heldSnapshots = holdReadings\(heldSnapshots, now, claudePoll === true\);/u);
-  // The Claude request switch arrives with the cache, so every row drawn is validated against it as it stands now.
-  const drawn = app.indexOf("const collected = collect(cacheRead, now)");
-  assert.ok(app.indexOf("claudePollEnabled(), readCache(), listDetectedProviders()") < app.indexOf("claudePoll = pollResult.ok"), "read together");
-  assert.ok(app.indexOf("claudePoll = pollResult.ok") !== -1 && app.indexOf("claudePoll = pollResult.ok") < drawn, "the switch is known before a row is drawn");
+  // Rust filters published rows. Held rows still require the current switch.
+  const held = app.indexOf("published ?? collect(cacheRead, now)");
+  assert.ok(app.indexOf("claudePollEnabled(), listDetectedProviders()") > 0);
+  assert.ok(app.indexOf("claudePoll = pollResult.ok") > 0 && app.indexOf("claudePoll = pollResult.ok") < held, "held rows need the switch");
   assert.match(app, /elements\.refreshStatus\.textContent = say\("cacheUnreadable"\)/u);
   assert.match(app, /elements\.usageEmpty\.hidden = cacheError !== null \|\| usage\.length !== 0/u);
   assert.doesNotMatch(app, /paintFailures\(\[\{ provider: "MANUAL"/u);
@@ -71,7 +71,7 @@ test("the one screen reads Tools, then API keys, then Agents, and no stale strip
 test("a publish during a cache read is projected at completion, and spend also fills Usage", () => {
   const app = read("./app.js");
   const pass = app.slice(app.indexOf("async function repaintHome()"), app.indexOf("function openTool("));
-  assert.ok(pass.indexOf("const now = new Date()") > pass.indexOf("await Promise.all("), "cache time sampled before publication");
+  assert.ok(pass.indexOf("await cache") > 0 && pass.indexOf("new Date()") > pass.indexOf("await cache"), "cache time sampled before publication");
   assert.match(app, /elements\.usageEmpty\.hidden = [^;]+spendSection\.hidden/u, "No bars yet over API spend");
 });
 

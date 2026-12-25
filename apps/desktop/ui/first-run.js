@@ -371,7 +371,7 @@ export function initFirstRun(input = {}) {
   const screen = document.getElementById("first-run");
   if (!screen) return;
   const finishedBefore = storedFirstRunComplete();
-  if (finishedBefore && readConfiguredProviders().length > 0) {
+  if (finishedBefore && (readConfiguredProviders().length > 0 || input.status?.sources?.length > 0)) {
     completeFirstRun(screen, options);
     return;
   }

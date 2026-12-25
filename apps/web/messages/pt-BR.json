@@ -101,6 +101,8 @@
     "antigravityThirdPartySession": "Cota de terceiros de 5 horas",
     "antigravityThirdPartyWeekly": "Cota semanal de terceiros",
     "toolOff": "Desativado",
+    "turnBackOn": "Ativar novamente",
+    "switchCopyFailed": "Salvo neste dispositivo. A janela não conseguiu guardar uma cópia.",
     "toolNoLimit": "Não há limite para mostrar.",
     "toolMoved": "A ferramenta mudou. Vamos tentar de novo na próxima atualização.",
     "kiroProfile": "Abra o Kiro uma vez para atualizar o perfil.",

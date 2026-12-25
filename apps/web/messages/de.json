@@ -101,6 +101,8 @@
     "antigravityThirdPartySession": "Drittanbieter Kontingent für 5 Stunden",
     "antigravityThirdPartyWeekly": "Wöchentliches Drittanbieter Kontingent",
     "toolOff": "Aus",
+    "turnBackOn": "Wieder einschalten",
+    "switchCopyFailed": "Auf diesem Gerät gespeichert. Das Fenster konnte keine Kopie speichern.",
     "toolNoLimit": "Kein Limit anzuzeigen.",
     "toolMoved": "Das Tool hat sich geändert. Beim nächsten Update versuchen wir es erneut.",
     "kiroProfile": "Öffne Kiro einmal, um das Profil zu aktualisieren.",

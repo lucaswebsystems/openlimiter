@@ -4,9 +4,8 @@
  * It reads the same snapshot cache the command line tool writes, runs it
  * through the same engine the command line tool runs, and renders the result.
  * Every rule applied here, what a valid meter is, when a reading goes stale,
- * which provider is under the most pressure, comes out of packages/core,
- * packages/connectors and packages/adapters as compiled. Nothing about quota
- * is decided in this file.
+ * which provider is under the most pressure, comes out of packages/core
+ * as compiled. Nothing about quota is decided in this file.
  *
  * Rust sits behind ./backend.js for everything this file cannot do itself.
  * Network traffic is limited to provider reads a person explicitly connected
@@ -22,19 +21,21 @@ import {
   holdReadings,
   inventoryModel,
   limitsKey,
+  limitsModel,
   limitRow,
   officialMark,
   patchLimits,
   projectReadings,
   renderLimits,
   splitInventory,
+  switchedOff,
 } from "./readings.js";
 import { providerCode, providerName, say } from "./names.js";
 import { createOrderStore, ORDER_CHANGED_EVENT, reorderList } from "./reorder.js";
 import { renderPlanCap } from "./plan-cap.js";
 import { paintSyncChoice, refreshDesktopTrial, renderSettings, tickDesktopTrial, TRIAL_URL, useOrderStore, wireUpdates } from "./settings.js";
 import { mountAgents } from "./agents.js";
-import { keyRows, refreshEntitlement, renderKeys, renderPro } from "./pro.js";
+import { KEYS_EN, keyRows, refreshEntitlement, renderKeys, renderPro } from "./pro.js";
 /* The phone panel and the device list it produces. Both live behind an
    account, and both are drawn by their own module rather than here. */
 import {
@@ -89,7 +90,7 @@ import {
   setProviderEnabled,
   setProviderOrder,
 } from "./backend.js";
-import { readConfiguredProviders, readRemovedProviders, adoptDetectedProviders, homeSelectionControl } from "./configured-providers.js";
+import { readConfiguredProviders, readRemovedProviders, homeSelectionControl } from "./configured-providers.js";
 import { bindHomeRefresh } from "./home-refresh.js";
 import { headerPopovers } from "./header-popovers.js";
 import { accountOfferShown, homeProviders } from "./home-state.js";
@@ -199,6 +200,13 @@ elements.accountOfferDismiss?.addEventListener("click", () => {
 
 function applyAccountState(status) {
   if (status === null || typeof status !== "object") return;
+  const account = status.signedIn ? status.email ?? "" : null;
+  if (spendAccount !== undefined && account !== spendAccount) {
+    spendGeneration++;
+    spendStatus = null;
+    paintKeys(new Date().toISOString());
+  }
+  spendAccount = account;
   signedIn = status.signedIn === true;
   accountKnown = true;
   /* A person with an account has nothing left to be offered. */
@@ -643,6 +651,8 @@ let cacheError = null;
    same tools with only the readings aged. */
 let inventory = { flags: [], detections: null, connections: [], removed: [] };
 let spendStatus = null;
+let spendAccount, spendGeneration = 0, spendUnavailable = false;
+let firstRun, homeRead = false, viewRevision = 0;
 /* The direct Claude check setting: null until read, so no button flashes. */
 let claudePoll = null;
 /* The last change from this window stands, and the copy an older terminal
@@ -684,25 +694,49 @@ async function repaintHome() {
      a repaint of numbers already on screen and must not blank them. */
   if (elements.loading !== null && heldSnapshots.length === 0 && drawnTools === "") elements.loading.hidden = false;
   try {
-    /* The Claude request switch comes with them, so every row this pass draws,
-       held ones included, is validated against it as it stands now. */
-    const [pollResult, cacheRead, detectionResult, connectionResult, spendResult] = await Promise.all([
-      claudePollEnabled(), readCache(), listDetectedProviders(), listConnections(), apiSpendStatus(),
-    ]);
+    const generation = spendGeneration;
+    const cache = readCache();
+    const rest = Promise.all([claudePollEnabled(), listDetectedProviders(), listConnections(), apiSpendStatus()]);
+    const cacheRead = await cache;
+    /* The published rows already passed the native Claude switch. Only a
+       failed read needs the switch answer before we can reuse held rows. */
+    const published = cacheRead.ok ? collect(cacheRead, new Date().toISOString()) : null;
+    if (published?.revision < viewRevision) return;
+    if (Number.isSafeInteger(published?.revision)) viewRevision = published.revision;
+    if (published?.order || firstRun === undefined) await order.load(published?.order);
+    if (firstRun === undefined && published?.snapshots.length) {
+      const off = switchedOff(published.flags, readRemovedProviders());
+      const rows = limitsModel(published.snapshots.filter((row) => !off.has(row.provider)), new Date().toISOString(), order.state);
+      if (rows.length) {
+        /* A signed out tool can precede a measured one in a custom order.
+           Keep its slot until detection tells us which step to offer. */
+        if (order.state.mode === "custom") {
+          const codes = order.state.providers;
+          const end = codes.indexOf(rows.at(-1).code);
+          for (const code of codes.slice(0, end < 0 ? codes.length : end)) {
+            if (!off.has(code) && !rows.some((row) => row.code === code)) rows.push({ code, name: providerName(code), windows: [] });
+          }
+        }
+        elements.usageRows.dataset.pending = "";
+        usageList.draw(rows, false);
+        elements.loading.hidden = true;
+      }
+    }
+    const [pollResult, detectionResult, connectionResult, spendResult] = await rest;
     claudePoll = pollResult.ok && typeof pollResult.value?.enabled === "boolean"
       ? pollResult.value.enabled
       : null;
     claudePollMirrorFailed = pollResult.ok && pollResult.value?.mirrorFailed === true;
     const now = new Date().toISOString();
-    const collected = collect(cacheRead, now);
+    const collected = published ?? collect(cacheRead, now);
     const detections = detectionResult.ok ? detectionResult.value : null;
     const connections = connectionResult.ok ? normalizeConnectionList(connectionResult.value) : inventory.connections;
-    adoptDetectedProviders(detections);
     const removed = readRemovedProviders();
     /* Displayable rows only: the active account, measured, fresh or held stale
        by the data rules. A provider a person removed stays off Home even if a
        writer still reports it. */
-    const visible = collected.snapshots.filter((snapshot) => !removed.includes(snapshot.provider));
+    const off = switchedOff(collected.flags, removed);
+    const visible = collected.snapshots.filter((snapshot) => !off.has(snapshot.provider));
     const configuredProviders = homeProviders(readConfiguredProviders(), detections, connections, visible, removed);
     selectedHomeProviders = configuredProviders;
     const visibleFailures = collected.failures.filter((failure) =>
@@ -711,7 +745,13 @@ async function repaintHome() {
     heldSnapshots = visible;
     cacheError = collected.cacheError;
     inventory = { flags: collected.flags, detections, connections, removed };
-    spendStatus = spendResult.ok ? spendResult.value : null;
+    if (generation === spendGeneration) {
+      if (spendResult.ok) spendStatus = spendResult.value;
+      spendUnavailable = !spendResult.ok;
+    }
+    homeRead = true;
+    if (firstRun === undefined) firstRun = initFirstRun({ ...firstRunOptions, status: spendStatus }) ?? null;
+    if (accountKnown && !configuredSynced) syncConfigured();
     flow.update({ ...inventory, snapshots: visible, status: spendStatus });
     paintKeys(now);
     paintTools(visible, now);
@@ -737,8 +777,7 @@ let drawnTools = "";
 const openMenus = new Set();
 
 /* The provider order the Usage list, the edge panel and the tray menu share,
-   and the Usage list's grips (reorder.js). Claude's runtime notice rides in
-   its block, so every draw puts it back. */
+   and the Usage list's grips (reorder.js). */
 const order = createOrderStore({
   read: providerOrder,
   write: setProviderOrder,
@@ -750,19 +789,14 @@ const usageList = reorderList(document, elements.usageRows, {
   store: order,
   render: (model) => {
     renderLimits(document, elements.usageRows, model, { grips: true, handlers: toolHandlers });
-    if (usageNotice !== null) {
-      elements.usageRows.querySelector('[data-provider-card][data-provider="CLAUDE"]')?.append(usageNotice);
-    }
+    elements.usageRows.querySelector(".q-runtime-notice")?.remove();
+    if (usageNotice !== null && model.some((row) => row.code === "CLAUDE")) elements.usageRows.append(usageNotice);
   },
 });
 /* Follow an order written here, in the edge panel or in Settings. */
 order.subscribe(() => {
-  void (async () => {
-    if (refreshing) await refreshing;
-    await refresh();
-  })();
+  if (firstRun !== undefined) void refresh();
 });
-void order.load();
 document.addEventListener("keydown", (event) => {
   if (event.key === "Escape") usageList.escape();
 });
@@ -774,6 +808,7 @@ function openTool(code, trigger) {
 const toolHandlers = { connect: openTool, check: openTool };
 
 function paintTools(snapshots, now) {
+  if (firstRun === undefined) return;
   const model = inventoryModel({
     snapshots,
     flags: inventory.flags,
@@ -791,7 +826,7 @@ function paintTools(snapshots, now) {
   firstRun?.update({ detections: inventory.detections, model });
   hasBars = usage.some((tool) => tool.windows.length > 0);
   paintAccountOffer();
-  /* Under Claude's bars while the terminal runtime is older than this app. */
+  /* A late runtime notice belongs below all the bars. */
   const runtimeNotice = claudeRuntimeNotice(flow.runtime);
   /* The order's generation too: a save that did not land redraws from the
      order on disk even where the model reads the same as the last drawn. */
@@ -799,6 +834,7 @@ function paintTools(snapshots, now) {
   if (usageKey !== drawnUsage) {
     drawnUsage = usageKey;
     usageNotice = runtimeNotice;
+    delete elements.usageRows.dataset.pending;
     usageList.draw(usage);
   } else {
     patchLimits(elements.usageRows, usage);
@@ -937,6 +973,9 @@ function paintKeys(now) {
   const readings = heldSnapshots.filter((row) => row.provider === "OPENROUTER" && Number.isFinite(row.limitAmount));
   const opencode = inventory.connections.filter((entry) => providerCode(entry.provider) === "OPENCODE");
   const rows = keyRows({ status: spendStatus, opencode, openrouter: { records, readings } }, now);
+  if (spendUnavailable) for (const row of rows) {
+    if (row.kind === "spend" && row.state === "reading" && !row.badges.includes(KEYS_EN.unavailable)) row.badges.push(KEYS_EN.unavailable);
+  }
   const key = JSON.stringify(rows);
   if (key === drawnKeys) return;
   renderKeys(document, elements.keyRows, rows, keyHandlers);
@@ -1004,9 +1043,10 @@ void initWhatsNew().catch(() => {
   // Release notes must not prevent startup if the local resource is unavailable.
 });
 
+let configuredSynced = false;
 function syncConfigured() {
-  const removed = readRemovedProviders();
-  void accountSyncConfiguredSnapshot(readConfiguredProviders().filter((code) => !removed.includes(code)));
+  configuredSynced = true;
+  void accountSyncConfiguredSnapshot(readConfiguredProviders());
 }
 
 /* The account is read once at launch: the menu, the phone panel, the plan
@@ -1015,10 +1055,10 @@ void accountStatus().then(async (result) => {
   if (!result.ok) return;
   applyAccountState(result.value);
   await renderSettings(elements.settingsMount);
-  syncConfigured();
+  if (homeRead && !configuredSynced) syncConfigured();
 }, () => {});
 
-const firstRun = initFirstRun({
+const firstRunOptions = {
   setProviderEnabled,
   markFor: officialMark,
   limitRow,
@@ -1029,7 +1069,8 @@ const firstRun = initFirstRun({
   autostartFirstRun: autostartFirstRunComplete,
   onAutostartFailed: sayOnUsage,
   onContinue: refresh,
-});
+};
+if (document.documentElement.dataset.firstRun === "pending") firstRun = initFirstRun(firstRunOptions) ?? null;
 
 /* What went wrong outside the window's own controls, on the tab it opens to. */
 function sayOnUsage(sentence) {
@@ -1050,9 +1091,9 @@ void followView(refresh);
 void listen("update-available", ({ payload }) => showUpdate(payload))
   .catch(() => {}).then(() => runUpdateCheck(true));
 
-window.addEventListener("openlimiter:providers-changed", () => {
+window.addEventListener("openlimiter:providers-changed", (event) => {
   syncConfigured();
-  void refresh();
+  if (!event.detail?.detected) void refresh();
 });
 let visualTimer;
 function ageReadings() {

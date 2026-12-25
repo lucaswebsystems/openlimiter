@@ -10,7 +10,6 @@
     <link rel="stylesheet" href="./engine/ui/tokens.css" />
     <link rel="stylesheet" href="./app.css" />
     <link rel="stylesheet" href="./surfaces.css" />
-    <link rel="stylesheet" href="./agents.css" />
     <link rel="stylesheet" href="./quiet.css" />
     <link rel="stylesheet" href="./whats-new.css" />
     <script>
@@ -37,16 +36,17 @@
         } catch (error) {
           /* Storage refused. Dark is already the default. */
         }
-        var completed = false;
+        /* A new person sees setup at once. Someone who finished it and has no
+           tool here may still have a saved key, which only the window can read. */
+        var firstRun = "pending";
         try {
-          var configured = JSON.parse(window.localStorage.getItem("openlimiter-configured-providers-v1") || "[]");
-          completed = window.localStorage.getItem("openlimiter-first-run-complete-v1") === "complete" &&
-            Array.isArray(configured) && configured.length > 0;
+          if (window.localStorage.getItem("openlimiter-first-run-complete-v1") === "complete") {
+            firstRun = "loading";
+            var configured = JSON.parse(window.localStorage.getItem("openlimiter-configured-providers-v1") || "[]");
+            if (Array.isArray(configured) && configured.length > 0) firstRun = "complete";
+          }
         } catch (error) {}
-        document.documentElement.setAttribute(
-          "data-first-run",
-          completed ? "complete" : "pending"
-        );
+        document.documentElement.setAttribute("data-first-run", firstRun);
       })();
     </script>
   </head>
@@ -231,12 +231,8 @@
       </nav>
     </div>
 
-    <p id="offline-banner" class="offline-banner" hidden>Offline. Local collection is still running.</p>
-
     <main id="home">
       <div id="tab-panel-usage" role="tabpanel" aria-labelledby="tab-usage">
-        <p id="home-refresh-status" class="q-note" role="status" aria-live="polite"></p>
-        <div id="failures" class="stack" hidden></div>
         <section class="q-section" aria-labelledby="usage-title">
           <div class="q-head"><h2 id="usage-title">Usage</h2></div>
           <div class="q-card q-usage">
@@ -252,6 +248,8 @@
             </div>
           </div>
         </section>
+        <p id="home-refresh-status" class="q-note" role="status" aria-live="polite"></p>
+        <div id="failures" class="stack" hidden></div>
         <!-- The account, offered once under the first bar of a fresh install
              rather than before it. Not now settles it for good. -->
         <section id="account-offer" class="q-section" aria-labelledby="account-offer-title" hidden>
@@ -354,6 +352,7 @@
           </div>
         </section>
       </div>
+      <p id="offline-banner" class="offline-banner" hidden>Offline. Local collection is still running.</p>
     </main>
 
     <!-- The phone popover is the only header popover. -->

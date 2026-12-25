@@ -8,7 +8,7 @@ import { agentName, meterLabel, providerCode, providerName, READINGS_COPY, say }
 import { fakeDocument, leaks, spoken } from "./test-dom.mjs";
 // readings.js reaches the compiled engine, which only exists in the build.
 import {
-  attentionFlags, fixWords, holdReadings, inventoryModel, limitsKey, limitsModel, officialMark, patchLimits, projectReadings,
+  fixWords, holdReadings, inventoryModel, limitsKey, limitsModel, officialMark, patchLimits, projectReadings,
   renderLimits, splitInventory, timeLeft, updatedLabel,
 } from "./dist/readings.js";
 
@@ -210,22 +210,22 @@ test("every row the webview draws passes the projection, native rows included", 
 
 test("each unmeasured provider keeps its most useful fix, never one Home measures or one switched off", () => {
   const readings = projectReadings(JSON.stringify(fixtures.projected), now);
-  const flags = attentionFlags(readings.flags, readings.snapshots);
-  assert.deepEqual(flags.map((flag) => [flag.provider, flag.fixKind]), [
-    ["GROK", "sign_in"], ["OPENCODE", "reconnect"],
-    ["ANTIGRAVITY", "open_app"], ["KIMI", "open_app"], ["GEMINI_CLI", "unsupported"],
+  const { tools } = splitInventory(inventoryModel(readings, now));
+  const unmeasured = tools.filter((tool) => !readings.snapshots.some((row) => row.provider === tool.code));
+  assert.deepEqual(unmeasured.map(({ code, state }) => [code, state]), [
+    ["ANTIGRAVITY", "setup"], ["GEMINI_CLI", "unsupported"], ["GROK", "signedOut"], ["KIMI", "failed"], ["OPENCODE", "failed"],
   ]);
-  // A switch off is a choice: that provider leaves the group whatever else it flags.
-  assert.deepEqual(attentionFlags([
+  const flags = [
     { provider: "GROK", reason: "disabled", fixKind: "switch_on" },
     { provider: "GROK", reason: "missing_credentials", fixKind: "sign_in" },
-  ], []), []);
-  assert.deepEqual(attentionFlags([{ provider: "KIMI", reason: "stale", fixKind: "open_app" }], [], ["KIMI"]), []);
-  // Two flags for one provider become its most useful fix.
-  assert.deepEqual(attentionFlags([
+    { provider: "KIMI", reason: "stale", fixKind: "open_app" },
+  ];
+  assert.deepEqual(inventoryModel({ flags, removed: ["KIMI"] }, now), []);
+  const fixes = inventoryModel({ flags: [
     { provider: "KIMI", reason: "placeholder", fixKind: "unsupported" },
-    { provider: "KIMI", reason: "expired_credentials", fixKind: "open_app" },
-  ], []).map((flag) => flag.fixKind), ["open_app"]);
+    { provider: "KIMI", reason: "missing_credentials", fixKind: "sign_in" },
+  ] }, now);
+  assert.deepEqual(fixes.map((tool) => tool.state), ["signedOut"]);
 });
 
 test("retired Gemini consumer plans keep the unavailable state and explain why", () => {
@@ -572,6 +572,21 @@ test("a tool that states only the dollars left shows money, not credits and not 
     assert.deepEqual([balance?.label, balance?.value, balance?.band, balance?.usedPercent], [label, "$18.25", "none", null], code);
   }
 });
+
+for (const [value, expected] of [[19.99, "$19.99"], [0.29, "$0.29"], [18.256, "$18.25"]]) {
+  test("Usage and compact rows keep whole cents for " + value, () => {
+    const direct = { ...fixtures.projected.snapshots[0], provider: "HERMES", meter: "BALANCE", unit: "CREDITS",
+      kind: "money_balance", currency: "USD", value, window: { kind: "lifetime" }, resetAt: null };
+    const quota = { ...fixtures.projected.snapshots.at(-1), limitAmount: 20, usedAmount: 20 - value };
+    const model = limitsModel([direct, quota], now);
+    for (const compact of [false, true]) {
+      const doc = fakeDocument();
+      const root = doc.createElement("div");
+      renderLimits(doc, root, model, { compact });
+      assert.deepEqual(root.querySelectorAll(".q-val").map((node) => node.textContent), [expected, expected]);
+    }
+  });
+}
 
 test("rows without a percent keep their wide value and detail columns", () => {
   const css = read("./dist/quiet.css");

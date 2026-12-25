@@ -341,7 +341,8 @@ fn publish<R: Runtime>(
     tray.update = app
         .try_state::<updates::PendingUpdate>()
         .and_then(|pending| pending.version());
-    let payload = match &error {
+    // Compare at the old revision so the revision itself never triggers a publish.
+    let payload = |revision: u64| match &error {
         // Send an empty view when the previous rows were withdrawn. An error
         // alone asks the window to hold whatever it last drew.
         Some(reason) if projection.snapshots.is_empty() && projection.flags.is_empty()
@@ -349,7 +350,8 @@ fn publish<R: Runtime>(
             Err(reason.clone())
         }
         _ => Ok(json!({
-            "version":2, "snapshots":projection.snapshots, "flags":projection.flags,
+            "version":2, "revision":revision, "order":order,
+            "snapshots":projection.snapshots, "flags":projection.flags,
             "cacheError":error, "manualError":manual_error,
         })
         .to_string()),
@@ -358,13 +360,14 @@ fn publish<R: Runtime>(
     if view.spend_changed.swap(false, std::sync::atomic::Ordering::AcqRel)
         || tray_changed
         || last.as_ref().is_none_or(|old| {
-            old.payload != payload
+            old.payload != payload(old.revision)
                 || old.stale != stale
                 || old.order_revision != order.revision
                 || old.poll_on != poll_on
         })
     {
         let revision = last.as_ref().map_or(1, |old| old.revision + 1);
+        let payload = payload(revision);
         let published = Arc::new(Published {
             projection,
             payload,
@@ -546,6 +549,28 @@ mod tests {
             .collect();
         let expected = tray::view_with_trial(statuses, true, stale, &Default::default()).unwrap();
         assert_eq!(current(app.handle()).unwrap().tray, expected);
+    }
+
+    #[test]
+    fn the_first_bars_carry_their_order_and_publication_revision() {
+        let desktop = app();
+        let store = provider_order::OrderStore::at_state_directory();
+        let order = store
+            .write(provider_order::OrderInput {
+                revision: 0,
+                mode: provider_order::Mode::Custom,
+                providers: vec!["KIMI".into(), "ANTIGRAVITY".into()],
+            })
+            .unwrap();
+        desktop.manage(store);
+        let now = connections::now_epoch_ms();
+        write(now, 42);
+        let first = tick(&desktop, now);
+        assert_eq!(first["order"], json!(order));
+        assert_eq!(first["revision"], 1);
+        assert_eq!(tick(&desktop, now)["revision"], 1);
+        write(now + 1, 43);
+        assert_eq!(tick(&desktop, now + 1)["revision"], 2);
     }
 
     #[test]

@@ -3,7 +3,7 @@
 import * as backend from "./backend.js";
 import { configureProvider, isProviderConfigured, readRemovedProviders } from "./configured-providers.js";
 import { CONNECT_PROVIDERS, SCAN_FAILED, codexCountdown, loginState, runCodexSignIn } from "./first-run.js";
-import { providerCode, say } from "./names.js";
+import { providerCode, providerName, say } from "./names.js";
 import { connectionView, limitsModel, markNode, officialMark, renderLimits, usageTrigger } from "./readings.js";
 import { KEY_CONSENT, KEYS_EN, OPENCODE_KEY, keyError, keyRows, renderKeys } from "./pro.js";
 import { version as APP_VERSION } from "./whats-new-data.js";
@@ -280,15 +280,34 @@ export function initConnections({ api = backend, onMetersChanged, repaint, now =
       const query = (search.value ?? "").trim().toLowerCase();
       const add = (index, code, name, hint, key, options) => {
         if (!(name + " " + hint).toLowerCase().includes(query)) return;
-        const pick = button("", () => { if (active(task)) choose(code, key, options); }, "q-flow-choice");
+        const pick = button("", async () => {
+          if (!active(task) || task.busy) return;
+          if (!options?.restore) return choose(code, key, options);
+          task.busy = pick.disabled = true;
+          const result = await api.setProviderEnabled(code, true);
+          task.busy = pick.disabled = false;
+          if (!result.ok) {
+            if (active(task)) { live.hidden = false; announce(failure(result)); }
+            return;
+          }
+          configureProvider(code);
+          if (active(task)) dialog.close();
+          await api.refreshHome([code]);
+          await onMetersChanged();
+        }, "q-flow-choice");
         pick.dataset.provider = code;
         const words = element("span", "first-run-identity-copy");
         words.append(element("strong", "q-pname", name), element("span", "q-setup-line", hint));
         pick.append(markNode(document, code), words);
         groups[index].push(pick);
       };
+      /* One switch restores every saved reader of a tool, even on Free. */
+      const saved = new Set(view.connections.map((record) => providerCode(record.provider))
+        .filter((code) => decision(code).state === "off"));
+      for (const code of saved) add(1, code, providerName(code), say("turnBackOn"), null, { restore: true });
       if (!keysOnly) for (const tool of CONNECT_PROVIDERS) {
         const { code, name } = tool;
+        if (saved.has(code)) continue;
         const step = decision(code);
         const { state } = step;
         if (state === "signingIn") {
