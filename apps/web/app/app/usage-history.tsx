@@ -265,7 +265,7 @@ function MeterChart({ title, name, days, points, forecast }: {
     new Intl.DateTimeFormat(locale, { ...options, timeZone: "UTC" }).format(new Date(day));
   const short = (day: string) => date(day, { month: "short", day: "numeric" });
 
-  const highest = bars.reduce((best, bar) => bar.value >= best.value ? bar : best);
+  const highest = bars.reduce((best, bar) => points.get(bar.day)! >= points.get(best.day)! ? bar : best);
   const day = picked !== null && days.includes(picked) ? picked : bars[bars.length - 1].day;
   const read = bars.find((bar) => bar.day === day);
   const slot = 100 / days.length;

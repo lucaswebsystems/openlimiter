@@ -304,7 +304,7 @@ pub fn run() {
             tauri::async_runtime::spawn(async move {
                 let worker = startup.clone();
                 let _ = tauri::async_runtime::spawn_blocking(move || {
-                    account::migrate_sync_settings(worker.state::<credentials::KeyringStore>().inner());
+                    account::settle_sync_choice(worker.state::<credentials::KeyringStore>().inner());
                     let _ = worker
                         .state::<connections::ConnectionsStore>()
                         .cleanup_retired_credentials(

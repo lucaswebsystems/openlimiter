@@ -2264,7 +2264,7 @@ fn tool_identity(login: &crate::tool_logins::ToolLogin, claims: Option<&Map<Stri
     }
     // A token that expires is replaced by the tool itself, often every hour, so
     // its digest would make a new account each time and fill the account limit.
-    if login.expires_at_ms.is_some() {
+    if login.expires_at_ms.is_some() || claims.is_some_and(|claims| claims.contains_key("exp")) {
         return (PROVIDER_SINGLETON_MATERIAL.to_owned(), IdentityQuality::ProviderSingleton);
     }
     (token_digest(&login.token), IdentityQuality::CredentialDigest)
@@ -3471,6 +3471,15 @@ pub(crate) mod tests {
         let row = &provider(&report, id).accounts[0];
         assert_eq!(row.auth_state, DetectedAuthState::Stale);
         assert_eq!(row.message, Some(reopen_message(id)));
+    }
+
+    #[test]
+    fn a_token_that_only_says_when_it_ends_keeps_one_account_across_renewals() {
+        let ids: Vec<_> = [1_800_000_000, 1_800_003_600].map(|exp| {
+            resolved_credential_account_id(DetectedProviderId::Hermes, &jwt(&serde_json::json!({ "exp": exp }).to_string()))
+        }).into();
+        assert!(ids[0].is_some());
+        assert_eq!(ids[0], ids[1]);
     }
 
     #[test]

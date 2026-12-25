@@ -307,7 +307,10 @@ pub async fn collect_account<T: Transport>(
     let secret = match detection.read_credential(DetectedProviderId::Codex, &account_id) {
         Ok(secret) => secret,
         Err(error) => {
-            detection.mark_stale(DetectedProviderId::Codex, &account_id);
+            // A login file caught while it is rewritten is not an expired login.
+            if error != DetectedCredentialError::Unreadable {
+                detection.mark_stale(DetectedProviderId::Codex, &account_id);
+            }
             return credential_failure(&account_id, error);
         }
     };

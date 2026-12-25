@@ -394,6 +394,8 @@ export async function establishPhoneSession(
   let unsubscribe: (() => void) | undefined;
   const controller = new AbortController();
   const signal = controller.signal;
+  // The receipt below clears the token before the marker is written.
+  const deviceId = phoneTokenDeviceId(pair.token);
   const cancel = () => {
     pair.token = "";
     pair.refreshCredential = "";
@@ -434,7 +436,7 @@ export async function establishPhoneSession(
     if (attempt?.confirm && !await attempt.confirm(current).catch(() => false)) return false;
     if (!current()) return false;
     try { window.localStorage.removeItem(PHONE_DISABLED_KEY); } catch { /* Storage refused. */ }
-    writePhonePairMeta({ label, expiresAt: pair.expiresAt, deviceId: phoneTokenDeviceId(pair.token) });
+    writePhonePairMeta({ label, expiresAt: pair.expiresAt, deviceId });
     try {
       window.localStorage.setItem(PHONE_PAIRING_GENERATION_KEY, crypto.randomUUID());
     } catch { /* The in-tab request revision still fences this replacement. */ }
@@ -475,6 +477,11 @@ async function renewOnce(): Promise<RenewSessionOutcome> {
   if (answer.status === 401 && body?.error === "no_pair") {
     clearPhonePairMeta();
     return { kind: "unpaired" };
+  }
+  if (answer.status === 409) {
+    // No pairing is running, so the marker is the old one. The next read follows the cookies.
+    clearPhonePairMeta();
+    return { kind: "superseded" };
   }
   const expiresAt = instantSeconds(body?.expires_at);
   if (answer.status !== 200 || expiresAt === null) {

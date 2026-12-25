@@ -296,7 +296,9 @@ fn moved_program(saved: &str, current: &str, render: fn(&Path) -> Option<String>
             } else {
                 !path.contains(['"', '<', '>'])
             });
-    saved != current && ours(current) && ours(saved) && !program(saved).is_some_and(|path| Path::new(&path).exists())
+    // An escaped path cannot be looked up as written, so it counts as still there.
+    saved != current && ours(current) && ours(saved)
+        && !program(saved).is_some_and(|path| path.contains(['&', '%']) || Path::new(&path).exists())
 }
 
 /// An entry that is one file in a directory: the Linux desktop file or the
@@ -889,6 +891,14 @@ mod tests {
         assert!(moved_program(&old, &current, desktop_entry));
         let edited = old.replace(LAUNCH_ARG, r#""other" --autostart"#);
         assert!(!moved_program(&edited, &current, desktop_entry));
+        // Written as `A &amp; B` and `100%%`: not found under that name, and not gone either.
+        for (path, make) in [
+            ("/Apps/A & B.app", launch_agent_plist as fn(&Path) -> Option<String>),
+            ("/opt/100%/app", desktop_entry),
+        ] {
+            let saved = make(Path::new(path)).unwrap();
+            assert!(!moved_program(&saved, &make(Path::new("/tmp/copy")).unwrap(), make), "{path}");
+        }
     }
 
     #[test]

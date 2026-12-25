@@ -5,12 +5,12 @@ import { saveAccountBars, WEB_SYNC_KEY } from "@/lib/account-bars";
 
 const fixture = vi.hoisted(() => ({
   create: vi.fn(), usage: vi.fn(), spend: vi.fn(), cloud: vi.fn(), plan: vi.fn(),
-  move: vi.fn(), stop: vi.fn(), resume: vi.fn(),
+  move: vi.fn(), stop: vi.fn(), resume: vi.fn(), cleanup: vi.fn(),
 }));
 vi.mock("@/lib/account-client", async (original) => ({
   ...await original<typeof import("@/lib/account-client")>(),
   createAccountClient: fixture.create, applyKeepSignedIn: fixture.move,
-  stopAccountClient: fixture.stop, resumeAccountClient: fixture.resume,
+  stopAccountClient: fixture.stop, resumeAccountClient: fixture.resume, pendingAccountCleanup: fixture.cleanup,
 }));
 vi.mock("@/lib/synced-usage", () => ({ readSyncedUsage: fixture.usage, readSyncedApiSpend: fixture.spend }));
 vi.mock("@/lib/cloud-meter", () => ({ listCloudKeys: fixture.cloud }));
@@ -235,9 +235,30 @@ it("drops pending reads when another tab stops sync and resumes only when enable
   expect(runtime.current().syncEnabled).toBe(false);
   expect(runtime.current().syncedUsage?.ok).toBe(false);
   expect(fixture.usage).toHaveBeenCalledTimes(1);
+  // A sign out in another tab removes the choice, and that is no yes.
+  window.dispatchEvent(new StorageEvent("storage", { key: WEB_SYNC_KEY, newValue: null }));
+  await drain();
+  expect(fixture.usage).toHaveBeenCalledTimes(1);
   change("true");
   await drain();
   expect(fixture.usage).toHaveBeenCalledTimes(2);
+});
+
+it("reads for the new person although sync was switched while the old one was signed out", async () => {
+  runtime.start();
+  await drain();
+  let finish!: () => void;
+  fixture.cleanup.mockReturnValue(new Promise<void>((resolve) => { finish = resolve; }));
+  auth("SIGNED_IN", account("second"));
+  runtime.setSyncEnabled(false);
+  runtime.setSyncEnabled(true);
+  fixture.usage.mockClear();
+  fixture.plan.mockClear();
+  fixture.cleanup.mockReturnValue(undefined);
+  finish();
+  await drain();
+  expect(fixture.usage).toHaveBeenCalledTimes(1);
+  expect(fixture.plan).toHaveBeenCalledTimes(1);
 });
 
 it("cannot save bars between the other tab disabling sync and the storage event", () => {

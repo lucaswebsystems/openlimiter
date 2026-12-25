@@ -48,10 +48,11 @@ export function createClient(
       if (session?.user.id !== owner) return response;
       if (session.access_token === bearer) {
         renewal ??= auth.refreshSession().finally(() => { renewal = undefined; });
-        if ((await renewal).error) return response;
+        // Another tab may have renewed first. This renewal is then dropped, and the stored session is new all the same.
+        await renewal;
         session = (await auth.getSession()).data.session;
       }
-      if (session?.user.id !== owner || init?.signal?.aborted) return response;
+      if (session?.user.id !== owner || session.access_token === bearer || init?.signal?.aborted) return response;
       headers.set("Authorization", `Bearer ${session.access_token}`);
       return timed(input, { ...init, headers });
     },

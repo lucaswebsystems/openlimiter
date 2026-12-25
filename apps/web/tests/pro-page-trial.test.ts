@@ -165,6 +165,15 @@ function press(node: Element | null): void {
   });
 }
 
+it("does not read the account again because its token was renewed", async () => {
+  await open();
+  const reads = () => invoked.filter((call) => call.fn === "entitlement").length;
+  const before = reads();
+  mounted?.run(() => authChanged("TOKEN_REFRESHED", { ...SESSION }));
+  await flush(4);
+  expect(reads()).toBe(before);
+});
+
 it.each(["customer-portal", "create-checkout"])("discards a late %s link after a switch", async fn => {
   const billing = fn === "customer-portal";
   entitlementRow = { plan_state: billing ? "active" : "expired" };

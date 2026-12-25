@@ -188,7 +188,8 @@ export function createAccountSessionRuntime(): AccountSessionRuntime {
     void refreshEntitlement();
   };
   const syncChanged = (event: StorageEvent) => {
-    if (event.key !== WEB_SYNC_KEY) return;
+    // A sign out in another tab clears the choice. That switches nothing on here.
+    if (event.key !== WEB_SYNC_KEY || event.newValue === null) return;
     const next = event.newValue !== "false";
     if (next !== state.syncEnabled) applySync(next);
   };
@@ -220,11 +221,11 @@ export function createAccountSessionRuntime(): AccountSessionRuntime {
       publish({ session: next, liveOwner });
       const cleanup = pendingAccountCleanup(client);
       if (cleanup) {
-        const turn = generation;
+        // The sync choice may have changed meanwhile, so this looks at the state as it is then.
         void cleanup.then(() => {
-          if (!active || revision !== authRevision || turn !== generation) return;
+          if (!active || revision !== authRevision) return;
           startPoll();
-          if (next) void refreshEntitlement();
+          if (state.session) void refreshEntitlement();
         });
         return;
       }

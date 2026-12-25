@@ -146,6 +146,8 @@ export function ProPortal({
   /** Listen to one client, and be able to attach again after a failed move. */
   const attachAuthListener = useCallback((client: SupabaseClient) => {
     const { data } = client.auth.onAuthStateChange((event, next) => {
+      /* The same person with a newer token. Reading the account again here could renew it again, without end. */
+      if (event === "TOKEN_REFRESHED") return;
       if (payment.current && payment.current.user.id !== next?.user.id) {
         payment.current = null;
         setAction("none");

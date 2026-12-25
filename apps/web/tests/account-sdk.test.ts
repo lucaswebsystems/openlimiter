@@ -43,6 +43,20 @@ describe("the account client", () => {
     await made.auth.dispose();
   });
 
+  it("goes on with the session another tab renewed at the same moment", async () => {
+    const { made, send, kept } = client("sb_publishable_x", session);
+    send.mockImplementation(async (input, init) => {
+      if (String(input).includes("/auth/v1/token")) {
+        kept.set("k", JSON.stringify({ ...session, access_token: "theirs", refresh_token: "r2" }));
+        return Response.json({ ...session, access_token: "ours" });
+      }
+      return Response.json({}, { status: new Headers(init?.headers).get("authorization") === "Bearer theirs" ? 200 : 401 });
+    });
+    const result = await made.functions.invoke("pro-service", { body: { action: "read_usage" } });
+    expect(result.error).toBeNull();
+    await made.auth.dispose();
+  });
+
   it("never retries as a person who signed in during a refusal", async () => {
     const { made, send, kept } = client("sb_publishable_x", session);
     const renew = vi.spyOn(made.auth, "refreshSession");

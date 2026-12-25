@@ -126,7 +126,7 @@ describe("the shared visible session lifecycle", () => {
 
   it("names the paired device on each renewal even after the read cookie expires", async () => {
     const request = vi.fn((_name: string, run: () => Promise<unknown>) => run());
-    vi.stubGlobal("navigator", { locks: { request } });
+    vi.stubGlobal("navigator", { locks: { request }, onLine: true });
     const token = "header." + Buffer.from(JSON.stringify({ device_id: "phone" })).toString("base64url") + ".signature";
     const requests: unknown[] = [];
     vi.stubGlobal("fetch", vi.fn(async (input, init) => {
@@ -134,14 +134,27 @@ describe("the shared visible session lifecycle", () => {
       requests.push(JSON.parse(init.body ?? "null"));
       return json({ expires_at: NOW / 1000 + 86_400 });
     }));
-    await establishPhoneSession({ token, expiresAt: NOW / 1000, refreshCredential: "refresh",
-      refreshExpiresAt: NOW / 1000 + 86_400 }, "Phone");
+    const pair = { token, expiresAt: NOW / 1000, refreshCredential: "refresh", refreshExpiresAt: NOW / 1000 + 86_400 };
+    // The page clears the token before it asks for the receipt.
+    await establishPhoneSession(pair, "Phone", { deadline: NOW + HOUR, signal: new AbortController().signal,
+      wait: async () => undefined, confirm: async () => { pair.token = ""; return true; } });
     await requestPhoneRenewal();
     await requestPhoneRenewal(true);
     expect(requests).toEqual([{ device_id: "phone" }, { device_id: "phone" }]);
     await unpairPhone();
     await endPhoneSession();
     expect(request.mock.calls.map(([name]) => name)).toEqual(Array(5).fill("openlimiter-phone-renew"));
+  });
+
+  it("follows the cookies when the marker names another phone, instead of staying empty", async () => {
+    writePhonePairMeta({ label: "Old", expiresAt: NOW / 1_000, deviceId: "old" });
+    vi.stubGlobal("fetch", vi.fn(async (input, init) => {
+      if (!String(input).endsWith("renew")) return json({ body: { meters: [] } });
+      return init.body ? json({ error: "superseded" }, 409) : json({ expires_at: NOW / 1_000 + 86_400 });
+    }));
+    expect((await readCurrentPhoneBars()).kind).toBe("superseded");
+    expect((await readCurrentPhoneBars()).kind).toBe("fresh");
+    expect((await readCurrentPhoneBars()).kind).toBe("fresh");
   });
 
   it("discards an old no_pair read after replacement without deleting the new session", async () => {

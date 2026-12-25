@@ -455,7 +455,8 @@ async function runSignIn(action, provider, working, pressed) {
   if (attempt !== signInAttempt) {
     /* Closed in the very moment it was saved: the broker knows who is signed in. */
     if (result.ok && result.value?.signedIn === true) {
-      void accountStatus().then((status) => { if (status.ok) applyAccountState(status.value); });
+      const read = ++accountRead;
+      void accountStatus().then((status) => { if (read === accountRead && status.ok) applyAccountState(status.value); });
     }
     return { ...result, displayed: false };
   }

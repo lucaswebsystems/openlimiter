@@ -1035,7 +1035,10 @@ pub async fn collect_account<T: Transport>(
                     now_ms,
                 );
             }
-            detection.mark_stale(DetectedProviderId::Claude, &account_id);
+            // A login file caught while it is rewritten is not an expired login.
+            if error != DetectedCredentialError::Unreadable {
+                detection.mark_stale(DetectedProviderId::Claude, &account_id);
+            }
             return credential_failure(&account_id, error);
         }
     };

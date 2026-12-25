@@ -201,6 +201,12 @@ describe("the chart and its table", () => {
     expect(root.querySelector("figcaption")!.textContent).toBe("Highest: 100% on December 23.");
   });
 
+  it("names the day that really was the highest, also above one hundred percent", async () => {
+    const { client } = service(() => history(line([["2026-12-23", 125], ["2026-12-24", 103]])));
+    const root = await open(client);
+    expect(root.querySelector("figcaption")!.textContent).toBe("Highest: 100% on December 23.");
+  });
+
   it("shows the bars' own names, marks and accounts, and slices the ranges without asking again", async () => {
     const { client, asked } = service(() => history(
       line([["2026-10-01", 20], ["2026-12-24", 30]]),

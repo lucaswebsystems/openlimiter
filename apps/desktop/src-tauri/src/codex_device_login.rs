@@ -792,7 +792,13 @@ impl OpenDeviceLogin {
     pub fn cancel_open(&self) {
         if let Ok(mut held) = self.open.lock() {
             if let Some((_, session)) = held.take() {
-                session.cancel();
+                // Signed in, and the app closes before it took the login over:
+                // the next start finishes it.
+                if credential_written(session.home()) {
+                    session.stop_child();
+                } else {
+                    session.cancel();
+                }
             }
         }
     }
@@ -1813,6 +1819,22 @@ mod tests {
         open.cancel_open();
         assert!(stopped.load(Ordering::SeqCst));
         assert!(open.open.lock().unwrap().is_none());
+    }
+
+    #[test]
+    fn closing_the_app_right_after_signing_in_keeps_the_login_for_the_next_start() {
+        let stub = runner(&["Open https://auth.openai.com/codex/device", "BDXK-9QTZ"], true);
+        let stopped = Arc::clone(&stub.stopped);
+        let (session, _) = DeviceLoginSession::start(&stub, &session_id(), Instant::now())
+            .expect("a started login");
+        let home = session.home().to_path_buf();
+        std::fs::write(home.join(CREDENTIAL_FILE), "{}").unwrap();
+        let open = OpenDeviceLogin {
+            open: Mutex::new(Some(("whatever-id".to_string(), session))),
+        };
+        open.cancel_open();
+        assert!(stopped.load(Ordering::SeqCst));
+        assert!(credential_written(&home), "the finished login was deleted");
     }
 
     #[test]

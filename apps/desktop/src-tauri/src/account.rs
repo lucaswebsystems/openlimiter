@@ -626,6 +626,13 @@ pub(crate) fn migrate_sync_settings(store: &dyn SecretStore) {
     let _ = sync_choice(store, changed.then_some(false));
 }
 
+/// Once per start, and before anything is sent or shown: the window can ask
+/// for an upload while the work at start still runs.
+pub(crate) fn settle_sync_choice(store: &dyn SecretStore) {
+    static SETTLED: std::sync::Once = std::sync::Once::new();
+    SETTLED.call_once(|| migrate_sync_settings(store));
+}
+
 fn normalize_configured_providers(values: Vec<String>) -> Vec<String> {
     let mut seen = HashSet::new();
     values
@@ -1783,6 +1790,7 @@ pub(crate) async fn sync_snapshot(
 ) -> Result<bool, AccountFailure> {
     static UPLOAD: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
     let _upload = UPLOAD.lock().await;
+    settle_sync_choice(store);
     if !sync_choice(store, None)? {
         return Ok(false);
     }
@@ -1893,6 +1901,7 @@ where
 
 fn status_for(store: &dyn SecretStore, backend_reachable: bool) -> AccountStatus {
     let session = stored_session(store).ok();
+    settle_sync_choice(store);
     let choice = sync_choice(store, None);
     AccountStatus {
         configured: configured(),
@@ -2213,6 +2222,17 @@ async fn provider_switched_on(authorize: &Url) -> Result<(), AccountFailure> {
     Ok(())
 }
 
+/// A sign in that was replaced gives its port back within one look, 50 ms.
+async fn sign_in_port(address: &str) -> Result<TcpListener, AccountFailure> {
+    for _ in 0..20 {
+        if let Ok(listener) = TcpListener::bind(address) {
+            return Ok(listener);
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    Err(AccountFailure::OauthBusy)
+}
+
 #[tauri::command]
 pub async fn account_oauth(
     input: OauthAccountInput,
@@ -2223,10 +2243,6 @@ pub async fn account_oauth(
         return Err(AccountFailure::Unconfigured);
     }
     let attempt = SESSION.lock().await.advance();
-    let listener = TcpListener::bind("127.0.0.1:17391").map_err(|_| AccountFailure::OauthBusy)?;
-    listener
-        .set_nonblocking(true)
-        .map_err(|_| AccountFailure::OauthBusy)?;
     let (verifier, challenge) = pkce_pair();
     let mut authorize = Url::parse(&format!(
         "{}/auth/v1/authorize",
@@ -2251,6 +2267,10 @@ pub async fn account_oauth(
     Left alone, the service mints its own state and resolves it, and the
     proof of custody stays the PKCE verifier, which never leaves here. */
     provider_switched_on(&authorize).await?;
+    let listener = sign_in_port("127.0.0.1:17391").await?;
+    listener
+        .set_nonblocking(true)
+        .map_err(|_| AccountFailure::OauthBusy)?;
     /* The address is kept for the length of this one attempt, so the window
     can open the browser to it again, and cleared however the attempt ends. */
     SESSION.lock().await.set_link(attempt, Some(authorize.to_string()))?;
@@ -2465,6 +2485,18 @@ mod tests {
             assert_eq!(auth.headers()["authorization"], "Bearer session");
             assert!(requests.next().is_none());
         }
+    }
+
+    #[tokio::test]
+    async fn a_new_sign_in_waits_for_the_port_of_the_one_it_replaces() {
+        let old = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = old.local_addr().unwrap().to_string();
+        let closing = tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(120)).await;
+            drop(old);
+        });
+        assert!(sign_in_port(&address).await.is_ok());
+        closing.await.unwrap();
     }
 
     #[test]
@@ -3846,8 +3878,8 @@ mod tests {
     fn sync_consent_startup_migrates_in_the_background() {
         let setup = include_str!("lib.rs").split_once(".setup(|app|").unwrap().1;
         let (before, worker) = setup.split_once("spawn_blocking(move || {").unwrap();
-        assert!(!before.contains("account::migrate_sync_settings"), "migration blocks window setup");
-        assert!(worker.split_once("})").unwrap().0.contains("account::migrate_sync_settings"));
+        assert!(!before.contains("account::settle_sync_choice"), "migration blocks window setup");
+        assert!(worker.split_once("})").unwrap().0.contains("account::settle_sync_choice"));
     }
 
     #[test]

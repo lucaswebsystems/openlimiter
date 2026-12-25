@@ -317,7 +317,8 @@ test("a browser login finishing after a new email login cannot apply or sync", a
     setSignInBusy: (value) => { sheet.signInBusy = value; },
     resetSignInBody: () => { sheet.signInBusy = false; },
     accountCancelLogin: async () => events.push("closed"),
-    applyAccountState: (status) => events.push(status.email),
+    accountRead: 0,
+    applyAccountState: (status) => { sheet.accountRead += 1; events.push(status.email); },
     accountStatus: async () => ({ ok: true, value: { signedIn: true, email: "kept" } }),
     syncConfigured: () => events.push("sync"),
     emailCode: { forget() {} }, window: { setTimeout() {} },
@@ -336,6 +337,17 @@ test("a browser login finishing after a new email login cannot apply or sync", a
   await new Promise(setImmediate);
   // The window asks the broker who is signed in, and never applies the late answer.
   assert.deepEqual(events, ["closed", "new", "sync", "kept"]);
+
+  // The broker's answer about the old attempt comes after the next person signed in.
+  const status = Promise.withResolvers();
+  sheet.accountStatus = () => status.promise;
+  const closed = sheet.runSignIn(async () => success("first"), "github");
+  close();
+  await closed;
+  await sheet.runSignIn(async () => success("second"), null);
+  status.resolve(success("first"));
+  await new Promise(setImmediate);
+  assert.deepEqual(events.slice(4), ["closed", "second", "sync"]);
 });
 
 test("the arrival is one check and the address, with nothing live underneath", () => {
