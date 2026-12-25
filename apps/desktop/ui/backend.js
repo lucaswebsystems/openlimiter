@@ -480,11 +480,16 @@ const PRO_ACTIONS = new Set([
 
 /** Read the locally verified Pro state without contacting the service. */
 let proStatusPromise = null;
+export function forgetProStatus() {
+  proStatusPromise = null;
+}
+
 export async function proStatus() {
   if (!proStatusPromise) {
-    proStatusPromise = call("pro_status").finally(() => {
-      proStatusPromise = null;
+    const read = call("pro_status").finally(() => {
+      if (proStatusPromise === read) proStatusPromise = null;
     });
+    proStatusPromise = read;
   }
   return proStatusPromise;
 }

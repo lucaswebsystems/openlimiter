@@ -4,8 +4,8 @@
 import assert from "node:assert/strict";
 import { readFileSync, readdirSync } from "node:fs";
 import test from "node:test";
-import { allowed, capability, desktop, settled } from "./test-window.mjs";
-import { openHosted, keyRows, renderPro } from "./pro.js";
+import { allowed, capability, desktop, settled, startWindow } from "./test-window.mjs";
+import { openHosted, keyRows, OPENCODE_KEY, renderPro } from "./pro.js";
 import { codexDeviceLoginStart, FAILURE_SENTENCES } from "./backend.js";
 import { CODEX_DEVICE_LINK_FALLBACK, runCodexSignIn } from "./first-run.js";
 
@@ -55,18 +55,30 @@ const portal = "https://billing.stripe.com/p/session/one";
 const device = "https://auth.openai.com/codex/device";
 const paid = () => ({ state: "active", features: ["history"] });
 
-test("Docs, legal and every Get key page pass the opener after URL normalisation", async () => {
-  const { mount, press, opened } = desktop();
-  const footer = mount("footer");
-  footer.innerHTML = readFileSync(new URL("index.html", here), "utf8");
-  const links = footer.querySelectorAll("a");
+test("Docs, legal and every Get key page pass the opener after URL normalisation", async (t) => {
+  const { byId, opened, doc, press } = await startWindow(t);
+  const links = byId("window").querySelectorAll("a");
   assert.equal(links.length, 3);
-  for (const link of links) {
-    await press(link);
-    assert.equal(opened.at(-1), new URL(link.getAttribute("href")).href);
+  const create = doc.createElement;
+  doc.createElement = (tag) => Object.assign(create(tag), { showModal() { this.open = true; } });
+  async function follow(link) {
+    const count = opened.length;
+    let prevented = false;
+    await link.bubble("click", { preventDefault() { prevented = true; }, stopPropagation() {} });
+    await settled();
+    assert.deepEqual(opened.slice(count), [new URL(link.getAttribute("href")).href], "the window did not dispatch exactly once");
+    assert.ok(prevented, "the webview would navigate too");
   }
-  // The Add a tool dialog draws the key pages from these rows.
-  const pages = keyRows().map(({ url }) => new URL(url).href);
+  for (const link of links) await follow(link);
+  const pages = [...keyRows(), OPENCODE_KEY].map(({ url }) => new URL(url).href);
+  for (const index of pages.keys()) {
+    await press(byId("add-key"));
+    const dialog = byId("tool-flow");
+    await press(dialog.querySelectorAll(".q-flow-choice")[index]);
+    await follow(dialog.querySelector("a"));
+    await dialog.fire("close");
+  }
+  assert.deepEqual(opened.slice(links.length), pages);
   assert.ok(pages.includes("https://console.x.ai/"));
   assert.deepEqual(pages.filter((url) => !allowed(url)), []);
   assert.equal(allowed("https://CONSOLE.x.ai/"), false);

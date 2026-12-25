@@ -1046,27 +1046,29 @@ impl ConnectionsStore {
         if paused {
             document.connections[index].pause_reason = Some(PauseReason::PausedByUser);
         } else {
+            let target = &document.connections[index];
             if !matches!(
-                document.connections[index].pause_reason,
+                target.pause_reason,
                 Some(PauseReason::PausedByUser) | Some(PauseReason::PausedByPlan)
             ) {
                 return Err(StoreError::InvalidField);
             }
+            let mut remaining = None;
             if !multi_account {
-                let cap = cap_key(&document.connections[index]);
-                let another_active =
-                    document
-                        .connections
-                        .iter()
-                        .enumerate()
-                        .any(|(other, record)| {
-                            other != index && cap_key(record) == cap && record.is_active()
-                        });
-                if another_active {
-                    return Err(StoreError::PlanCap);
+                for other in &document.connections {
+                    if !other.is_active() || cap_key(other) != cap_key(target) {
+                        continue;
+                    }
+                    if target.legacy_grandfathered || other.legacy_grandfathered
+                        || target.pause_reason != Some(PauseReason::PausedByUser)
+                    {
+                        return Err(StoreError::PlanCap);
+                    }
+                    // Leave the current login active until apply_plan swaps keepers.
+                    remaining = Some(PauseReason::PausedByPlan);
                 }
             }
-            document.connections[index].pause_reason = None;
+            document.connections[index].pause_reason = remaining;
         }
         let changed = document.connections[index].clone();
         self.save_document(&document)?;
@@ -2128,6 +2130,29 @@ mod tests {
         let rows = restarted.list().unwrap();
         assert_eq!(rows.len(), 2);
         assert!(rows.iter().all(ConnectionRecord::is_active));
+    }
+
+    #[test]
+    fn free_resume_releases_only_the_user_pause_until_the_keeper_swap() {
+        let dir = TempDir::new();
+        let store = ConnectionsStore::at(Some(dir.path().to_path_buf()));
+        store.insert_for_plan(record("first"), false).unwrap();
+        store.set_user_paused("first", true, false).unwrap();
+        store.insert_for_plan(record("second"), false).unwrap();
+        let chosen = ["first".to_string()];
+        assert_eq!(store.apply_plan(false, &chosen), Err(StoreError::InvalidField));
+        let resumed = store.set_user_paused("first", false, false).expect("release the manual pause");
+        assert_eq!(resumed.pause_reason, Some(PauseReason::PausedByPlan));
+        assert!(store.get("second").unwrap().is_active());
+        assert_eq!(store.set_user_paused("first", false, false), Err(StoreError::PlanCap));
+        store.apply_plan(false, &chosen).unwrap();
+        assert!(store.get("first").unwrap().is_active());
+        assert_eq!(store.get("second").unwrap().pause_reason, Some(PauseReason::PausedByPlan));
+        assert!(store.apply_plan(true, &[]).unwrap().iter().all(ConnectionRecord::is_active));
+        store.set_user_paused("first", true, true).unwrap();
+        store.apply_plan(true, &chosen).unwrap();
+        assert_eq!(store.get("first").unwrap().pause_reason, Some(PauseReason::PausedByUser));
+        assert!(store.set_user_paused("first", false, true).unwrap().is_active());
     }
 
     #[test]

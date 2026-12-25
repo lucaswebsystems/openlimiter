@@ -13,7 +13,7 @@
  * The UI never runs its own poll. Rust owns the cadence, so a manual refresh
  * reports a too soon answer rather than retrying behind it.
  */
-import { openLink, proCheckoutUrl, proPortalUrl, proRefresh, proService, proStatus, BACKEND_ABSENT } from "./backend.js";
+import { forgetProStatus, openLink, proCheckoutUrl, proPortalUrl, proRefresh, proService, proStatus, BACKEND_ABSENT } from "./backend.js";
 import { say, updatedLabel } from "./names.js";
 import proList from "../../web/lib/pro-features.json" with { type: "json" };
 
@@ -55,7 +55,13 @@ export const PRO_CHANGED = "openlimiter:pro-changed";
 
 /** Ask the service for a fresh entitlement, then let every gated control repaint. */
 export async function refreshEntitlement(api = { proRefresh }, target = globalThis) {
-  const result = await api.proRefresh();
+  const owner = card;
+  if (owner.refresh) return owner.refresh;
+  owner.refresh = api.proRefresh();
+  const result = await owner.refresh;
+  if (owner !== card) return result;
+  owner.refresh = null;
+  forgetProStatus();
   /* The service moved this device's token chain past what it holds. Nothing
      here repairs that by itself, so the plan card offers Reconnect and
      keeps saying it until a refresh succeeds. */
@@ -183,7 +189,30 @@ export function devicesMarkup(devices, cap, note = "") {
   );
 }
 
-const card = { mount: null, staleGrant: false, billing: false, note: "", devices: [] };
+const emptyCard = () => ({ mount: null, staleGrant: false, billing: false, note: "", devices: [], read: 0 });
+let card = emptyCard();
+
+export function resetProAccount() {
+  window.clearTimeout(card.timer);
+  if (card.mount) card.mount.innerHTML = "";
+  card = emptyCard();
+  forgetProStatus();
+  window.dispatchEvent(new CustomEvent(PRO_CHANGED));
+}
+
+// Sleep can move the clock past the deadline without running the timer.
+export function checkPlanEnd() {
+  if (!Number.isFinite(card.end)) return;
+  window.clearTimeout(card.timer);
+  const left = card.end - Date.now();
+  if (left > 0) {
+    // A full trial can exceed the largest browser timeout.
+    card.timer = window.setTimeout(checkPlanEnd, Math.min(left, 2_147_483_647));
+    return;
+  }
+  card.end = null;
+  void refreshEntitlement();
+}
 
 /**
  * The menu's plan block: the card, then the Pro devices when there are any.
@@ -193,11 +222,14 @@ export async function renderPro(mount, note = "") {
   card.mount = mount;
   if (mount === null) return;
 
+  const owner = card;
+  const read = ++card.read;
   const [proResult, devicesResult, accountResult] = await Promise.all([
     proStatus(),
     proService("device_status", {}),
     proService("account_status", {}),
   ]);
+  if (owner !== card || read !== card.read) return;
 
   if (!proResult.ok && proResult.reason === BACKEND_ABSENT) {
     mount.innerHTML = '<p class="note">Plan unavailable in this build.</p>';
@@ -217,6 +249,15 @@ export async function renderPro(mount, note = "") {
   const trialDays = accountResult.ok
     ? trialDaysRemaining(accountResult.value?.entitlement?.trial_ends_at)
     : null;
+  const row = accountResult.value?.entitlement;
+  const trial = TRIAL_STATES.has(row?.plan_state) || TRIAL_STATES.has(pro?.plan_state);
+  const hostedEnd = Date.parse(trial ? row?.trial_ends_at
+    : row?.plan_state === "past_due" ? row.past_due_until : row?.current_period_end);
+  // Rust honours a signed grant through grace, even after its refresh is due.
+  const localEnd = proEntitled(pro) ? (pro.grace_until ?? pro.expires_at) * 1000 : null;
+  if (card.timer != null) window.clearTimeout(card.timer);
+  card.end = Math.min(...[hostedEnd, localEnd].filter((end) => end > Date.now()));
+  checkPlanEnd();
 
   mount.innerHTML =
     planMarkup(pro, trialDays, card.staleGrant) +
@@ -249,21 +290,22 @@ export async function openHosted(answer, done, failed, open = openLink) {
 }
 
 function wirePro() {
+  const owner = card;
   paintBilling();
   for (const [id, plan, failed] of billingActions) {
     document.getElementById(id)?.addEventListener("click", async () => {
-      if (card.billing) return;
+      if (owner !== card || card.billing) return;
       card.billing = true;
       card.note = "Opening in your browser.";
       paintBilling();
       try {
         const answer = plan === null ? await proPortalUrl("manage") : await proCheckoutUrl(plan);
-        card.note = await openHosted(answer, "Continue in your browser.", failed);
+        if (owner === card) owner.note = await openHosted(answer, "Continue in your browser.", failed);
       } catch {
-        card.note = failed;
+        owner.note = failed;
       } finally {
-        card.billing = false;
-        paintBilling();
+        owner.billing = false;
+        if (owner === card) paintBilling();
       }
     });
   }
@@ -272,11 +314,13 @@ function wirePro() {
   });
   document.getElementById("pro-revoke-others")?.addEventListener("click", async () => {
     const result = await proService("revoke_other_devices", {});
+    if (owner !== card) return;
     await renderPro(card.mount, result.ok ? "" : "Your other devices were not disconnected. Try again.");
   });
   for (const control of document.querySelectorAll("[data-revoke]")) {
     control.addEventListener("click", async () => {
       const result = await proService("revoke_device", { device_id: control.getAttribute("data-revoke") });
+      if (owner !== card) return;
       await renderPro(card.mount, result.ok ? "" : "That device was not disconnected. Try again.");
     });
   }

@@ -16,6 +16,7 @@ import {
   SENDING_EMAIL,
   codeDigits,
   codeSentSentence,
+  signInFailureSentence,
 } from "./sign-in-states.js";
 
 /** How long the service accepts a code after sending it. */
@@ -42,8 +43,8 @@ export function initEmailCode({ run, say }) {
 
   /** Where the last code went and when, or null. */
   let sent = null;
-  /** The last code the service was asked about. It is never asked twice about one it judged. */
-  let asked = "";
+  /** Refusals belong to this email and survive closing the sheet. */
+  const refused = new Set();
   /** Counts what the person did, so a late answer to an earlier step changes nothing. */
   let turn = 0;
 
@@ -73,7 +74,7 @@ export function initEmailCode({ run, say }) {
     /* Too soon for another email means the last one is out, so its code has a field as well. */
     if (result.ok || (result.kind === "email_too_soon" && !resent)) {
       sent = { email, at: Date.now() };
-      asked = "";
+      refused.clear();
       code.value = "";
       code.removeAttribute("aria-invalid");
       show("code");
@@ -86,21 +87,25 @@ export function initEmailCode({ run, say }) {
   async function sendCode() {
     const token = codeDigits(code.value);
     /* The sixth digit sends the code, so Enter and the button may find it sent already. */
-    if (code.readOnly || token === asked) return;
+    if (code.readOnly) return;
     if (token.length !== CODE_LENGTH) {
       say("error", CODE_INCOMPLETE);
       focusField();
       return;
     }
+    if (refused.has(token)) {
+      code.setAttribute("aria-invalid", "true");
+      say("error", signInFailureSentence({ kind: "code_refused" }));
+      focusField();
+      return;
+    }
     const mine = ++turn;
-    asked = token;
     const result = await run(() => accountEmailVerify(sent.email, token), null, CHECKING_CODE, submit);
     if (mine !== turn) return;
     if (result.kind === "code_refused") {
+      refused.add(token);
       code.value = "";
       code.setAttribute("aria-invalid", "true");
-    } else {
-      asked = "";
     }
     focusField();
   }
@@ -108,7 +113,7 @@ export function initEmailCode({ run, say }) {
   function forget() {
     turn += 1;
     sent = null;
-    asked = "";
+    refused.clear();
     code.value = "";
   }
 

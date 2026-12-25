@@ -325,7 +325,9 @@ function end() {
 }
 
 async function decide(action) {
+  const session = state.session;
   const result = await action();
+  if (state.session !== session) return;
   if (!result.ok) {
     state.message = pairingFailureSentence(result);
     renderPairing();
@@ -340,6 +342,7 @@ async function decide(action) {
 let devicesMount = null;
 /* The last list the service gave this account, or null before the first. */
 let devices = null;
+let deviceRead = 0;
 
 /**
  * Every device on the account, with the one you are standing at marked.
@@ -349,6 +352,7 @@ let devices = null;
  * the press that asked for this redraw did not work.
  */
 export async function renderDevices(failure = null) {
+  const read = ++deviceRead;
   const mount = devicesMount;
   if (mount === null) return;
   if (!state.signedIn) {
@@ -359,7 +363,7 @@ export async function renderDevices(failure = null) {
     return;
   }
   const result = await devicesList();
-  if (!state.signedIn) return;
+  if (read !== deviceRead || !state.signedIn) return;
   if (result.ok) devices = Array.isArray(result.value?.devices) ? result.value.devices : [];
   const sentence = failure ?? (result.ok ? null : pairingFailureSentence(result));
   mount.replaceChildren();
@@ -389,6 +393,7 @@ export async function renderDevices(failure = null) {
         void (async () => {
           revoke.disabled = true;
           const result = await deviceRevoke(String(device.id ?? ""));
+          if (read !== deviceRead) return;
           await renderDevices(result.ok ? null : "That device was not revoked. Try again.");
         })();
       });
@@ -409,11 +414,13 @@ export function initPairing(options) {
   renderPairing();
 }
 
-export function setPairingAccountState(signedIn) {
-  const changed = state.signedIn !== signedIn;
+export function setPairingAccountState(signedIn, switched = false) {
+  const changed = switched || state.signedIn !== signedIn;
   state.signedIn = signedIn === true;
-  if (!state.signedIn) {
+  if (changed || !state.signedIn) {
     stopPolling();
+    devices = null;
+    devicesMount?.replaceChildren();
     state.starting = null;
     state.session = null;
     state.message = null;
@@ -421,9 +428,9 @@ export function setPairingAccountState(signedIn) {
   }
   if (changed) {
     renderPairing();
-    void renderDevices();
     if (state.signedIn && !document.getElementById("sign-in")?.open) resumeAfterSignIn();
   }
+  if (changed || state.signedIn) void renderDevices();
 }
 
 /** Closing the panel stops the poll. A hidden panel never asks anything. */
