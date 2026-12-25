@@ -236,6 +236,23 @@ describe("D18 native launcher fallback", () => {
     // Its runner budget is separate from the supervisor deadline above.
     }, 120_000);
   }
+  it.runIf(process.platform === "win32")("starts PowerShell only when the renderer is missing or fails", async () => {
+    const { runtime, original, originalRan } = await fixture();
+    const command = await fallbackLauncherCommand(runtime, "batch", original) + " statusline --host claude";
+    const powershell = command.match(/^"(.*)\.cmd"/)![1]! + ".ps1";
+    const guard = await readFile(powershell);
+    const payload = Buffer.from("  my bars é\r\n\nno trailing newline");
+    await writeFile(runtime.entry, 'process.stdin.pipe(process.stdout); process.stderr.write("hidden");');
+    await rm(powershell); // The quick path has to do without it.
+    expect(await execute(command, "cmd", payload)).toEqual({ code: 0, stdout: payload, stderr: Buffer.alloc(0) });
+    await expect(readFile(originalRan)).rejects.toMatchObject({ code: "ENOENT" });
+    await writeFile(powershell, guard);
+    await writeFile(runtime.entry, 'throw new Error("do not show this");');
+    expect(await execute(command, "cmd", payload)).toMatchObject({ code: 0, stderr: Buffer.alloc(0) });
+    expect(await readFile(originalRan, "utf8")).toBe("original\n");
+    await rm(runtime.node);
+    expect(await execute(command, "cmd", payload)).toEqual({ code: 0, stdout: payload, stderr: Buffer.alloc(0) });
+  }, 30_000);
   it("refuses a changed existing supervisor without replacing it", async () => {
     const { root, runtime, original } = await fixture();
     const command = await fallbackLauncherCommand(runtime, "posix", original);

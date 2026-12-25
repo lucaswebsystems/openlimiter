@@ -147,15 +147,18 @@ async function codexConfigPath(context: TerminalHostContext): Promise<string> {
 const POWERSHELL_PROFILE_TIMEOUT_MILLISECONDS = 5_000;
 
 /** Ask the selected PowerShell, including redirected Documents and PS 7 layouts.
- * A shell that cannot identify its active profile is not a verified target. */
-async function resolvePowerShellProfilePath(
+ * A shell that cannot identify its active profile is not a verified target.
+ * `blocked`: it refuses unsigned profiles, as Windows PowerShell does until its
+ * owner says otherwise, and would greet every new window with a red error. */
+async function resolvePowerShellProfile(
   executable: string,
   runner: CredentialCommandRunner | undefined
-): Promise<string> {
+): Promise<{ file: string; blocked: boolean }> {
   if (!runner) throw new Error("Unsupported shell");
-  const result = await runner(executable, ["-NoProfile", "-NonInteractive", "-Command", "$PROFILE"], POWERSHELL_PROFILE_TIMEOUT_MILLISECONDS);
-  if (!result.ok || !path.isAbsolute(result.stdout.trim())) throw new Error("Unsupported shell");
-  return result.stdout.trim();
+  const result = await runner(executable, ["-NoProfile", "-NonInteractive", "-Command", "$PROFILE; try { Get-ExecutionPolicy } catch { }; exit 0"], POWERSHELL_PROFILE_TIMEOUT_MILLISECONDS);
+  const [file, policy] = result.ok ? result.stdout.trim().split(/\r?\n/) : [];
+  if (file === undefined || !path.isAbsolute(file)) throw new Error("Unsupported shell");
+  return { file, blocked: policy === "Restricted" || policy === "AllSigned" };
 }
 
 export type TerminalConfigReadResult<T> =
@@ -270,7 +273,7 @@ export async function windowsShortPath(
  * which reads a leading quoted path as text. So each path the launcher quoted
  * is written bare with forward slashes, the part a shell would misread
  * replaced by its 8.3 short name and the rest, ending in openlimiter.cjs or
- * openlimiter.ps1, kept so every reader still knows the line as ours.
+ * openlimiter.cmd, kept so every reader still knows the line as ours.
  * `null` when no short name makes a path safe.
  */
 async function bareCommand(
@@ -294,8 +297,9 @@ async function bareCommand(
 /**
  * The command that draws the line, without its arguments. On Windows it runs
  * our Node directly: PowerShell alone takes half a second to start, and the
- * host waits for it on every redraw. A person's own saved line still goes
- * through the PowerShell launcher, which draws that line when ours fails.
+ * host waits for it on every redraw. A person who had a line of their own gets
+ * the launcher that draws it when ours is missing or fails, behind a batch file
+ * that starts PowerShell only then.
  */
 async function drawCommand(context: TerminalHostContext, saved: string | null): Promise<string> {
   // A table that names no command, as Grok's can, has no line to fall back to.
@@ -303,11 +307,9 @@ async function drawCommand(context: TerminalHostContext, saved: string | null): 
   const runtime = await installLauncher(context.stateDirectory ?? path.join(context.homeDirectory, ".openlimiter"));
   const options = fallbackLauncherOptions(context);
   if (context.platform !== "win32") return await fallbackLauncherCommand(runtime, "posix", original, options);
-  const shortPath = context.windowsShortPath ?? windowsShortPath;
-  const direct = original === null ? await bareCommand(launcherCommand(runtime, "cmd"), shortPath) : null;
-  if (direct !== null) return direct;
-  const guarded = await fallbackLauncherCommand(runtime, "cmd", original, options);
-  return await bareCommand(guarded, shortPath) ?? guarded;
+  const quick = original === null ? launcherCommand(runtime, "cmd") : await fallbackLauncherCommand(runtime, "batch", original, options);
+  return await bareCommand(quick, context.windowsShortPath ?? windowsShortPath) ??
+    await fallbackLauncherCommand(runtime, "cmd", original, options);
 }
 
 function ownedMarker(text: string, json: boolean): boolean {
@@ -541,7 +543,7 @@ class UnsupportedShellError extends Error {
   constructor(readonly shell: string) { super("Unsupported shell"); }
 }
 
-async function shellTarget(context: TerminalHostContext): Promise<{ kind: ShellKind; file: string }> {
+async function shellTarget(context: TerminalHostContext): Promise<{ kind: ShellKind; file: string; blocked?: boolean }> {
   const env = context.environment ?? process.env;
   let executable = env["SHELL"] || "";
   if (!executable && context.platform === "win32" && context.shellRunner) {
@@ -576,7 +578,7 @@ async function shellTarget(context: TerminalHostContext): Promise<{ kind: ShellK
         env
       );
     }
-    return { kind: "powershell", file: await resolvePowerShellProfilePath(executable, context.shellRunner) };
+    return { kind: "powershell", ...await resolvePowerShellProfile(executable, context.shellRunner) };
   }
   if (name !== "") throw new UnsupportedShellError(name);
   throw new Error("Unsupported shell");
@@ -677,6 +679,10 @@ async function manualShellSnippetPath(context: TerminalHostContext): Promise<str
 export async function installShell(context: TerminalHostContext): Promise<TerminalOperationResult> {
   try {
     const target = await shellTarget(context);
+    if (target.blocked) {
+      await uninstallShell(context); // An earlier version may have written it there.
+      return { ok: true, message: "Skipped the shell prompt. PowerShell on this computer does not run profile files. To allow yours, run Set-ExecutionPolicy -Scope CurrentUser RemoteSigned, then openlimiter terminal install shell." };
+    }
     const original = await readOptional(target.file);
     const runtime = await installLauncher(context.stateDirectory ?? path.join(context.homeDirectory, ".openlimiter"));
     const options = fallbackLauncherOptions(context);

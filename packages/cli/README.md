@@ -14,6 +14,8 @@ npm install --global openlimiter
 npx openlimiter@latest
 ```
 
+If PowerShell says that running scripts is disabled, type `npx.cmd openlimiter@latest` instead, or allow scripts for your account with `Set-ExecutionPolicy -Scope CurrentUser RemoteSigned`.
+
 With nothing after it, or once installed, `openlimiter` on its own walks the same three steps every time: sign in (skippable), connect the agent CLIs already on this machine, then show bars in. It prints the bars once at the end.
 
 ## Terminal bars

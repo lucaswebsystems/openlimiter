@@ -164,9 +164,18 @@ exit 0
 `;
 }
 
+/** Our renderer straight away, and PowerShell, half a second to start, only once it failed. Paths follow the file, so no code page touches them.
+ * ponytail: a renderer that fails after reading the host's message leaves none for the saved line; keep a copy if that is ever seen. */
+function batchScript(directory: string, runtime: Launcher, powershell: string): string {
+  const [node, entry] = [runtime.node, runtime.entry].map(file => `"%~dp0${path.relative(directory, file)}"`);
+  return ["@echo off", "setlocal DisableDelayedExpansion", `${node} ${entry} %* 2>nul && exit /b 0`,
+    `${powershell} "%~dp0openlimiter.ps1" %*`, "exit /b 0", ""].join("\r\n");
+}
+
+/** `cmd` is the PowerShell launcher itself; `batch` is the quick file in front of it. */
 export async function fallbackLauncherCommand(
   runtime: Launcher,
-  shell: "posix" | "cmd",
+  shell: "posix" | "cmd" | "batch",
   original: string | null,
   options: FallbackLauncherOptions = {}
 ): Promise<string> {
@@ -178,17 +187,24 @@ export async function fallbackLauncherCommand(
   const id = createHash("sha256").update(script).digest("hex");
   const directory = path.join(path.dirname(path.dirname(runtime.entry)), "terminal-launchers", id);
   await mkdir(directory, { recursive: true, mode: 0o700 });
-  const file = path.join(directory, shell === "posix" ? "openlimiter.sh" : "openlimiter.ps1");
-  try {
-    await writeFile(file, script, { flag: "wx", mode: 0o600 });
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
-    const info = await lstat(file);
-    if (!info.isFile() || info.isSymbolicLink() || await readFile(file, "utf8") !== script) throw new Error("Invalid launcher");
-  }
+  const write = async (name: string, content: string): Promise<string> => {
+    const target = path.join(directory, name);
+    try {
+      await writeFile(target, content, { flag: "wx", mode: 0o600 });
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+      const info = await lstat(target);
+      if (!info.isFile() || info.isSymbolicLink() || await readFile(target, "utf8") !== content) throw new Error("Invalid launcher");
+    }
+    return target;
+  };
+  const file = await write(shell === "posix" ? "openlimiter.sh" : "openlimiter.ps1", script);
   if (shell === "posix") return `/bin/sh ${posixQuote(file)}`;
   const executable = windowsSystemTool("WindowsPowerShell", "v1.0", "powershell.exe");
-  if (/["%\r\n]/.test(file) || /[\s"%]/.test(executable)) throw new Error("Invalid launcher");
+  if (/[\s"%]/.test(executable)) throw new Error("Invalid launcher");
+  const powershell = `${executable} -NoProfile -NonInteractive -ExecutionPolicy Bypass -File`;
+  if (shell === "batch") return `"${await write("openlimiter.cmd", batchScript(directory, runtime, powershell))}"`;
+  if (/["%\r\n]/.test(file)) throw new Error("Invalid launcher");
   // The program bare: PowerShell, which Claude Code uses without Git Bash, reads a leading quoted path as text.
-  return `${executable} -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "${file}"`.replaceAll("\\", "/");
+  return `${powershell} "${file}"`.replaceAll("\\", "/");
 }
