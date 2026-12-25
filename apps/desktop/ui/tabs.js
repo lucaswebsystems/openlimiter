@@ -1,3 +1,5 @@
+/* Kept while the program runs, so a redraw of the page stays where it was.
+   Every new start opens on the bars. */
 const TAB_KEY = "openlimiter-tab";
 
 function safeStored(storage) {
@@ -13,7 +15,7 @@ export function tabSwitcher({ tabs, panels, storage, onSelect = () => {} }) {
   const panelList = Array.from(panels ?? []);
   let safeStorage = storage;
   if (safeStorage === undefined) {
-    try { safeStorage = globalThis.localStorage; } catch { safeStorage = null; }
+    try { safeStorage = globalThis.sessionStorage; } catch { safeStorage = null; }
   }
   const indexOf = (tab) => Math.max(0, tabList.indexOf(tab));
   const select = (tab, persist = true) => {

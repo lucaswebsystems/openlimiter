@@ -39,10 +39,26 @@ test("tabSwitcher wraps arrows, Home and End, including a throwing store", () =>
   assert.equal(view.tabs[2].attributes["aria-selected"], "true");
 });
 
-test("tabSwitcher treats a throwing localStorage getter like unavailable storage", () => {
+test("a new start opens on Usage, a reload stays on its tab", () => {
+  const store = (tab) => ({ configurable: true, value: { getItem: () => tab, setItem() {} } });
+  const kept = ["localStorage", "sessionStorage"].map((name) => [name, Object.getOwnPropertyDescriptor(globalThis, name)]);
+  try {
+    Object.defineProperty(globalThis, "localStorage", store("settings"));
+    Object.defineProperty(globalThis, "sessionStorage", store(null));
+    let view = surface();
+    assert.equal(tabSwitcher({ tabs: view.tabs, panels: view.panels }).current(), view.tabs[0]);
+    Object.defineProperty(globalThis, "sessionStorage", store("tools"));
+    view = surface();
+    assert.equal(tabSwitcher({ tabs: view.tabs, panels: view.panels }).current(), view.tabs[1]);
+  } finally {
+    for (const [name, was] of kept) if (was) Object.defineProperty(globalThis, name, was); else delete globalThis[name];
+  }
+});
+
+test("tabSwitcher treats a throwing sessionStorage getter like unavailable storage", () => {
   const view = surface();
-  const descriptor = Object.getOwnPropertyDescriptor(globalThis, "localStorage");
-  Object.defineProperty(globalThis, "localStorage", {
+  const descriptor = Object.getOwnPropertyDescriptor(globalThis, "sessionStorage");
+  Object.defineProperty(globalThis, "sessionStorage", {
     configurable: true,
     get() { throw new Error("storage getter refused"); },
   });
@@ -51,7 +67,7 @@ test("tabSwitcher treats a throwing localStorage getter like unavailable storage
     assert.equal(state.current(), view.tabs[0]);
     assert.equal(view.panels[0].hidden, false);
   } finally {
-    if (descriptor) Object.defineProperty(globalThis, "localStorage", descriptor);
-    else delete globalThis.localStorage;
+    if (descriptor) Object.defineProperty(globalThis, "sessionStorage", descriptor);
+    else delete globalThis.sessionStorage;
   }
 });

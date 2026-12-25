@@ -10,6 +10,8 @@ The terminal shows bars before it asks anything. npx openlimiter prints what it 
 
 One login is one account, on the desktop, in the terminal and online. Pausing or removing it holds everywhere, and two saved copies of the same login no longer count twice.
 
+The desktop app opens on your bars every time. Before, it opened on the page you last looked at, even after a restart.
+
 Alerts and the tray no longer depend on the window. They keep working while it is closed or asleep, and each window that crosses 60, 80 or 90 percent alerts once.
 
 Alerts on your phone can be switched on from the phone itself: open the bell in the web app, signed in to Pro. On an iPhone, add the app to the Home Screen first; the bell shows how.
