@@ -379,10 +379,7 @@ fn publish<R: Runtime>(
         })
     {
         let revision = last.map_or(1, |old| old.revision + 1);
-        if tray_changed {
-            let _ = tray::update(app, &tray);
-        }
-        *view.current.lock().unwrap_or_else(|e| e.into_inner()) = Some(Arc::new(Published {
+        let published = Arc::new(Published {
             projection,
             payload,
             revision,
@@ -390,9 +387,15 @@ fn publish<R: Runtime>(
             order_revision: order.revision,
             poll_on,
             stale,
-        }));
+        });
+        *view.current.lock().unwrap_or_else(|e| e.into_inner()) = Some(published.clone());
         let _ = view.ready.set(());
         let _ = app.emit(CHANGED, revision);
+        // Last, because the menu waits for the main thread, which is still
+        // opening the window when the first bars are ready.
+        if tray_changed {
+            let _ = tray::update(app, &published.tray);
+        }
     }
     wait(writer.due)
 }

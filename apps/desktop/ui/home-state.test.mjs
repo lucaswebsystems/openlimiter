@@ -43,9 +43,10 @@ test("Home keeps no second freshness policy and draws only through the shared pr
   assert.doesNotMatch(app, /showConnections|connectedProviders|attentionFlags\(/u);
   // A failed read ages out what is on screen by the same policy and says why.
   assert.match(app, /heldSnapshots = holdReadings\(heldSnapshots, now, claudePoll === true\);/u);
-  // The Claude request switch is read before the cache, so every row drawn is validated against it as it stands now.
-  const switchRead = app.indexOf("await claudePollEnabled()");
-  assert.ok(switchRead !== -1 && switchRead < app.indexOf("readCache(), listDetectedProviders()"), "the switch is read first");
+  // The Claude request switch arrives with the cache, so every row drawn is validated against it as it stands now.
+  const drawn = app.indexOf("const collected = collect(cacheRead, now)");
+  assert.ok(app.indexOf("claudePollEnabled(), readCache(), listDetectedProviders()") < app.indexOf("claudePoll = pollResult.ok"), "read together");
+  assert.ok(app.indexOf("claudePoll = pollResult.ok") !== -1 && app.indexOf("claudePoll = pollResult.ok") < drawn, "the switch is known before a row is drawn");
   assert.match(app, /elements\.refreshStatus\.textContent = say\("cacheUnreadable"\)/u);
   assert.match(app, /elements\.usageEmpty\.hidden = cacheError !== null \|\| usage\.length !== 0/u);
   assert.doesNotMatch(app, /paintFailures\(\[\{ provider: "MANUAL"/u);

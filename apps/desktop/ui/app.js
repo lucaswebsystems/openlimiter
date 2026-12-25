@@ -668,16 +668,15 @@ async function repaintHome() {
      a repaint of numbers already on screen and must not blank them. */
   if (elements.loading !== null && heldSnapshots.length === 0 && drawnTools === "") elements.loading.hidden = false;
   try {
-    /* The Claude request switch first, so every row this pass draws, held
-       ones included, is validated against it as it stands now. */
-    const pollResult = await claudePollEnabled();
+    /* The Claude request switch comes with them, so every row this pass draws,
+       held ones included, is validated against it as it stands now. */
+    const [pollResult, cacheRead, detectionResult, connectionResult, spendResult] = await Promise.all([
+      claudePollEnabled(), readCache(), listDetectedProviders(), listConnections(), apiSpendStatus(),
+    ]);
     claudePoll = pollResult.ok && typeof pollResult.value?.enabled === "boolean"
       ? pollResult.value.enabled
       : null;
     claudePollMirrorFailed = pollResult.ok && pollResult.value?.mirrorFailed === true;
-    const [cacheRead, detectionResult, connectionResult, spendResult] = await Promise.all([
-      readCache(), listDetectedProviders(), listConnections(), apiSpendStatus(),
-    ]);
     const now = new Date().toISOString();
     const collected = collect(cacheRead, now);
     const detections = detectionResult.ok ? detectionResult.value : null;

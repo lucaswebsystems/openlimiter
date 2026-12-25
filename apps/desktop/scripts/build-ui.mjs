@@ -34,6 +34,7 @@ import {
 } from "node:fs";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import { checkImportGraph } from "./import-graph.mjs";
 import { rewriteJsonImports } from "./ui-modules.mjs";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
@@ -337,6 +338,18 @@ for (const file of WINDOW_FILES) {
 emitJsonModule(path.join(DESKTOP, "ui", "whats-new.en.json"));
 writeFileSync(path.join(DIST, "whats-new-data.js"),
   `export { default as catalog } from "./whats-new.en.json.js";\nexport const version = ${JSON.stringify(version)};\n`, "utf8");
+
+/* Each module names the next ones only once it has arrived, so the browser
+   would fetch them one level after another. Naming all of them in the page
+   lets it fetch them together. */
+for (const file of WINDOW_FILES.filter((name) => name.endsWith(".html"))) {
+  const page = path.join(DIST, file);
+  const links = [...checkImportGraph(DIST, [file])]
+    .map((module) => path.relative(DIST, module).split(path.sep).join("/"))
+    .filter((module) => module !== file && !module.includes(".inline-"))
+    .map((module) => `<link rel="modulepreload" href="./${module}" />\n`);
+  writeFileSync(page, readFileSync(page, "utf8").replace("</head>", `${links.join("")}</head>`), "utf8");
+}
 
 /* The two provider marks the sign in draws. Google's G is served as the file
    Google publishes, in its own four colours; the GitHub mark is the file the
