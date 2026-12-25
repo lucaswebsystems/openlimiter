@@ -4,9 +4,10 @@ import { NextIntlClientProvider } from "next-intl";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { CliPageView } from "@/app/app/cli/cli-page-view";
 import { Dashboard } from "@/app/app/dashboard";
-import { applyKeepSignedIn, authStorageKey, createAccountClient, readKeepSignedIn, writeKeepSignedIn } from "@/lib/account-client";
+import { applyKeepSignedIn, authStorageKey, createAccountClient, KEEP_SIGNED_IN_KEY, readKeepSignedIn, writeKeepSignedIn } from "@/lib/account-client";
 import { rejectedSignInLinks, returningToAccount } from "@/lib/account-storage";
 import { WEB_SYNC_KEY } from "@/lib/account-bars";
+import { createAccountSessionRuntime } from "@/lib/session-runtime";
 import { flush, messages, render, type Mounted } from "./render";
 
 vi.mock("@/i18n/navigation", () => ({ Link: "a" }));
@@ -55,6 +56,48 @@ async function discover() {
   await client.auth.stopAutoRefresh();
   return { client, session: data.session };
 }
+
+it("keeps the old session when the preference cannot be saved", () => {
+  const key = authStorageKey()!;
+  localStorage.setItem(key, "first");
+  sessionStorage.setItem(key, "original");
+  const set = Storage.prototype.setItem;
+  vi.spyOn(Storage.prototype, "setItem").mockImplementation(function (this: Storage, name, value) {
+    if (name !== KEEP_SIGNED_IN_KEY) set.call(this, name, value);
+  });
+  expect(applyKeepSignedIn(false)).toBe(false);
+  expect(localStorage.getItem(key)).toBe("first");
+  expect(sessionStorage.getItem(key)).toBe("original");
+});
+
+it("isolates tab channels while preserving the session and verifier keys", async () => {
+  const names: string[] = [];
+  vi.stubGlobal("BroadcastChannel", class {
+    constructor(name: string) { names.push(name); }
+    addEventListener() {}
+    postMessage() {}
+    close() {}
+  });
+  const clients = [false, false, true, true].map(keep => createAccountClient(keep)!);
+  await Promise.all(clients.map(client => client.auth.getSession()));
+  await Promise.all(clients.map(client => client.auth.dispose()));
+  expect(names.filter(name => name === authStorageKey())).toHaveLength(2);
+  const isolated = names.filter(name => name !== authStorageKey());
+  expect(new Set(isolated).size).toBe(isolated.length);
+});
+
+it("closes the channel when the dashboard discards its client", async () => {
+  const runtime = createAccountSessionRuntime();
+  runtime.start();
+  const auth = runtime.current().client!.auth;
+  await auth.getSession();
+  const dispose = vi.spyOn(auth, "dispose");
+  runtime.stop();
+  expect(dispose).toHaveBeenCalledOnce();
+  runtime.start();
+  expect(runtime.current().client!.auth).not.toBe(auth);
+  runtime.stop();
+});
 
 it("never accepts another account from a fragment", async () => {
   visit("/app" + oldLink);

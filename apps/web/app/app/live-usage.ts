@@ -55,11 +55,9 @@ function providerExpiry(snapshot: Snapshot, now: string): string {
  * its age) for the seven days the data rules hold a stale reading, then gone.
  * A reading whose window already reset is gone at the reset.
  */
-function heldExpiry(snapshot: Snapshot, now: string): string | null {
+export function heldReading(snapshot: Pick<Snapshot, "observedAt" | "resetAt">, now: string): boolean {
   const age = Date.parse(now) - Date.parse(snapshot.observedAt);
-  return age >= 0 && age <= RETENTION_MILLISECONDS && !resetPassed(snapshot, now)
-    ? providerExpiry(snapshot, now)
-    : null;
+  return age >= 0 && age <= RETENTION_MILLISECONDS && !resetPassed(snapshot, now);
 }
 
 /**
@@ -68,25 +66,18 @@ function heldExpiry(snapshot: Snapshot, now: string): string | null {
  * Each meter follows its own poll policy. Every account with a reading in
  * the last seven days shows, as on the
  * desktop, so a quiet second login stays beside a current one, stale. Legacy
- * default identities lose whenever an identified account for the same
- * provider exists.
+ * default identities give way to a newer visible reading of the same meter.
  */
 export function visibleQuotaSnapshots(
   snapshots: readonly Snapshot[],
   now: string,
   fallbackLabel: (count: number) => string = (count) => `Account ${count}`,
 ): Snapshot[] {
-  const identified = new Set(
-    snapshots
-      .filter((row) => row.accountId !== undefined && row.accountId !== "default")
-      .map((row) => row.provider),
-  );
-  const eligible = snapshots.filter((snapshot) => isKnownQuotaMeter(snapshot) &&
-    !(snapshot.accountId === "default" && identified.has(snapshot.provider)));
-  const live = eligible.flatMap((snapshot) => {
-    const expiresAt = heldExpiry(snapshot, now);
-    return expiresAt === null ? [] : [{ ...snapshot, expiresAt }];
-  });
+  const eligible = snapshots.filter(row => isKnownQuotaMeter(row) && heldReading(row, now));
+  const live = eligible.filter(row => row.accountId !== "default" || !eligible.some(other =>
+    other.accountId !== undefined && other.accountId !== "default" && other.provider === row.provider &&
+    other.meter === row.meter && Date.parse(other.observedAt) > Date.parse(row.observedAt)))
+    .map(snapshot => ({ ...snapshot, expiresAt: providerExpiry(snapshot, now) }));
 
   const accounts = new Map<ProviderCode, string[]>();
   for (const snapshot of live) {

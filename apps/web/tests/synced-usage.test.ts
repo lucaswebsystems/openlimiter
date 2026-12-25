@@ -56,13 +56,34 @@ function usageRows() {
   }));
 }
 
-it("retires saved UUID rows only after the same device reports a resolved account", () => {
+it("only a newer visible reading of the same meter can retire the weekly reading", () => {
+  const now = Date.now();
+  const old = { ...usageRows()[0], provider: "CODEX", window_id: "SEVEN_DAY", resets_at: null,
+    account_id: "4689d36f-392f-4f27-9a6b-a54dc8c36565", observed_at: new Date(now - 60_000).toISOString() };
+  const current = { ...old, account_id: "codex-0123456789abcdef12345678", client_version: "3.0.0",
+    observed_at: new Date(now - 30_000).toISOString() };
+  for (const change of [{ window_id: "FIVE_HOUR" }, { resets_at: new Date(now - 1).toISOString() },
+    { observed_at: new Date(now + 60_000).toISOString() }, { observed_at: old.observed_at }]) {
+    expect(groupLatestSyncedUsage([old, { ...current, ...change }]).map(row => row.accountId), JSON.stringify(change))
+      .toContain(old.account_id);
+  }
+  expect(groupLatestSyncedUsage([old, current]).map(row => row.accountId)).toEqual([current.account_id]);
+});
+
+it("retires saved UUID rows only after the same device reports a resolved account", ({ onTestFinished }) => {
+  vi.setSystemTime(new Date("2026-09-02T12:01:00Z"));
+  onTestFinished(() => { vi.useRealTimers(); });
   const old = { ...usageRows()[0], provider: "GROK", window_id: "MONTHLY",
     account_id: "4689d36f-392f-4f27-9a6b-a54dc8c36565", observed_at: "2026-09-01T12:00:00Z" };
   const current = { ...old, account_id: "grok-0123456789abcdef12345678", client_version: "3.0.0", observed_at: "2026-09-02T12:00:00Z" };
   expect(groupLatestSyncedUsage([old, current]).map(row => row.accountId)).toEqual([current.account_id]);
   expect(groupLatestSyncedUsage([old])).toHaveLength(1);
-  expect(groupLatestSyncedUsage([old, { ...current, client_version: "2.1.14" }])).toHaveLength(2);
+  for (const [minor, last] of [[0, 4], [1, 14]]) {
+    for (let patch = 0; patch <= last; patch++) {
+      const client_version = `2.${minor}.${patch}`;
+      expect(groupLatestSyncedUsage([old, { ...current, client_version }]), client_version).toHaveLength(2);
+    }
+  }
   expect(groupLatestSyncedUsage([old, { ...current, device_id: undefined }])).toHaveLength(2);
   expect(groupLatestSyncedUsage([old, { ...current, device_id: "another-device" }])).toHaveLength(2);
   expect(groupLatestSyncedUsage([old, { ...current, observed_at: "2026-08-01T12:00:00Z" }])).toHaveLength(2);
@@ -136,7 +157,7 @@ describe.each([
   });
 
   it.each([
-    [401, "signed_out"],
+    [401, "unauthorized"],
     [403, "unavailable"],
     [503, "unavailable"],
     [500, "unavailable"],

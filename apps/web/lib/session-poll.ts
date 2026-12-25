@@ -14,6 +14,8 @@ export interface SessionRuntime<T> {
 export function createSessionRuntime<T>(options: {
   read: () => Promise<T>;
   terminal?: (state: T) => boolean;
+  interval?: () => number;
+  wakeOnStorage?: boolean;
 }): SessionRuntime<T> {
   let active = false;
   let generation = 0;
@@ -26,14 +28,14 @@ export function createSessionRuntime<T>(options: {
   const cancelTimer = () => { clearTimeout(timer); timer = undefined; };
   const schedule = () => {
     cancelTimer();
-    if (active && visible()) timer = setTimeout(() => { void refresh(); }, SESSION_POLL_MS);
+    if (active && visible()) timer = setTimeout(() => { void refresh(); }, options.interval?.() ?? SESSION_POLL_MS);
   };
   const refresh = (): Promise<void> => {
     if (!active || !visible()) return Promise.resolve();
     if (flight) return flight;
     cancelTimer();
     const turn = generation;
-    const request = Promise.resolve().then(options.read).then((next) => {
+    const request = (async () => options.read())().then((next) => {
       if (!active || turn !== generation) return;
       state = next;
       for (const listener of listeners) listener(next);
@@ -72,9 +74,10 @@ export function createSessionRuntime<T>(options: {
       document.addEventListener("visibilitychange", wake);
       window.addEventListener("online", wake);
       window.addEventListener("focus", wake);
-      window.addEventListener("storage", wake);
+      if (options.wakeOnStorage !== false) window.addEventListener("storage", wake);
       if (flight) wakePending = true;
-      void refresh();
+      // A sign in can start the poll while the auth client still holds its lock.
+      void Promise.resolve().then(refresh);
     },
     stop,
     current: () => state,
