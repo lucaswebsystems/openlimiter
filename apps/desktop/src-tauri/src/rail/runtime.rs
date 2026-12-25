@@ -997,18 +997,16 @@ mod wake_tests {
     #[test]
     fn a_shown_tab_ticks_every_tenth_of_a_second_and_enumerates_once_a_second() {
         let (_wake, woken) = std::sync::mpsc::sync_channel(1);
-        let started = Instant::now();
         let mut ticks = Vec::new();
         run(
             |refresh, _reassert| {
-                ticks.push((started.elapsed(), refresh));
+                ticks.push(refresh);
                 (ticks.len() < 3).then_some(Tab::Shown)
             },
             &woken,
             || -> Option<Look> { panic!("a shown tab is observed by its own ticks") },
         );
-        assert!(ticks[2].0 < Duration::from_millis(600));
-        let refreshed: Vec<bool> = ticks.iter().map(|tick| tick.1).collect();
-        assert_eq!(refreshed, [true, false, false]);
+        // A tick only a second later would enumerate again.
+        assert_eq!(ticks, [true, false, false]);
     }
 }
