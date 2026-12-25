@@ -22,7 +22,7 @@ The phone opens on your last bars and refreshes them, shows how old every readin
 
 Signing in by email uses a six digit code, on the site and in the desktop app, which no longer asks for a password. The code works inside the installed app on an iPhone, where a link never could.
 
-Pro shows History: ninety days, one bar a day with that day's highest percentage, the same numbers as a table, and whether the running window lasts at the present pace. After two days, readings that only repeat the one before them in the same hour are dropped, which changes no bar.
+Pro shows History: ninety days, one bar a day with that day's highest percentage, the same numbers as a table, and whether the running window lasts at the present pace.
 
 Your account page has Your data: download everything the service holds about you as one file, or delete the account.
 
@@ -49,6 +49,8 @@ Signing in from the terminal works. openlimiter login opens the approval page, s
 Pairing a phone works from start to finish. The desktop shows the code, and a connection that drops on the way is picked up again by the same phone without using up a second place for a device.
 
 OpenLimiter now sends the Pro trial, Checkout, Manage billing, Get key and Docs links to your browser. Before, a press did nothing, and Checkout even said it was open.
+
+On the website, buying Pro during the trial now shows Manage billing. Before, the page offered the purchase again.
 
 Signing in to a Codex account from the desktop works. OpenLimiter now recognizes the page and the code the codex command prints.
 
