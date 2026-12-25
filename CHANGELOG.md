@@ -34,6 +34,8 @@ The terminal starts faster. The command is now one file instead of about eighty,
 
 The app checks what an update says it is. It installs a new version only when the signed file carries that version and is meant for your system, so an old installer can never pass as a new one.
 
+If you start OpenLimiter through npx, it ends with a command that works for you, instead of one you have not installed.
+
 ## [2.1.15]
 
 Signing in from the terminal works. openlimiter login opens the approval page, says plainly that this terminal will upload its readings, and signs in once you approve it. A sign in that the server did not confirm is reported and leaves your earlier one in place.
@@ -48,7 +50,7 @@ Sync off means off. The choice now holds on the desktop and in the terminal, dow
 
 The bar above your PowerShell prompt is no longer added when Windows blocks PowerShell profile files, which is how a new computer comes. It could not run there, and every new window opened with a red error. OpenLimiter now says how to allow it, and takes the lines back out when you run openlimiter again.
 
-On Windows OpenLimiter gives you npx.cmd openlimiter@latest to copy, because PowerShell on a new computer refuses plain npx. If you start OpenLimiter through npx, it now ends with a command that works for you, instead of one you have not installed.
+On Windows OpenLimiter gives you npx.cmd openlimiter@latest to copy, because PowerShell on a new computer refuses plain npx.
 
 The desktop window no longer scrolls when everything fits, and its scrollbars are slim and match the theme.
 
