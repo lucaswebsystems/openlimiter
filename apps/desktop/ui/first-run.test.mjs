@@ -882,7 +882,7 @@ function headProbe(harness) {
 }
 
 
-test("the head script paints Home only for a finished install with tools", () => {
+test("the head script paints setup for a new person and Home only once tools or keys are known", () => {
   const painted = (values) => {
     const harness = firstRunDom(false);
     for (const [key, value] of Object.entries(values)) harness.values.set(key, value);
@@ -893,11 +893,11 @@ test("the head script paints Home only for a finished install with tools", () =>
   const tools = "openlimiter-configured-providers-v1";
   assert.equal(painted({ [done]: "complete", [tools]: '["CODEX"]' }), "complete");
   assert.equal(painted({}), "pending", "a new install");
-  assert.equal(painted({ [done]: "complete" }), "pending", "finished, but no tools were ever kept");
-  assert.equal(painted({ [done]: "complete", [tools]: "[]" }), "pending", "every tool removed");
+  assert.equal(painted({ [done]: "complete" }), "loading", "finished, but no tools were ever kept");
+  assert.equal(painted({ [done]: "complete", [tools]: "[]" }), "loading", "every tool removed");
   assert.equal(painted({ [tools]: '["CODEX"]' }), "pending", "tools, first run never finished");
-  assert.equal(painted({ [done]: "complete", [tools]: "{" }), "pending", "unreadable tools");
-  assert.equal(painted({ [done]: "complete", [tools]: '{"length":1}' }), "pending", "not a list");
+  assert.equal(painted({ [done]: "complete", [tools]: "{" }), "loading", "unreadable tools");
+  assert.equal(painted({ [done]: "complete", [tools]: '{"length":1}' }), "loading", "not a list");
   const refused = firstRunDom(false);
   refused.win.localStorage.getItem = () => { throw new Error("storage refused"); };
   headProbe(refused);
@@ -911,6 +911,16 @@ test("a new person sees Connect at once, checking, while detection stalls", () =
   initFirstRun();
   assert.equal(harness.doc.documentElement.dataset.firstRun, "pending");
   assert.equal(harness.setup.hidden, false, "a new person was left on a blank screen");
+});
+
+test("a completed install with one saved spending key skips setup without a CLI", () => {
+  const returning = firstRunDom(false);
+  returning.values.set("openlimiter-first-run-complete-v1", "complete");
+  installFirstRunGlobals(returning);
+  headProbe(returning);
+  initFirstRun({ status: { sources: [{ provider: "openai", id: "one" }] } });
+  assert.equal(returning.doc.documentElement.dataset.firstRun, "complete");
+  assert.equal(returning.screen.hidden, true);
 });
 
 test("a returning person whose tools were all removed is asked again, never left on a blank screen", () => {
@@ -980,6 +990,16 @@ test("first run reads immediately and adds real Usage bars independently", async
   assert.equal(h.providers.querySelectorAll(".q-row").length, 2);
   assert.equal(h.status.textContent, "Kimi is ready.");
   assert.deepEqual(h.reads, ["CODEX", "KIMI"]);
+});
+
+test("first run keeps the cents on direct balances", async () => {
+  const { messyFixtures } = await import("./messy-fixtures.mjs");
+  const h = firstScreen([{ provider_id: "hermes", state: "present" }]);
+  for (const [value, expected] of [[19.99, "$19.99"], [0.29, "$0.29"], [18.256, "$18.25"]]) {
+    await h.publish([{ ...messyFixtures().projected.snapshots[0], provider: "HERMES", meter: "BALANCE",
+      unit: "CREDITS", kind: "money_balance", currency: "USD", value, window: { kind: "lifetime" }, resetAt: null }]);
+    assert.equal(h.providers.querySelector(".q-val").textContent, expected);
+  }
 });
 
 test("first run names two and three arrivals as one English list", async () => {

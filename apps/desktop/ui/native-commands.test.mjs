@@ -24,7 +24,7 @@ test("native commands match the calls in the window and edge pages", () => {
   for (const file of readdirSync(ui).filter(name => name.endsWith(".js"))) {
     const page = readFileSync(new URL(file, ui), "utf8");
     const prefix = page.match(/invoke\(`(plugin:\w+\|)\$\{command\}/u)?.[1] ?? "";
-    for (const [, name] of page.matchAll(/\b(?:call|invoke)\(\s*["']((?:plugin:[\w-]+\|)?\w+)["']/gu)) {
+    for (const [, name] of page.matchAll(/\b(?:call(?:Once)?|invoke)\(\s*["']((?:plugin:[\w-]+\|)?\w+)["']/gu)) {
       const command = prefix + name;
       const plugin = command.match(/^plugin:([\w-]+)\|/u)?.[1];
       if (!external.has(plugin)) calls.add(command);

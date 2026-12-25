@@ -143,6 +143,21 @@ test("an empty submit asks for all six digits", async () => {
   assert.deepEqual(body.asked("account_email_verify"), []);
 });
 
+test("a code still being checked is never sent twice, and its answer lands in the reopened sheet", async () => {
+  const pending = Promise.withResolvers();
+  const body = sheetWith({ ...sent, account_email_verify: () => pending.promise });
+  await body.sendAddress(EMAIL);
+  await body.type("012345");
+  body.reopen();
+  await body.type("012345");
+  assert.equal(body.asked("account_email_verify").length, 1, "a code in flight was sent again");
+  assert.deepEqual(body.said.at(-1), ["working", "Checking the code."]);
+  pending.reject({ kind: "code_refused" });
+  await settled();
+  assert.equal(body.said.at(-1)[0], "error");
+  assert.equal(body.at("account-code").getAttribute("aria-invalid"), "true");
+});
+
 test("reopening and repeating a refused code repeats the answer without a request", async () => {
   const body = sheetWith({ ...sent, account_email_verify: refuse("code_refused") });
   await body.sendAddress(EMAIL);

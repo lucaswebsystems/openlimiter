@@ -11,6 +11,7 @@ globalThis.window = {
     setItem(key, value) {
       values.set(key, value);
     },
+    removeItem(key) { values.delete(key); },
   },
   dispatchEvent() {},
 };
@@ -71,6 +72,63 @@ class Element {
   }
 }
 const doc = { createElement: (tag) => new Element(tag) };
+
+for (const key of ["openlimiter-removed-providers-v1", CONFIGURED_PROVIDERS_STORAGE_KEY]) {
+  test("a native switch survives a full " + key, async (t) => {
+    values.clear();
+    const settings = await import("./configured-providers.js?full=" + key);
+    settings.configureProvider("CODEX");
+    const write = window.localStorage.setItem;
+    t.mock.method(window.localStorage, "setItem", (name, value) => {
+      if (name === key) throw new Error("full");
+      write(name, value);
+    });
+    const changes = [];
+    const [input, , note] = settings.homeSelectionControl("CODEX", () => changes.push(input.checked), doc,
+      async () => ({ ok: true })).children;
+    await input.click();
+    assert.equal(input.checked, false, "native disable was undone");
+    assert.deepEqual(settings.readRemovedProviders(), ["CODEX"]);
+    assert.deepEqual(settings.adoptDetectedProviders({ providers: [{ state: "present", provider_id: "codex" }] }), []);
+    assert.equal(settings.homeSelectionControl("CODEX", () => {}, doc).children[0].checked, false);
+    assert.match(note.textContent, /Saved on this device/u);
+    if (key === CONFIGURED_PROVIDERS_STORAGE_KEY) {
+      const restarted = await import("./configured-providers.js?disabled");
+      assert.deepEqual(restarted.readConfiguredProviders(), [], "an older configured copy overrode removal on restart");
+    }
+    await input.click();
+    assert.deepEqual(settings.readRemovedProviders(), []);
+    assert.deepEqual(settings.readConfiguredProviders(), ["CODEX"]);
+    assert.deepEqual(changes, [false, true]);
+  });
+}
+
+test("a full mirror cannot replay an old removal after enabling a saved key", async (t) => {
+  values.clear();
+  const settings = await import("./configured-providers.js?before");
+  settings.unconfigureProvider("OPENROUTER");
+  t.mock.method(window.localStorage, "setItem", () => { throw new Error("full"); });
+  const [input] = settings.homeSelectionControl("OPENROUTER", () => {}, doc).children;
+  await input.click();
+  assert.equal(input.checked, true);
+  const restarted = await import("./configured-providers.js?after");
+  assert.deepEqual(restarted.readRemovedProviders(), []);
+  assert.equal(restarted.homeSelectionControl("OPENROUTER", () => {}, doc).children[0].checked, true);
+});
+
+test("one scan publishes all six providers together and an identical scan stays quiet", (t) => {
+  values.clear();
+  unconfigureProvider("CURSOR");
+  const found = ["CODEX", "CLAUDE", "KIMI", "GROK", "GEMINI_CLI", "OPENCODE"];
+  const providers = [...found, "CURSOR", "CODEX", "UNKNOWN"].map((provider_id) => ({ provider_id, state: "present" }));
+  const events = [];
+  t.mock.method(window, "dispatchEvent", (event) => events.push([event.type, readConfiguredProviders()]));
+  const writes = t.mock.method(window.localStorage, "setItem");
+  adoptDetectedProviders({ providers });
+  adoptDetectedProviders({ providers });
+  assert.deepEqual(events, [["openlimiter:providers-changed", found]]);
+  assert.equal(writes.mock.callCount(), 1);
+});
 
 test("provider switch supports both keyboard keys, persists removal and excludes it from Home after repeated scans", async () => {
   values.clear();

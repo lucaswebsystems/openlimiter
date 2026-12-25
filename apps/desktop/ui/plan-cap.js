@@ -48,12 +48,6 @@ const PROVIDER_ACCENT = {
   GEMINI_CLI: "var(--ol-provider-gemini-blue)",
 };
 
-/* A provider id becomes a stable element id, so the harness and a keyboard
-   walk can both reach the control that opens a given provider's dialogue. */
-function providerSlug(provider) {
-  return String(provider).toLowerCase().replaceAll(/[^a-z0-9]+/gu, "-");
-}
-
 /**
  * The four pause reasons, said as a person would say them.
  *

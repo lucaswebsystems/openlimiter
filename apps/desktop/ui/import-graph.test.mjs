@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -8,6 +8,13 @@ import { checkImportGraph } from "../scripts/import-graph.mjs";
 import { moduleReferences, rewriteJsonImports } from "../scripts/ui-modules.mjs";
 
 const dist = fileURLToPath(new URL("./dist/", import.meta.url));
+test("every shipped script is reachable from a window page", () => {
+  const reached = checkImportGraph(dist);
+  const unused = readdirSync(dist, { recursive: true })
+    .filter((file) => file.endsWith(".js") && !reached.has(path.join(dist, file)));
+  assert.deepEqual(unused, []);
+});
+
 for (const entry of ["index.html", "edge-tab.html", "edge-panel.html"]) {
   test(`built ${entry} imports only existing JavaScript`, () => {
     const files = checkImportGraph(dist, [entry]);

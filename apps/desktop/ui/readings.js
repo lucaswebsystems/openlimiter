@@ -14,6 +14,7 @@ import {
   LOGIN_TOOL_NAMES,
   claudeRowCounts,
   dedupeFailures,
+  floorFixed,
   freshness,
   normalizeMetersReport,
   projectSnapshots,
@@ -72,7 +73,8 @@ export function projectReadings(cacheText, now) {
     failures.push({ provider: "MANUAL", category: "PAYLOAD_UNREADABLE" });
   }
   const projected = projectSnapshots(rows, now);
-  return { snapshots: projected.snapshots, flags: [...flags, ...readFlags(projected.flags)], failures: dedupeFailures(failures), cacheError };
+  return { snapshots: projected.snapshots, flags: [...flags, ...readFlags(projected.flags)], failures: dedupeFailures(failures), cacheError,
+    order: cached?.order, revision: cached?.revision };
 }
 
 /** Providers a person switched off: native flags them, the window may remember more. */
@@ -89,27 +91,6 @@ export function switchedOff(flags, removed = []) {
  */
 export function holdReadings(snapshots, now, pollOn) {
   return projectSnapshots(snapshots.filter((row) => claudeRowCounts(row, pollOn === true)), now).snapshots;
-}
-
-/**
- * One Needs attention entry per provider that shows nothing, with its most
- * useful fix. A provider that still shows a measured row is not flagged: an old
- * account's leftovers are storage, not something a person has to act on. A
- * provider switched off is not flagged at all: that was the person's choice,
- * and the chooser can turn it back on.
- */
-export function attentionFlags(flags, snapshots, removed = []) {
-  const shown = new Set(snapshots.map((row) => providerCode(row.provider)));
-  const off = switchedOff(flags, removed);
-  const best = new Map();
-  for (const flag of flags) {
-    const held = best.get(flag.provider);
-    if (shown.has(flag.provider) || off.has(flag.provider) ||
-        (held && FIX_KINDS.indexOf(held.fixKind) <= FIX_KINDS.indexOf(flag.fixKind))) continue;
-    best.set(flag.provider, flag);
-  }
-  return [...best.values()].sort((left, right) => FIX_KINDS.indexOf(left.fixKind) - FIX_KINDS.indexOf(right.fixKind) ||
-    providerName(left.provider).localeCompare(providerName(right.provider)));
 }
 
 /* "4d 14h", "1h 55m", "12m": the time left, never below a minute. An empty
@@ -159,7 +140,7 @@ function windowView(row, now) {
     value: balance && hasMoney ? money(Math.max(0, row.limitAmount - row.usedAmount), row.currency)
       : balance ? balanceText(row)
       : hasMoney ? money(row.usedAmount, row.currency)
-      : unbounded ? String(Math.floor(row.value * 100) / 100)
+      : unbounded ? floorFixed(row.value, 2)
       : `${Math.round(usedPercent)}%`,
     limit: balance && hasMoney ? say("accountBalanceDetail", {
       purchased: money(row.limitAmount, row.currency),

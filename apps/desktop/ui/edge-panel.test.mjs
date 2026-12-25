@@ -74,6 +74,17 @@ test("the panel draws Home's projection in its column form, tightest first", asy
   stop();
 });
 
+test("the panel keeps whole cents for direct balances", async () => {
+  const snapshots = [19.99, 0.29, 18.256].map((value, index) => ({
+    ...messyFixtures(NOW).projected.snapshots[0], provider: "HERMES", meter: "BALANCE", unit: "CREDITS",
+    accountId: String(index), kind: "money_balance", currency: "USD", value, window: { kind: "lifetime" }, resetAt: null,
+  }));
+  const { view, stop } = panel({ cache: { version: 2, snapshots } });
+  await flush();
+  stop();
+  assert.deepEqual(view("panel-limits").querySelectorAll(".q-val").map((node) => node.textContent), ["$19.99", "$0.29", "$18.25"]);
+});
+
 test("agents show needs you first with Show app, and the footer counts the running ones", async () => {
   const { view, calls, stop, fixtures } = panel({ sessions: messyFixtures(NOW).sessions });
   await flush();

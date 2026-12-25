@@ -574,20 +574,21 @@ export async function accountStatus() {
   return call("account_status");
 }
 
-// Closing the sheet does not stop an email already on its way.
-const pendingEmails = new Map();
+// Closing the sheet does not stop a request already on its way. Asking again waits for the same answer.
+const inFlight = new Map();
+function callOnce(command, input) {
+  const key = JSON.stringify([command, input.email.trim().toLowerCase(), input.code]);
+  if (!inFlight.has(key)) inFlight.set(key, call(command, { input }).finally(() => inFlight.delete(key)));
+  return inFlight.get(key);
+}
+
 export async function accountEmailCode(email) {
-  const address = email.trim().toLowerCase();
-  if (!pendingEmails.has(address)) {
-    pendingEmails.set(address, call("account_email_code", { input: { email } })
-      .finally(() => pendingEmails.delete(address)));
-  }
-  return pendingEmails.get(address);
+  return callOnce("account_email_code", { email });
 }
 
 /** Trade the six digits for a session, which the native broker keeps. */
 export async function accountEmailVerify(email, code) {
-  return call("account_email_verify", { input: { email, code } });
+  return callOnce("account_email_verify", { email, code });
 }
 
 /**

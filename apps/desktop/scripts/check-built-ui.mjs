@@ -314,8 +314,8 @@ async function inspectTab(page, id, width, height, shots) {
   if (id === "usage") {
     /* The stub's terminal runtime 2.0.3 is older than this build, and the
        command names this build, never the 2.1.0 the stamp read reports. */
-    const update = page.locator('#tab-panel-usage [data-provider-card][data-provider="CLAUDE"] .q-runtime-notice pre');
-    if ((await update.textContent()).replace("npx.cmd", "npx") !== `npx -y openlimiter@${config.version} terminal install claude`) throw new Error("the Usage tab's Claude card does not offer the runtime update");
+    const update = page.locator('#usage-rows > .q-runtime-notice pre');
+    if ((await update.textContent()).replace("npx.cmd", "npx") !== `npx -y openlimiter@${config.version} terminal install claude`) throw new Error("the Usage tab does not offer the runtime update");
   }
   const findings = await page.evaluate(({ panelId, tabId }) => {
     const panel = document.querySelector(panelId);
@@ -493,8 +493,7 @@ async function inspectEmailSignIn(browser, origin, { width, height, theme }, sho
   await page.keyboard.type("543210");
   await close();
   await open();
-  await page.keyboard.type("543210");
-  assert.equal((await asked("account_email_verify")).length, 2, "a code in flight was sent again");
+  assert.equal((await asked("account_email_verify")).length, 2);
   await page.locator("#account-code-again").click();
   await same("sending a new code", code);
   await land("account_email_verify", { kind: "code_refused" });

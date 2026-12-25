@@ -48,7 +48,7 @@ async function copiedCommands(node) {
 test("Usage asks for the pinned runtime update only when it is older", async () => {
   globalThis.document = fakeDocument();
   const notice = claudeRuntimeNotice({ version: OLDER });
-  assert.match(notice.textContent, /^Weekly limits need your terminal status line updated\./u);
+  assert.match(notice.textContent, /^Claude weekly limits need your terminal status line updated\./u);
   assert.deepEqual(await copiedCommands(notice), [CLAUDE_COMMANDS[0]]);
   for (const version of [NEWER, BUILD, null]) assert.equal(claudeRuntimeNotice({ version }), null);
 });
@@ -269,6 +269,17 @@ test("saved login tools move from absent to signed out to reading in Add a tool"
     h.view.detections = { providers: [{ provider_id, state: "present" }] };
     await click(panel, "Check again");
     assert.deepEqual(h.callsFor("refreshHome"), [["refreshHome", [code]]]);
+    panel.close();
+  }
+});
+
+test("the connection result keeps the cents on direct balances", async () => {
+  for (const [value, expected] of [[19.99, "$19.99"], [0.29, "$0.29"], [18.256, "$18.25"]]) {
+    const h = windowWith([{ provider_id: "hermes", state: "present" }]);
+    const panel = await h.open("HERMES");
+    h.publish({ snapshots: [{ ...rowAt("HERMES"), meter: "BALANCE", unit: "CREDITS", kind: "money_balance",
+      currency: "USD", value, window: { kind: "lifetime" }, resetAt: null }] });
+    assert.equal(panel.querySelector(".q-val").textContent, expected);
     panel.close();
   }
 });
@@ -605,6 +616,46 @@ test("empty Save keeps the field, and refusing an OpenCode key allows replacemen
   assert.equal(btn(panel, "Done"), undefined);
   h.publish({ snapshots: [rowAt("OPENCODE", 2, "opencode-account")] });
   assert.ok(btn(panel, "Done"));
+});
+
+for (const [code, readers, trigger] of [
+  ["OPENROUTER", ["openrouter_key", "openrouter_credits"], "add-key"],
+  ["OPENROUTER", ["openrouter_credits"], "add-tool"],
+  ["OPENCODE", ["opencode"], "add-key"],
+  ["CODEX", ["codex"], "add-tool"],
+]) {
+  test(trigger + " restores " + code + " with saved connections and no new key", async () => {
+    const h = windowWith([]);
+    const connections = readers.map((readerId) => ({ provider: code, readerId, id: readerId, active: true, state: "CONNECTED" }));
+    h.publish({ connections, removed: [code], flags: [{ provider: code, fixKind: "switch_on" }] });
+    const panel = await h.open(null, trigger);
+    const restore = panel.querySelectorAll(".q-flow-choice").filter((node) =>
+      node.dataset.provider === code && node.textContent.includes("Turn back on"));
+    assert.equal(restore.length, 1, "missing Turn back on");
+    assert.equal(h.callsFor("setProviderEnabled").length, 0);
+    await restore[0].fire("click");
+    await settle();
+    assert.deepEqual(h.callsFor("setProviderEnabled"), [["setProviderEnabled", code, true]]);
+    assert.deepEqual(h.callsFor("refreshHome"), [["refreshHome", [code]]]);
+    for (const method of ["connectProvider", "replaceConnectionSecret", "disconnectProvider", "codexDeviceLoginStart"]) {
+      assert.equal(h.callsFor(method).length, 0, method);
+    }
+    assert.equal(panel.open, false);
+    assert.deepEqual(h.view.connections, connections);
+  });
+}
+
+test("a refused restore keeps the saved key in the chooser and permits retry", async () => {
+  const h = windowWith([], { setProviderEnabled: () => ({ ok: false, kind: "storage" }) });
+  h.publish({ connections: [{ provider: "OPENROUTER", readerId: "openrouter_credits", id: "one" }],
+    flags: [{ provider: "OPENROUTER", fixKind: "switch_on" }] });
+  const panel = await h.open(null, "add-key");
+  const restore = panel.querySelectorAll(".q-flow-choice").find((node) => node.textContent.includes("Turn back on"));
+  await restore.fire("click");
+  assert.equal(panel.open, true);
+  assert.equal(restore.disabled, false);
+  assert.match(panel.textContent, /Could not save/u);
+  assert.equal(h.callsFor("refreshHome").length, 0);
 });
 
 test("Free permits the other OpenRouter reader and ignores paused keys without altering them", async () => {

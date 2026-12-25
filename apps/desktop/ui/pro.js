@@ -14,7 +14,7 @@
  * reports a too soon answer rather than retrying behind it.
  */
 import { forgetProStatus, openLink, proCheckoutUrl, proPortalUrl, proRefresh, proService, proStatus, BACKEND_ABSENT } from "./backend.js";
-import { say, updatedLabel } from "./names.js";
+import { money, say, updatedLabel } from "./names.js";
 import proList from "../../web/lib/pro-features.json" with { type: "json" };
 
 /* The one list of what Pro adds, the file the site, the hub and the phone
@@ -422,9 +422,6 @@ const PARTIAL = new Set(["period_incomplete", "since_connected"]);
 /* Connection states in which OpenRouter's stored key cannot read. */
 const KEY_REFUSED = new Set(["NEEDS_AUTH", "AUTH_EXPIRED"]);
 
-const money = (amount) =>
-  new Intl.NumberFormat("en-US", { style: "currency", currency: "USD" }).format(Number(amount));
-
 /**
  * What period an amount covers, from the sample's own month (a UTC month,
  * as Rust stamps it): this month, last month, an older month by name, or a
@@ -462,7 +459,7 @@ function spendRow(base, source, sample, many, now) {
   /* Rust never converts a currency, so a yuan only balance has no amount. */
   if (shown.kind === "reportedInCny") return { ...row, state: "reading", cny: true, age, badges };
   if (typeof shown.amountUsd !== "string") return { ...row, state: "reading", age, badges };
-  return { ...row, state: "reading", amount: money(shown.amountUsd), period: periodLabel(sample, now), currency: "USD", age, badges };
+  return { ...row, state: "reading", amount: money(Number(shown.amountUsd), "USD"), period: periodLabel(sample, now), currency: "USD", age, badges };
 }
 
 /* One row per active OpenRouter connection, showing only that connection's
@@ -479,7 +476,7 @@ function quotaRow(base, record, readings, now) {
     .reduce((held, entry) => (held === null || Date.parse(entry.observedAt) > Date.parse(held.observedAt) ? entry : held), null);
   if (reading !== null && Number.isFinite(reading.usedAmount) && Number.isFinite(reading.limitAmount)) {
     return {
-      ...row, state: "reading", amount: money(Math.max(0, reading.limitAmount - reading.usedAmount)),
+      ...row, state: "reading", amount: money(Math.max(0, reading.limitAmount - reading.usedAmount), reading.currency ?? "USD"),
       period: say(meter === "ACCOUNT_BALANCE" ? "openrouterAccountBalance" : "openrouterKeyAllowance"),
       currency: reading.currency ?? "USD", age: updatedLabel(reading.observedAt, now),
     };

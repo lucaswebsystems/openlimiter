@@ -52,23 +52,28 @@ export function startEdge(doc, tauri, schedule = globalThis.setTimeout, cancel =
   let pending = false;
   let again = false;
   let timer;
+  let retry = 0;
   async function refresh() {
-    if (stopped) return;
-    if (pending) { again = true; return; }
     cancel(timer);
+    if (stopped || doc.visibilityState === "hidden") return;
+    if (pending) { again = true; return; }
     pending = true;
-    let wait = 30_000;
+    let wait;
     try {
       const snapshot = await tauri.core.invoke("plugin:rail|rail_snapshot", {});
       if (!stopped) renderEdge(doc, snapshot);
+      retry = 0;
+      const hidden = snapshot?.window?.visible === false || snapshot?.window?.suppressed;
+      if (!hidden && (snapshot?.accounts?.length || snapshot?.sessions?.length)) wait = 30_000;
     } catch {
-      // Keep the last state and ask again soon.
-      wait = 1_000;
+      wait = retry = Math.min(60_000, retry * 2 || 1_000);
     } finally {
       pending = false;
-      if (!stopped) {
-        if (again) { again = false; void refresh(); }
-        else timer = schedule(refresh, wait);
+      const changed = again;
+      again = false;
+      if (!stopped && doc.visibilityState !== "hidden") {
+        if (changed && !retry) void refresh();
+        else if (wait) timer = schedule(refresh, wait);
       }
     }
   }
@@ -79,14 +84,13 @@ export function startEdge(doc, tauri, schedule = globalThis.setTimeout, cancel =
       else unlisteners.push(stop);
     }).catch(() => {});
   }
-  const shown = () => { if (doc.visibilityState !== "hidden") void refresh(); };
-  doc.addEventListener("visibilitychange", shown);
+  doc.addEventListener("visibilitychange", refresh);
   void refresh();
   return () => {
     stopped = true;
     cancel(timer);
     unlisteners.forEach((stop) => stop());
-    doc.removeEventListener("visibilitychange", shown);
+    doc.removeEventListener("visibilitychange", refresh);
   };
 }
 
