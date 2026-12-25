@@ -151,7 +151,7 @@ function installCaptureStub({ providers = 0 } = {}) {
         window.__calls.push([name, args]);
         return new Promise((resolve, reject) => { window.__signIns.push({ name, resolve, reject }); });
       }
-      if (name === "account_status") return { signedIn: false, syncEnabled: false, backendReachable: false };
+      if (name === "account_status") return window.__account ?? { signedIn: false, syncEnabled: false, backendReachable: false };
       if (name === "notification_settings") return { enabled: false };
       if (name === "terminal_captions") return { captions: "short" };
       if (name === "pro_status") {
@@ -523,6 +523,7 @@ async function inspectEmailSignIn(browser, origin, { width, height, theme }, sho
   await close();
   await open();
   await page.keyboard.type("332211");
+  await page.evaluate((account) => { window.__account = account; }, signedIn);
   await land("account_email_verify", signedIn);
   await land("account_oauth", { ...signedIn, email: "other." + signedIn.email });
   assert.equal(await page.locator("#menu-account-email").textContent(), "person@example.com");
