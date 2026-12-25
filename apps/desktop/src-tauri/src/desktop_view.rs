@@ -271,21 +271,23 @@ fn publish<R: Runtime>(
     if !wake && !backwards && files == writer.files && now < writer.due {
         return wait(writer.due);
     }
+    let last = current(app).ok();
     if backwards
         || now >= writer.plan_due
         || files.as_ref().map(|f| &f.plan) != writer.files.as_ref().map(|f| &f.plan)
     {
-        let status = plan();
+        // It decides one line of the tray menu, so the first bars do not wait
+        // for it: the look right after them asks.
+        let status = last.is_some().then(plan).flatten();
         writer.trial_offered = status.as_ref().is_none_or(|s| s.features.is_empty());
         writer.plan_due = status
             .and_then(|s| s.grace_until)
             .and_then(|end| u64::try_from(end).ok())
             .map(|end| end.saturating_mul(1_000))
             .filter(|end| *end > now)
-            .unwrap_or(u64::MAX);
+            .unwrap_or(if last.is_some() { u64::MAX } else { now });
     }
     writer.files = files;
-    let last = current(app).ok();
     let poll_on = state::read_claude_poll(root) == Ok(Some(true));
     let (projection, error, manual_error, future) = read(app, root, last.as_deref(), now, poll_on);
     writer.due = next_change(&projection.snapshots, now)
@@ -295,37 +297,11 @@ fn publish<R: Runtime>(
         // A sharing violation can clear without changing file metadata.
         writer.due = writer.due.min(now + 5_000);
     }
-    let samples = notifications::alert_samples(&projection.snapshots, now);
-    let alerts = app.try_state::<notifications::NotificationState>();
-    let waiting = || alerts.as_ref().is_some_and(|state| state.waiting());
-    if samples != writer.samples || waiting() {
-        let mut incoming = if samples == writer.samples { Vec::new() } else { samples.clone() };
-        if let (Some(_), Some(previous)) = (&error, &last) {
-            // Only the rows carried over from a failed part are silent.
-            // A healthy part may have a new crossing in the same read.
-            let held = notifications::alert_samples(&previous.projection.snapshots, now);
-            incoming.retain(|sample| !held.contains(sample));
-        }
-        if incoming.is_empty() && !waiting() {
-            writer.samples = samples;
-        } else if let Some(state) = &alerts {
-            match notifications::evaluate(state, incoming, (now / 1000) as i64, show) {
-                Ok(()) => writer.samples = samples,
-                Err(reason) => {
-                    eprintln!("Alerts could not be evaluated ({reason})");
-                    writer.due = writer.due.min(now + 5_000);
-                }
-            }
-        }
-        if waiting() {
-            // Nothing else may change for hours, so the next try is set here.
-            writer.due = writer.due.min(now + 60_000);
-        }
-    }
     let order = app
         .try_state::<provider_order::OrderStore>()
         .map(|store| store.read())
         .unwrap_or_default();
+    let samples = notifications::alert_samples(&projection.snapshots, now);
     let mut values = BTreeMap::<String, f64>::new();
     let mut stale_readings = false;
     let mut stale = Vec::new();
@@ -378,7 +354,7 @@ fn publish<R: Runtime>(
                 || old.poll_on != poll_on
         })
     {
-        let revision = last.map_or(1, |old| old.revision + 1);
+        let revision = last.as_ref().map_or(1, |old| old.revision + 1);
         let published = Arc::new(Published {
             projection,
             payload,
@@ -395,6 +371,33 @@ fn publish<R: Runtime>(
         // opening the window when the first bars are ready.
         if tray_changed {
             let _ = tray::update(app, &published.tray);
+        }
+    }
+    // The bars are on screen before the system is asked to show a popup.
+    let alerts = app.try_state::<notifications::NotificationState>();
+    let waiting = || alerts.as_ref().is_some_and(|state| state.waiting());
+    if samples != writer.samples || waiting() {
+        let mut incoming = if samples == writer.samples { Vec::new() } else { samples.clone() };
+        if let (Some(_), Some(previous)) = (&error, &last) {
+            // Only the rows carried over from a failed part are silent.
+            // A healthy part may have a new crossing in the same read.
+            let held = notifications::alert_samples(&previous.projection.snapshots, now);
+            incoming.retain(|sample| !held.contains(sample));
+        }
+        if incoming.is_empty() && !waiting() {
+            writer.samples = samples;
+        } else if let Some(state) = &alerts {
+            match notifications::evaluate(state, incoming, (now / 1000) as i64, show) {
+                Ok(()) => writer.samples = samples,
+                Err(reason) => {
+                    eprintln!("Alerts could not be evaluated ({reason})");
+                    writer.due = writer.due.min(now + 5_000);
+                }
+            }
+        }
+        if waiting() {
+            // Nothing else may change for hours, so the next try is set here.
+            writer.due = writer.due.min(now + 60_000);
         }
     }
     wait(writer.due)
@@ -549,6 +552,27 @@ mod tests {
     }
 
     #[test]
+    fn the_bars_wait_for_neither_the_plan_nor_a_notice() {
+        let desktop = app();
+        let now = connections::now_epoch_ms();
+        write(now - 5_000, 76);
+        let wait = publish(desktop.handle(), now, true, || panic!("plan read before the bars"), |_, _| true);
+        icon(&desktop, Some(76.0), false);
+        assert_eq!(wait, Duration::ZERO, "the plan is asked for right after the bars");
+        let mut asked = false;
+        publish(desktop.handle(), now, false, || { asked = true; None }, |_, _| true);
+        assert!(asked);
+        write(now, 82);
+        let mut shown = false;
+        publish(desktop.handle(), now + 1, true, || None, |_, _| {
+            icon(&desktop, Some(82.0), false);
+            shown = true;
+            true
+        });
+        assert!(shown);
+    }
+
+    #[test]
     fn a_refused_notice_is_offered_again_and_only_a_shown_one_is_complete() {
         let desktop = app();
         let now = connections::now_epoch_ms();
@@ -637,6 +661,7 @@ mod tests {
     fn idle_metadata_checks_keep_the_same_publication() {
         let desktop = app();
         let now = connections::now_epoch_ms();
+        tick(&desktop, now);
         tick(&desktop, now);
         let first = current(desktop.handle()).unwrap();
         for second in 1..=600 {
