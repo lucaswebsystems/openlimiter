@@ -489,7 +489,8 @@ describe("sync consent", () => {
     expect(await runCli(["sync"], { ...cli, hubTransport: transport })).toMatchObject({ exitCode: 0, stdout: sentence });
   });
 
-  it.each(["detection-policy.json", "connections.json", "autostart.json"])("waits for a desktop choice before refresh or renewal with %s", async (marker) => {
+  it.each(["detection-policy.json", "connections.json", "autostart.json", "provider-switches-extra.json",
+    "notifications-v2-extra.json", "request-policy-extra.json"])("waits for a desktop choice before refresh or renewal with %s", async (marker) => {
     const { directory, cli, sent } = await signedIn();
     await writeFile(path.join(directory, marker), "{}");
     await runCli(["refresh"], cli);
@@ -864,6 +865,19 @@ describe("sync consent", () => {
       { id: "saved", provider_id: "codex", codex_account_id: "local", pause_reason: "paused_by_user" }
     ] }));
     expect((await sync()).kind).toBe("nothing_to_sync");
+  });
+
+  it("honours both switch files and stops sync if the second cannot be read", async () => {
+    const { options, directory } = await desktopOn();
+    const extra = path.join(directory, "provider-switches-extra.json");
+    await writeFile(path.join(directory, "provider-switches.json"), '["claude"]');
+    await writeFile(extra, '["copilot"]');
+    const { transport, sent } = recordingTransport(() => accepted(1));
+    const sync = () => runSync({ ...options, transport, snapshots: [usageSnapshot(), usageSnapshot({ provider: "COPILOT", meter: "CHAT" })] });
+    expect((await sync()).kind).toBe("nothing_to_sync");
+    await writeFile(extra, "[");
+    expect((await sync()).kind).toBe("providers_unreadable");
+    expect(sent).toHaveLength(0);
   });
 
   it("filters switched off providers, hidden meters and removed connections from usage and spend", async () => {

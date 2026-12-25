@@ -1,7 +1,7 @@
 //! Activity spool consumer. Native notification handoff: `activity-transition`.
 use serde::Serialize;
 use std::sync::{
-    atomic::{AtomicBool, AtomicUsize, Ordering},
+    atomic::{AtomicBool, Ordering},
     Mutex,
 };
 use tauri::{plugin::TauriPlugin, Manager, Runtime};
@@ -33,8 +33,6 @@ struct ActivityState {
     targets: Mutex<std::collections::BTreeMap<String, contract::Process>>,
     refused: crate::notice::Refused<engine::NotificationSubmission>,
     running: AtomicBool,
-    skipped_files: AtomicUsize,
-    inspected_entries: AtomicUsize,
 }
 
 #[tauri::command]
@@ -77,28 +75,6 @@ pub struct ActivityDisplayRecord {
     pub outcome: Option<String>,
 }
 
-#[derive(Debug, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ActivitySnapshot {
-    pub sessions: Vec<ActivityDisplayRecord>,
-    pub skipped_files: usize,
-    pub inspected_entries_last_tick: usize,
-}
-
-#[tauri::command(async)]
-async fn activity_snapshot<R: Runtime>(app: tauri::AppHandle<R>) -> Result<ActivitySnapshot, String> {
-    tauri::async_runtime::spawn_blocking(move || {
-        let state = app.state::<ActivityState>();
-        Ok(ActivitySnapshot {
-            sessions: state.sessions.lock().map(|s| s.clone()).unwrap_or_default(),
-            skipped_files: state.skipped_files.load(Ordering::Relaxed),
-            inspected_entries_last_tick: state.inspected_entries.load(Ordering::Relaxed),
-        })
-    })
-    .await
-    .map_err(|e| e.to_string())?
-}
-
 #[tauri::command(async)]
 async fn activity_sessions<R: Runtime>(app: tauri::AppHandle<R>) -> Result<Vec<ActivityDisplayRecord>, String> {
     tauri::async_runtime::spawn_blocking(move || {
@@ -125,7 +101,6 @@ pub fn init<R: Runtime>() -> TauriPlugin<R> {
             _ => {}
         })
         .invoke_handler(tauri::generate_handler![
-            activity_snapshot,
             activity_sessions,
             activity_locate,
             activity_notification_preferences,

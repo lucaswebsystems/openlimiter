@@ -182,6 +182,10 @@ impl DetectedProviderId {
         serde_json::from_value(name.into()).ok()
     }
 
+    pub(crate) fn legacy(self) -> bool {
+        crate::cache_write::legacy(&provider_code(self))
+    }
+
     pub(crate) const fn slug(self) -> &'static str {
         match self {
             Self::Claude => "claude",
@@ -268,6 +272,7 @@ pub enum DetectedCollectionState {
 pub enum IdentityQuality {
     ProviderAccount,
     JwtSubject,
+    CredentialDigest,
     ProviderSingleton,
 }
 
@@ -2244,19 +2249,25 @@ fn claim_identity(claims: &Map<String, Value>) -> Option<(&str, IdentityQuality)
         .map(|value| (value, IdentityQuality::JwtSubject))
 }
 
-fn tool_identity(provider: DetectedProviderId, claims: Option<&Map<String, Value>>) -> (&str, IdentityQuality) {
-    // A public handle or a shared profile is not a person's account id.
-    if !matches!(provider, DetectedProviderId::Copilot | DetectedProviderId::Kiro) {
-        if let Some(claims) = claims {
-            if let Some(subject) = string_field(claims, &["sub"]) {
-                return (subject, IdentityQuality::JwtSubject);
-            }
-            if let Some(identity) = claim_identity(claims) {
-                return identity;
-            }
+fn tool_identity(login: &crate::tool_logins::ToolLogin, claims: Option<&Map<String, Value>>) -> (String, IdentityQuality) {
+    // A public handle or organization cannot identify a person.
+    if let Some(claims) = claims {
+        if let Some(subject) = string_field(claims, &["sub", "user_id", "userId"]) {
+            return (subject.to_owned(), IdentityQuality::JwtSubject);
+        }
+        if let Some(id) = string_field(claims, &["account_id", "accountId"]) {
+            return (id.to_owned(), IdentityQuality::ProviderAccount);
         }
     }
-    (PROVIDER_SINGLETON_MATERIAL, IdentityQuality::ProviderSingleton)
+    if let Some(profile) = &login.provider_account_id {
+        return (profile.clone(), IdentityQuality::ProviderAccount);
+    }
+    // A token that expires is replaced by the tool itself, often every hour, so
+    // its digest would make a new account each time and fill the account limit.
+    if login.expires_at_ms.is_some() {
+        return (PROVIDER_SINGLETON_MATERIAL.to_owned(), IdentityQuality::ProviderSingleton);
+    }
+    (token_digest(&login.token), IdentityQuality::CredentialDigest)
 }
 
 fn token_digest(token: &str) -> String {
@@ -2270,12 +2281,16 @@ pub(crate) fn resolved_credential_account_id(
     credential: &str,
 ) -> Option<String> {
     let claims = jwt_claims(credential);
-    let (material, _) = if crate::reader_registry::login_tool_name(&provider_code(provider)).is_some() {
-        tool_identity(provider, claims.as_ref())
-    } else {
-        claim_identity(claims.as_ref()?)?
-    };
-    Some(opaque_account_id(provider, material))
+    if crate::reader_registry::login_tool_name(&provider_code(provider)).is_some() {
+        let login = crate::tool_logins::ToolLogin {
+            token: Zeroizing::new(credential.to_owned()),
+            account: None,
+            expires_at_ms: None,
+            provider_account_id: None,
+        };
+        return Some(opaque_account_id(provider, &tool_identity(&login, claims.as_ref()).0));
+    }
+    Some(opaque_account_id(provider, claim_identity(claims.as_ref()?)?.0))
 }
 
 const PROVIDER_SINGLETON_MATERIAL: &str = "one-active-account-without-stable-identity";
@@ -2315,8 +2330,9 @@ fn parse_credential_file(provider: DetectedProviderId, path: &Path) -> Vec<Parse
             .map(|login| {
                 let claims = jwt_claims(&login.token);
                 let (identity_material, identity_quality) = match login.account.as_deref() {
-                    Some(id) if provider == DetectedProviderId::Commandcode => (id, IdentityQuality::ProviderAccount),
-                    _ => tool_identity(provider, claims.as_ref()),
+                    Some(id) if matches!(provider, DetectedProviderId::Commandcode | DetectedProviderId::Amp)
+                        && valid_identity(id) => (id.to_owned(), IdentityQuality::ProviderAccount),
+                    _ => tool_identity(&login, claims.as_ref()),
                 };
                 let token_expiry = claims.as_ref()
                     .and_then(|value| value.get("exp"))
@@ -2325,8 +2341,8 @@ fn parse_credential_file(provider: DetectedProviderId, path: &Path) -> Vec<Parse
                 ParsedCredential {
                     token: login.token,
                     provider_account_id: login.provider_account_id,
-                    identity_material: identity_material.to_string(),
-                    label_hint: login.account,
+                    identity_material,
+                    label_hint: login.account.filter(|_| provider != DetectedProviderId::Amp),
                     expires_at_ms,
                     identity_quality,
                 }

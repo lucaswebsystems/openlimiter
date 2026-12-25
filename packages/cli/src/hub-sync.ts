@@ -49,13 +49,15 @@ export const OPENROUTER_BASELINE_FILE_NAME = "openlimiter-openrouter-baseline.js
 const SYNC_ATTEMPT_FILE_NAME = "openlimiter-sync-attempt.json";
 const SYNC_CONSENT_FILE_NAME = "sync-consent.json";
 const DESKTOP_SCAN_FILE_NAME = "detection-policy.json";
+const SWITCH_FILES = ["provider-switches.json", "provider-switches-extra.json"];
 
 async function syncChoice(directory: string): Promise<{ enabled: boolean; resetDesktop: boolean } | null | undefined> {
   const value = await readPolicyFile(directory, SYNC_CONSENT_FILE_NAME, 1024);
   if (value === undefined) {
     // Only the desktop writes these files. Its choice may still be in the
     // keyring, including on installations that predate the saved scan.
-    for (const marker of [DESKTOP_SCAN_FILE_NAME, "connections.json", "autostart.json", "notifications-v2.json", "provider-switches.json"]) {
+    for (const marker of [DESKTOP_SCAN_FILE_NAME, "connections.json", "autostart.json", "notifications-v2.json",
+      "notifications-v2-extra.json", "request-policy-extra.json", ...SWITCH_FILES]) {
       try {
         await lstat(path.join(directory, marker));
         return undefined;
@@ -731,9 +733,10 @@ export type SyncResult =
   | { readonly kind: "unavailable" };
 
 export async function disabledProviders(directory: string): Promise<Set<string> | null> {
-  const disabled = await readPolicyFile(directory, "provider-switches.json");
   const result = new Set<string>();
-  if (disabled !== undefined) {
+  for (const file of SWITCH_FILES) {
+    const disabled = await readPolicyFile(directory, file);
+    if (disabled === undefined) continue;
     if (!Array.isArray(disabled)) return null;
     for (const id of disabled) {
       if (typeof id !== "string" || !/^[a-z0-9_]+$/u.test(id)) return null;

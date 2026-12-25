@@ -211,41 +211,6 @@ fn rail_set_visible<R: Runtime>(app: tauri::AppHandle<R>, visible: bool) -> Resu
     set_visible(&app, visible)
 }
 
-#[tauri::command]
-fn rail_set_keep_open(state: tauri::State<'_, RailState>, keep_open: bool) -> Result<(), String> {
-    if keep_open {
-        return Err("The edge panel closes when the pointer leaves".into());
-    }
-    let mut inner = state.inner.lock().map_err(|_| "Rail state unavailable")?;
-    let mut next = inner.preferences.clone();
-    next.keep_open = keep_open;
-    inner.persist(next)
-}
-
-#[tauri::command]
-fn rail_move_offset(
-    _state: tauri::State<'_, RailState>,
-    offset: f64,
-    monitor_id: Option<String>,
-) -> Result<(), String> {
-    let _ = (offset, monitor_id);
-    Err("The edge tab is fixed to the primary display".into())
-}
-
-#[tauri::command]
-fn rail_card_open(state: tauri::State<'_, RailState>, anchor: f64) -> Result<(), String> {
-    if !anchor.is_finite() || !(0.0..=placement::LENGTH).contains(&anchor) {
-        return Err("invalid Rail card anchor".into());
-    }
-    let mut inner = state.inner.lock().map_err(|_| "Rail state unavailable")?;
-    if !inner.preferences.visible || inner.behavior.suppressed {
-        return Err("Rail is hidden".into());
-    }
-    inner.behavior.card_anchor = Some(anchor);
-    inner.behavior.unfolded = true;
-    Ok(())
-}
-
 /// The panel reports its natural content height after it draws. Placement
 /// clamps and applies it on the next tick; nothing here touches a window.
 #[tauri::command]
@@ -382,9 +347,12 @@ pub fn init<R: Runtime>() -> TauriPlugin<R> {
                 });
             }
             tauri::RunEvent::Exit => {
-                app.state::<RailState>()
-                    .running
-                    .store(false, Ordering::Relaxed);
+                let state = app.state::<RailState>();
+                state.running.store(false, Ordering::Relaxed);
+                // Release a worker waiting with the tab switched off.
+                if let Ok(mut waker) = state.waker.lock() {
+                    waker.take();
+                };
             }
             #[cfg(target_os = "linux")]
             tauri::RunEvent::WindowEvent {
@@ -440,9 +408,6 @@ pub fn init<R: Runtime>() -> TauriPlugin<R> {
         .invoke_handler(tauri::generate_handler![
             rail_snapshot,
             rail_set_visible,
-            rail_set_keep_open,
-            rail_move_offset,
-            rail_card_open,
             rail_card_height,
             rail_card_hold,
             rail_card_close

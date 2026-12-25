@@ -466,11 +466,7 @@ mod tests {
 
     use crate::cache_write::PROVIDER_CACHE_FILE_NAME;
     use crate::native_snapshot::epoch_ms_from_rfc3339;
-    use crate::net::{
-        AMP_BALANCE_URL, ProviderEndpoint,
-        COPILOT_USER_URL, CRUSH_CREDITS_URL, HERMES_ACCOUNT_URL,
-        KIRO_USAGE_LIMITS_URL,
-    };
+    use crate::net::ProviderEndpoint;
     use crate::reader_registry::AuthApplication;
     use crate::test_support::{RecordingTransport, TempDir};
     use zeroize::Zeroizing;
@@ -486,12 +482,12 @@ mod tests {
 
     fn url(provider: LoginProvider) -> &'static str {
         match provider {
-            LoginProvider::Hermes => HERMES_ACCOUNT_URL,
+            LoginProvider::Hermes => "https://portal.nousresearch.com/api/oauth/account",
             LoginProvider::Commandcode => "https://api.commandcode.ai/v1/billing/credits",
-            LoginProvider::Copilot => COPILOT_USER_URL,
-            LoginProvider::Amp => AMP_BALANCE_URL,
-            LoginProvider::Kiro => KIRO_USAGE_LIMITS_URL,
-            LoginProvider::Crush => CRUSH_CREDITS_URL,
+            LoginProvider::Copilot => "https://api.github.com/copilot_internal/user",
+            LoginProvider::Amp => "https://ampcode.com/api/internal?userDisplayBalanceInfo",
+            LoginProvider::Kiro => "https://codewhisperer.us-east-1.amazonaws.com/",
+            LoginProvider::Crush => "https://hyper.charm.land/v1/credits",
         }
     }
 
@@ -727,8 +723,9 @@ mod tests {
         assert!(!cache.contains("CANARY"));
         assert!(!cache.contains("never-sent"));
         assert!(!cache.contains("123456789012"), "the Kiro profile reached the cache");
-        let policy_file = fs::read_to_string(dir.path().join(crate::request_policy::REQUEST_POLICY_FILE_NAME)).unwrap();
-        assert!(!policy_file.contains("CANARY"));
+        for file in [crate::request_policy::REQUEST_POLICY_FILE_NAME, "request-policy-extra.json"] {
+            assert!(!fs::read_to_string(dir.path().join(file)).unwrap().contains("CANARY"));
+        }
     }
 
     #[tokio::test]
@@ -1041,8 +1038,39 @@ mod tests {
         sent
     }
 
+    #[test]
+    fn an_opaque_token_that_renews_itself_keeps_its_account() {
+        for provider in [LoginProvider::Hermes, LoginProvider::Kiro, LoginProvider::Crush] {
+            let dir = TempDir::new();
+            let scan = |secret: &str, expires: &str| {
+                write_login(provider, dir.path(), secret, expires);
+                DetectionStore::for_test_home(dir.path(), now())
+            };
+            let detected = login_route(provider).detected;
+            let first = scan("opaque-one", "2099-01-01T00:00:00Z").account_ids(detected);
+            assert_eq!(first.len(), 1, "{provider:?}");
+            assert_eq!(scan("opaque-two", "2099-01-01T01:00:00Z").account_ids(detected), first, "{provider:?}");
+            // The tool is closed and its token ran out: the last reading stays, it only ages.
+            assert_eq!(scan("opaque-two", "2020-01-01T00:00:00Z").display_account_ids(detected), first, "{provider:?}");
+        }
+    }
+
+    #[test]
+    fn named_amp_accounts_with_opaque_keys_are_distinct() {
+        let dir = TempDir::new();
+        let path = login_file(LoginProvider::Amp, dir.path());
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let scan = |name: &str, key: &str| {
+            fs::write(&path, format!(r#"{{"apiKey@https://ampcode.com/#cli-account={name}":"{key}"}}"#)).unwrap();
+            DetectionStore::for_test_home(dir.path(), now()).account_ids(DetectedProviderId::Amp).pop().unwrap()
+        };
+        let first = scan("first", "opaque1");
+        assert_eq!(first, scan("first", "renewed"));
+        assert_ne!(first, scan("second", "opaque2"));
+    }
+
     #[tokio::test]
-    async fn an_amp_key_without_a_subject_is_the_one_amp_account_and_is_read_again() {
+    async fn an_unnamed_amp_key_change_cannot_reuse_an_earlier_reading() {
         let dir = TempDir::new();
         let path = login_file(LoginProvider::Amp, dir.path());
         fs::create_dir_all(path.parent().unwrap()).unwrap();
@@ -1052,15 +1080,24 @@ mod tests {
         let transport = RecordingTransport::replying(200, reply(LoginProvider::Amp).as_bytes().to_vec(), None);
         let outcome = collect_account_guarded(LoginProvider::Amp, &detection, &RequestPolicy::at(Some(dir.path().into())), &transport, writer(&dir), account.clone(), now()).await.0;
         assert!(matches!(outcome, LoginOutcome::CacheCommitted { .. }), "{outcome:?}");
-        /* A key with no subject is the machine's one Amp account: a new key is
-        read again for that account, and a rescan names the same account. */
         fs::write(&path, r#"{"apiKey@https://ampcode.com/":"sgamp-two"}"#).unwrap();
         let outcome =
             collect_account_guarded(LoginProvider::Amp, &detection, &RequestPolicy::at(Some(dir.path().into())), &transport, writer(&dir), account.clone(), now() + 361_000).await.0;
+        assert!(matches!(outcome, LoginOutcome::ReopenCli { .. }), "{outcome:?}");
+        assert_eq!(transport.recorded_secrets(), vec!["sgamp-one"]);
+        let rescanned = DetectionStore::for_test_home(dir.path(), now());
+        let next = rescanned.account_ids(DetectedProviderId::Amp).pop().unwrap();
+        assert_ne!(next, account);
+        use tauri::Manager;
+        let app = tauri::test::mock_builder().manage(rescanned)
+            .build(tauri::generate_context!(test = true)).unwrap();
+        let cache = fs::read_to_string(dir.path().join(PROVIDER_CACHE_FILE_NAME)).unwrap();
+        assert!(cache.contains(&account));
+        assert!(crate::data_rules::for_app(app.handle(), Some(&cache), now() as i64).unwrap().snapshots.is_empty());
+        let outcome = collect_account_guarded(LoginProvider::Amp, &app.state::<DetectionStore>(),
+            &RequestPolicy::at(Some(dir.path().into())), &transport, writer(&dir), next, now() + 361_000).await.0;
         assert!(matches!(outcome, LoginOutcome::CacheCommitted { .. }), "{outcome:?}");
         assert_eq!(transport.recorded_secrets(), vec!["sgamp-one", "sgamp-two"]);
-        let rescanned = DetectionStore::for_test_home(dir.path(), now());
-        assert_eq!(rescanned.account_ids(DetectedProviderId::Amp), vec![account]);
     }
 
     #[tokio::test]
@@ -1078,22 +1115,23 @@ mod tests {
             let outcome = collect_account_guarded(provider, &detection, &RequestPolicy::at(Some(dir.path().into())), &transport, writer(&dir), person_a.clone(), now()).await.0;
             assert!(matches!(outcome, LoginOutcome::CacheCommitted { .. }), "{provider:?}: {outcome:?}");
 
-            /* The tool renewed its token: the next pass reads the file again
-            and sends the renewed token for the same account. */
+            // Copilot's token never expires, so a new one is a new sign in.
             let rotated = sign_in(provider, dir.path(), "person-a", "secret-two");
+            let (detection, person_a) = if provider == LoginProvider::Copilot {
+                assert!(detection.read_credential(detected, &person_a).is_err());
+                let fresh = DetectionStore::for_test_home(dir.path(), now());
+                let id = fresh.account_ids(detected).pop().unwrap();
+                assert_ne!(id, person_a);
+                (fresh, id)
+            } else {
+                (detection, person_a)
+            };
             let outcome =
                 collect_account_guarded(provider, &detection, &RequestPolicy::at(Some(dir.path().into())), &transport, writer(&dir), person_a.clone(), now() + 361_000).await.0;
             assert!(matches!(outcome, LoginOutcome::CacheCommitted { .. }), "{provider:?}: {outcome:?}");
             let sent = vec![first, rotated];
             assert_eq!(transport.recorded_secrets(), sent, "{provider:?}");
 
-            if matches!(provider, LoginProvider::Copilot | LoginProvider::Kiro) {
-                assert_eq!(person_a, crate::provider_detection::provider_singleton_account_id(detected));
-                sign_in(provider, dir.path(), "person-b", "secret-three");
-                let rescanned = DetectionStore::for_test_home(dir.path(), now());
-                assert_eq!(rescanned.account_ids(detected), vec![person_a]);
-                continue;
-            }
             /* Another person signed in. Before a rescan the old account's
             reference no longer names the saved login, so nothing is sent under
             the old account; after it the new person is a new account. */
@@ -1158,8 +1196,10 @@ mod tests {
             );
             assert!(abort);
 
-            /* A renewed token for the refused account waits out the day. */
-            sign_in(provider, dir.path(), "person-a", "secret-two");
+            // A renewal is the same account only with a stable id.
+            if provider != LoginProvider::Copilot {
+                sign_in(provider, dir.path(), "person-a", "secret-two");
+            }
             let (outcome, _) = guarded(&detection, person_a, now() + 3_600_000, &refusing).await;
             assert!(matches!(outcome, LoginOutcome::Cached { .. }), "{provider:?}: {outcome:?}");
 
@@ -1168,13 +1208,8 @@ mod tests {
             let rescanned = DetectionStore::for_test_home(dir.path(), now());
             let person_b = rescanned.account_ids(detected).pop().unwrap();
             let (outcome, _) = guarded(&rescanned, person_b.clone(), now() + 7_200_000, &refusing).await;
-            if matches!(provider, LoginProvider::Copilot | LoginProvider::Kiro) {
-                assert!(matches!(outcome, LoginOutcome::Cached { .. }), "{provider:?}: {outcome:?}");
-                assert_eq!(refusing.recorded_urls().len(), 1);
-            } else {
-                assert!(matches!(outcome, LoginOutcome::Fallback { reason: LoginFailure::ProviderBlocked, .. }), "{provider:?}: {outcome:?}");
-                assert_eq!(refusing.recorded_urls().len(), 2);
-            }
+            assert!(matches!(outcome, LoginOutcome::Fallback { reason: LoginFailure::ProviderBlocked, .. }), "{provider:?}: {outcome:?}");
+            assert_eq!(refusing.recorded_urls().len(), 2);
 
             /* The day over, the provider is read again. */
             let answering = RecordingTransport::replying(200, reply(provider).as_bytes().to_vec(), None);
@@ -1256,7 +1291,9 @@ mod tests {
             .and_then(|entry| entry.accounts.first())
             .expect("account row");
         assert_eq!(shown.label, "GitHub user o***");
-        assert_eq!(shown.account_id, crate::provider_detection::provider_singleton_account_id(DetectedProviderId::Copilot));
+        assert_ne!(shown.account_id, crate::provider_detection::provider_singleton_account_id(DetectedProviderId::Copilot));
+        assert_eq!(Some(shown.account_id.clone()),
+            crate::provider_detection::resolved_credential_account_id(DetectedProviderId::Copilot, "gho_synthetic"));
         let text = serde_json::to_string(&report).unwrap();
         assert!(!text.contains("octo"), "the GitHub user reached the report unmasked");
         assert!(!text.contains("gho_synthetic"));

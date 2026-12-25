@@ -7,7 +7,7 @@ import { adoptDetectedProviders, readRemovedProviders, unconfigureProvider } fro
  * adapter adapts to them, not the reverse:
  *
  *   connect_provider, replace_connection_secret, test_provider,
- *   refresh_provider, disconnect_provider and update_connection take ONE
+ *   refresh_provider and disconnect_provider take ONE
  *   argument named `input`, so the payload is { input: {...} } with
  *   snake_case fields inside;
  *
@@ -24,13 +24,7 @@ import { adoptDetectedProviders, readRemovedProviders, unconfigureProvider } fro
  *   tested, cache_committed, or failed. Parsing, cache mutation and backoff
  *   have already happened in Rust when that result arrives;
  *
- *   UpdateConnectionInput is { connection_id, account_alias? }. There is no
- *   status input: connection state is written by Rust from what a read
- *   achieved, never by this window;
- *
- *   list_connections, detect_local_tools, list_detected_providers and
- *   collector_status take no
- *   arguments;
+ *   list_connections, detect_local_tools and list_detected_providers take no arguments.
  *
  *   a failing command REJECTS with a string or { kind }, out of a closed set of
  *   kinds, and this module is the one place those codes become sentences;

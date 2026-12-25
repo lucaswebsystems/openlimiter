@@ -96,6 +96,10 @@ fn row_freshness(row: &Snapshot, observed: i64, now: i64) -> (u64, i64, &'static
     )
 }
 
+pub(crate) fn percentage(row: &Snapshot) -> bool {
+    row.availability.is_none() && row.unit == "PERCENT" && row.value.is_finite()
+}
+
 pub(crate) fn reason(row: &Snapshot, now: i64) -> Option<&str> {
     if let Some(reason) = row.availability.as_deref() {
         return Some(reason);

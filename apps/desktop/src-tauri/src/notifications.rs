@@ -10,6 +10,7 @@ use tauri::State;
 use crate::{data_rules, native_snapshot::Snapshot, native_time::epoch_ms_from_rfc3339};
 
 const NOTIFICATIONS_FILE_NAME: &str = "notifications-v2.json";
+const EXTRA_HISTORY: &str = "notifications-v2-extra.json";
 const DOCUMENT_VERSION: u8 = 2;
 // Persisted local channel name. Keep it stable so existing dedupe keys survive upgrades.
 // These events never enter the remote push or email delivery path.
@@ -18,6 +19,7 @@ const THRESHOLDS: [u32; 3] = [60, 80, 90];
 const MAX_EVENTS: usize = 40;
 const MAX_RECORDS: usize = 512;
 const MAX_SAMPLES: usize = 256;
+const MAX_METERS: usize = MAX_SAMPLES * 4;
 const LOW_RESET_PERCENT: f64 = 10.0;
 const RESET_DROP_PERCENT: f64 = 40.0;
 const RESET_HIGH_PERCENT: f64 = 60.0;
@@ -226,12 +228,33 @@ impl NotificationState {
     #[cfg_attr(not(test), allow(dead_code))]
     fn at(directory: Option<PathBuf>) -> Self {
         let file = directory.map(|value| value.join(NOTIFICATIONS_FILE_NAME));
-        let document = match &file {
-            Some(path) if path.exists() => crate::fsx::bounded_read(path)
-                .and_then(|text| serde_json::from_str::<NotificationDocument>(&text).ok())
-                .filter(valid_document),
-            _ => Some(NotificationDocument::default()),
-        };
+        let document = file.as_ref().map_or_else(|| Some(NotificationDocument::default()), |path| {
+            let mut main = NotificationDocument::default();
+            for (file, extra) in [(path.clone(), false), (path.with_file_name(EXTRA_HISTORY), true)] {
+                let text = match crate::fsx::bounded_read_result(&file, crate::fsx::MAX_STATE_FILE_BYTES) {
+                    Err(crate::fsx::ReadFailure::Missing) => continue,
+                    result => result.ok()?,
+                };
+                if !extra {
+                    main = serde_json::from_str(&text).ok().filter(valid_document)?;
+                    continue;
+                }
+                // Only the first file owns the settings, including edits made by 2.1.14.
+                let mut value = serde_json::from_str::<crate::strict_json::StrictValue>(&text).ok()?.0;
+                let fields = value.as_object_mut()?;
+                if fields.contains_key("settings") { return None; }
+                fields.insert("settings".into(), serde_json::to_value(&main.settings).ok()?);
+                let other = serde_json::from_value(value).ok().filter(valid_document)?;
+                main.meters.extend(other.meters);
+                main.records.extend(other.records);
+                main.records.sort_by_key(|record| record.observed_at);
+                main.records.drain(..main.records.len().saturating_sub(MAX_RECORDS));
+                main.events.extend(other.events);
+                main.events.make_contiguous().sort_by_key(|event| std::cmp::Reverse(event.created_at));
+                main.events.truncate(MAX_EVENTS);
+            }
+            Some(main)
+        });
         Self {
             file,
             document: Mutex::new(document),
@@ -248,8 +271,23 @@ impl NotificationState {
         let path = self.file.as_ref().ok_or_else(storage_error)?;
         let parent = path.parent().ok_or_else(storage_error)?;
         crate::fsx::ensure_private_dir(parent).map_err(|_| storage_error())?;
-        let encoded = serde_json::to_string(document).map_err(|_| storage_error())?;
-        crate::fsx::atomic_write(path, &encoded).map_err(|_| storage_error())
+        for (file, legacy) in [(path.with_file_name(EXTRA_HISTORY), false), (path.clone(), true)] {
+            let belongs = |provider: &str| crate::cache_write::legacy(provider) == legacy;
+            let mut part = document.clone();
+            part.meters.retain(|_, state| belongs(&state.provider));
+            part.records.retain(|record| belongs(&record.provider));
+            part.events.retain(|event| belongs(&event.provider));
+            let mut value = serde_json::to_value(part).map_err(|_| storage_error())?;
+            if !legacy {
+                value.as_object_mut().ok_or_else(storage_error)?.remove("settings");
+            }
+            let encoded = value.to_string();
+            if encoded.len() as u64 > crate::fsx::MAX_STATE_FILE_BYTES {
+                return Err(storage_error());
+            }
+            crate::fsx::atomic_write(&file, &encoded).map_err(|_| storage_error())?;
+        }
+        Ok(())
     }
 }
 
@@ -259,7 +297,7 @@ fn storage_error() -> String {
 
 fn valid_document(document: &NotificationDocument) -> bool {
     document.version == DOCUMENT_VERSION
-        && document.meters.len() <= MAX_SAMPLES * 4
+        && document.meters.len() <= MAX_METERS
         && document.records.len() <= MAX_RECORDS
         && document.events.len() <= MAX_EVENTS
         && valid_settings(&document.settings)
@@ -318,8 +356,7 @@ fn checked_sample(sample: &NotificationSample) -> Result<i64, &'static str> {
 pub(crate) fn alert_samples(rows: &[Snapshot], now: u64) -> Vec<NotificationSample> {
     rows.iter()
         .filter(|row| {
-            row.unit == "PERCENT"
-                && row.value.is_finite()
+            data_rules::percentage(row)
                 && epoch_ms_from_rfc3339(&row.observed_at).is_some_and(|at| at <= now)
                 && epoch_ms_from_rfc3339(&row.expires_at).is_some_and(|at| now < at)
                 && !data_rules::reset_passed(row, now as i64)
@@ -612,6 +649,7 @@ fn evaluate_document(
     let mut created = Vec::new();
     let mut popups = Vec::new();
     let mut skipped = Vec::new();
+    let mut current = std::collections::BTreeSet::new();
     for sample in samples {
         let observed_at = match checked_sample(&sample) {
             Ok(observed_at) => observed_at,
@@ -621,6 +659,7 @@ fn evaluate_document(
             }
         };
         let key = identity(&sample);
+        current.insert(key.clone());
         let Some(mut previous) = document.meters.remove(&key) else {
             document.meters.insert(
                 key,
@@ -761,6 +800,37 @@ fn evaluate_document(
         previous.last_value = sample.value;
         document.meters.insert(key, previous);
     }
+    // Even a repeated observation protects its meter. Long window names can
+    // reach the file size bound before the meter count reaches its limit.
+    let mut bytes = serde_json::to_vec(&document).map_err(|_| storage_error())?.len();
+    // A queued popup can still become suppressed in both lists after this save.
+    let queued = document.records.iter().filter(|r| r.status == "queued").count()
+        + document.events.iter().filter(|e| e.status == "queued").count();
+    let limit = crate::fsx::MAX_STATE_FILE_BYTES as usize - 4 * queued;
+    if document.meters.len() > MAX_METERS || bytes > limit {
+        let mut inactive: Vec<_> = document.meters.iter()
+            .filter(|(key, _)| !current.contains(*key))
+            .map(|(key, state)| (state.last_observed_at, key.clone()))
+            .collect();
+        inactive.sort_unstable();
+        for (_, key) in inactive {
+            if document.meters.len() <= MAX_METERS && bytes <= limit {
+                break;
+            }
+            if let Some(state) = document.meters.remove(&key) {
+                // The pair's brackets replace the object's colon and comma.
+                bytes -= serde_json::to_vec(&(key, state)).map_err(|_| storage_error())?.len() - 1;
+            }
+        }
+        // A full batch of crossings can fill the file even with only live meters.
+        let mut remove = 0;
+        for record in &document.records {
+            if bytes <= limit { break; }
+            bytes -= serde_json::to_vec(record).map_err(|_| storage_error())?.len() + 1;
+            remove += 1;
+        }
+        document.records.drain(..remove);
+    }
     Ok(Evaluation {
         #[cfg(test)]
         created,
@@ -840,18 +910,9 @@ fn deliver(
     Ok(true)
 }
 
-#[tauri::command]
-pub fn notification_events(state: State<'_, NotificationState>) -> Vec<NotificationEvent> {
-    state
-        .document
-        .lock()
-        .ok()
-        .and_then(|document| {
-            document
-                .as_ref()
-                .map(|value| value.events.iter().cloned().collect())
-        })
-        .unwrap_or_default()
+#[cfg(test)]
+pub(crate) fn events_for_test(state: State<'_, NotificationState>) -> Vec<NotificationEvent> {
+    state.document.lock().unwrap().as_ref().unwrap().events.iter().cloned().collect()
 }
 
 #[tauri::command]
@@ -948,6 +1009,84 @@ mod tests {
             provider: provider.to_string(),
             ..sample(value, observed_at)
         }
+    }
+
+    #[test]
+    fn released_alerts_can_change_settings_without_losing_new_history() {
+        let dir = TempDir::new();
+        let state = || NotificationState::at(Some(dir.path().into()));
+        let path = dir.path().join(NOTIFICATIONS_FILE_NAME);
+        let batch = |value, at| vec![sample(value, at), reading("AMP", value, at)];
+        evaluate(&state(), batch(50.0, "2026-09-01T10:00:00Z"), 0, |_, _| true).unwrap();
+        evaluate(&state(), batch(65.0, "2026-09-01T10:01:00Z"), 60, |_, _| true).unwrap();
+        let codes = ["CLAUDE", "OPENROUTER", "CODEX", "ANTIGRAVITY", "GEMINI_CLI",
+            "OPENCODE", "GROK", "KIMI", "CURSOR", "MANUAL"];
+        let mut old = crate::fsx::bounded_read(&path)
+            .and_then(|text| serde_json::from_str::<NotificationDocument>(&text).ok())
+            .filter(valid_document)
+            .filter(|doc| doc.meters.values().all(|m| codes.contains(&m.provider.as_str())))
+            .expect("2.1.14 rejected notification history");
+        assert_eq!((old.meters.len(), old.records.len(), old.events.len()), (1, 1, 1));
+        assert_eq!(old.records[0].provider, "CODEX");
+        assert_eq!(old.events[0].provider, "CODEX");
+        let extra: serde_json::Value = serde_json::from_str(
+            &crate::fsx::bounded_read(&dir.path().join(EXTRA_HISTORY)).unwrap()).unwrap();
+        assert!(extra.get("settings").is_none());
+        old.settings.enabled = false;
+        std::fs::write(path, serde_json::to_string(&old).unwrap()).unwrap();
+        let merged = state().document.into_inner().unwrap().unwrap();
+        assert!(!merged.settings.enabled);
+        assert_eq!((merged.meters.len(), merged.records.len(), merged.events.len()), (2, 2, 2));
+        std::fs::write(dir.path().join(EXTRA_HISTORY), "{").unwrap();
+        assert!(state().document.into_inner().unwrap().is_none());
+    }
+
+    #[test]
+    fn long_meter_names_fit_the_file_even_before_the_count_limit() {
+        let dir = TempDir::new();
+        let state = NotificationState::at(Some(dir.path().into()));
+        let meter = |index| NotificationSample {
+            account_id: format!("user-{index}"),
+            window_name: "\u{1f4ca}".repeat(96),
+            window_id: "\u{1f4ca}".repeat(128),
+            ..sample(10.0, &rfc(1_788_278_400 + index as i64))
+        };
+        for i in 0..3 {
+            evaluate(&state, (i * MAX_SAMPLES..(i + 1) * MAX_SAMPLES).map(meter).collect(), 0, |_, _| true).unwrap();
+        }
+        let saved = NotificationState::at(Some(dir.path().into())).document.into_inner().unwrap().unwrap();
+        assert!(!saved.meters.contains_key(&identity(&meter(0))));
+        assert!(saved.meters.contains_key(&identity(&meter(2 * MAX_SAMPLES))));
+
+        // Even a full batch of crossings must leave room for every live meter.
+        let mut doc = NotificationDocument::default();
+        let batch: Vec<_> = (0..MAX_SAMPLES).map(meter).collect();
+        evaluate_document(&mut doc, batch.clone(), 0).unwrap();
+        let crossed = batch.into_iter().map(|row| NotificationSample {
+            value: 95.0, observed_at: rfc(1_788_280_000), ..row
+        }).collect();
+        evaluate_document(&mut doc, crossed, 1).unwrap();
+        state.persist(&doc).expect("record history displaced current meters");
+        assert_eq!(doc.meters.len(), MAX_SAMPLES);
+    }
+
+    #[test]
+    fn alert_history_evicts_the_oldest_inactive_meter_before_restart() {
+        let dir = TempDir::new();
+        let state = NotificationState::at(Some(dir.path().into()));
+        let meter = |index| NotificationSample {
+            account_id: format!("user-{index}"),
+            ..sample(10.0, &rfc(1_788_278_400 + index as i64))
+        };
+        for i in 0..4 {
+            evaluate(&state, (i * MAX_SAMPLES..(i + 1) * MAX_SAMPLES).map(meter).collect(), 0, |_, _| true).unwrap();
+        }
+        evaluate(&state, vec![meter(0), meter(4 * MAX_SAMPLES)], 0, |_, _| true).unwrap();
+        let saved = NotificationState::at(Some(dir.path().into())).document.into_inner().unwrap()
+            .expect("history exceeded the reader limit");
+        assert_eq!(saved.meters.len(), 4 * MAX_SAMPLES);
+        assert!(saved.meters.contains_key(&identity(&meter(0))));
+        assert!(!saved.meters.contains_key(&identity(&meter(1))));
     }
 
     /* 2.1.8: a Cursor reading failed validation and took the whole batch

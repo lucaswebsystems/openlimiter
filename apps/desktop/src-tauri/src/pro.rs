@@ -2450,20 +2450,6 @@ async fn sync_agent_context(store: &dyn SecretStore) -> Result<bool, ProFailure>
 }
 
 #[tauri::command]
-pub async fn pro_sync_agent_context(store: State<'_, KeyringStore>) -> Result<bool, ProFailure> {
-    sync_agent_context(store.inner()).await
-}
-
-#[tauri::command]
-pub async fn pro_sync_hosted(app: tauri::AppHandle, store: State<'_, KeyringStore>) -> Result<bool, ProFailure> {
-    let uploaded = crate::account::sync_snapshot(&app, store.inner())
-        .await
-        .map_err(|_| ProFailure::Network)?;
-    let context = sync_agent_context(store.inner()).await.unwrap_or(false);
-    Ok(uploaded || context)
-}
-
-#[tauri::command]
 pub fn pro_disconnect(store: State<'_, KeyringStore>) -> Result<(), ProFailure> {
     clear_local_authorization(store.inner())
 }

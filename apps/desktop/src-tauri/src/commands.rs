@@ -10,7 +10,7 @@ use crate::codex_app_server::{read_rate_limits_for_home, AppServerFailure};
 use crate::claude_connect::{self, ClaudeConnectInput, ClaudePreflightVerdict};
 use crate::claude_detect::{self, LocalToolDetection};
 use crate::connections::{
-    now_epoch_ms, valid_alias, validate_record, ConnectionRecord, ConnectionsStore, StoreError,
+    now_epoch_ms, validate_record, ConnectionRecord, ConnectionsStore, StoreError,
     MAX_ATTEMPT_GENERATION, MAX_CONSECUTIVE_FAILURES, MAX_ID_CHARS,
 };
 use crate::credentials::{
@@ -348,20 +348,6 @@ pub struct ProbeInput {
 #[serde(deny_unknown_fields)]
 pub struct DisconnectInput {
     pub connection_id: String,
-}
-
-/// What `update_connection` accepts: the account alias, and only that.
-///
-/// The status input is gone, and a payload still carrying one is refused rather
-/// than ignored. A connection's state is a consequence of what a read achieved,
-/// which Rust observes and stamps, so a window that could write it could claim
-/// a connection was working while nothing had been read.
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct UpdateConnectionInput {
-    pub connection_id: String,
-    #[serde(default)]
-    pub account_alias: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -1622,26 +1608,6 @@ pub(crate) fn set_connection_paused_core(
     Ok(record)
 }
 
-pub(crate) fn update_core(
-    connections: &ConnectionsStore,
-    input: UpdateConnectionInput,
-) -> Result<ConnectionRecord, CommandFailure> {
-    /* Caps and vocabulary first, before the store is even opened: see the
-    boundary note at `capped_connection_id`. */
-    capped_connection_id(&input.connection_id)?;
-    if let Some(account_alias) = &input.account_alias {
-        if !valid_alias(account_alias) {
-            return Err(CommandFailure::InvalidInput);
-        }
-    }
-    let updated = connections.update(&input.connection_id, |it| {
-        if let Some(account_alias) = input.account_alias {
-            it.account_alias = account_alias;
-        }
-    })?;
-    Ok(updated)
-}
-
 #[tauri::command]
 pub async fn connect_provider(
     connections: State<'_, ConnectionsStore>,
@@ -1783,13 +1749,6 @@ pub async fn refresh_home(
 }
 
 #[tauri::command]
-pub fn collector_status(
-    runtime: State<'_, crate::collector_runtime::CollectorRuntime>,
-) -> crate::collector_runtime::CollectorStatus {
-    runtime.status()
-}
-
-#[tauri::command]
 pub async fn disconnect_provider(
     connections: State<'_, ConnectionsStore>,
     secrets: State<'_, KeyringStore>,
@@ -1814,14 +1773,6 @@ pub async fn complete_attempt(
     input: CompleteAttemptInput,
 ) -> Result<ConnectionRecord, CommandFailure> {
     complete_attempt_core(&connections, input)
-}
-
-#[tauri::command]
-pub async fn update_connection(
-    connections: State<'_, ConnectionsStore>,
-    input: UpdateConnectionInput,
-) -> Result<ConnectionRecord, CommandFailure> {
-    update_core(&connections, input)
 }
 
 #[tauri::command]
@@ -3074,15 +3025,12 @@ mod tests {
                 "the probe input must not name {forbidden}"
             );
         }
-        let update_declaration = source
-            .split("pub struct UpdateConnectionInput {")
+        let pause_declaration = source
+            .split("pub struct PauseConnectionInput {")
             .nth(1)
             .and_then(|rest| rest.split('}').next())
-            .expect("the update input is declared");
-        assert!(
-            !update_declaration.contains("status"),
-            "the update input must not carry a status"
-        );
+            .expect("the pause input is declared");
+        assert!(!pause_declaration.contains("status"), "a pause must not set status");
     }
 
     #[test]
@@ -4309,14 +4257,8 @@ mod tests {
         let dir = TempDir::new();
         let (connections, secrets) = stores(&dir);
         let record = connect_core(&connections, &secrets, connect_input()).expect("connect");
-        let updated = update_core(
-            &connections,
-            UpdateConnectionInput {
-                connection_id: record.id.clone(),
-                account_alias: Some("work".to_string()),
-            },
-        )
-        .expect("update");
+        let updated = connections.update(&record.id, |it| it.account_alias = "work".to_string())
+            .expect("update");
         assert_eq!(updated.account_alias, "work");
         /* The status is untouched, because no caller can write it. */
         assert_eq!(updated.status, record.status);
@@ -4551,19 +4493,11 @@ mod tests {
     }
 
     #[test]
-    fn an_update_payload_that_states_a_status_is_refused() {
-        assert!(
-            serde_json::from_str::<UpdateConnectionInput>(
-                r#"{"connection_id":"abc-123","status":"CONNECTED"}"#
-            )
-            .is_err(),
-            "a caller supplied status was accepted"
-        );
-        let parsed: UpdateConnectionInput =
-            serde_json::from_str(r#"{"connection_id":"abc-123","account_alias":"work"}"#)
-                .expect("parses");
-        assert_eq!(parsed.connection_id, "abc-123");
-        assert_eq!(parsed.account_alias.as_deref(), Some("work"));
+    fn the_window_cannot_set_a_connection_status() {
+        assert!(!include_str!("lib.rs").contains("update_connection"));
+        assert!(serde_json::from_str::<PauseConnectionInput>(
+            r#"{"connectionId":"abc-123","paused":true,"status":"CONNECTED"}"#
+        ).is_err());
     }
 
     #[test]

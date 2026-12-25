@@ -2412,11 +2412,6 @@ pub async fn account_logout(store: State<'_, KeyringStore>) -> Result<(), Accoun
 }
 
 #[tauri::command]
-pub async fn account_sync_snapshot(app: AppHandle, store: State<'_, KeyringStore>) -> Result<bool, AccountFailure> {
-    sync_snapshot(&app, store.inner()).await
-}
-
-#[tauri::command]
 pub async fn account_sync_configured_snapshot(
     app: AppHandle,
     configured_providers: Vec<String>,

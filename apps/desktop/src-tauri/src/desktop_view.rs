@@ -315,9 +315,9 @@ fn publish<R: Runtime>(
     let mut stale_readings = false;
     let mut stale = Vec::new();
     for row in &projection.snapshots {
-        let old = data_rules::reason(row, now as i64) == Some("stale");
+        let old = row.availability.is_none() && data_rules::reason(row, now as i64) == Some("stale");
         stale.push(old);
-        if row.unit != "PERCENT" {
+        if !data_rules::percentage(row) {
             continue;
         }
         if old {
@@ -533,7 +533,7 @@ mod tests {
     }
 
     fn events(app: &App<MockRuntime>) -> Value {
-        serde_json::to_value(notifications::notification_events(app.state())).unwrap()
+        serde_json::to_value(notifications::events_for_test(app.state())).unwrap()
     }
 
     fn icon(app: &App<MockRuntime>, value: Option<f64>, stale: bool) {
@@ -718,6 +718,27 @@ mod tests {
             assert_eq!(delay, Duration::from_millis(TICK_MS));
         }
         assert!(Arc::ptr_eq(&first, &current(desktop.handle()).unwrap()));
+    }
+
+    #[test]
+    fn an_unavailable_balance_is_visible_but_never_a_tray_or_alert_value() {
+        let desktop = tauri::test::mock_builder()
+            .manage(DesktopView::default())
+            .manage(notifications::NotificationState::default())
+            .build(tauri::generate_context!(test = true)).unwrap();
+        let now = connections::now_epoch_ms();
+        write(now, 0);
+        let mut doc: Value = serde_json::from_str(&fs::read_to_string(cache()).unwrap()).unwrap();
+        let row = &mut doc["snapshots"][0];
+        row["provider"] = json!("OPENROUTER");
+        row["meter"] = json!("ACCOUNT_BALANCE");
+        row["availability"] = json!("missing_credentials");
+        fs::write(cache(), doc.to_string()).unwrap();
+        let rows = tick(&desktop, now);
+        assert_eq!(rows["snapshots"][0]["availability"], "missing_credentials");
+        icon(&desktop, None, false);
+        let snapshots = serde_json::from_value::<Vec<native_snapshot::Snapshot>>(rows["snapshots"].clone()).unwrap();
+        assert!(notifications::alert_samples(&snapshots, now).is_empty());
     }
 
     #[test]

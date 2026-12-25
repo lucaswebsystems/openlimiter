@@ -145,7 +145,6 @@ function installCaptureStub({ providers = 0 } = {}) {
         const taken = snapshots.map((reading) => ({ ...reading, observedAt: window.__observedAt }));
         return JSON.stringify({ version: 2, snapshots: desk.noReadings ? [] : taken, suppressions: [] });
       }
-      if (name === "state_directory") return "the demo fixtures";
       /* A sign in waits for the check to land it, as it would for the service. */
       if (["account_email_code", "account_email_verify", "account_oauth"].includes(name)) {
         window.__calls.push([name, args]);
@@ -174,7 +173,7 @@ function installCaptureStub({ providers = 0 } = {}) {
       if (name === "codex_device_login_start") return { sessionId: "capture-session", userCode: "ABCD-1234", verificationUrl: "https://auth.openai.com/codex/device", expiresInSeconds: 900 };
       if (name === "codex_device_login_status") return { kind: "pending" };
       if (name === "codex_device_login_cancel") return null;
-      if (["list_connections", "disabled_providers", "notification_events"].includes(name)) return [];
+      if (["list_connections", "disabled_providers"].includes(name)) return [];
       return null;
     } },
     event: { listen: async (name, handler) => {
