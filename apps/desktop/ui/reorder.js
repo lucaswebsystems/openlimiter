@@ -16,6 +16,7 @@
  * change (a block added, removed or moved elsewhere) until it ends.
  */
 import { providerName, say } from "./names.js";
+import { pressedInside } from "./header-popovers.js";
 
 /** Sent by Rust to every surface after the order was written. */
 export const ORDER_CHANGED_EVENT = "provider-order-changed";
@@ -621,7 +622,7 @@ export function reorderList(doc, mount, { store, render, hold = () => {}, scroll
     }
   });
   const outside = (event) => {
-    if (menu && !menu.element.contains(event.target) && !menu.grip.contains(event.target)) closeMenu();
+    if (menu && !pressedInside(event, menu.element, menu.grip)) closeMenu();
   };
   const hidden = () => {
     if (doc.visibilityState === "hidden") cancel();

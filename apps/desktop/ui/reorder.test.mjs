@@ -155,6 +155,19 @@ test("Most used first keeps the list, so My order brings it back", async () => {
 
 /* ---------------------------------------------------------------- the menu */
 
+test("a replaced icon in the grip is still inside the open order menu", async () => {
+  const s = await surface(["CLAUDE", "CODEX"]);
+  const grip = s.grip("CLAUDE");
+  await key(grip);
+  const icon = s.doc.createElement("svg");
+  grip.append(icon);
+  const path = [icon, grip, s.group("CLAUDE")];
+  icon.remove();
+  await s.doc.fire("pointerdown", { target: icon, composedPath: () => path });
+  assert.ok(s.menu(), "an inside press closed the order menu");
+  s.controller.dispose();
+});
+
 test("the grip is a named button; click opens its menu with impossible moves disabled; a move keeps focus and is announced", async () => {
   const s = await surface(["CLAUDE", "CODEX", "KIMI"]);
   const claude = s.grip("CLAUDE");

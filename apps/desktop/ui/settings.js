@@ -36,7 +36,7 @@ import {
 } from "./backend.js";
 import { activityClient } from "./agents.js";
 import { say } from "./names.js";
-import { LOCK } from "./pro.js";
+import { LOCK, trialDaysRemaining } from "./pro.js";
 import { orderSettingMarkup, wireOrderSetting } from "./reorder.js";
 
 // English catalog for the menu's settings. L7 owns translations.
@@ -107,7 +107,7 @@ export function updateView(update) {
     return { menu: out, banner: "Get " + version, title: out, href: DOWNLOAD_URL };
   }
   return {
-    menu: "Install OpenLimiter " + version,
+    menu: update.failed === true ? UPDATE_FAILED : "Install OpenLimiter " + version,
     banner: update.failed === true ? UPDATE_FAILED : "Update to " + version,
     title: "OpenLimiter " + version + " is ready. Click to install; OpenLimiter restarts by itself.",
     href: null,
@@ -116,15 +116,15 @@ export function updateView(update) {
 
 /**
  * The two update controls, Settings' "Check for updates" and the Update
- * button in the header, which every tab shows and scrolling never hides. A release this app installs is offered as an install, and the
- * menu checks again. A release the manifest has no installer for here
+ * button in the header, share the same offer. A release without an installer
  * (macOS) sends both controls to the download page through the app's one
  * native opener action (Astra 2.1.7, finding 2). Returns the check, which the
  * window also runs once, silently, at start.
  */
 export function wireUpdates({ menu, banner }, api = { checkForUpdate, installUpdate, openDownloadPage }) {
   let view = null;
-  const paintBanner = () => {
+  const paint = () => {
+    menu.textContent = view.menu;
     banner.textContent = view.banner;
     banner.title = view.title;
   };
@@ -137,39 +137,37 @@ export function wireUpdates({ menu, banner }, api = { checkForUpdate, installUpd
     }
     const next = updateView(result.value);
     if (next.banner === null) {
-      if (!silent) menu.textContent = next.menu;
+      view = null;
+      banner.hidden = true;
+      menu.textContent = silent ? "Check for updates" : next.menu;
       return;
     }
     view = next;
-    if (!banner.disabled) paintBanner();
+    if (!banner.disabled) paint();
     banner.hidden = false;
-    menu.textContent = view.menu;
   };
   const openPage = async () => {
     const opened = (await api.openDownloadPage()).ok;
-    paintBanner();
+    if (!view?.href) return;
+    paint();
     menu.textContent = opened ? view.menu : "The page did not open. Visit " + DOWNLOAD_URL.replace("https://", "") + ".";
     if (!opened) banner.textContent = "Did not open. Retry";
   };
-  menu.addEventListener("click", () => {
-    if (view?.href) void openPage();
-    else void run(false);
-  });
-  banner.addEventListener("click", () => {
-    if (view.href) {
-      void openPage();
-      return;
-    }
+  const activate = async () => {
+    if (banner.disabled) return;
+    if (!view) return run(false);
+    if (view.href) return openPage();
     const installing = view.title;
-    banner.disabled = true;
-    banner.textContent = "Installing";
-    void api.installUpdate().then((result) => {
-      if (result.ok) return;
-      banner.disabled = false;
-      paintBanner();
-      if (view.title === installing) banner.textContent = UPDATE_FAILED;
-    });
-  });
+    menu.disabled = banner.disabled = true;
+    menu.textContent = banner.textContent = "Installing";
+    if ((await api.installUpdate()).ok) return;
+    menu.disabled = banner.disabled = false;
+    if (!view) return;
+    paint();
+    if (view.title === installing) menu.textContent = banner.textContent = UPDATE_FAILED;
+  };
+  menu.addEventListener("click", activate);
+  banner.addEventListener("click", activate);
   return run;
 }
 
@@ -193,10 +191,8 @@ export function desktopTrialState(account, result, now = Date.now()) {
   const row = value.entitlement;
   if (row === null) return { kind: "offer" };
   if (typeof row !== "object") return { kind: "hidden" };
-  const end = Date.parse(row.trial_ends_at ?? "");
-  if (row.plan_state === "trialing" && Number.isFinite(end) && end > now) {
-    return { kind: "running", days: Math.ceil((end - now) / 86_400_000) };
-  }
+  const days = trialDaysRemaining(row.trial_ends_at, now);
+  if (row.plan_state === "trialing" && days > 0) return { kind: "running", days };
   return { kind: "hidden" };
 }
 
@@ -233,10 +229,16 @@ export function createDesktopTrial(
       ? { kind: "started" } : desktopTrialState(account, result),
     busy, complete, error,
   });
-  async function refresh() {
+  async function refresh(status) {
+    if (status && (account?.signedIn !== status.signedIn || account?.email !== status.email)) {
+      account = status;
+      result = error = null;
+      complete = busy = false;
+      changed(snapshot());
+    }
     if (busy) return;
     const request = ++revision;
-    const next = await api.accountStatus();
+    const next = status ? { ok: true, value: status } : await api.accountStatus();
     const hosted = next.ok && next.value?.signedIn === true
       ? await api.proService("account_status") : null;
     if (request !== revision) return;
@@ -251,19 +253,17 @@ export function createDesktopTrial(
   async function start() {
     if (busy || complete || snapshot().state.kind !== "offer") return;
     // A focus refresh already in flight must not remove the retry button.
-    revision += 1;
+    const request = ++revision;
     busy = true;
     error = null;
     changed(snapshot());
-    try {
-      if (!(await openBrowser(TRIAL_URL)).ok) error = TRIAL_EN.unavailable;
-    } catch {
-      error = TRIAL_EN.unavailable;
-    } finally {
-      busy = false;
-      changed(snapshot());
-    }
-    if (error === null) await refresh();
+    let opened = false;
+    try { opened = (await openBrowser(TRIAL_URL)).ok; } catch { /* The browser refused. */ }
+    if (request !== revision) return;
+    busy = false;
+    if (!opened) error = TRIAL_EN.unavailable;
+    changed(snapshot());
+    if (opened) await refresh();
   }
   return { refresh, start, snapshot };
 }
@@ -284,8 +284,8 @@ function paintDesktopTrial() {
 }
 
 const desktopTrial = createDesktopTrial(undefined, paintDesktopTrial);
-export async function refreshDesktopTrial() {
-  await desktopTrial.refresh();
+export async function refreshDesktopTrial(status) {
+  await desktopTrial.refresh(status);
 }
 
 export function tickDesktopTrial() { paintDesktopTrial(); }
@@ -385,7 +385,7 @@ export function snoozeUntil(minutes, now = Date.now()) {
   return new Date(now + minutes * 60_000).toISOString().replace(/\.\d+Z$/u, ".000Z");
 }
 
-const state = { settings: null, mount: null, agentAlerts: null, order: null, paintOrder: null };
+const state = { settings: null, mount: null, agentAlerts: null, order: null, paintOrder: null, read: 0 };
 
 /** The window's copy of the provider order, for the Order choice. */
 export function useOrderStore(store) {
@@ -563,6 +563,7 @@ function appearanceMarkup(chosen, entitled, captions) {
 
 /** Settings are divided into appearance and alerts mounts, while account and Pro stay in the page. */
 export async function renderSettings(mount) {
+  const read = ++state.read;
   const ownerDocument = mount?.ownerDocument ?? globalThis.document ?? null;
   const target = mount?.appearance
     ? mount
@@ -578,6 +579,7 @@ export async function renderSettings(mount) {
     terminalCaptions(),
     agents.preferences().then((value) => ({ ok: true, value }), () => ({ ok: false })),
   ]);
+  if (read !== state.read) return;
 
   if (!settingsResult.ok && settingsResult.reason === BACKEND_ABSENT) {
     target.appearance.innerHTML = appearanceMarkup("default", false, "short");

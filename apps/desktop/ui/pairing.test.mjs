@@ -223,6 +223,35 @@ async function phonePanel(invoke, signedIn = true, ids = []) {
   };
 }
 
+test("Show a code stays inside Phone when its button is replaced during the click", async () => {
+  const { headerPopovers } = await import("./dist/header-popovers.js");
+  const request = Promise.withResolvers();
+  const view = await phonePanel(() => request.promise);
+  const button = document.byId["phone-button"];
+  document.body = document.documentElement = document.createElement("body");
+  document.body.append(button);
+  view.popover.hidden = true;
+  view.popover.append(view.panel);
+  headerPopovers([{ panel: view.popover, button, onOpen: view.open, onClose: view.close }],
+    document, { innerHeight: 600, addEventListener() {} });
+  let timers = 0;
+  window.setInterval = () => ++timers;
+  window.clearInterval = () => timers--;
+  await button.bubble("click");
+  const start = view.panel.querySelector("#phone-start");
+  await start.bubble("click");
+  assert.ok(!view.popover.contains(start));
+  request.resolve(pending);
+  await flush();
+  assert.equal(view.popover.hidden, false, "Show a code closed Phone");
+  assert.ok(view.panel.querySelector("svg"));
+  assert.equal(view.panel.querySelector(".pair-code").textContent, pending.code);
+  assert.equal(timers, 1);
+  await document.body.bubble("click");
+  assert.equal(view.popover.hidden, true);
+  assert.equal(timers, 0);
+});
+
 test("the phone sign in reopens the panel and starts just one code", async () => {
   const calls = [];
   const view = await phonePanel(async (command) => { calls.push(command); return pending; }, false);

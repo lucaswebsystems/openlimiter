@@ -39,6 +39,8 @@ export class FakeElement {
     return this.children.length ? this.children.map((child) => child.textContent).join("") : this.text;
   }
 
+  get href() { return new URL(this.getAttribute("href")).href; }
+
   set textContent(value) {
     this.children = [];
     this.text = String(value);
@@ -97,9 +99,13 @@ export class FakeElement {
 
   bubble(name, event = {}) {
     const results = [];
-    for (let node = this; node !== null; node = node.parent) {
+    const path = [];
+    for (let node = this; node !== null; node = node.parent) path.push(node);
+    if (path.at(-1) === this.ownerDocument.documentElement) path.push(this.ownerDocument);
+    const dispatch = { composedPath: () => path, target: this, ...event };
+    for (const node of path) {
       for (const listener of node.listeners[name] ?? []) {
-        results.push(listener({ ...event, target: event.target ?? this, currentTarget: node }));
+        results.push(listener({ ...dispatch, currentTarget: node }));
       }
     }
     return Promise.all(results);
@@ -159,6 +165,7 @@ export class FakeElement {
   /** The nearest element, this one included, with a class (".name") or a tag. */
   closest(selector) {
     for (let node = this; node !== null; node = node.parent) {
+      if (selector.startsWith("[") && node.getAttribute(selector.slice(1, -1)) !== null) return node;
       if (selector.startsWith(".") ? node.classList.contains(selector.slice(1)) : node.localName === selector) return node;
     }
     return null;

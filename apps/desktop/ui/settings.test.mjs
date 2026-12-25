@@ -284,7 +284,7 @@ function updateControls(update) {
   };
   const menu = control();
   const banner = control();
-  return { menu, banner, calls, run: wireUpdates({ menu, banner }, api) };
+  return { menu, banner, calls, api, run: wireUpdates({ menu, banner }, api) };
 }
 
 test("both update controls open the download page through the native action for a release with no installer here (Astra finding 2)", async () => {
@@ -299,12 +299,44 @@ test("both update controls open the download page through the native action for 
   assert.deepEqual(controls.calls, ["check", "download", "download"]);
 });
 
-test("an installable release keeps the banner's install and the menu's fresh check", async () => {
+test("Settings and the banner share one install, failure and retry", async () => {
   const controls = updateControls({ version: "2.1.7", currentVersion: "2.1.6", manual: false });
-  await controls.run(true);
+  const { menu, banner, api, calls } = controls;
+  const pending = Promise.withResolvers();
+  api.installUpdate = () => { calls.push("install"); return pending.promise; };
+  await menu.handlers.click();
   assert.equal(controls.banner.textContent, "Update to 2.1.7");
-  controls.banner.handlers.click();
-  assert.equal(controls.banner.textContent, "Installing");
-  controls.menu.handlers.click();
-  assert.deepEqual(controls.calls, ["check", "install", "check"]);
+  assert.equal(menu.textContent, "Install OpenLimiter 2.1.7");
+  menu.handlers.click();
+  assert.deepEqual(calls, ["check", "install"]);
+  for (const control of [menu, banner]) {
+    assert.equal(control.disabled, true);
+    assert.equal(control.textContent, "Installing");
+    control.handlers.click();
+  }
+  assert.deepEqual(calls, ["check", "install"]);
+  pending.resolve({ ok: false });
+  await pending.promise;
+  for (const control of [menu, banner]) {
+    assert.equal(control.disabled, false);
+    assert.equal(control.textContent, "Update failed. Retry");
+  }
+  banner.handlers.click();
+  assert.equal(banner.textContent, "Installing");
+  assert.equal(menu.textContent, "Installing");
+  assert.deepEqual(calls, ["check", "install", "install"]);
+});
+
+test("a withdrawal clears the install action and both controls show a previous failure", async () => {
+  const { menu, banner, api, run } = updateControls({ version: "3.0.1", failed: true });
+  await run(true);
+  assert.equal(menu.textContent, "Update failed. Retry");
+  assert.equal(banner.textContent, menu.textContent);
+  let checks = 0;
+  api.checkForUpdate = async () => { checks++; return { ok: true, value: null }; };
+  await run(true);
+  assert.equal(banner.hidden, true);
+  await menu.handlers.click();
+  assert.equal(checks, 2);
+  assert.equal(menu.textContent, "OpenLimiter is current");
 });

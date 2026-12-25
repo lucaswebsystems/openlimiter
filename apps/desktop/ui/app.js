@@ -34,14 +34,13 @@ import { createOrderStore, ORDER_CHANGED_EVENT, reorderList } from "./reorder.js
 import { renderPlanCap } from "./plan-cap.js";
 import { paintSyncChoice, refreshDesktopTrial, renderSettings, tickDesktopTrial, TRIAL_URL, useOrderStore, wireUpdates } from "./settings.js";
 import { mountAgents } from "./agents.js";
-import { keyRows, refreshEntitlement, renderKeys, renderPro } from "./pro.js";
+import { checkPlanEnd, keyRows, refreshEntitlement, renderKeys, renderPro, resetProAccount } from "./pro.js";
 /* The phone panel and the device list it produces. Both live behind an
    account, and both are drawn by their own module rather than here. */
 import {
   initPairing,
   pairingPanelClosed,
   pairingPanelOpened,
-  renderDevices,
   setPairingAccountState,
 } from "./pairing.js";
 /* Every sentence the sign in can say, in a module that imports nothing. */
@@ -82,6 +81,7 @@ import {
   normalizeConnectionList,
   proDisconnect,
   openDownloadPage,
+  openLink,
   providerOrder,
   readCache,
   refreshHome,
@@ -160,9 +160,20 @@ function closeHeaderPopovers() {
   popovers.close();
 }
 
+// Handle external links before the shell's document listener sees the same click.
+document.documentElement.addEventListener("click", (event) => {
+  const link = event.target.closest("a");
+  if (event.defaultPrevented || link?.getAttribute("target") !== "_blank") return;
+  event.preventDefault();
+  event.stopPropagation();
+  void openLink(link.href);
+});
+
 /** Whether a session exists right now. The menu and the phone panel both
     branch on it, so it has one owner and is read rather than guessed. */
 let signedIn = false;
+let accountEmail = null;
+let accountRead = 0;
 /* False until the account answers, so the offer never flashes for a person
    who turns out to be signed in. */
 let accountKnown = false;
@@ -199,6 +210,10 @@ elements.accountOfferDismiss?.addEventListener("click", () => {
 
 function applyAccountState(status) {
   if (status === null || typeof status !== "object") return;
+  accountRead += 1;
+  const email = status.signedIn === true ? status.email ?? null : null;
+  const changed = accountKnown && (signedIn !== (status.signedIn === true) || accountEmail !== email);
+  accountEmail = email;
   signedIn = status.signedIn === true;
   accountKnown = true;
   /* A person with an account has nothing left to be offered. */
@@ -215,9 +230,9 @@ function applyAccountState(status) {
   if (elements.menuSignIn !== null) elements.menuSignIn.hidden = signedIn;
   if (elements.menuSignedIn !== null) elements.menuSignedIn.hidden = !signedIn && !status.syncUnreadable;
   if (elements.menuLogout !== null) elements.menuLogout.hidden = !signedIn;
-  if (signedIn) void renderDevices();
-  setPairingAccountState(signedIn);
-  void refreshDesktopTrial();
+  setPairingAccountState(signedIn, changed);
+  if (changed) resetProAccount();
+  else void refreshDesktopTrial(status);
 }
 
 /* ------------------------------------------------------------- signing in */
@@ -517,11 +532,6 @@ const runUpdateCheck = wireUpdates({ menu: elements.menuUpdate, banner: elements
 });
 
 function showUpdate(update) {
-  if (!update) {
-    elements.updateBanner.hidden = true;
-    elements.menuUpdate.textContent = "Check for updates";
-    return;
-  }
   announcedUpdate = { ok: true, value: update };
   void runUpdateCheck(true);
   announcedUpdate = null;
@@ -555,14 +565,15 @@ document.getElementById("pair-phone")?.addEventListener("click", (event) => {
 });
 
 async function chooseSync(enabled) {
+  accountRead += 1;
   elements.menuSync.disabled = elements.menuSyncOff.disabled = true;
   const result = await accountSetSync(enabled);
   if (result.ok) applyAccountState(result.value);
   else {
     // A refused write can leave sync on. Show what is actually saved.
     const saved = await accountStatus();
-    paintSyncChoice(elements.menuSync, elements.menuSyncLabel, elements.menuSyncOff,
-      saved.ok ? saved.value : { syncUnreadable: true });
+    if (saved.ok) applyAccountState(saved.value);
+    else paintSyncChoice(elements.menuSync, elements.menuSyncLabel, elements.menuSyncOff, { syncUnreadable: true });
   }
   elements.menuSync.disabled = elements.menuSyncOff.disabled = false;
 }
@@ -589,14 +600,14 @@ elements.menuLogout?.addEventListener("click", () => {
    "restart the app". */
 window.addEventListener("focus", () => {
   void refresh();
-  if (!signedIn) return;
-  void refreshDesktopTrial();
-  void refreshEntitlement();
-  // The terminal may have changed the choice while this window was away.
+  if (signInBusy || elements.menuSync.disabled) return;
+  const attempt = signInAttempt;
+  const read = ++accountRead;
+  // Another window can change both the session and its sync choice.
   void accountStatus().then((result) => {
-    if (result.ok && !elements.menuSync.disabled) {
-      paintSyncChoice(elements.menuSync, elements.menuSyncLabel, elements.menuSyncOff, result.value);
-    }
+    if (read !== accountRead || attempt !== signInAttempt) return;
+    if (result.ok) applyAccountState(result.value);
+    if (signedIn) void refreshEntitlement();
   });
 });
 
@@ -611,11 +622,10 @@ void (async () => {
 /* One refresh repaints every control gated on the entitlement: the
    account cap, the plan card and the preset. */
 window.addEventListener("openlimiter:pro-changed", () => {
-  void (async () => {
-    await mountPlanCap();
-    await renderPro(elements.proMount);
-    await renderSettings(elements.settingsMount);
-  })();
+  void mountPlanCap();
+  void renderPro(elements.proMount);
+  void renderSettings(elements.settingsMount);
+  void refreshDesktopTrial({ signedIn, email: accountEmail });
 });
 
 /* ------------------------------------------------------------------ reading */
@@ -804,7 +814,8 @@ function paintTools(snapshots, now) {
     patchLimits(elements.usageRows, usage);
   }
   if (elements.usageEmpty !== null) elements.usageEmpty.hidden = cacheError !== null || usage.length !== 0 || !elements.spendSection.hidden;
-  const key = limitsKey(tools);
+  const key = limitsKey(tools) + JSON.stringify(inventory.connections.map(({ provider, id, accountAlias }) =>
+    [provider, id, accountAlias]));
   if (key !== drawnTools) {
     drawnTools = key;
     renderLimits(document, elements.toolRows, tools, { handlers: toolHandlers, more: fillMore, opened: openMenus });
@@ -1011,10 +1022,9 @@ function syncConfigured() {
 
 /* The account is read once at launch: the menu, the phone panel, the plan
    and the offer under the first bar all wait on this answer. */
-void accountStatus().then(async (result) => {
-  if (!result.ok) return;
-  applyAccountState(result.value);
-  await renderSettings(elements.settingsMount);
+void accountStatus().then((result) => {
+  if (!result.ok || signInBusy || elements.menuSync.disabled) return;
+  if (!accountKnown) applyAccountState(result.value);
   syncConfigured();
 }, () => {});
 
@@ -1068,6 +1078,9 @@ function ageReadings() {
 }
 document.addEventListener("visibilitychange", () => {
   ageReadings();
-  if (document.visibilityState === "visible") void refresh();
+  if (document.visibilityState === "visible") {
+    checkPlanEnd();
+    void refresh();
+  }
 });
 ageReadings();

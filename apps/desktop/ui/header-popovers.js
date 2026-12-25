@@ -1,3 +1,9 @@
+// A control can replace itself before the event reaches the document.
+export function pressedInside(event, ...roots) {
+  const path = event.composedPath?.();
+  return roots.some((root) => path ? path.includes(root) : root.contains(event.target));
+}
+
 export function headerPopovers(entries, doc = document, viewport = window) {
   function position() {
     for (const { panel, button } of entries) {
@@ -30,7 +36,7 @@ export function headerPopovers(entries, doc = document, viewport = window) {
     panel.setAttribute("tabindex", "-1");
   }
   doc.addEventListener("click", (event) => {
-    if (!entries.some(({ panel, button }) => panel.contains(event.target) || button.contains(event.target))) close();
+    if (!entries.some(({ panel, button }) => pressedInside(event, panel, button))) close();
   });
   doc.addEventListener("keydown", (event) => {
     if (event.key === "Escape" && entries.some(({ panel }) => !panel.hidden)) {

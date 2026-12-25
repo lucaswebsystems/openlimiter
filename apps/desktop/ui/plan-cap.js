@@ -28,51 +28,24 @@
  * calls have a moment between them where either nothing is active or two are,
  * and the moment a poll lands in that gap is the moment the cap looks broken.
  */
-import { providerMarkMarkup } from "./engine/ui/provider-row.js";
-import { showPlan } from "./settings.js";
+import { providerCode, providerName, say } from "./names.js";
+import { officialMark } from "./readings.js";
+import { ALERTS_EN, showPlan } from "./settings.js";
 import {
   BACKEND_ABSENT,
   listConnections,
+  normalizeConnection,
   normalizeConnectionList,
   proStatus,
   reconcileConnectionPlan,
   setConnectionPaused,
 } from "./backend.js";
 
-/*
- * backend.js hands every connection over with `provider` already uppercased
- * from the wire's provider id, so these three tables are keyed on that exact
- * string and nothing here re-derives it.
- */
-const PROVIDER_CODE = {
-  "ANTHROPIC/CLAUDE-CODE": "CLAUDE",
-  "OPENAI/CODEX": "CODEX",
-  "GOOGLE/GEMINI-CLI": "GEMINI_CLI",
-  "GOOGLE/ANTIGRAVITY": "ANTIGRAVITY",
-  "OPENCODE/OPENCODE": "OPENCODE",
-  "OPENROUTER/API": "OPENROUTER",
-  "XAI/API": "GROK",
-  "MOONSHOT/API": "KIMI",
-  "OPENLIMITER/MANUAL": "MANUAL",
-};
-
-const PROVIDER_LABEL = {
-  "ANTHROPIC/CLAUDE-CODE": "Claude Code",
-  "OPENAI/CODEX": "Codex",
-  "GOOGLE/GEMINI-CLI": "Gemini CLI",
-  "GOOGLE/ANTIGRAVITY": "Antigravity",
-  "OPENCODE/OPENCODE": "OpenCode",
-  "OPENROUTER/API": "OpenRouter",
-  "XAI/API": "Grok",
-  "MOONSHOT/API": "Kimi",
-  "OPENLIMITER/MANUAL": "Manual",
-};
-
 const PROVIDER_ACCENT = {
-  "ANTHROPIC/CLAUDE-CODE": "var(--ol-provider-claude)",
-  "MOONSHOT/API": "var(--ol-provider-kimi)",
-  "GOOGLE/ANTIGRAVITY": "var(--ol-provider-google-red)",
-  "GOOGLE/GEMINI-CLI": "var(--ol-provider-gemini-blue)",
+  CLAUDE: "var(--ol-provider-claude)",
+  KIMI: "var(--ol-provider-kimi)",
+  ANTIGRAVITY: "var(--ol-provider-google-red)",
+  GEMINI_CLI: "var(--ol-provider-gemini-blue)",
 };
 
 /* A provider id becomes a stable element id, so the harness and a keyboard
@@ -127,20 +100,16 @@ function escapeText(value) {
     .replaceAll("'", "&#39;");
 }
 
-function providerCode(id) {
-  return PROVIDER_CODE[id] ?? "MANUAL";
-}
-
-function providerLabel(id) {
-  return PROVIDER_LABEL[id] ?? id;
-}
-
 function capKey(row) {
-  return String(row.provider) + "::" + String(row.readerId ?? "");
+  return providerCode(row.provider) + "::" + String(row.readerId ?? "");
 }
 
-function providerFromCapKey(key) {
-  return String(key).split("::", 1)[0];
+function providerLabel(key) {
+  const [code, reader] = key.split("::");
+  const name = providerName(code);
+  if (reader === "openrouter_key") return name + " " + say("openrouterKeyAllowance");
+  if (reader === "openrouter_credits") return name + " " + say("openrouterAccountBalance");
+  return name;
 }
 
 /** Group connections by provider and reader, oldest first, which is the tie breaker. */
@@ -181,9 +150,12 @@ export function capFor(rows, multiAccount) {
   };
 }
 
+// Rust accepts only ordinary accounts with no pause or a plan pause.
+const eligibleKeeper = (row) => !row.legacyGrandfathered && (row.active || row.pauseReason === "paused_by_plan");
+
 /** The deterministic keeper when a person does not choose one: 3.3. */
 export function defaultKeeper(rows) {
-  const ordinary = rows.filter((row) => row.legacyGrandfathered !== true);
+  const ordinary = rows.filter(eligibleKeeper);
   if (ordinary.length === 0) return null;
   const sorted = [...ordinary].sort((left, right) => {
     const byCreated = instantValue(left.createdAt) - instantValue(right.createdAt);
@@ -207,7 +179,7 @@ function instantValue(value) {
 }
 
 function accountRowMarkup(row, context) {
-  const provider = row.provider;
+  const provider = providerCode(row.provider);
   const paused = row.active !== true;
   const reason = paused ? PAUSE_REASONS[row.pauseReason] ?? null : null;
   const badges = [];
@@ -237,7 +209,8 @@ function accountRowMarkup(row, context) {
   const actions = [];
   if (paused && context.canResume(row)) {
     actions.push(
-      '<button type="button" class="small" data-cap-action="keeper" data-connection="' +
+      '<button type="button" class="small" data-cap-action="' +
+        (row.pauseReason === "paused_by_user" ? "resume" : "keeper") + '" data-connection="' +
         escapeText(row.id) +
         '" data-provider="' +
         escapeText(provider) +
@@ -262,7 +235,7 @@ function accountRowMarkup(row, context) {
     (PROVIDER_ACCENT[provider] ?? "var(--accent)") +
     '">' +
     '<span class="account-mark" aria-hidden="true">' +
-    providerMarkMarkup(providerCode(provider)) +
+    officialMark(provider) +
     "</span>" +
     '<span class="account-body"><span class="account-name">' +
     '<span class="account-alias">' +
@@ -280,20 +253,13 @@ function accountRowMarkup(row, context) {
 }
 
 function groupMarkup(providerKey, rows, multiAccount) {
-  const provider = providerFromCapKey(providerKey);
   const cap = capFor(rows, multiAccount);
-  const activeOrdinary = rows.filter(
-    (row) => row.active === true && row.legacyGrandfathered !== true
-  ).length;
   const context = {
     canPause: true,
-    /* An ordinary account can be resumed only where the cap has room, and a
-       grandfathered one only where no ordinary account holds the slot. */
     canResume: (row) => {
+      if (row.pauseReason !== "paused_by_user" && !eligibleKeeper(row)) return false;
       if (multiAccount) return true;
-      if (row.pauseReason === "provider_unavailable") return false;
-      if (row.legacyGrandfathered === true) return activeOrdinary === 0;
-      return true;
+      return row.legacyGrandfathered ? !rows.some((item) => item.active) : cap.legacyActive === 0;
     },
   };
 
@@ -312,7 +278,7 @@ function groupMarkup(providerKey, rows, multiAccount) {
     escapeText(providerKey) +
     '">' +
     '<h3 class="provider-group-head"><span>' +
-    escapeText(providerLabel(provider)) +
+    escapeText(providerLabel(providerKey)) +
     "</span><span>" +
     String(rows.filter((row) => row.active === true).length) +
     " of " +
@@ -322,7 +288,7 @@ function groupMarkup(providerKey, rows, multiAccount) {
     '<p class="cap-line"><span>' +
     escapeText(capSentence) +
     "</span>" +
-    (multiAccount || rows.length < 2
+    (multiAccount || cap.legacyActive || rows.filter(eligibleKeeper).length < 2
       ? ""
       : '<button type="button" class="small" id="cap-choose-' +
          escapeText(providerKey) +
@@ -347,7 +313,7 @@ function groupMarkup(providerKey, rows, multiAccount) {
 function keeperSheetMarkup(provider, rows) {
   const fallback = defaultKeeper(rows);
   const choices = rows
-    .filter((row) => row.legacyGrandfathered !== true)
+    .filter(eligibleKeeper)
     .map((row) => {
       const checked = fallback !== null && row.id === fallback.id;
       const paused = row.active !== true;
@@ -388,7 +354,7 @@ function keeperSheetMarkup(provider, rows) {
     'aria-labelledby="keeper-title">' +
     '<div class="sheet-panel">' +
     '<h2 id="keeper-title">Choose the active ' +
-    escapeText(providerLabel(providerFromCapKey(provider))) +
+    escapeText(providerLabel(provider)) +
     " account</h2>" +
      '<p class="note tight">Free keeps one account per provider reader pair active. Every other one is paused, which leaves its credential, its history and its label exactly where they are. You can swap at any time.</p>' +
     '<div class="stack" role="radiogroup" aria-labelledby="keeper-title">' +
@@ -443,12 +409,13 @@ function trapFocus(sheet) {
 
 const state = {
   connections: [],
-  multiAccount: false,
+  read: 0,
   mount: null,
   onChange: null,
 };
 
 export async function renderPlanCap(mount, options = {}) {
+  const read = ++state.read;
   state.mount = mount;
   state.onChange = options.onChange ?? null;
   if (mount === null) return;
@@ -457,6 +424,7 @@ export async function renderPlanCap(mount, options = {}) {
     listConnections(),
     proStatus(),
   ]);
+  if (read !== state.read) return;
 
   if (!connectionsResult.ok && connectionsResult.reason === BACKEND_ABSENT) {
     mount.replaceChildren();
@@ -469,7 +437,6 @@ export async function renderPlanCap(mount, options = {}) {
   const pro = proResult.ok ? proResult.value : null;
   const multiAccount = pro?.multi_account === true;
   state.connections = connections;
-  state.multiAccount = multiAccount;
 
   const groups = groupByProvider(connections);
   /* The menu shows this only when there is something to choose: a second
@@ -500,6 +467,24 @@ export async function renderPlanCap(mount, options = {}) {
     "</div>";
 }
 
+async function changeConnection(action, id) {
+  let result = action === "keeper"
+    ? await reconcileConnectionPlan([id])
+    : await setConnectionPaused(id, action === "pause");
+  // With another login active, removing the manual pause leaves just the plan pause.
+  if (action === "resume" && result.ok && normalizeConnection(result.value)?.pauseReason === "paused_by_plan") {
+    result = await reconcileConnectionPlan([id]);
+  }
+  await renderPlanCap(state.mount, { onChange: state.onChange });
+  if (!result.ok) {
+    const note = document.createElement("p");
+    note.setAttribute("role", "alert");
+    note.textContent = ALERTS_EN.saveFailed;
+    state.mount.append(note);
+  }
+  state.onChange?.();
+}
+
 /* One delegated listener for the whole surface, so a repaint never leaves a
    dead button behind holding a reference to markup that no longer exists. */
 document.addEventListener("click", async (event) => {
@@ -519,24 +504,9 @@ document.addEventListener("click", async (event) => {
     return;
   }
 
-  if (action === "pause") {
-    const id = control.getAttribute("data-connection");
+  if (action === "pause" || action === "resume" || action === "keeper") {
     control.disabled = true;
-    await setConnectionPaused(id, true);
-    await renderPlanCap(state.mount, { onChange: state.onChange });
-    state.onChange?.();
-    return;
-  }
-
-  if (action === "keeper") {
-    /* A swap is one plan, not a resume beside a pause. Reconciliation names
-       the survivor and Rust derives everything else from the entitlement it
-       verified, so there is never a moment with two active or none. */
-    const id = control.getAttribute("data-connection");
-    control.disabled = true;
-    await reconcileConnectionPlan([id]);
-    await renderPlanCap(state.mount, { onChange: state.onChange });
-    state.onChange?.();
+    await changeConnection(action, control.getAttribute("data-connection"));
     return;
   }
 
@@ -559,7 +529,5 @@ document.addEventListener("click", async (event) => {
   const keeper = chosen?.value ?? null;
   closeKeeperSheet();
   if (keeper === null) return;
-  await reconcileConnectionPlan([keeper]);
-  await renderPlanCap(state.mount, { onChange: state.onChange });
-  state.onChange?.();
+  await changeConnection("keeper", keeper);
 });

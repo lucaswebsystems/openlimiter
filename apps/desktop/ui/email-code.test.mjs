@@ -135,6 +135,32 @@ test("the sixth digit sends the code by itself, and one code is never sent twice
   assert.equal(body.asked("account_email_verify").length, 2);
 });
 
+test("an empty submit asks for all six digits", async () => {
+  const body = sheetWith(sent);
+  await body.sendAddress(EMAIL);
+  await body.enter();
+  assert.deepEqual(body.said.at(-1), ["error", "Type all six digits from the email."]);
+  assert.deepEqual(body.asked("account_email_verify"), []);
+});
+
+test("reopening and repeating a refused code repeats the answer without a request", async () => {
+  const body = sheetWith({ ...sent, account_email_verify: refuse("code_refused") });
+  await body.sendAddress(EMAIL);
+  await body.type("012345");
+  const refused = body.said.at(-1);
+  body.reopen();
+  body.said.length = 0;
+  await body.type("012345");
+  assert.deepEqual(body.said.at(-1), refused, "missing refusal after reopening");
+  assert.equal(body.at("account-code").getAttribute("aria-invalid"), "true");
+  await body.enter();
+  assert.deepEqual(body.said.at(-1), refused);
+  assert.equal(body.asked("account_email_verify").length, 1);
+  await body.type("123456");
+  await body.type("012345");
+  assert.equal(body.asked("account_email_verify").length, 2, "a different refusal lost the first answer");
+});
+
 test("a pasted code works with spaces and full width digits, and Enter and the button say what is missing", async () => {
   for (const typed of [" 012 345 ", "０１２３４５", "012-345", "Code: 012345"]) {
     const body = sheetWith({ ...sent, account_email_verify: refuse("code_refused") });
