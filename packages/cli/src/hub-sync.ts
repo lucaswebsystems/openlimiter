@@ -114,7 +114,7 @@ async function checkCursor(directory: string, owned: () => Promise<boolean>, dis
 }
 
 export async function setSyncConsent(directory: string, enabled: boolean): Promise<void> {
-  await withStateLock(directory, async (owned) => {
+  const cleared = await withStateLock(directory, async (owned) => {
     const before = await syncChoice(directory);
     // The terminal cannot clear the desktop keyring itself. Keep the reset
     // until the desktop acknowledges it, even across an immediate off and on.
@@ -122,11 +122,11 @@ export async function setSyncConsent(directory: string, enabled: boolean): Promi
     if (enabled) await checkCursor(directory, owned, !before?.enabled);
     await writeFileAtomically(path.join(directory, SYNC_CONSENT_FILE_NAME),
       canonicalJson({ version: 1, enabled, resetDesktop }), owned);
-    if (!enabled) {
-      await removeLegacySession(directory, true);
-      await checkCursor(directory, owned, true);
-    }
+    return enabled || await checkCursor(directory, owned, true).then(() => true, () => false);
   });
+  // Sync takes the session lock first. Never wait for it under the settings lock.
+  if (!enabled) await removeLegacySession(directory);
+  if (!cleared) throw new Error("Could not clear the sync cursor");
 }
 
 export async function syncIsDue(directory: string, now: string): Promise<boolean> {
@@ -327,7 +327,7 @@ interface OpenrouterBaseline {
 }
 
 interface OpenrouterBaselineDocument {
-  readonly version: 1;
+  readonly version: 2;
   readonly accounts: Readonly<Record<string, OpenrouterBaseline>>;
 }
 
@@ -336,18 +336,19 @@ function isSafeUsage(value: unknown): value is number {
 }
 
 function readOpenrouterBaselines(value: unknown): Map<string, OpenrouterBaseline> {
-  if (!isRecord(value) || value["version"] !== 1 || !isRecord(value["accounts"])) {
+  // Version 1 used one total for both the key and the account. Neither can inherit it.
+  if (!isRecord(value) || value["version"] !== 2 || !isRecord(value["accounts"])) {
     return new Map();
   }
   const result = new Map<string, OpenrouterBaseline>();
-  for (const [accountId, raw] of Object.entries(value["accounts"])) {
-    if (!ACCOUNT_ID_PATTERN.test(accountId) || !isRecord(raw)) continue;
+  for (const [sourceId, raw] of Object.entries(value["accounts"])) {
+    if (!ACCOUNT_ID_PATTERN.test(sourceId) || !isRecord(raw)) continue;
     const totalUsage = raw["totalUsage"];
     const month = raw["month"];
     const observedAt = raw["observedAt"];
     if (!isSafeUsage(totalUsage) || typeof month !== "string" || !/^\d{4}-\d{2}$/u.test(month) ||
         typeof observedAt !== "string" || !Number.isFinite(Date.parse(observedAt))) continue;
-    result.set(accountId, { totalUsage, month, observedAt });
+    result.set(sourceId, { totalUsage, month, observedAt });
   }
   return result;
 }
@@ -362,11 +363,11 @@ async function saveOpenrouterBaselines(
   baselines: ReadonlyMap<string, OpenrouterBaseline>
 ): Promise<void> {
   const accounts: Record<string, OpenrouterBaseline> = {};
-  for (const [accountId, baseline] of baselines) accounts[accountId] = baseline;
+  for (const [sourceId, baseline] of baselines) accounts[sourceId] = baseline;
   await prepareStateDirectory(directory);
   await writeFileAtomically(
     path.join(directory, OPENROUTER_BASELINE_FILE_NAME),
-    canonicalJson({ version: 1, accounts } satisfies OpenrouterBaselineDocument)
+    canonicalJson({ version: 2, accounts } satisfies OpenrouterBaselineDocument)
   );
 }
 
@@ -375,7 +376,7 @@ async function saveOpenrouterBaselines(
  *
  * Fixed windows spanning the observation's complete calendar month establish
  * monthly spending directly. OpenRouter lifetime readings use a local per
- * account baseline and contribute only the delta since that reading. Other
+ * source baseline and contribute only the delta since that reading. Other
  * lifetime credits and rolling windows stay local. The source period ends at
  * the observation, never at the upload.
  * `usedAmount`, `limitAmount` and `currency` travel together or not at all
@@ -395,8 +396,20 @@ export async function apiSpendSamplesFromSnapshots(
   let baselinesChanged = false;
   for (const snapshot of snapshots) {
     if (!SYNC_API_SPEND_PROVIDERS.has(snapshot.provider)) continue;
-    const isOpenrouterLifetime = snapshot.provider === "OPENROUTER" && snapshot.window.kind === "lifetime";
-    if (isOpenrouterLifetime) {
+    const accountId = accountIdOf(snapshot);
+    if (accountId === null) continue;
+    const openrouter = snapshot.provider === "OPENROUTER";
+    const sourceId = stableSourceId(snapshot.provider + ":" + accountId + (openrouter ? ":" + snapshot.meter : ""));
+    // The site groups spend by provider, account and period, without the source id.
+    const balance = openrouter && snapshot.meter === "ACCOUNT_BALANCE";
+    const source = {
+      source_id: sourceId,
+      account_id: balance ? "account-" + sourceId : accountId,
+      provider: snapshot.provider,
+      key_label: balance ? (snapshot.accountLabel ? snapshot.accountLabel + " (account)" : "Account")
+        : snapshot.accountLabel ?? (openrouter && snapshot.meter === "KEY_LIMIT" ? "Key" : accountId)
+    };
+    if (openrouter && snapshot.window.kind === "lifetime") {
       if (
         snapshot.usedAmount === undefined ||
         snapshot.limitAmount === undefined ||
@@ -405,13 +418,13 @@ export async function apiSpendSamplesFromSnapshots(
         !isSafeUsage(snapshot.limitAmount) ||
         snapshot.currency !== "USD"
       ) continue;
-      const accountId = accountIdOf(snapshot);
       const month = utcMonth(snapshot.observedAt);
-      if (accountId === null || month === null) continue;
+      if (month === null) continue;
       baselines ??= await loadOpenrouterBaselines(directory);
-      const previous = baselines.get(accountId);
+      const previous = baselines.get(sourceId);
+      if (previous && Date.parse(snapshot.observedAt) <= Date.parse(previous.observedAt)) continue;
       if (previous === undefined || previous.month !== month || snapshot.usedAmount < previous.totalUsage) {
-        baselines.set(accountId, {
+        baselines.set(sourceId, {
           totalUsage: snapshot.usedAmount,
           month,
           observedAt: snapshot.observedAt
@@ -423,10 +436,7 @@ export async function apiSpendSamplesFromSnapshots(
         continue;
       }
       rows.push({
-        source_id: stableSourceId(snapshot.provider + ":" + accountId),
-        account_id: accountId,
-        provider: snapshot.provider,
-        key_label: snapshot.accountLabel ?? accountId,
+        ...source,
         month: monthStartDate(snapshot.observedAt),
         spend_usd: snapshot.usedAmount - previous.totalUsage,
         budget_usd: snapshot.limitAmount,
@@ -454,13 +464,8 @@ export async function apiSpendSamplesFromSnapshots(
     }
     if (!Number.isFinite(snapshot.usedAmount) || snapshot.usedAmount < 0) continue;
     if (!Number.isFinite(snapshot.limitAmount) || snapshot.limitAmount < 0) continue;
-    const accountId = accountIdOf(snapshot);
-    if (accountId === null) continue;
     rows.push({
-      source_id: stableSourceId(snapshot.provider + ":" + accountId),
-      account_id: accountId,
-      provider: snapshot.provider,
-      key_label: snapshot.accountLabel ?? accountId,
+      ...source,
       month: monthStartDate(snapshot.observedAt),
       spend_usd: snapshot.usedAmount,
       budget_usd: snapshot.limitAmount,

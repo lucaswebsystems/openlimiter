@@ -39,6 +39,7 @@ import {
   runAcquisition,
   spawnDetachedRefresh,
   trustedHelperWorkingDirectory,
+  withStateLock,
   writeAcquisitionSchedule,
   windowsSystemTool,
   type AcquisitionProvider,
@@ -1021,12 +1022,7 @@ async function refreshCommand(
         return;
       }
       if (!report.ok) return;
-      try {
-        await persistAcquiredReport(report, dependencies.stateDirectory, now);
-      } catch {
-        /* One provider's write failing is that provider's problem. The rest of
-           the round still has readings worth keeping. */
-      }
+      await persistAcquiredReport(report, dependencies.stateDirectory, now);
     };
     const result = await runAcquisition(specs, {
       stateDirectory: dependencies.stateDirectory ?? resolveStateDirectory(),
@@ -2116,14 +2112,14 @@ async function persistLoginSession(dependencies: CliDependencies, session: HubSe
   const directory = dependencies.stateDirectory ?? resolveStateDirectory();
   const previous = await withSessionLock(directory, async (owned) => {
     const saved = await readSession(directory, owned);
-    await removeLegacySession(directory);
+    await removeLegacySession(directory, owned);
     await persistSession(dependencies, session, owned);
     return saved;
   });
   return () => withSessionLock(directory, async (owned) => {
     if (!await sessionMatches(directory, session, owned)) return;
     if (previous) await persistSession(dependencies, previous, owned);
-    else await deleteSession(directory);
+    else await deleteSession(directory, owned);
   });
 }
 
@@ -2177,10 +2173,7 @@ async function loginCommand(
 /** Forget the stored session. Nothing on the hub is asked to do anything. */
 async function logoutCommand(dependencies: CliDependencies): Promise<CliResult> {
   const directory = dependencies.stateDirectory ?? resolveStateDirectory();
-  await withSessionLock(directory, async () => {
-    await removeLegacySession(directory);
-    await deleteSession(directory);
-  });
+  await withSessionLock(directory, owned => deleteSession(directory, owned));
   return succeed("Signed out.");
 }
 
@@ -2245,9 +2238,17 @@ async function syncCommandLocked(dependencies: CliDependencies, now: string, own
   if (session === null) {
     return fail(EXIT_FAILURE, "openlimiter sync: not signed in, run openlimiter login.");
   }
-  const renewal = await ensureFreshSession(session, now, dependencies.environment, dependencies.hubTransport);
+  const started = await withStateLock(directory, async held => {
+    const latest = await readSyncConsent(directory);
+    if (latest !== true) return latest;
+    if (!await owned() || !await held()) return null;
+    return { renewal: ensureFreshSession(session, now, dependencies.environment, dependencies.hubTransport) };
+  });
+  if (started === false) return succeed(SYNC_OFF);
+  if (!started) return fail(EXIT_FAILURE, started === null ? SYNC_UNREADABLE : SYNC_UNKNOWN);
+  const renewal = await started.renewal;
   if (renewal.kind === "revoked") {
-    if (await sessionMatches(directory, session, owned)) await deleteSession(directory);
+    if (await sessionMatches(directory, session, owned)) await deleteSession(directory, owned);
     return fail(EXIT_FAILURE, REVOKED_SENTENCE);
   }
   if (renewal.kind === "error") {
@@ -2276,7 +2277,7 @@ async function syncCommandLocked(dependencies: CliDependencies, now: string, own
   if (result.kind === "providers_unreadable") return fail(EXIT_FAILURE, PROVIDERS_UNREADABLE);
   if (result.kind === "nothing_to_sync") return succeed("openlimiter sync: nothing to sync yet.");
   if (result.kind === "revoked") {
-    if (await sessionMatches(directory, active, owned)) await deleteSession(directory);
+    if (await sessionMatches(directory, active, owned)) await deleteSession(directory, owned);
     return fail(EXIT_FAILURE, REVOKED_SENTENCE);
   }
   if (result.kind === "rejected") {
@@ -2583,6 +2584,7 @@ export async function runCli(
   const command = argumentsList[0] ?? "setup";
   const now = dependencies.now();
   try {
+    if (command === "sync" && argumentsList[1] === "off") return await syncCommand(dependencies, now, argumentsList.slice(1));
     /* The first 2.1.7 run moves a recorded legacy on into the one store of
        truth, before anything reads the switch or the cache. */
     if (["setup", "sync", "snapshot", "statusline", "config", "hook", "status", "refresh", "doctor", "export"].includes(command)) {

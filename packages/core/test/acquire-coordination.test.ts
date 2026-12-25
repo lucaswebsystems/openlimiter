@@ -378,6 +378,19 @@ describe("starting a refresh behind a render", () => {
     if (held.ok) await held.release();
   });
 
+  it("starts nothing for thirty minutes of prompts with only desktop Antigravity usage", async () => {
+    const stateDirectory = await temporaryDirectory();
+    const antigravity = { ...rowObservedAt(NOW, "desktop"), provider: "ANTIGRAVITY" as const, meter: "GEMINI_WEEKLY" };
+    const started: number[] = [];
+    for (let minute = 0; minute <= 30; minute++) {
+      await spawnDetachedRefresh({ ...spawnOptions, stateDirectory, snapshots: [antigravity],
+        now: new Date(Date.parse(NOW) + minute * 60_000).toISOString(),
+        spawn: () => { started.push(minute); } });
+    }
+    expect(started).toEqual([]);
+    expect(shouldStartRefresh([antigravity, rowObservedAt("2026-01-01T00:00:00.000Z")], NOW)).toEqual({ refresh: true });
+  });
+
   it("starts one refresh per interval at most, even when the child never takes the lock", async () => {
     const directory = await temporaryDirectory();
     let spawned = 0;

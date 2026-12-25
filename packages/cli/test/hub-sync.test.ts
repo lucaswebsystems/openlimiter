@@ -2,9 +2,10 @@ import { mkdir, mkdtemp, readFile, realpath, rm, symlink, writeFile } from "node
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { CACHE_FILE_NAME, CACHE_LOCK_NAME, PROVIDER_CODES, mergeSnapshotCache, opaqueAccountId, writeSnapshotCache, type Snapshot } from "@openlimiter/core";
+import { parseOpenrouterPayload } from "@openlimiter/connectors";
+import { CACHE_FILE_NAME, CACHE_LOCK_NAME, PROVIDER_CODES, mergeSnapshotCache, normalizeMeters, opaqueAccountId, withStateLock, writeSnapshotCache, type Snapshot } from "@openlimiter/core";
 import { runCli } from "../src/cli.js";
-import { readSession, writeSession } from "../src/session.js";
+import { readSession, SESSION_LOCK_WAIT_MILLISECONDS, withSessionLock, writeSession } from "../src/session.js";
 import type { HubReply, HubRequest, HubTransport } from "../src/hub.js";
 import { SYNTHETIC_TOKEN } from "./fixtures/acquisition.js";
 import {
@@ -257,6 +258,46 @@ describe("usageSamplesFromSnapshots", () => {
 });
 
 describe("apiSpendSamplesFromSnapshots", () => {
+  it.each([false, true])("separates lifetime key and account spending, balance first %s", async reverse => {
+    const directory = await temporaryDirectory("spend-");
+    const read = (used: number, total: number, at: string) => {
+      const key = { data: { limit: 20, limit_remaining: 20 - used, usage: used } };
+      const credits = { data: { total_credits: 100, total_usage: total } };
+      const rows = normalizeMeters(parseOpenrouterPayload(credits, at, [key, credits])!)
+        .map(row => ({ ...row, accountId: "key" }));
+      return reverse ? rows.reverse() : rows;
+    };
+    const later = "2026-09-07T13:00:00.000Z";
+    expect(await apiSpendSamplesFromSnapshots(read(5, 60, NOW), NOW, directory)).toEqual([]);
+    const next = read(7, 64, later);
+    const rows = await apiSpendSamplesFromSnapshots(next, later, directory);
+    expect(rows).toHaveLength(2);
+    expect(rows).toEqual(expect.arrayContaining([
+      expect.objectContaining({ account_id: "key", key_label: "Key", spend_usd: 2, budget_usd: 20 }),
+      expect.objectContaining({ key_label: "Account", spend_usd: 4, budget_usd: 100 })
+    ]));
+    expect(new Set(rows.map(row => row.source_id)).size).toBe(2);
+    // The site keys spend by account and period. The same period must still show both.
+    expect(new Set(rows.map(row => row.account_id)).size).toBe(2);
+    expect(new Set(rows.map(row => row.key_label)).size).toBe(2);
+    expect(usageSamplesFromSnapshots(next, later)).toEqual(expect.arrayContaining([
+      expect.objectContaining({ window_id: "KEY_LIMIT", usage_percent: 35 }),
+      expect.objectContaining({ window_id: "ACCOUNT_BALANCE", amount: 36, currency: "USD" })
+    ]));
+  });
+
+  it("drops an ambiguous lifetime baseline once", async () => {
+    const directory = await temporaryDirectory("spend-");
+    await writeFile(path.join(directory, OPENROUTER_BASELINE_FILE_NAME), JSON.stringify({
+      version: 1, accounts: { "openrouter-key": { month: "2026-09", totalUsage: 5, observedAt: "2026-09-01T00:00:00.000Z" } }
+    }));
+    const balance = { ...lifetimeSpendSnapshot(60), meter: "ACCOUNT_BALANCE" };
+    expect(await apiSpendSamplesFromSnapshots([balance], NOW, directory)).toEqual([]);
+    const later = "2026-09-07T13:00:00.000Z";
+    expect(await apiSpendSamplesFromSnapshots([{ ...balance, usedAmount: 64, observedAt: later }], later, directory))
+      .toMatchObject([{ spend_usd: 4, source_period: [NOW, later] }]);
+  });
+
   it("builds a row only when the amount, limit and currency all travel together", async () => {
     const complete = spendSnapshot();
     const partial = usageSnapshot({ provider: "CLAUDE", usedAmount: 5 });
@@ -288,13 +329,11 @@ describe("apiSpendSamplesFromSnapshots", () => {
   it("stores the first OpenRouter lifetime reading and uploads no row", async () => {
     const directory = await temporaryDirectory("openlimiter-openrouter-");
     expect(await apiSpendSamplesFromSnapshots([lifetimeSpendSnapshot(5)], NOW, directory)).toEqual([]);
-    const baseline = JSON.parse(await readFile(path.join(directory, OPENROUTER_BASELINE_FILE_NAME), "utf8")) as {
-      accounts: Record<string, { totalUsage: number; month: string }>;
-    };
-    expect(baseline.accounts["openrouter-key"]).toEqual({
-      totalUsage: 5,
-      month: "2026-09",
-      observedAt: NOW
+    const baseline: unknown = JSON.parse(await readFile(path.join(directory, OPENROUTER_BASELINE_FILE_NAME), "utf8"));
+    const later = "2026-09-07T13:00:00.000Z";
+    const [row] = await apiSpendSamplesFromSnapshots([lifetimeSpendSnapshot(8, later)], later, directory);
+    expect(baseline).toEqual({
+      version: 2, accounts: { [row!.source_id]: { totalUsage: 5, month: "2026-09", observedAt: NOW } }
     });
   });
 
@@ -365,6 +404,51 @@ describe("sync consent", () => {
     await runCli(["refresh"], cli);
     expect(sent).toHaveLength(0);
     expect(await syncIsDue(directory, NOW)).toBe(false);
+  });
+
+  it("saves off before waiting for a legacy renewal and retires its last write", async () => {
+    const { directory, cli, file } = await signedIn();
+    const old = path.join(directory, "openlimiter-session.json");
+    const session = await readSession(directory);
+    await writeFile(old, JSON.stringify(session));
+    let off: ReturnType<typeof runCli>;
+    await withSessionLock(directory, async () => {
+      off = runCli(["sync", "off"], cli);
+      await vi.waitFor(async () => expect(JSON.parse(await readFile(file, "utf8")).enabled).toBe(false));
+      await withStateLock(directory, async () => {
+        await writeFile(old, JSON.stringify({ ...session, expiresAt: "2026-09-07T20:00:00.000Z" }));
+      });
+    });
+    expect((await off!).exitCode).toBe(0);
+    // A legacy refresh reads only the old name.
+    await withSessionLock(directory, async () => {
+      await expect(readFile(old)).rejects.toMatchObject({ code: "ENOENT" });
+    });
+    expect(await readSession(directory)).toEqual(session);
+  });
+
+  it("keeps the choice off and warns when a legacy renewal outlasts the lock wait", async () => {
+    const { directory, cli, file } = await signedIn();
+    const old = path.join(directory, "openlimiter-session.json");
+    await writeFile(old, JSON.stringify(await readSession(directory)));
+    await withSessionLock(directory, async () => {
+      let at = Date.now();
+      const clock = vi.spyOn(Date, "now").mockImplementation(() => at += SESSION_LOCK_WAIT_MILLISECONDS);
+      const result = await runCli(["sync", "off"], cli).finally(() => clock.mockRestore());
+      expect(result.exitCode).toBe(1);
+      expect(result.stderr).toContain("an older terminal may still sync");
+      expect(JSON.parse(await readFile(file, "utf8")).enabled).toBe(false);
+      expect(await readFile(old, "utf8")).toBeTruthy();
+    });
+    expect((await runCli(["sync", "off"], cli)).exitCode).toBe(0);
+    await expect(readFile(old)).rejects.toMatchObject({ code: "ENOENT" });
+  });
+
+  it("retires both login files on revocation", async () => {
+    const { directory, cli } = await signedIn("2026-09-07T20:00:00.000Z");
+    await writeFile(path.join(directory, "openlimiter-session.json"), JSON.stringify(await readSession(directory)));
+    expect((await runCli(["sync"], { ...cli, hubTransport: async () => ({ status: 401, body: "" }) })).exitCode).toBe(1);
+    expect(await readSession(directory)).toBeNull();
   });
 
   it("disables a legacy terminal even with a corrupt file and warns on removal failure", async () => {
@@ -498,6 +582,28 @@ describe("sync consent", () => {
     }
   );
 
+  it("reports a lost cache write and retries after one minute", async () => {
+    const { cli, directory } = await signedIn();
+    flushed.mockImplementation(async file => {
+      if (file.includes(CACHE_FILE_NAME)) throw Object.assign(new Error("private"), { code: "EBUSY" });
+    });
+    const options = {
+      ...cli, environment: { PATH: "", OPENLIMITER_OPENROUTER_KEY: SYNTHETIC_TOKEN },
+      acquisitionTransport: async () => ({ status: 200, retryAfterSeconds: null,
+        body: JSON.stringify({ data: { limit: 20, limit_remaining: 16, usage: 4 } }) })
+    };
+    const result = await runCli(["refresh"], options);
+    expect(result.stdout).not.toContain("openrouter yes read");
+    expect(result.stdout.split("\n").filter(line => line.startsWith("openrouter "))).toEqual([
+      expect.stringMatching(/stale .*could not save/i)
+    ]);
+    const retry = "2026-09-07T12:01:00.000Z";
+    const schedule = JSON.parse(await readFile(path.join(directory, "openlimiter-acquisition.json"), "utf8"));
+    expect(schedule.providers.OPENROUTER).toMatchObject({ nextAttemptAt: retry, phase: "persist", errorClass: "EBUSY" });
+    flushed.mockReset();
+    expect((await runCli(["refresh"], { ...options, now: () => retry })).stdout).toContain("openrouter yes read");
+  });
+
   it("honours off while a refresh is still acquiring readings", async () => {
     const { cli, sent, directory } = await signedIn();
     let stopped = false;
@@ -529,6 +635,16 @@ describe("sync consent", () => {
     expect((await runCli(["sync"], cli)).stdout).toContain("nothing to sync");
     expect(sent).toHaveLength(0);
     expect(await syncIsDue(directory, NOW)).toBe(false);
+  });
+
+  it("checks consent before dispatching renewal after recording the attempt", async () => {
+    const { cli, file, sent } = await signedIn();
+    flushed.mockImplementation(async target => {
+      if (target.includes("openlimiter-sync-attempt.json")) await writeFile(file, '{"version":1,"enabled":false}');
+    });
+    const result = await runCli(["sync"], cli);
+    expect(sent).toHaveLength(0);
+    expect(result.stdout).toContain("Sync is off");
   });
 
   it("records the attempt but does not upload if consent changes during renewal", async () => {
@@ -574,16 +690,17 @@ describe("sync consent", () => {
     expect((await readCursor(directory))["pendingEventId"]).toBeUndefined();
   });
 
-  it("can stop a live sync without waiting for the session lock or replaying its event", async () => {
+  it("saves off during a live sync and never replays its event after turning on", async () => {
     const { options, cli, directory, file } = await signedIn();
-    let stopped = false;
+    let stopped: ReturnType<typeof runCli>;
     const { transport, sent } = recordingTransport(async () => {
-      stopped = (await runCli(["sync", "off"], cli)).exitCode === 0;
+      stopped = runCli(["sync", "off"], cli);
+      await vi.waitFor(async () => expect(JSON.parse(await readFile(file, "utf8")).enabled).toBe(false));
       await runCli(["sync", "on"], cli);
       throw new Error("lost");
     });
     await runSync({ ...options, transport });
-    expect(stopped).toBe(true);
+    expect((await stopped!).exitCode).toBe(0);
     expect(sent).toHaveLength(1);
     expect((await readCursor(directory))["pendingEventId"]).toBeUndefined();
     expect(JSON.parse(await readFile(file, "utf8"))).toMatchObject({ enabled: true, resetDesktop: true });

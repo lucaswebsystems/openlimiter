@@ -280,6 +280,30 @@ describe("refusal interoperability", () => {
   const round = (dir: string, machine: ReturnType<typeof harness>, at: number, schedule = {}) =>
     runAcquisition([claude], { stateDirectory: dir, now: new Date(at).toISOString(), schedule, readCredential: machine.readCredential, transport: machine.transport as never });
 
+  it.each([0, 1])("checks Claude consent after lookup before request %i", async allowed => {
+    const dir = await directory();
+    try {
+      const machine = harness([401, 200], true);
+      const lookup = Promise.withResolvers<void>();
+      const resume = Promise.withResolvers<void>();
+      const pending = round(dir, { ...machine, readCredential: async () => {
+        if (machine.sent.length === allowed) {
+          lookup.resolve();
+          await resume.promise;
+        }
+        return machine.readCredential();
+      } }, now);
+      await lookup.promise;
+      await writeFile(path.join(dir, "claude-poll.json"), JSON.stringify({ version: 1, enabled: false }));
+      resume.resolve();
+      const result = await pending;
+      expect(machine.sent).toHaveLength(allowed);
+      expect(result.rows[0]?.status).toBe("off");
+      expect(result.reports).toEqual([]);
+      expect(result.schedule).toEqual({});
+    } finally { await rm(dir, { recursive: true, force: true }); }
+  });
+
   it("the shared revision is the SHA-256 of the token, in both languages", () => {
     for (const vector of pollVectors.revision.vectors) expect(credentialRevision(vector.token)).toBe(vector.expected);
   });
