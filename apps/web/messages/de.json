@@ -975,7 +975,7 @@
       "npm": {
         "name": "Globale Installation von npm",
         "summary": "Empfohlen für das Kommandozeilen Tool. Installier das veröffentlichte Paket global, dann führ openlimiter aus jedem Verzeichnis aus.",
-        "requirement": "Node 24 oder neuer, und npm.",
+        "requirement": "Node 24 oder neuer, und npm. Wenn PowerShell meldet, dass das Ausführen von Skripts deaktiviert ist, gib npm.cmd und openlimiter.cmd ein.",
         "hrefLabel": "npm Paket ansehen"
       },
       "source": {
@@ -1065,6 +1065,7 @@
             },
             "intro": "Führen Sie das Tool ohne Argumente aus. Es führt überall durch dieselben drei Schritte: anmelden, verbinden und auswählen, wo Balken erscheinen.",
             "terminalLabel": "terminal",
+            "windows": "Wenn PowerShell meldet, dass das Ausführen von Skripts deaktiviert ist, geben Sie stattdessen <code>npx.cmd openlimiter@latest</code> ein oder erlauben Sie Skripts für Ihr Konto mit <code>{policy}</code>.",
             "steps": "Bei der Anmeldung erscheinen ein kurzer Code und ein Link zu <code>openlimiter.com/app/cli</code>. Das Terminal sieht nie ein Passwort. Mit der Eingabetaste können Sie überspringen und bleiben abgemeldet. Beim Verbinden werden alle vorhandenen Agenten geprüft. Jede Zeile zeigt <code>use current login</code>, <code>sign in</code> oder <code>install</code>. Die Anmeldung von Codex kann direkt gestartet werden. Anschließend werden die unterstützten Terminalprogramme aufgelistet und die ausgewählten eingerichtet.",
             "wiring": "Mit <code>openlimiter terminal</code> öffnen Sie den letzten Schritt erneut. <code>openlimiter terminal show</code> und <code>openlimiter terminal hide</code> bestimmen, welche verbundenen Anbieter Balken zeigen. <code>openlimiter terminal status</code> zeigt die Einrichtung. Programme, Format und Aktualitätszeichen erklärt der <docs>Agentenkontext</docs>.",
             "install": "Eine dauerhafte Installation funktioniert genauso: <code>npm install -g openlimiter</code>, danach <code>openlimiter</code> ausführen."

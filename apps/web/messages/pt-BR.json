@@ -975,7 +975,7 @@
       "npm": {
         "name": "Instalação global pelo npm",
         "summary": "Recomendado para a ferramenta de linha de comando. Instale o pacote publicado globalmente e depois rode openlimiter a partir de qualquer pasta.",
-        "requirement": "Node 24 ou mais recente, e npm.",
+        "requirement": "Node 24 ou mais recente, e npm. Se o PowerShell disser que a execução de scripts está desabilitada, digite npm.cmd e openlimiter.cmd.",
         "hrefLabel": "Ver o pacote no npm"
       },
       "source": {
@@ -1065,6 +1065,7 @@
             },
             "intro": "Execute a ferramenta sem argumentos para seguir os mesmos três passos em qualquer lugar: entrar, conectar e escolher onde mostrar as barras.",
             "terminalLabel": "terminal",
+            "windows": "Se o PowerShell disser que a execução de scripts está desabilitada, digite <code>npx.cmd openlimiter@latest</code> no lugar, ou permita scripts para a sua conta com <code>{policy}</code>.",
             "steps": "A entrada mostra um código curto e um link para <code>openlimiter.com/app/cli</code>, então o terminal nunca vê uma senha. Pressione Enter para pular e deixar o dispositivo sem sessão. Conectar verifica cada CLI de agente instalada e mostra <code>use current login</code>, <code>sign in</code> ou <code>install</code> em cada linha. Também oferece iniciar a autenticação do próprio Codex na hora. Depois, lista os terminais compatíveis e configura os que você escolher.",
             "wiring": "Execute <code>openlimiter terminal</code> para reabrir o último passo. Use <code>openlimiter terminal show</code> e <code>openlimiter terminal hide</code> para escolher quais provedores conectados mostram barras, e <code>openlimiter terminal status</code> para ver a configuração. Consulte <docs>contexto do agente</docs> para conhecer os terminais, o formato e as marcas de atualização.",
             "install": "A instalação permanente funciona da mesma forma: <code>npm install -g openlimiter</code> e depois <code>openlimiter</code>."

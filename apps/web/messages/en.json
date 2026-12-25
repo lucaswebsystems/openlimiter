@@ -975,7 +975,7 @@
       "npm": {
         "name": "Global install from npm",
         "summary": "Recommended for the command line tool. Install the published package globally, then run openlimiter from any directory.",
-        "requirement": "Node 24 or newer and npm.",
+        "requirement": "Node 24 or newer and npm. If PowerShell says that running scripts is disabled, type npm.cmd and openlimiter.cmd.",
         "hrefLabel": "View the npm package"
       },
       "source": {
@@ -1065,6 +1065,7 @@
             },
             "intro": "Run the tool with nothing after it and it walks the same three steps everywhere: sign in, connect, then show bars in.",
             "terminalLabel": "terminal",
+            "windows": "If PowerShell says that running scripts is disabled, type <code>npx.cmd openlimiter@latest</code> instead, or allow scripts for your account with <code>{policy}</code>.",
             "steps": "Sign in prints a short code and a link to <code>openlimiter.com/app/cli</code>, so the terminal never sees a password, and Enter to skip leaves the device signed out. Connect checks every agent CLI already on this machine and reports one of <code>use current login</code>, <code>sign in</code> or <code>install</code> for each row, and offers to run Codex's own sign in on the spot. Show bars in lists the terminal hosts this machine can draw bars into and wires whichever ones you keep.",
             "wiring": "Run <code>openlimiter terminal</code> on its own to reopen that last step later, <code>openlimiter terminal show</code> and <code>openlimiter terminal hide</code> to pick which connected providers actually draw a bar, and <code>openlimiter terminal status</code> to see what is wired. See <docs>agent context</docs> for the hosts, the grammar and the freshness marks.",
             "install": "A permanent install works the same way: <code>npm install -g openlimiter</code>, then run <code>openlimiter</code>."

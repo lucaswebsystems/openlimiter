@@ -975,7 +975,7 @@
       "npm": {
         "name": "Instalación global desde npm",
         "summary": "Recomendado para la herramienta de línea de comandos. Instala el paquete publicado de forma global y luego corre openlimiter desde cualquier directorio.",
-        "requirement": "Node 24 o más nuevo, y npm.",
+        "requirement": "Node 24 o más nuevo, y npm. Si PowerShell dice que la ejecución de scripts está deshabilitada, escribe npm.cmd y openlimiter.cmd.",
         "hrefLabel": "Ver el paquete de npm"
       },
       "source": {
@@ -1065,6 +1065,7 @@
             },
             "intro": "Ejecuta la herramienta sin argumentos y seguirá los mismos tres pasos en todas partes: iniciar sesión, conectar y elegir dónde mostrar las barras.",
             "terminalLabel": "terminal",
+            "windows": "Si PowerShell dice que la ejecución de scripts está deshabilitada, escribe <code>npx.cmd openlimiter@latest</code> en su lugar, o permite los scripts para tu cuenta con <code>{policy}</code>.",
             "steps": "Al iniciar sesión aparecen un código corto y un enlace a <code>openlimiter.com/app/cli</code>, así que el terminal nunca ve una contraseña. Pulsa Intro para omitirlo y dejar el dispositivo sin sesión. Conectar comprueba cada CLI de agente instalada e indica <code>use current login</code>, <code>sign in</code> o <code>install</code> en cada fila. También ofrece iniciar la sesión propia de Codex al momento. Después enumera los terminales compatibles y configura los que elijas.",
             "wiring": "Ejecuta <code>openlimiter terminal</code> para volver al último paso. Usa <code>openlimiter terminal show</code> y <code>openlimiter terminal hide</code> para elegir qué proveedores conectados muestran barras, y <code>openlimiter terminal status</code> para ver la configuración. Consulta <docs>contexto del agente</docs> para conocer los terminales, el formato y las marcas de actualidad.",
             "install": "La instalación permanente funciona igual: <code>npm install -g openlimiter</code> y después <code>openlimiter</code>."

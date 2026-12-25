@@ -975,7 +975,7 @@
       "npm": {
         "name": "npmからのグローバルインストール",
         "summary": "コマンドラインツールにはこちらを推奨します。公開されているパッケージをグローバルにインストールすれば、どのディレクトリからでもopenlimiterを実行できます。",
-        "requirement": "Node 24以降とnpm。",
+        "requirement": "Node 24以降とnpm。PowerShellにスクリプトの実行が無効だと表示されたら、npm.cmdとopenlimiter.cmdを使います。",
         "hrefLabel": "npmパッケージを見る"
       },
       "source": {
@@ -1065,6 +1065,7 @@
             },
             "intro": "引数を付けずにツールを実行すると、どこでも同じ3つの手順に進みます。ログイン、接続、バーの表示先の選択です。",
             "terminalLabel": "terminal",
+            "windows": "PowerShellにスクリプトの実行が無効だと表示されたら、代わりに<code>npx.cmd openlimiter@latest</code>と入力するか、<code>{policy}</code>で自分のアカウントのスクリプトを許可します。",
             "steps": "ログインすると短いコードと <code>openlimiter.com/app/cli</code> へのリンクが表示されるため、ターミナルがパスワードを見ることはありません。Enterでスキップすると未ログインのままになります。接続ではインストール済みの各エージェントCLIを確認し、各行に <code>use current login</code>、<code>sign in</code>、<code>install</code> のいずれかを表示します。その場でCodex自身のログインを開始することもできます。最後に対応ターミナルを一覧表示し、選択した表示先を設定します。",
             "wiring": "<code>openlimiter terminal</code> で最後の手順を開き直せます。<code>openlimiter terminal show</code> と <code>openlimiter terminal hide</code> でバーを表示する接続済みプロバイダーを選び、<code>openlimiter terminal status</code> で設定状況を確認します。対応ターミナル、表示形式、鮮度マークは <docs>エージェントコンテキスト</docs> を参照してください。",
             "install": "常設インストールでも同じです。<code>npm install -g openlimiter</code> の後に <code>openlimiter</code> を実行します。"
