@@ -17,6 +17,7 @@
  */
 import { spawnWithWindowsCommandShim } from "@openlimiter/core";
 import { createInterface } from "node:readline";
+import { stripVTControlCharacters } from "node:util";
 import type { ChildProcess } from "node:child_process";
 import { lstat, mkdir, writeFile } from "node:fs/promises";
 import path from "node:path";
@@ -80,21 +81,6 @@ export function versionIsSupported(value: string): boolean {
   return patch >= minPatch;
 }
 
-/** Whether a token looks like a device user code. */
-function isUserCode(token: string): boolean {
-  const characters = [...token];
-  if (characters.length < 6 || characters.length > 16) return false;
-  let letters = 0;
-  for (const character of characters) {
-    if (character >= "A" && character <= "Z") {
-      letters += 1;
-    } else if (!(character >= "0" && character <= "9") && character !== "-") {
-      return false;
-    }
-  }
-  return letters > 0;
-}
-
 export interface ScannedLine {
   code: string | null;
   url: string | null;
@@ -106,15 +92,16 @@ export interface ScannedLine {
  * with hyphens, and the address must be an https URL, never plain http.
  */
 export function scanLine(line: string, found: ScannedLine): void {
-  const bounded = line.slice(0, MAX_LINE_BYTES);
+  const bounded = stripVTControlCharacters(line.slice(0, MAX_LINE_BYTES)).trim();
+  // Codex prints the code alone after the address. Warnings can arrive on either stream.
+  if (found.url !== null && found.code === null && bounded.length <= 16 && /^(?=.*[A-Z])[A-Z0-9]+(?:-[A-Z0-9]+)+$/u.test(bounded)) {
+    found.code = bounded;
+  }
   for (const rawToken of bounded.split(/\s+/u)) {
     const token = rawToken.replace(/^["',.():]+|["',.():]+$/gu, "");
-    if (found.url === null && token.startsWith("https://") && token.length <= 256) {
+    if (found.url === null && token.startsWith("https://auth.openai.com/") && token.length <= 256) {
       found.url = token;
-      continue;
-    }
-    if (found.code === null && isUserCode(token)) {
-      found.code = token;
+      break;
     }
   }
 }

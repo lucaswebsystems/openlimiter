@@ -1,5 +1,5 @@
 import { createPublicKey } from "node:crypto";
-import { mkdir, mkdtemp, readFile, realpath, rm, stat, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, realpath, rm, stat, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { performance } from "node:perf_hooks";
@@ -90,6 +90,33 @@ function meterSnapshot(
 }
 
 describe("hook CLI", () => {
+  it.each(["setup", "repair"])("notices an updated agent at the same path and renews its stamp during %s", async action => {
+    const homeDirectory = await temporaryDirectory("hook-update-");
+    const stateDirectory = path.join(homeDirectory, "state");
+    const executable = path.join(homeDirectory, "agent");
+    const options = async () => {
+      const info = await stat(executable);
+      return {
+        homeDirectory, stateDirectory, environment: {}, now: () => FIXTURE_NOW, promptChoice: async () => "s",
+        detectedAgentInstallations: { claude: { executable, version: "2.1.257", fileSize: info.size, mtimeMilliseconds: info.mtimeMs } }
+      };
+    };
+    await writeFile(executable, "old");
+    expect((await runCli(["hooks", "install", "claude"], await options())).exitCode).toBe(0);
+    await writeFile(executable, action === "setup" ? "new" : "updated agent");
+    await utimes(executable, 1_700_000_000, 1_700_000_000);
+    const current = await options();
+    const diagnostic = "hooks repair claude";
+    expect.soft((await runCli(["hooks", "status", "claude"], current)).stdout).toContain(diagnostic);
+    expect.soft((await runCli(["doctor"], current)).stdout).toContain(diagnostic);
+    expect((await runCli(action === "setup" ? ["setup"] : ["hooks", "repair", "claude"], current)).exitCode).toBe(0);
+    const settings = JSON.parse(await readFile(path.join(homeDirectory, ".claude", "settings.json"), "utf8"));
+    const args = settings.hooks.UserPromptSubmit[0].hooks[0].args;
+    expect(args[args.indexOf("--agent-mtime-ms") + 1]).toBe(String(current.detectedAgentInstallations.claude.mtimeMilliseconds));
+    expect(args[args.indexOf("--agent-file-size") + 1]).toBe(String(current.detectedAgentInstallations.claude.fileSize));
+    expect((await runCli(["hooks", "status", "claude"], current)).stdout).not.toContain(diagnostic);
+  });
+
   it.each(["win32", "linux", "darwin"] as const)("installs both hook kinds against the durable launcher on %s", async (platform) => {
     const homeDirectory = await temporaryDirectory("café d'été 日本 ");
     const stateDirectory = path.join(homeDirectory, "state");

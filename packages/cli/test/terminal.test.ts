@@ -527,7 +527,8 @@ describe("terminal host installers", () => {
       const now = await line();
       expect(await repairWindowsCommand(host, ctx)).toBeNull();
 
-      const old = await fallbackLauncherCommand(await installLauncher(path.join(home, ".openlimiter")), "cmd", saved);
+      const runtime = await installLauncher(path.join(home, ".openlimiter"));
+      const old = await fallbackLauncherCommand(runtime, "cmd", saved);
       const before = await readFile(file, "utf8");
       const quoted = `${old.replace(/^\S+/, program => `"${program}"`)} statusline --host ${host}`;
       await writeFile(file, before.replace(host === "claude" ? JSON.stringify(now) : /command = .*/, host === "claude" ? JSON.stringify(quoted) : `command = '${quoted}'`));
@@ -535,7 +536,15 @@ describe("terminal host installers", () => {
       expect((await repairWindowsCommand(host, ctx))?.ok).toBe(true);
       expect(await line()).toBe(now);
       // Only a person who had a line of their own gets the launcher that falls back to it.
-      const launcher = old.match(/"(.*)\.ps1"$/)![1]! + ".cmd";
+      // A different interpreter gives the immutable launcher a different directory.
+      const guard = host === "claude" && saved !== null ? await fallbackLauncherCommand(runtime, "cmd", saved, {
+        windowsOriginal: {
+          file: windowsSystemTool("WindowsPowerShell", "v1.0", "powershell.exe", ctx.environment ?? {}),
+          args: ["-NoProfile", "-NonInteractive", "-EncodedCommand", Buffer.from(saved, "utf16le").toString("base64")],
+          verbatim: false
+        }
+      }) : old;
+      const launcher = guard.match(/"(.*)\.ps1"$/)![1]! + ".cmd";
       expect(now).toBe(`${saved === null ? await directCommand(path.join(home, ".openlimiter")) : launcher} statusline --host ${host}`);
       expect(await repairWindowsCommand(host, ctx)).toBeNull();
     }
@@ -711,7 +720,7 @@ describe("terminal show and hide", () => {
   it("resolves each tool login tag and name to the same visibility setting", async () => {
     const homeDirectory = await temporaryDirectory("openlimiter-terminal-");
     const stateDirectory = await temporaryDirectory("openlimiter-terminal-state-");
-    const ctx: TerminalHostContext = { homeDirectory, stateDirectory, platform: "win32", detectedProviders: [] };
+    const ctx: TerminalHostContext = { homeDirectory, stateDirectory, platform: "win32" };
     for (const provider of ["HERMES", "COMMANDCODE", "COPILOT", "AMP", "KIRO", "CRUSH"] as const) {
       const name = provider.toLowerCase();
       const shown = await terminalShow([PROVIDER_SHORT_TAGS[provider]], ctx);
@@ -727,22 +736,20 @@ describe("terminal show and hide", () => {
     const ctx: TerminalHostContext = {
       homeDirectory: home,
       stateDirectory,
-      platform: "win32",
-      detectedProviders: []
+      platform: "win32"
     };
     const result = await terminalShow(["claude"], ctx);
     expect(result.ok).toBe(true);
     expect(result.message).toBe("Showing in terminal: claude.");
   });
 
-  it("shows a provider once it is detected, and hide reverses it", async () => {
+  it("shows a provider and hide reverses it", async () => {
     const home = await temporaryDirectory("openlimiter-terminal-");
     const stateDirectory = await temporaryDirectory("openlimiter-terminal-state-");
     const ctx: TerminalHostContext = {
       homeDirectory: home,
       stateDirectory,
-      platform: "win32",
-      detectedProviders: ["claude", "grok"]
+      platform: "win32"
     };
     const shown = await terminalShow(["claude"], ctx);
     expect(shown.ok).toBe(true);
@@ -923,8 +930,7 @@ describe("openlimiter terminal (CLI dispatch)", () => {
     const ctx: TerminalHostContext = {
       homeDirectory: home,
       stateDirectory,
-      platform: "win32",
-      detectedProviders: ["claude"]
+      platform: "win32"
     };
 
     const direct = await terminalHide(["unknown-provider"], ctx);

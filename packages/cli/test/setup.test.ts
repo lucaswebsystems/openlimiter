@@ -98,6 +98,27 @@ it.each([[undefined, "linux", "Run openlimiter to check again."],
   expect(m.events.at(-1)).toContain(last);
 });
 
+it.each([false, true])("uses the Windows npx invocation for every instruction with an old global install %s", async global => {
+  if (global) await put("bin/openlimiter.cmd", "@echo 2.1.14");
+  const m = machine(["codex", "claude"]);
+  await runCli(["setup"], {
+    ...m.options, platform: "win32", interactive: false,
+    environment: { ...service, npm_command: "exec", PATH: global ? path.join(home, "bin") : "" }
+  });
+  for (const step of ["terminal install claude", "terminal install codex", "terminal install shell", "login"]) {
+    expect(m.output()).toContain("npx.cmd openlimiter@latest " + step);
+  }
+  expect(m.output()).not.toMatch(/\bopenlimiter (terminal|refresh|doctor|sync|hooks|login)\b/);
+});
+
+it.each([["hide", "7d"], ["uninstall", "claude"]])("terminal %s never reads a login", async (action, target) => {
+  const m = machine([]);
+  m.get.mockRejectedValue(new Error("Unexpected credential lookup"));
+  expect((await runCli(["terminal", action, target], m.options)).exitCode).toBe(0);
+  expect(m.get).not.toHaveBeenCalled();
+  expect(readAcquisitionCredential).not.toHaveBeenCalled();
+});
+
 it("looks first, reports progress during acquisition and prints bars before any question", async () => {
   await put(".codex/auth.json", credentialDocuments.codex);
   const m = machine(["codex", "claude"], "n", "n");
@@ -314,7 +335,8 @@ it("shows just the new Codex bars after login and before the install question", 
     codexDeviceLoginRunnerFactory: () => ({ start: async directory => {
       now = "2026-01-01T00:01:00.000Z";
       await writeFile(path.join(directory, "auth.json"), JSON.stringify(credentialDocuments.codex));
-      return { nextLine: async () => "ABCD1234 https://auth.openai.com/device", finished: () => true, stop: () => undefined };
+      const lines = ["https://auth.openai.com/codex/device", "ABCD-1234"];
+      return { nextLine: async () => lines.shift() ?? null, finished: () => true, stop: () => undefined };
     } })
   });
   expect(m.requests).toEqual(["kimi_usage", "codex_usage"]);

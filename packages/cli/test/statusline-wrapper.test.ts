@@ -1,11 +1,11 @@
 import { EventEmitter } from "node:events";
-import { mkdtemp, readFile, realpath, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import type { ChildProcessWithoutNullStreams } from "node:child_process";
+import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import { PassThrough } from "node:stream";
-import { afterEach, describe, expect, it } from "vitest";
-import { CACHE_FILE_NAME } from "@openlimiter/core";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { CACHE_FILE_NAME, windowsSystemTool } from "@openlimiter/core";
 import { FIXTURE_NOW, claudeFixture } from "@openlimiter/connectors";
 import {
   decodeWrappedStatuslineCommand,
@@ -14,6 +14,10 @@ import {
   runStatuslineWrapper,
   type StatuslineWrapperSpawn
 } from "../src/index.js";
+
+vi.mock("node:child_process", async importOriginal => ({
+  ...await importOriginal<typeof import("node:child_process")>(), spawn: vi.fn()
+}));
 
 /* The temp root in canonical form, which is the form the product compares
    against. macOS keeps its temp directory behind a symbolic link (/var is
@@ -38,6 +42,8 @@ async function temporaryDirectory(): Promise<string> {
 }
 
 afterEach(async () => {
+  vi.unstubAllEnvs();
+  vi.clearAllMocks();
   for (const directory of created.splice(0)) {
     await rm(directory, { recursive: true, force: true });
   }
@@ -92,6 +98,31 @@ function claudeStatuslinePayload(): Buffer {
 const noIngest = async (): Promise<void> => {};
 
 describe("Claude statusline wrapper", () => {
+  it.runIf(process.platform === "win32").each([true, false])("uses Claude's interpreter with Git Bash available %s", async bash => {
+    const root = await temporaryDirectory();
+    const git = path.join(root, "Git");
+    const shell = path.join(git, "bin", "bash.exe");
+    vi.stubEnv("ProgramFiles", root);
+    vi.stubEnv("ProgramFiles(x86)", root);
+    vi.stubEnv("LOCALAPPDATA", root);
+    vi.stubEnv("CLAUDE_CODE_GIT_BASH_PATH", "");
+    vi.stubEnv("PATH", path.join(git, "cmd"));
+    if (bash) {
+      await mkdir(path.dirname(shell), { recursive: true });
+      await mkdir(path.join(git, "cmd"));
+      await writeFile(path.join(git, "cmd", "git.exe"), "fixture");
+      await writeFile(shell, "fixture");
+    }
+    const command = bash ? '[[ -n "$BASH_VERSION" ]] && cat' : 'Write-Output "hello"';
+    const payload = Buffer.from("payload");
+    vi.mocked(spawn).mockReturnValueOnce(fakeSpawn({ echoInput: true })(command));
+    const result = await runStatuslineWrapper(payload, command, { ingest: noIngest });
+    expect(result.stdout).toEqual(payload);
+    const program = bash ? shell : windowsSystemTool("WindowsPowerShell", "v1.0", "powershell.exe");
+    const args = bash ? ["-c", command] : ["-NoProfile", "-NonInteractive", "-EncodedCommand", Buffer.from(command, "utf16le").toString("base64")];
+    expect(spawn).toHaveBeenCalledWith(program, args, expect.objectContaining({ windowsHide: true }));
+  });
+
   it("prints the original bytes without waiting for ingestion", async () => {
     const order: string[] = [];
     let printed: () => void = () => undefined;

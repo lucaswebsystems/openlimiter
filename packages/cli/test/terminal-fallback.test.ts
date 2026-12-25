@@ -254,6 +254,20 @@ describe("D18 native launcher fallback", () => {
     await rm(runtime.node);
     expect(await execute(command, "cmd", payload)).toEqual({ code: 0, stdout: payload, stderr: Buffer.alloc(0) });
   }, 30_000);
+  it.runIf(process.platform === "win32")("replays input after a renderer reads it and fails", async () => {
+    const { root, runtime, original, originalRan } = await fixture();
+    const command = await fallbackLauncherCommand(runtime, "batch", original) + " statusline --host grok";
+    const consumed = path.join(root, "consumed");
+    await writeFile(runtime.entry, `
+      process.stdin.on("data", chunk => require("node:fs").appendFileSync(${JSON.stringify(consumed)}, chunk));
+      process.stdin.on("end", () => process.exit(1));
+    `);
+    const payload = Buffer.from('{"model":"é"}\r\n');
+    const result = await execute(command, "cmd", payload);
+    expect(await readFile(consumed)).toEqual(payload);
+    expect(await readFile(originalRan, "utf8")).toBe("original\n");
+    expect(result).toEqual({ code: 0, stdout: payload, stderr: Buffer.alloc(0) });
+  });
   for (const { shell, supervisor } of cases) {
     const label = supervisor ? `${shell} ${supervisor}` : shell;
     const skipped = shell === "posix" && (!posixAvailable || supervisor === "timeout" && !timeoutAvailable);

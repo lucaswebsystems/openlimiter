@@ -253,7 +253,7 @@ describe("api money cells end to end", () => {
 describe("terminal show and hide for api money", () => {
   it("hides deepseek by name or tag and lists the new names", async () => {
     const root = await directory();
-    const context = { stateDirectory: root, homeDirectory: root, platform: "win32" as const, detectedProviders: [] };
+    const context = { stateDirectory: root, homeDirectory: root, platform: "win32" as const };
     const before = await terminalStatusTable(context);
     for (const name of ["openai", "anthropic", "xai", "moonshot", "deepseek"]) {
       expect(before).toMatch(new RegExp("Shown: .*\\b" + name + "\\b"));

@@ -1714,20 +1714,14 @@ async function hooksCommand(
     );
   }
   if (action === "status") {
+    const { launcherDirectory, launcherPaths } = await import("./terminal-launcher.js");
+    const installation = await findInstallation(dependencies, agent);
     const status = await readAgentHookStatus(agent, {
       homeDirectory: dependencies.homeDirectory,
-      environment: dependencies.environment
+      environment: dependencies.environment,
+      launcher: launcherPaths(launcherDirectory(dependencies)),
+      agentExecutable: installation?.executable ?? null
     });
-    const hasKnownInstallation = Object.prototype.hasOwnProperty.call(
-      dependencies.detectedAgentInstallations,
-      agent
-    );
-    const installation = hasKnownInstallation
-      ? dependencies.detectedAgentInstallations[agent] ?? null
-      : await detectAgentInstallation(agent, {
-          environment: dependencies.environment,
-          platform: dependencies.platform
-        });
     const gate = AGENT_COMPATIBILITY[agent];
     const compatibility = installation === null
       ? null
@@ -1737,6 +1731,7 @@ async function hooksCommand(
       "agent=" + agent,
       "installed=" + (status.installed ? "yes" : "no"),
       "config=" + location,
+      ...(status.needsRepair ? [`warning=run openlimiter hooks repair ${agent}`] : []),
       ...(status.earlierPath === undefined ? []
         : [`warning=an earlier install is still in ${status.earlierPath}, openlimiter hooks uninstall ${agent} removes it`]),
       ...(compatibility === "newer" && gate.minimumTestedVersion !== null
@@ -1792,7 +1787,7 @@ async function updateHook(
   });
 }
 
-async function checkInstalledHooks(dependencies: CliDependencies, repair: boolean): Promise<string[]> {
+async function checkInstalledHooks(dependencies: CliDependencies, repair: boolean, invocation = "openlimiter"): Promise<string[]> {
   const { installLauncher, launcherDirectory, launcherPaths } = await import("./terminal-launcher.js");
   const directory = launcherDirectory(dependencies);
   const launcher = launcherPaths(directory);
@@ -1802,7 +1797,11 @@ async function checkInstalledHooks(dependencies: CliDependencies, repair: boolea
   for (const agent of Object.keys(AGENT_COMPATIBILITY) as AgentId[]) {
     const gate = AGENT_COMPATIBILITY[agent].launchState;
     if (gate !== "included" && !(gate === "experimental" && environment["OPENLIMITER_EXPERIMENTAL_OPENCODE"] === "1")) continue;
-    const status = await readAgentHookStatus(agent, { homeDirectory, environment, launcher });
+    const known = dependencies.detectedAgentInstallations[agent];
+    const status = await readAgentHookStatus(agent, {
+      homeDirectory, environment, launcher, platform: dependencies.platform,
+      ...(known === undefined ? {} : { agentExecutable: known?.executable ?? null })
+    });
     if (!status.installed) continue;
     if (repair) {
       try {
@@ -1812,7 +1811,7 @@ async function checkInstalledHooks(dependencies: CliDependencies, repair: boolea
         // A failed repair must not prevent the remaining status lines from being installed.
       }
     } else if (!status.needsRepair) continue;
-    messages.push(`Hook needs repair (${agent}). Run openlimiter hooks repair ${agent}`);
+    messages.push(`Hook needs repair (${agent}). Run ${invocation} hooks repair ${agent}`);
   }
   return messages;
 }
@@ -2027,28 +2026,7 @@ const terminalUsage = [
   "hosts: " + STATUSLINE_HOSTS.join(", ") + "."
 ].join("\n");
 
-/** The provider ids this machine has a login or a key for, right now. */
-async function detectedProviderIds(
-  dependencies: CliDependencies
-): Promise<readonly string[]> {
-  const environment = await environmentWithLocalMarkers(
-    dependencies.environment,
-    dependencies.stateDirectory
-  );
-  const detected = new Set<string>(connectors
-    .filter((connector) => connector.detect(environment))
-    .map((connector) => connector.id));
-  const reader = credentialReader(dependencies);
-  for (const provider of ACQUISITION_PROVIDERS) {
-    if ((await reader(provider)).ok) detected.add(provider.toLowerCase());
-  }
-  return [...detected];
-}
-
-function terminalContext(
-  dependencies: CliDependencies,
-  detected: readonly string[]
-): TerminalHostContext {
+function terminalContext(dependencies: CliDependencies, invocation = "openlimiter"): TerminalHostContext {
   return {
     homeDirectory: dependencies.homeDirectory,
     environment: dependencies.environment,
@@ -2056,7 +2034,7 @@ function terminalContext(
       ? {}
       : { stateDirectory: dependencies.stateDirectory }),
     platform: dependencies.platform,
-    detectedProviders: detected,
+    invocation,
     ...(dependencies.launcherTimeoutMilliseconds === undefined
       ? {}
       : { launcherTimeoutMilliseconds: dependencies.launcherTimeoutMilliseconds }),
@@ -2084,8 +2062,7 @@ async function terminalCommand(
   const { TERMINAL_HOST_NAMES, installHost, uninstallHost, terminalStatusTable, terminalShow, terminalHide } =
     await import("./terminal.js");
   const action = argumentsList[1];
-  const detected = await detectedProviderIds(dependencies);
-  const context = { ...terminalContext(dependencies, detected), wrap: argumentsList.includes("--wrap") };
+  const context = { ...terminalContext(dependencies), wrap: argumentsList.includes("--wrap") };
   const knownHost = (value: string | undefined): value is string =>
     value !== undefined && TERMINAL_HOST_NAMES.includes(value.toLowerCase());
   const install = async (host: string): Promise<CliResult> => {
@@ -2515,7 +2492,7 @@ async function confirm(dependencies: CliDependencies, question: string): Promise
   return choice === "" || choice === "y" || choice === "yes";
 }
 
-async function setupSignIn(dependencies: CliDependencies, refreshed: boolean): Promise<void> {
+async function setupSignIn(dependencies: CliDependencies, refreshed: boolean, again: string): Promise<void> {
   let existing = await readSession(dependencies.stateDirectory);
   if (refreshed && existing) {
     for (const notice of await triggerSyncAfterRefresh(dependencies)) dependencies.emit(notice);
@@ -2527,7 +2504,7 @@ async function setupSignIn(dependencies: CliDependencies, refreshed: boolean): P
     return;
   }
   if (!dependencies.interactive) {
-    dependencies.emit("To sync your bars, run openlimiter login.");
+    dependencies.emit(`To sync your bars, run ${again} login.`);
     return;
   }
   dependencies.emit("Sync uploads usage, reset times, balances, API spending and key labels to show the same bars on your phone and other computers for free.");
@@ -2535,16 +2512,16 @@ async function setupSignIn(dependencies: CliDependencies, refreshed: boolean): P
   const login = await loginCommand(dependencies, ["login"]);
   if (dependencies.interruptSignal?.aborted) return;
   if (login.exitCode !== EXIT_OK) {
-    dependencies.emit("Could not confirm sign in. Run openlimiter login to try again.");
+    dependencies.emit(`Could not confirm sign in. Run ${again} login to try again.`);
     return;
   }
   dependencies.emit(login.stdout.split(NEWLINE)[0]!);
   const sync = await syncCommand(dependencies);
   if (sync.exitCode === EXIT_OK) {
-    dependencies.emit(sync.stdout.startsWith("Synced: accepted") ? "Synced your bars." : sync.stdout);
+    dependencies.emit(sync.stdout.startsWith("Synced: accepted") ? "Synced your bars." : sync.stdout.replace("openlimiter sync", `${again} sync`));
   } else {
     dependencies.emit([SYNC_UNKNOWN, SYNC_UNREADABLE, PROVIDERS_UNREADABLE].includes(sync.stderr)
-      ? sync.stderr : "Could not sync your bars. Run openlimiter sync to try again.");
+      ? sync.stderr.replace("openlimiter sync", `${again} sync`) : `Could not sync your bars. Run ${again} sync to try again.`);
   }
 }
 
@@ -2619,11 +2596,12 @@ function hostName(host: StatuslineHost): string {
 async function chooseLines(
   dependencies: CliDependencies,
   choices: StatuslineHost[],
-  foreign: ReadonlySet<StatuslineHost>
+  foreign: ReadonlySet<StatuslineHost>,
+  again: string
 ): Promise<StatuslineHost[]> {
   if (!choices.length || dependencies.interruptSignal?.aborted) return [];
   if (!dependencies.interactive) {
-    if (choices.includes("shell")) dependencies.emit("For bars in every terminal, run openlimiter terminal install shell.");
+    if (choices.includes("shell")) dependencies.emit(`For bars in every terminal, run ${again} terminal install shell.`);
     return [];
   }
   const recommended = choices.filter(host => host !== "shell");
@@ -2633,7 +2611,7 @@ async function chooseLines(
       : host === "codex" ? " status line with built in 5h and weekly limits, context, model and folder."
       : " status line with usage bars.";
     const replacement = foreign.has(host)
-      ? " This saves and replaces your line. Restore it with openlimiter terminal uninstall " + host + "."
+      ? ` This saves and replaces your line. Restore it with ${again} terminal uninstall ${host}.`
       : "";
     dependencies.emit(`${index + 1}. ${hostName(host)}${change}${replacement}`);
   }
@@ -2656,15 +2634,16 @@ async function setupLines(
   dependencies: CliDependencies, context: TerminalHostContext,
   active: Set<StatuslineHost>, choices: StatuslineHost[], foreign: Set<StatuslineHost>
 ): Promise<void> {
-  const { ANTIGRAVITY_CANNOT_RUN, installHost, repairWindowsCommand } = await import("./terminal.js");
+  const { ANTIGRAVITY_CANNOT_RUN, WINDOWS_PERCENT_PATH, installHost, repairWindowsCommand } = await import("./terminal.js");
   const { installLauncher, launcherDirectory } = await import("./terminal-launcher.js");
   if (dependencies.interruptSignal?.aborted) return;
-  for (const warning of await checkInstalledHooks(dependencies, true)) dependencies.emit(warning);
+  const again = context.invocation ?? "openlimiter";
+  for (const warning of await checkInstalledHooks(dependencies, true, again)) dependencies.emit(warning);
   if (dependencies.interruptSignal?.aborted) return;
   if ([...active].some(host => host !== "codex")) {
     await installLauncher(launcherDirectory(context));
   }
-  const selected = await chooseLines(dependencies, choices, foreign);
+  const selected = await chooseLines(dependencies, choices, foreign, again);
   for (const host of [...active, ...selected]) {
     if (dependencies.interruptSignal?.aborted) return;
     const update = active.has(host);
@@ -2673,8 +2652,8 @@ async function setupLines(
     if (!result) continue;
     if (!result.ok) {
       active.delete(host);
-      dependencies.emit(result.message === ANTIGRAVITY_CANNOT_RUN ? result.message
-        : `Could not update ${hostName(host)}. Run openlimiter terminal install ${host} for details.`);
+      dependencies.emit(result.message === ANTIGRAVITY_CANNOT_RUN || result.message === WINDOWS_PERCENT_PATH ? result.message
+        : `Could not update ${hostName(host)}. Run ${again} terminal install ${host} for details.`);
     } else if (result.message.startsWith("Skipped ")) {
       active.delete(host);
       dependencies.emit(result.message);
@@ -2765,7 +2744,7 @@ async function setupCommand(dependencies: CliDependencies): Promise<CliResult> {
     const delay = (Date.parse(entry.nextAttemptAt) - Date.parse(local.now())) / 1000;
     const unit = delay >= 86400 ? 3600 : delay >= 60 ? 60 : 1;
     const wait = delay > 0 ? " in " + setupDuration(Math.ceil(delay / unit) * unit) : "";
-    emit(name + reason + " Run openlimiter refresh" + wait + ".");
+    emit(`${name}${reason} Run ${again} refresh${wait}.`);
   };
   let refreshed = false;
   const collect = async (codexOnly = false): Promise<void> => {
@@ -2777,15 +2756,14 @@ async function setupCommand(dependencies: CliDependencies): Promise<CliResult> {
     const result = await refreshCommand(local, refresh);
     if (interruptSignal?.aborted) return;
     refreshed ||= refresh.snapshots !== undefined;
-    if (result.exitCode !== EXIT_OK) emit("Could not update usage. Run openlimiter refresh to try again.");
+    if (result.exitCode !== EXIT_OK) emit(`Could not update usage. Run ${again} refresh to try again.`);
     onCache(refresh.snapshots ?? await cachedSnapshots(local.stateDirectory));
   };
   await collect();
   if (interruptSignal?.aborted) return done;
   const present = await scan;
   const { hostStatus, STATUS_WIRED, STATUS_OWN_LINE_FOUND } = await import("./terminal.js");
-  const connected = [...credentials].filter(([, result]) => result.ok).map(([id]) => id.toLowerCase());
-  const context = terminalContext(local, connected);
+  const context = terminalContext(local, again);
   const active = new Set<StatuslineHost>();
   const foreign = new Set<StatuslineHost>();
   const choices: StatuslineHost[] = [];
@@ -2811,7 +2789,7 @@ async function setupCommand(dependencies: CliDependencies): Promise<CliResult> {
     const row = rows.get(provider);
     const hasBars = printed.has(provider);
     const install = isStatuslineHost(id) && choices.includes(id);
-    const command = "openlimiter terminal install " + id;
+    const command = `${again} terminal install ${id}`;
     let step = "";
     const statusLine = id === "antigravity" ||
       id === "claude" && (row ? row.status === "off" : !await readClaudePoll(local.stateDirectory));
@@ -2826,7 +2804,7 @@ async function setupCommand(dependencies: CliDependencies): Promise<CliResult> {
     } else {
       const credential = credentials.get(provider);
       if (credential && !credential.ok && (credential.reason === "unreadable" || credential.reason === "invalid")) {
-        step = `Could not read the ${name} login. Run openlimiter doctor.`;
+        step = `Could not read the ${name} login. Run ${again} doctor.`;
       } else if (!credential?.ok || row?.availability === "expired_credentials" || row?.status === "not_detected") {
         codexLogin ||= id === "codex";
         step = id === "codex" || id === "grok" || id === "kimi"
@@ -2850,14 +2828,14 @@ async function setupCommand(dependencies: CliDependencies): Promise<CliResult> {
         emit("Codex: signed in.");
         credentials.set("CODEX", credential);
         await collect(true);
-        if (!printed.has("CODEX")) emit("Codex has no bars yet. Run openlimiter refresh to try again.");
+        if (!printed.has("CODEX")) emit(`Codex has no bars yet. Run ${again} refresh to try again.`);
       }
     }
   }
   if (interruptSignal?.aborted) return done;
   await setupLines(local, context, active, choices, foreign);
   if (interruptSignal?.aborted) return done;
-  await setupSignIn(local, refreshed);
+  await setupSignIn(local, refreshed, again);
   if (interruptSignal?.aborted) return done;
   const locations = [...active].map(host => host === "shell" ? "your shell prompt" : hostName(host));
   const summary = locations.length ? "Bars are set up in " + list.format(locations) + "."

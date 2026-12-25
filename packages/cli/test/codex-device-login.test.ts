@@ -51,7 +51,7 @@ describe("scanLine", () => {
   it("takes the code and the address out of the client's own output", () => {
     const found: ScannedLine = { code: null, url: null };
     scanLine("Open https://auth.openai.com/device and enter", found);
-    scanLine("Your code is BDXK-9QTZ", found);
+    scanLine("  BDXK-9QTZ", found);
     expect(found.url).toBe("https://auth.openai.com/device");
     expect(found.code).toBe("BDXK-9QTZ");
   });
@@ -114,9 +114,22 @@ function stubRunner(options: StubOptions): { runner: DeviceLoginRunner; stopped:
   return { runner, stopped };
 }
 
-const STARTED_LINES = ["Open https://auth.openai.com/device", "Your code is BDXK-9QTZ"];
+const STARTED_LINES = ["Open https://auth.openai.com/device", "BDXK-9QTZ"];
 
 describe("startCodexDeviceLogin", () => {
+  it.each(["BDXK-9QTZ", "BDXK-9QTZR"])("ignores warnings before the real code line %s", async code => {
+    const home = await temporaryDirectory("device-");
+    const { runner } = stubRunner({
+      lines: ["WARNING: version check failed", code.length === 9 ? "https://auth.openai.com/codex/device" : "   \x1b[94mhttps://auth.openai.com/codex/device\x1b[0m",
+        "NOTICE: update available", "WARNING", "Your code is ABCD-1234", `   \x1b[94m${code}\x1b[0m`],
+      writesCredential: false
+    });
+    const { start, session } = await startCodexDeviceLogin(runner, home, Date.now());
+    session.cancel();
+    expect(start.userCode).toBe(code);
+    expect(start.verificationUrl).toBe("https://auth.openai.com/codex/device");
+  });
+
   it("starts a managed login for a codex.cmd installation", async () => {
     const stateDirectory = await temporaryDirectory("openlimiter codex runner path ");
     const { runner } = stubRunner({ lines: STARTED_LINES, writesCredential: true });

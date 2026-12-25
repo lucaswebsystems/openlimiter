@@ -794,7 +794,7 @@ export const TEN_BLOCK_EMPTY = "░";
 export function windowCode(snapshot: Snapshot): string {
   const presentation = providerMeterPresentation(snapshot.provider, snapshot.meter);
   const claude = snapshot.provider === "CLAUDE" ? claudeMeterPresentation(snapshot.meter) : null;
-  if (claude !== null && (claude.model !== null || claude.labelKey === "claudeExtraUsage")) {
+  if (claude !== null && (claude.model !== null || claude.labelKey === "claudeExtraUsage" || claude.labelKey === "claudeWeeklyOAuthApps")) {
     return claude.compactLabel.toLowerCase();
   }
   if (snapshot.unit === "CREDITS" || snapshot.window.kind === "lifetime") {
@@ -896,6 +896,7 @@ function visibilityKey(snapshot: Snapshot): string {
   if (snapshot.provider === "CLAUDE") {
     const presentation = claudeMeterPresentation(snapshot.meter);
     if (presentation?.labelKey === "claudeWeeklyFable") return "fable";
+    if (presentation?.labelKey === "claudeWeeklyOAuthApps") return "oauth-apps";
     if (presentation?.model !== null && presentation?.model !== undefined) {
       return presentation.model.split(/[\s-]+/u)[0]!.toLowerCase();
     }

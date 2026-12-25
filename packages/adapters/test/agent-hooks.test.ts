@@ -153,7 +153,8 @@ function configPath(agent: Exclude<AgentId, "grok">, home: string): string {
   return path.join(home, ".config", "opencode", "plugins", "openlimiter.js");
 }
 
-async function seed(agent: Exclude<AgentId, "grok">, home: string): Promise<string> {
+async function seed(agent: Exclude<AgentId, "grok">, options: HookInstallOptions): Promise<string> {
+  const home = options.homeDirectory;
   const file = configPath(agent, home);
   await mkdir(path.dirname(file), { recursive: true });
   let contents: string;
@@ -165,8 +166,9 @@ async function seed(agent: Exclude<AgentId, "grok">, home: string): Promise<stri
       ""
     ].join("\n");
   } else if (agent === "opencode") {
-    contents = "// openlimiter experimental hook v1\n// prior managed plugin\n";
+    await changeAgentHookFixture(agent, "install", { ...options, detectedVersion: "1.18.11" });
     await writeFile(path.join(path.dirname(file), "unrelated.js"), "export const keep = true;\n");
+    return readFile(file, "utf8");
   } else if (agent === "antigravity") {
     contents = JSON.stringify({
       "existing-antigravity-hook": {
@@ -191,6 +193,33 @@ async function seed(agent: Exclude<AgentId, "grok">, home: string): Promise<stri
 }
 
 describe("hook configuration mutation", () => {
+  it("preserves preexisting empty and populated matchers", async () => {
+    const options = await fixtureOptions();
+    const file = configPath("claude", options.homeDirectory);
+    await mkdir(path.dirname(file));
+    const groups = [{ matcher: "keep", hooks: [] }, { hooks: [] }, { hooks: [{ type: "command", command: "echo mine" }] }];
+    const original = { hooks: { UserPromptSubmit: groups } };
+    await writeFile(file, JSON.stringify(original));
+    for (const action of ["install", "uninstall"] as const) {
+      expect((await changeAgentHookFixture("claude", action, options)).changed).toBe(true);
+    }
+    expect(JSON.parse(await readFile(file, "utf8"))).toEqual(original);
+  });
+
+  it.each(["install", "uninstall"] as const)("leaves an edited OpenCode plugin and its old backup intact on %s", async action => {
+    const options = { ...await fixtureOptions(), environment: { OPENLIMITER_EXPERIMENTAL_OPENCODE: "1" }, detectedVersion: "1.18.11" };
+    const file = configPath("opencode", options.homeDirectory);
+    expect((await changeAgentHook("opencode", "install", options)).changed).toBe(true);
+    const edited = await readFile(file, "utf8") + "export const mine = true;\n";
+    await writeFile(file + ".openlimiter.bak", "older");
+    await writeFile(file, edited);
+    const result = await changeAgentHook("opencode", action, options);
+    expect(result.changed).toBe(false);
+    expect(result.message).toContain(file);
+    expect(await readFile(file, "utf8")).toBe(edited);
+    expect(await readFile(file + ".openlimiter.bak", "utf8")).toBe("older");
+  });
+
   it("quotes Windows arguments with spaces, quotes, Unicode, and trailing slashes", () => {
     expect(quoteHookArgument("plain", "win32")).toBe("plain");
     expect(quoteHookArgument("C:\\Program Files\\OpenLimiter\\node.exe", "win32"))
@@ -206,7 +235,7 @@ describe("hook configuration mutation", () => {
   ] as const) {
     it(agent + " installs and uninstalls idempotently while preserving unrelated config", async () => {
       const options = await fixtureOptions();
-      const original = await seed(agent, options.homeDirectory);
+      const original = await seed(agent, options);
       const first = await changeAgentHookFixture(agent, "install", options);
       const second = await changeAgentHookFixture(agent, "install", options);
       expect(first).toMatchObject({ supported: true, changed: true });
