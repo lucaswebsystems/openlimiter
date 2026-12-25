@@ -599,8 +599,9 @@ function shellSnippet(kind: ShellKind, command: string, source = ""): string {
     `if (( ! $+functions[${hook}] )); then`,
     `  ${hook}() { ${command} statusline --host shell; }`,
     "fi",
+    // It adds a function only once, and also when no other tool has set precmd_functions yet.
     "autoload -Uz add-zsh-hook",
-    `if (( \${precmd_functions[(I)${hook}]} == 0 )); then add-zsh-hook precmd ${hook}; fi`, end
+    `add-zsh-hook precmd ${hook}`, end
   ].join("\n");
   const originalPrompt = uniqueShellName(source, "__openlimiter_original_prompt", true);
   const guard = uniqueShellName(source, "__openlimiter_prompt_guard", true);
