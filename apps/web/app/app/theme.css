@@ -2740,8 +2740,7 @@ body:has(.ol-phone-shell) .ol-phone-pro .ol-control-primary:hover {
 /* ---------------------------------------------------------- paired phone */
 
 .ol-phone-shell :is(button, a, input),
-body:has(.ol-phone-shell) .ol-sheet button,
-.ol-phone-tabs .ol-product-tab {
+body:has(.ol-phone-shell) .ol-sheet button {
   min-width: var(--ol-control-height-touch);
   min-height: var(--ol-control-height-touch);
 }
@@ -2772,7 +2771,9 @@ body:has(.ol-phone-shell) .ol-sheet button,
   transition: none;
 }
 
-.ol-phone-tabs .ol-product-tab {
+/* Named twice to outrank the finger rule above: .ol-phone-refresh rests on
+   this height, and a shorter tab lets the cards show through between them. */
+.ol-phone-tabs.ol-phone-tabs .ol-product-tab {
   display: grid;
   min-height: 3.5rem;
   place-items: center;

@@ -1132,26 +1132,26 @@ slot[name="footer"] {
 }
 :host([data-layout="stacked"]) .mark { grid-row: 1; }
 :host([data-layout="stacked"]) ::slotted([slot="actions"]) { grid-column: 2; }
+/* Two lines that size on their own, so a long reset time never shortens the bar under it. */
 :host([data-layout="stacked"]) .window-line {
-  grid-template-columns: minmax(0, 1fr) minmax(max-content, 3.75rem);
-  gap: var(--ol-space-2) var(--ol-space-3);
+  display: flex;
+  flex-wrap: wrap;
+  gap: calc(var(--ol-space-2) / 2) var(--ol-space-3);
 }
+:host([data-layout="stacked"]) .window-line::before { flex: 0 0 100%; order: 1; content: ""; }
 :host([data-layout="stacked"]) .window-name {
-  grid-column: 1;
-  grid-row: 1;
+  flex: 1 1 0;
   overflow: visible;
   text-overflow: clip;
   white-space: normal;
 }
 :host([data-layout="stacked"]) .window-reset {
-  grid-column: 2;
-  grid-row: 1;
   overflow: visible;
   font-size: var(--ol-text-caption);
   text-overflow: clip;
 }
-:host([data-layout="stacked"]) .window-meter { grid-column: 1; grid-row: 2; }
-:host([data-layout="stacked"]) .window-readout { grid-column: 2; grid-row: 2; }
+:host([data-layout="stacked"]) .window-meter { flex: 1 1 0; order: 2; }
+:host([data-layout="stacked"]) .window-readout { min-width: 3.75rem; order: 2; }
 :host([data-layout="stacked"]) .window-percent { overflow: visible; text-overflow: clip; }
 :host([data-layout="stacked"]) .window-updated { font-size: var(--ol-text-micro); }
 @media (prefers-reduced-motion: reduce) {
