@@ -106,7 +106,8 @@ describe("Claude statusline wrapper", () => {
     vi.stubEnv("ProgramFiles(x86)", root);
     vi.stubEnv("LOCALAPPDATA", root);
     vi.stubEnv("CLAUDE_CODE_GIT_BASH_PATH", "");
-    vi.stubEnv("PATH", path.join(git, "cmd"));
+    // A test worker keeps both spellings apart, and Windows itself writes Path.
+    for (const name of ["PATH", "Path"]) vi.stubEnv(name, path.join(git, "cmd"));
     if (bash) {
       await mkdir(path.dirname(shell), { recursive: true });
       await mkdir(path.join(git, "cmd"));
