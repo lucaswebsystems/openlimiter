@@ -455,6 +455,11 @@ function managedActivityHandler(value: unknown, agent: AgentId, event: string): 
     argv[7] === "--managed-hook" && argv[8] === "openlimiter-activity-v1");
 }
 
+/** What stays when our hooks were the only ones: nothing in a settings file, an empty object in a file that holds hooks alone. */
+function emptyHooks(agent: AgentId): Record<string, unknown> | undefined {
+  return agent === "claude" || agent === "gemini" ? undefined : {};
+}
+
 function activityJson(original: string | null, agent: AgentId, action: "install" | "uninstall", options: HookInstallOptions): string | null {
   const lifecycle = ACTIVITY_HOOK_EVENTS[agent];
   if (!lifecycle || (original === null && action === "uninstall")) return original;
@@ -462,6 +467,7 @@ function activityJson(original: string | null, agent: AgentId, action: "install"
   if (root["hooks"] !== undefined && record(root["hooks"]) === null) throw new Error("Invalid hooks object");
   if (agent === "cursor" && root["version"] !== undefined && root["version"] !== 1) throw new Error("Unknown Cursor hooks version");
   const hooks = record(root["hooks"]) ?? {};
+  const hadHooks = Object.keys(hooks).length > 0;
   for (const event of lifecycle) {
     if (hooks[event] !== undefined && !Array.isArray(hooks[event])) throw new Error("Invalid event configuration");
     const entries = (hooks[event] ?? []) as unknown[];
@@ -486,9 +492,12 @@ function activityJson(original: string | null, agent: AgentId, action: "install"
       if (budgetGroup) (budgetGroup["hooks"] as unknown[]).push(desired);
       else updated.push(agent === "cursor" ? desired : { hooks: [desired] });
     }
-    if (updated.length > 0 || hooks[event] !== undefined) hooks[event] = updated;
+    if (updated.length > 0) hooks[event] = updated;
+    // Only our own entries stood here: the list goes with them.
+    else if (entries.length > 0) delete hooks[event];
   }
-  root["hooks"] = hooks;
+  if (action === "install" || Object.keys(hooks).length > 0) root["hooks"] = hooks;
+  else if (hadHooks) root["hooks"] = emptyHooks(agent);
   if (agent === "cursor" && action === "install") root["version"] = 1;
   return original !== null && canonicalJson(parseRoot(original)) === canonicalJson(root) ? original : canonicalJson(root) + "\n";
 }
@@ -589,7 +598,9 @@ function jsonUninstall(
     if (handlers.length > 0) groups.push({ ...group, hooks: handlers });
   }
   if (!removed) return original;
-  root["hooks"] = { ...hooks, [target.event]: groups };
+  const { [target.event]: _removed, ...others } = hooks;
+  const left = groups.length > 0 ? { ...hooks, [target.event]: groups } : others;
+  root["hooks"] = Object.keys(left).length > 0 ? left : emptyHooks(agent);
   return canonicalJson(root) + "\n";
 }
 
