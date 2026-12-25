@@ -981,7 +981,7 @@
       "npm": {
         "name": "npmからのグローバルインストール",
         "summary": "コマンドラインツールにはこちらを推奨します。公開されているパッケージをグローバルにインストールすれば、どのディレクトリからでもopenlimiterを実行できます。",
-        "requirement": "Node 24以降とnpm。",
+        "requirement": "Node 24以降とnpm。PowerShellにスクリプトの実行が無効だと表示されたら、npm.cmdとopenlimiter.cmdを使います。",
         "hrefLabel": "npmパッケージを見る"
       },
       "source": {
@@ -1071,6 +1071,7 @@
             },
             "intro": "引数を付けずにツールを実行します。AIツールを見つけてバーを表示し、そのあとバーをどこに出すかを尋ねます。サインインは最後で、任意です。",
             "terminalLabel": "ターミナル",
+            "windows": "PowerShellにスクリプトの実行が無効だと表示されたら、代わりに<code>npx.cmd openlimiter@latest</code>と入力するか、<code>{policy}</code>で自分のアカウントのスクリプトを許可します。",
             "steps": "各ツールのバーは、読み取れた時点ですぐに表示されます。先に何かが必要なツールには、それが何かを示す1行が出ます。Codexがサインアウトしている場合は、その場でCodex自身のサインインを実行するか尋ねます。次に、バーを置ける場所の番号付きの一覧が出ます。おすすめでよければEnterを押し、選びたい番号を入力するか、どれも要らなければ<code>n</code>を入力します。OpenLimiterのサインインは短いコードと<code>openlimiter.com/app/cli</code>へのリンクを表示するため、ターミナルがパスワードを見ることはありません。スキップすると、このデバイスはサインアウトのままです。",
             "wiring": "あとで<code>openlimiter terminal</code>を実行すると、バーを置けるすべての場所と、その状態、設定するためのコマンドを確認できます。<code>openlimiter terminal show</code>と<code>openlimiter terminal hide</code>で行に描くものを選び、<code>openlimiter terminal status</code>で設定済みのものと表示中のものを出力します。表示先、表示形式、鮮度マークは<docs>エージェントコンテキスト</docs>を参照してください。",
             "install": "常設インストールでも同じです。<code>npm install -g openlimiter</code> の後に <code>openlimiter</code> を実行します。"

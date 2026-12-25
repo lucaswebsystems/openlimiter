@@ -981,7 +981,7 @@
       "npm": {
         "name": "Instalação global pelo npm",
         "summary": "Recomendado para a ferramenta de linha de comando. Instale o pacote publicado globalmente e depois rode openlimiter a partir de qualquer pasta.",
-        "requirement": "Node 24 ou mais recente, e npm.",
+        "requirement": "Node 24 ou mais recente, e npm. Se o PowerShell disser que a execução de scripts está desabilitada, digite npm.cmd e openlimiter.cmd.",
         "hrefLabel": "Ver o pacote no npm"
       },
       "source": {
@@ -1071,6 +1071,7 @@
             },
             "intro": "Execute a ferramenta sem argumentos. Ela encontra suas ferramentas de IA, imprime as barras delas e depois pergunta onde as barras devem aparecer. Entrar na conta vem por último e é opcional.",
             "terminalLabel": "terminal",
+            "windows": "Se o PowerShell disser que a execução de scripts está desabilitada, digite <code>npx.cmd openlimiter@latest</code> no lugar, ou permita scripts para a sua conta com <code>{policy}</code>.",
             "steps": "Cada ferramenta imprime suas barras assim que elas são lidas, e uma ferramenta que antes precisa de algo ganha uma linha dizendo o quê. Se o Codex estiver sem sessão, o OpenLimiter oferece executar na hora o login do próprio Codex. Depois vem uma lista numerada dos lugares onde uma barra pode ficar: pressione Enter para os recomendados, digite os números que quiser, ou digite <code>n</code> para nenhum. O login do OpenLimiter imprime um código curto e um link para <code>openlimiter.com/app/cli</code>, então o terminal nunca vê uma senha, e se você pular essa parte o dispositivo fica sem sessão.",
             "wiring": "Execute <code>openlimiter terminal</code> mais tarde para ver cada lugar onde uma barra pode ficar, seu estado e o comando que o configura. <code>openlimiter terminal show</code> e <code>openlimiter terminal hide</code> escolhem o que a linha desenha, e <code>openlimiter terminal status</code> imprime o que está configurado e o que é mostrado. Consulte <docs>contexto do agente</docs> para conhecer os programas, o formato e as marcas de atualização.",
             "install": "A instalação permanente funciona da mesma forma: <code>npm install -g openlimiter</code> e depois <code>openlimiter</code>."

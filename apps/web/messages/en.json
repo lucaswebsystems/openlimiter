@@ -981,7 +981,7 @@
       "npm": {
         "name": "Global install from npm",
         "summary": "Recommended for the command line tool. Install the published package globally, then run openlimiter from any directory.",
-        "requirement": "Node 24 or newer and npm.",
+        "requirement": "Node 24 or newer and npm. If PowerShell says that running scripts is disabled, type npm.cmd and openlimiter.cmd.",
         "hrefLabel": "View the npm package"
       },
       "source": {
@@ -1071,6 +1071,7 @@
             },
             "intro": "Run the tool with nothing after it. It finds your AI tools, prints their bars, and then asks where the bars should appear. Signing in comes last and is optional.",
             "terminalLabel": "terminal",
+            "windows": "If PowerShell says that running scripts is disabled, type <code>npx.cmd openlimiter@latest</code> instead, or allow scripts for your account with <code>{policy}</code>.",
             "steps": "Each tool prints its bars as soon as they are read, and a tool that needs something first gets one line saying what. If Codex is signed out, OpenLimiter offers to run Codex's own sign in on the spot. Then comes a numbered list of the places a bar can go: press Enter for the recommended ones, type the numbers you want, or type <code>n</code> for none. The OpenLimiter sign in prints a short code and a link to <code>openlimiter.com/app/cli</code>, so the terminal never sees a password, and skipping it leaves the device signed out.",
             "wiring": "Run <code>openlimiter terminal</code> later to see every place a bar can go, its state and the command that wires it. <code>openlimiter terminal show</code> and <code>openlimiter terminal hide</code> pick what the line draws, and <code>openlimiter terminal status</code> prints what is wired and what is shown. See <docs>agent context</docs> for the hosts, the grammar and the freshness marks.",
             "install": "A permanent install works the same way: <code>npm install -g openlimiter</code>, then run <code>openlimiter</code>."

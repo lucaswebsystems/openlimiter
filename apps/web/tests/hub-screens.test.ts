@@ -4,7 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { BarsEmpty } from "@/app/app/connect";
 import { Onboarding } from "@/app/app/onboarding";
 import { SignInCard } from "@/components/sign-in-card";
-import { CONNECT_COMMAND, type AccountProfile } from "@/lib/onboarding";
+import { CONNECT_COMMAND, CONNECT_COMMAND_WINDOWS, type AccountProfile } from "@/lib/onboarding";
 import de from "../messages/de.json";
 import es from "../messages/es.json";
 import ja from "../messages/ja.json";
@@ -474,6 +474,8 @@ describe("the empty bars view", () => {
       hub.empty.desktop.download.windows,
     );
     expect(mounted.container.textContent).toContain(hub.empty.terminal.guidance.windows);
+    /* PowerShell on a new computer refuses npx itself, so the copied command is the one it runs. */
+    expect(mounted.container.querySelector(".ol-command code")?.textContent).toBe(CONNECT_COMMAND_WINDOWS);
     expect(mounted.container.textContent).toContain(
       hub.empty.desktop.detected.replace("{system}", hub.empty.desktop.platforms.windows),
     );

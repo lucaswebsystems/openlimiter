@@ -981,7 +981,7 @@
       "npm": {
         "name": "Globale Installation von npm",
         "summary": "Empfohlen für das Kommandozeilen Tool. Installier das veröffentlichte Paket global, dann führ openlimiter aus jedem Verzeichnis aus.",
-        "requirement": "Node 24 oder neuer, und npm.",
+        "requirement": "Node 24 oder neuer, und npm. Wenn PowerShell meldet, dass das Ausführen von Skripts deaktiviert ist, gib npm.cmd und openlimiter.cmd ein.",
         "hrefLabel": "npm Paket ansehen"
       },
       "source": {
@@ -1071,6 +1071,7 @@
             },
             "intro": "Führe das Tool ohne Argumente aus. Es findet deine KI Tools, zeigt ihre Balken und fragt dann, wo die Balken erscheinen sollen. Die Anmeldung kommt zuletzt und ist freiwillig.",
             "terminalLabel": "Terminal",
+            "windows": "Wenn PowerShell meldet, dass das Ausführen von Skripts deaktiviert ist, gib stattdessen <code>npx.cmd openlimiter@latest</code> ein oder erlaube Skripts für dein Konto mit <code>{policy}</code>.",
             "steps": "Jedes Tool zeigt seine Balken, sobald sie gelesen sind, und ein Tool, das vorher noch etwas braucht, bekommt eine Zeile, die sagt, was. Ist Codex abgemeldet, bietet OpenLimiter an, die eigene Anmeldung von Codex gleich zu starten. Danach kommt eine nummerierte Liste der Orte, an denen ein Balken stehen kann: Drücke die Eingabetaste für die empfohlenen, tippe die Nummern, die du willst, oder <code>n</code> für keinen. Die Anmeldung bei OpenLimiter zeigt einen kurzen Code und einen Link zu <code>openlimiter.com/app/cli</code>, das Terminal sieht also nie ein Passwort. Wenn du sie überspringst, bleibt das Gerät abgemeldet.",
             "wiring": "Mit <code>openlimiter terminal</code> siehst du später jeden Ort, an dem ein Balken stehen kann, seinen Zustand und den Befehl, der ihn einrichtet. <code>openlimiter terminal show</code> und <code>openlimiter terminal hide</code> bestimmen, was die Zeile zeigt, und <code>openlimiter terminal status</code> gibt aus, was eingerichtet ist und was gezeigt wird. Programme, Format und Aktualitätszeichen erklärt der <docs>Agentenkontext</docs>.",
             "install": "Eine dauerhafte Installation funktioniert genauso: <code>npm install -g openlimiter</code>, danach <code>openlimiter</code> ausführen."
