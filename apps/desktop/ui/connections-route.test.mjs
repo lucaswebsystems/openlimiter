@@ -16,7 +16,7 @@ let records = [];
 const { version: BUILD } = await import("./dist/whats-new-data.js");
 const OLDER = "1.0.0";
 const NEWER = "99.0.0";
-const CLAUDE_COMMANDS = [`npx -y openlimiter@${BUILD} terminal install claude`, `npx -y openlimiter@${BUILD} hooks install claude`];
+const CLAUDE_COMMANDS = [`npx.cmd -y openlimiter@${BUILD} terminal install claude`, `npx.cmd -y openlimiter@${BUILD} hooks install claude`];
 let runtimeVersion = OLDER;
 let preflight = { kind: "ready", cli_path: "openlimiter" };
 // What the next Set up answers: null succeeds, a string is the native refusal.
@@ -26,7 +26,7 @@ let detected = { providers: [] };
 const refusing = new Map();
 const storage = new Map();
 globalThis.window = {
-  navigator: { clipboard: { writeText: async (value) => { copied.push(value); } } },
+  navigator: { platform: "Win32", clipboard: { writeText: async (value) => { copied.push(value); } } },
   __TAURI__: { core: { invoke: async (command, args) => {
     calls.push([command, args]);
     if (refusing.has(command)) throw { kind: refusing.get(command) };
@@ -132,7 +132,7 @@ test("Connect for Claude Code, Antigravity and OpenCode opens that tool's setup 
   assert.ok(antigravityBody.textContent.includes(`Your terminal runtime is ${OLDER}, older than this app. Set up updates it.`));
   const buttons = (node) => node.all((child) => child.localName === "button").map((button) => button.textContent);
   assert.deepEqual(buttons(antigravityBody), ["Set up", "Check again", "Copy"]);
-  assert.deepEqual(await copiedCommands(antigravityBody), [`npx -y openlimiter@${BUILD} terminal install antigravity`]);
+  assert.deepEqual(await copiedCommands(antigravityBody), [`npx.cmd -y openlimiter@${BUILD} terminal install antigravity`]);
   assert.equal(calls.some(([command, input]) => command === "connect_provider" && input?.input?.provider_id === "antigravity"), false);
   // Claude Code's setup: what it does, Set up and Verify as steps, and the two
   // pinned commands folded underneath, each with its own Copy.
@@ -257,7 +257,7 @@ test("every pinned command names this build even when the runtime stamp cannot b
     await initConnections({ onMetersChanged: () => { meters += 1; }, hasFreshLocalClaude: () => false });
     await settle();
     await connectTool("ANTIGRAVITY");
-    assert.deepEqual(shownCommands(document.getElementById("antigravity-body")), [`npx -y openlimiter@${BUILD} terminal install antigravity`]);
+    assert.deepEqual(shownCommands(document.getElementById("antigravity-body")), [`npx.cmd -y openlimiter@${BUILD} terminal install antigravity`]);
     await connectTool("CLAUDE");
     assert.deepEqual(shownCommands(document.getElementById("claude-body")), CLAUDE_COMMANDS);
   } finally {
@@ -277,7 +277,7 @@ test("the Usage tab's Claude card asks for the runtime update only while the run
   try {
     const older = await noticeWith(OLDER);
     assert.match(older.textContent, /^Weekly limits need your terminal status line updated\./u);
-    assert.deepEqual(await copiedCommands(older), [`npx -y openlimiter@${BUILD} terminal install claude`]);
+    assert.deepEqual(await copiedCommands(older), [`npx.cmd -y openlimiter@${BUILD} terminal install claude`]);
     assert.equal(await noticeWith(BUILD), null, "the same version shows nothing");
     assert.equal(await noticeWith(null), null, "no runtime installed shows nothing");
     assert.equal(await noticeWith(NEWER), null, "a newer runtime shows nothing");

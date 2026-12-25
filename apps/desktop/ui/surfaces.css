@@ -396,6 +396,8 @@ dialog.sheet::backdrop {
   width: min(100%, 28rem);
   max-height: calc(100vh - var(--ol-space-6));
   overflow-y: auto;
+  /* Keeps the buttons still when a longer message brings the scrollbar. */
+  scrollbar-gutter: stable both-edges;
   display: grid;
   gap: var(--ol-space-4);
   padding: var(--ol-space-5);

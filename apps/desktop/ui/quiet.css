@@ -683,8 +683,10 @@ button.q-orderitem:disabled {
 }
 
 /* Heard, not seen: what a move did, for a screen reader. */
+/* Fixed, or its place under the page makes every screen a line too tall. */
 .q-live {
-  position: absolute;
+  position: fixed;
+  top: 0;
   width: 1px;
   height: 1px;
   overflow: hidden;

@@ -285,13 +285,16 @@ function runtimeState(runtime) {
   return comparison === null || comparison === 0 ? "current" : comparison < 0 ? "older" : "newer";
 }
 
+/* On Windows npx is a script, and PowerShell on a new computer refuses scripts. npx.cmd runs in every shell there. */
+const NPX = `${/Win/u.test(window.navigator?.platform) ? "npx.cmd" : "npx"} -y openlimiter@${APP_VERSION}`;
+
 function runtimeInstallCommand(host) {
-  return say("runtimeInstall", { host, version: APP_VERSION });
+  return `${NPX} terminal install ${host}`;
 }
 
 /* The terminal installer wires Claude Code's status line only. The prompt hook
    has its own installer, so the setup shows both commands, in this order. */
-const CLAUDE_HOOK_INSTALL_COMMAND = `npx -y openlimiter@${APP_VERSION} hooks install claude`;
+const CLAUDE_HOOK_INSTALL_COMMAND = `${NPX} hooks install claude`;
 
 async function copyCommand(command, note, block) {
   try {

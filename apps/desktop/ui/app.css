@@ -20,6 +20,11 @@
 
 * {
   box-sizing: border-box;
+  scrollbar-width: thin;
+}
+
+html {
+  scrollbar-color: var(--ol-hairline-strong) transparent;
 }
 
 .desktop-trial {

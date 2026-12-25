@@ -620,7 +620,6 @@ test("official marks are painted for any slot and never share a gradient id", ()
 
 test("the catalog has no dashes and ships translated in every locale", () => {
   for (const [key, value] of Object.entries(READINGS_COPY)) {
-    if (key === "runtimeInstall") continue;
     assert.doesNotMatch(value, /[-‐-―−]/u, key);
   }
   const en = JSON.parse(read("../../web/messages/en.json"));
@@ -646,7 +645,6 @@ test("the catalog has no dashes and ships translated in every locale", () => {
     const catalog = readings(JSON.parse(read(`../../web/messages/${locale}.json`)));
     assert.deepEqual(Object.keys(catalog).sort(), Object.keys(READINGS_COPY).sort(), locale);
     for (const [key, value] of Object.entries(catalog)) {
-      if (key === "runtimeInstall") continue;
       assert.doesNotMatch(value, /[-‐-―−]/u, `${locale} ${key}`);
       assert.deepEqual(value.match(/\{\w+\}/gu) ?? [], READINGS_COPY[key].match(/\{\w+\}/gu) ?? [], `${locale} ${key}`);
     }
