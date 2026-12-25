@@ -250,22 +250,9 @@ function art(doc, className, markup) {
 
 let gradients = 0;
 
-/**
- * A provider's official mark, painted for any slot this window sizes: filled
- * in currentColor, or stroked for manual entry. Each copy gets its own
- * gradient ids, because a reference to a gradient inside a hidden tab draws
- * nothing at all.
- */
+/** A provider's official mark for any slot this window sizes, each copy with its own gradient. */
 export function officialMark(provider) {
-  const code = providerCode(provider);
-  const markup = providerMarkMarkup(code) ?? "";
-  if (!markup.startsWith("<svg")) return markup;
-  const paint = code === "MANUAL"
-    ? ' stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"'
-    : ' fill="currentColor"';
-  const copy = ++gradients;
-  return markup.replace("<svg", `<svg focusable="false"${paint}`)
-    .replace(/ol-(antigravity|gemini)-gradient/gu, `ol-$1-gradient-${copy}`);
+  return providerMarkMarkup(providerCode(provider), `-${++gradients}`);
 }
 
 export function markNode(doc, provider) {

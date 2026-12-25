@@ -633,7 +633,7 @@ test("every unmeasured row carries one note or one step with its sentence as a t
 });
 
 test("official marks are painted for any slot and never share a gradient id", () => {
-  assert.match(officialMark("CLAUDE"), /^<svg focusable="false" fill="currentColor"/u);
+  assert.match(officialMark("CLAUDE"), /^<svg[^>]* focusable="false" fill="currentColor">/u);
   assert.match(officialMark("manual"), /stroke="currentColor"/u);
   const first = officialMark("ANTIGRAVITY").match(/id="([^"]+)"/u)[1];
   const second = officialMark("ANTIGRAVITY").match(/id="([^"]+)"/u)[1];

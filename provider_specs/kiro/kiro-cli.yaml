@@ -124,8 +124,8 @@ provenance:
         - crates/chat-cli/src/auth/builder_id.rs
         - crates/chat-cli/src/database/mod.rs
       licence: MIT OR Apache-2.0
-  mark: initials
-  mark_licence: null
+  mark: kiro.svg
+  mark_licence: "MIT drawing from @lobehub/icons-static-svg@1.107.0"
 
 meters:
   - id: monthly

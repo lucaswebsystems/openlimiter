@@ -1,5 +1,7 @@
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
+import { createElement } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 import { ProviderMark } from "../app/app/marks";
 import { providerMarkMarkup } from "../app/app/engine/generated/ui/provider-row";
@@ -7,12 +9,18 @@ import { LOGIN_TOOL_NAMES } from "../app/app/engine/generated/core";
 import { meterName, providerMeterOverride, providerName } from "../app/app/language";
 import { buildProviderAccountRows, type Snapshot } from "../app/app/engine";
 
-it("uses the neutral tile for every saved tool login", () => {
+it("draws the shared official mark for every saved tool login", () => {
   for (const [code, name] of Object.entries(LOGIN_TOOL_NAMES)) {
     expect(providerName(code)).toBe(name);
-    const mark = ProviderMark({ provider: code, label: name });
-    expect(mark.type).toBe("span");
-    expect(providerMarkMarkup(code as keyof typeof LOGIN_TOOL_NAMES).startsWith("<svg")).toBe(false);
+    const drawn = renderToStaticMarkup(createElement(ProviderMark, { provider: code, label: name }));
+    expect(drawn, code).toContain(providerMarkMarkup(code as keyof typeof LOGIN_TOOL_NAMES).slice(-80));
+  }
+  expect(renderToStaticMarkup(createElement(ProviderMark, { provider: "NEW_TOOL", label: "New Tool" }))).toContain(">NT<");
+});
+
+it("gives each copy of a mark its own gradient", () => {
+  for (const code of ["AMP", "ANTIGRAVITY", "GEMINI_CLI"] as const) {
+    expect(providerMarkMarkup(code, "-7")).toMatch(/id="ol-[a-z]+-gradient-7"[^]*url\(#ol-[a-z]+-gradient-7\)/u);
   }
 });
 

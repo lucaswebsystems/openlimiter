@@ -2011,9 +2011,6 @@ body:has(.ol-phone-shell) .ol-phone-pro .ol-control-primary:hover {
 .ol-provider-mark[data-provider="GROK"] {
   color: var(--ol-provider-grok);
 }
-.ol-provider-mark[data-provider="KIMI"] {
-  color: var(--ol-provider-kimi);
-}
 .ol-provider-mark[data-provider="DEEPSEEK"] {
   color: var(--ol-provider-deepseek);
 }
@@ -2088,10 +2085,6 @@ body:has(.ol-phone-shell) .ol-phone-pro .ol-control-primary:hover {
   gap: var(--ol-space-3);
   color: var(--ol-heading);
   font-size: var(--ol-text-title);
-}
-
-.ol-history .ol-provider-mark svg {
-  fill: currentColor;
 }
 
 .ol-history-account {

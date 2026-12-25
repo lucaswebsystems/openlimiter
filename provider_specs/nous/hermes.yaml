@@ -110,8 +110,8 @@ provenance:
         - agent/usage_gauges.py
         - agent/billing_usage.py
       licence: MIT
-  mark: initials
-  mark_licence: null
+  mark: hermes.svg
+  mark_licence: "MIT drawing from @lobehub/icons-static-svg@1.107.0"
 
 meters:
   - id: daily

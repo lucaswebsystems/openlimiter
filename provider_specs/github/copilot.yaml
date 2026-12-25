@@ -122,8 +122,8 @@ provenance:
       files:
         - copilot.exe embedded runtime.node (strings only)
       licence: proprietary
-  mark: initials
-  mark_licence: null
+  mark: copilot.svg
+  mark_licence: "CC0-1.0 drawing from simple-icons@16.41.0"
 
 meters:
   - id: premium

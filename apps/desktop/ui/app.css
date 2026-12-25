@@ -1548,8 +1548,7 @@ button.first-run-continue:hover {
   gap: var(--ol-space-3);
 }
 
-.first-run-mark,
-.conn-provider-mark {
+.first-run-mark {
   display: grid;
   width: 2rem;
   height: 2rem;
@@ -1558,12 +1557,11 @@ button.first-run-continue:hover {
   border: 1px solid var(--ol-hairline);
   border-radius: var(--ol-radius-sm);
   background: var(--ol-raised);
-  color: var(--ol-accent);
+  color: var(--ol-heading);
   box-shadow: var(--ol-elev-1);
 }
 
-.first-run-mark svg,
-.conn-provider-mark svg {
+.first-run-mark svg {
   width: 1.25rem;
   height: 1.25rem;
 }
@@ -1576,9 +1574,6 @@ button.first-run-continue:hover {
 }
 .first-run-row[data-provider="GROK"] .first-run-mark {
   color: var(--ol-provider-grok);
-}
-.first-run-row[data-provider="KIMI"] .first-run-mark {
-  color: var(--ol-provider-kimi);
 }
 .first-run-row[data-provider="ANTIGRAVITY"] .first-run-mark {
   color: var(--ol-provider-antigravity);
@@ -1909,31 +1904,6 @@ main {
   min-width: 0;
   align-items: center;
   gap: var(--ol-space-3);
-}
-
-.conn-provider-mark[data-provider="CLAUDE"] {
-  color: var(--ol-provider-claude);
-}
-.conn-provider-mark[data-provider="OPENROUTER"] {
-  color: var(--ol-provider-openrouter);
-}
-.conn-provider-mark[data-provider="CODEX"] {
-  color: var(--ol-provider-codex);
-}
-.conn-provider-mark[data-provider="ANTIGRAVITY"] {
-  color: var(--ol-provider-antigravity);
-}
-.conn-provider-mark[data-provider="GEMINI_CLI"] {
-  color: var(--ol-provider-gemini);
-}
-.conn-provider-mark[data-provider="OPENCODE"] {
-  color: var(--ol-provider-opencode);
-}
-.conn-provider-mark[data-provider="GROK"] {
-  color: var(--ol-provider-grok);
-}
-.conn-provider-mark[data-provider="KIMI"] {
-  color: var(--ol-provider-kimi);
 }
 
 .conn-head h2 {

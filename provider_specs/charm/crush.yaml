@@ -116,8 +116,8 @@ provenance:
       files:
         - packages/ai/src/usage/charm-hyper.ts
       licence: MIT
-  mark: initials
-  mark_licence: null
+  mark: crush.svg
+  mark_licence: "FSL-1.1-MIT, from charmbracelet/crush"
 
 meters:
   # Hyper credits, not money, unless the reply states balance_usd. The

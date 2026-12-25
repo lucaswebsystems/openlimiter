@@ -31,10 +31,17 @@ nominatively, never as a claim of partnership.
 | `gemini.svg` | Google Gemini | https://gemini.google.com | 18px | Gradient mark, keep the gradient | No | `#4E82EE` |
 | `antigravity.svg` | Google Antigravity | https://antigravity.google | 18px | Four colour Google mark, keep all four | No | `#EA4335` |
 | `opencode.svg` | OpenCode | https://opencode.ai | 16px | Neutral tile | Yes | `#FAFAFA` |
-| `openrouter.svg` | OpenRouter | https://openrouter.ai | 16px | Dark and light surfaces | Yes | `#FAFAFA` |
-| `grok.svg` | xAI Grok | https://x.ai | 16px | Pure black or pure white | Yes | `#FAFAFA` |
-| `kimi.svg` | Moonshot Kimi | https://www.moonshot.cn | 16px | Dark and light surfaces | No | `#007CFF` |
+| `openrouter.svg` | OpenRouter | https://openrouter.ai/brand | 16px | Dark and light surfaces | Yes | `#FAFAFA` |
+| `grok.svg` | xAI Grok | https://grok.com | 16px | Pure black or pure white | Yes | `#FAFAFA` |
+| `kimi.svg` | Moonshot Kimi | https://www.moonshot.cn | 16px | Dark and light surfaces, the letter in ink and the dot in blue | No | `#007CFF` |
 | `deepseek.svg` | DeepSeek | https://github.com/deepseek-ai/DeepSeek-V2/blob/main/figures/logo.svg | 16px | Dark and light surfaces | Yes | `#4D6BFE` |
+| `cursor.svg` | Cursor | https://cursor.com/brand | 16px | Dark and light surfaces | Yes | Ink |
+| `copilot.svg` | GitHub Copilot | https://brand.github.com | 16px | Dark and light surfaces | Yes | Ink |
+| `commandcode.svg` | Command Code | https://commandcode.ai | 16px | Dark and light surfaces | Yes | Ink |
+| `hermes.svg` | Hermes Agent by Nous Research | https://hermes-agent.nousresearch.com | 18px | Brings its own white tile | No | `#000000` |
+| `amp.svg` | Amp | https://ampcode.com/press-kit | 18px | Brings its own tile | No | `#13261C` |
+| `kiro.svg` | Kiro | https://kiro.dev | 18px | Brings its own tile | No | `#9046FF` |
+| `crush.svg` | Crush by Charm | https://github.com/charmbracelet/crush | 18px | Dark and light surfaces | No | `#FF6DAA` |
 | `manual.svg` | OpenLimiter manual entry | This repository | 16px | Any product surface | Yes | product accent |
 
 `manual.svg` is OpenLimiter's own, for a reading a person typed in by hand. It
@@ -57,7 +64,8 @@ five band scale in `../tokens.css` and to nothing else. A Claude bar turning
   therefore stays legible in both themes without a second file.
 * Multi colour marks name their stops through product variables with the
   official hex as the fallback, so the artwork is correct standalone and
-  themable inside the product.
+  themable inside the product. A mark that brings its own tile, and Crush's
+  heart, state their colours directly, because no theme may change them.
 * No embedded raster, no external reference, no font. The file is geometry.
 * `aria-hidden="true"`: the provider's name is already text beside the mark, so
   announcing the artwork would only repeat it.
@@ -71,4 +79,12 @@ a brand site to produce them.
 
 DeepSeek's mark is the whale from the official logo file in DeepSeek's own GitHub organisation, its coordinates scaled into the 24 box with the shape unchanged.
 
-Hermes, Command Code, GitHub Copilot, Amp, Kiro and Crush use their initials. No cleared mark is bundled for these tools.
+The marks below were added or replaced in 3.0 (Grok wore the logo of X, and OpenRouter has a new one), each compared with the one its maker shows today. None is fetched at runtime.
+
+| File | Drawing taken from | Changed |
+| --- | --- | --- |
+| `cursor.svg`, `copilot.svg` | simple-icons 16.41.0, CC0 1.0 | Nothing |
+| `commandcode.svg`, `kiro.svg`, `grok.svg`, `openrouter.svg` | @lobehub/icons-static-svg 1.107.0, MIT, Copyright (c) 2023 LobeHub | Nothing |
+| `hermes.svg` | @lobehub/icons-static-svg 1.107.0, MIT, Copyright (c) 2023 LobeHub | Points rounded to a tenth of a unit, and the white tile of the maker's own icon |
+| `amp.svg` | The app icon in Amp's press kit | Scaled into the 24 box, without the faint glow and shadow |
+| `crush.svg` | `internal/oauth/callback/heartbit.svg` in charmbracelet/crush, Copyright 2025-2026 Charmbracelet, Inc., [FSL-1.1-MIT](https://github.com/charmbracelet/crush/blob/main/LICENSE.md) | Scaled into the 24 box |

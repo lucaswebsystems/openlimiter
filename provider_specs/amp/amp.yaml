@@ -115,8 +115,8 @@ provenance:
         - Sources/CodexBarCore/Providers/Amp/AmpUsageFetcher.swift
         - Sources/CodexBarCore/Providers/Amp/AmpUsageParser.swift
       licence: MIT
-  mark: initials
-  mark_licence: null
+  mark: amp.svg
+  mark_licence: "The maker's press kit artwork, used only to name the tool"
 
 meters:
   - id: free

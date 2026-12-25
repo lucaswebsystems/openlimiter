@@ -105,8 +105,8 @@ provenance:
       files:
         - dist/cli.mjs
       licence: unlicensed
-  mark: initials
-  mark_licence: null
+  mark: commandcode.svg
+  mark_licence: "MIT drawing from @lobehub/icons-static-svg@1.107.0"
 
 meters:
   - id: five_hour

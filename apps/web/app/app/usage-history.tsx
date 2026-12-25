@@ -21,8 +21,9 @@ import es from "@/messages/es.json";
 import ja from "@/messages/ja.json";
 import ptBr from "@/messages/pt-BR.json";
 import type { Snapshot } from "./engine/generated/core";
-import { bandForPercent, providerMarkMarkup } from "./engine/generated/ui/provider-row";
+import { bandForPercent } from "./engine/generated/ui/provider-row";
 import { snapshotsFromSyncedUsage } from "./live-usage";
+import { ProviderMark } from "./marks";
 import { Button, Panel, SkeletonRows } from "./pieces";
 import { StartTrialButton } from "./trial";
 import { useClaudeMeterCopy } from "./use-claude-meter-copy";
@@ -214,12 +215,9 @@ function Charts({ data, range, now, shown }: { data: HistoryData; range: number;
         return (
           <section key={row.key}>
             <h3>
-              <span
-                aria-hidden="true"
-                className="ol-provider-mark"
-                data-provider={row.provider}
-                dangerouslySetInnerHTML={{ __html: providerMarkMarkup(row.provider) }}
-              />
+              <span aria-hidden="true" className="ol-provider-mark" data-provider={row.provider}>
+                <ProviderMark provider={row.provider} label={row.providerLabel} />
+              </span>
               {row.providerLabel}
               {several && <span className="ol-history-account">{row.accountLabel}</span>}
             </h3>

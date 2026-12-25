@@ -26,6 +26,8 @@ Signing out signs out this device alone.
 
 Six more tools can be read: Hermes, Command Code, GitHub Copilot, Amp, Kiro and Crush. They are new and not yet confirmed with a real account.
 
+Every tool wears its own logo. Cursor and the six new tools had letters, Grok had the logo of X, and OpenRouter and Kimi an old or one coloured one.
+
 The web app and the phone page speak English, German, Spanish, Japanese and Portuguese, and every documentation page now does too.
 
 Percentages round the same way everywhere, to the nearest whole percent.
