@@ -22,7 +22,7 @@
  * The UI never runs its own poll. Rust owns the cadence, so a manual refresh
  * reports a too soon answer rather than retrying behind it.
  */
-import { proCheckoutUrl, proPortalUrl, proRefresh, proService, proStatus, BACKEND_ABSENT } from "./backend.js";
+import { openLink, proCheckoutUrl, proPortalUrl, proRefresh, proService, proStatus, BACKEND_ABSENT } from "./backend.js";
 import { say, updatedLabel } from "./names.js";
 import proList from "../../web/lib/pro-features.json" with { type: "json" };
 
@@ -189,7 +189,7 @@ export function devicesMarkup(devices, cap) {
   );
 }
 
-const card = { mount: null, staleGrant: false };
+const card = { mount: null, staleGrant: false, billing: false, note: "" };
 
 /** The menu's plan block: the card, then the Pro devices when there are any. */
 export async function renderPro(mount) {
@@ -223,26 +223,47 @@ export async function renderPro(mount) {
   wirePro();
 }
 
-function billingNote(sentence) {
+const CHECKOUT_FAILED = "Checkout could not be opened.";
+const billingActions = [
+  ["pro-upgrade-monthly", "monthly", CHECKOUT_FAILED],
+  ["pro-upgrade-yearly", "yearly", CHECKOUT_FAILED],
+  ["pro-portal", null, "Billing could not be opened."],
+];
+
+function paintBilling() {
+  for (const [id] of billingActions) {
+    const button = document.getElementById(id);
+    if (button) button.disabled = card.billing;
+  }
   const note = document.getElementById("pro-billing-note");
-  if (note !== null) note.textContent = sentence;
+  if (note) note.textContent = card.note;
+}
+
+/** The opener confirms dispatch only. A person may need to press again. */
+export async function openHosted(answer, done, failed, open = openLink) {
+  const opened = answer.ok && (await open(answer.value)).ok;
+  return opened ? done : answer.message ?? failed;
 }
 
 function wirePro() {
-  for (const [id, plan] of [
-    ["pro-upgrade-monthly", "monthly"],
-    ["pro-upgrade-yearly", "yearly"],
-  ]) {
+  paintBilling();
+  for (const [id, plan, failed] of billingActions) {
     document.getElementById(id)?.addEventListener("click", async () => {
-      billingNote("Opening Checkout in your browser.");
-      const result = await proCheckoutUrl(plan);
-      billingNote(result.ok ? "Checkout is open in your browser." : (result.message ?? "Checkout could not be opened."));
+      if (card.billing) return;
+      card.billing = true;
+      card.note = "Opening in your browser.";
+      paintBilling();
+      try {
+        const answer = plan === null ? await proPortalUrl("manage") : await proCheckoutUrl(plan);
+        card.note = await openHosted(answer, "Continue in your browser.", failed);
+      } catch {
+        card.note = failed;
+      } finally {
+        card.billing = false;
+        paintBilling();
+      }
     });
   }
-  document.getElementById("pro-portal")?.addEventListener("click", async () => {
-    const result = await proPortalUrl("manage");
-    if (!result.ok) billingNote(result.message ?? "Billing could not be opened.");
-  });
   document.getElementById("pro-refresh-plan")?.addEventListener("click", async () => {
     await refreshEntitlement();
   });

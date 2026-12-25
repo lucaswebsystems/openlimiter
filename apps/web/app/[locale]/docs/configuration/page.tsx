@@ -90,7 +90,7 @@ export default async function ConfigurationPage({ params }: LocaleParams) {
                   role: t.rich("files.rows.config.role", { code }),
                 },
                 {
-                  file: <Code>openlimiter-cache.json</Code>,
+                  file: <><Code>openlimiter-cache.json</Code><br /><Code>openlimiter-providers.json</Code></>,
                   role: t("files.rows.cache.role"),
                 },
                 {

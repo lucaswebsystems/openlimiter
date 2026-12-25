@@ -5,6 +5,7 @@
  * Only import specifiers were rewritten. Edit the package instead, then run
  * the script again.
  */
+import { freshnessPolicy } from "../core";
 import type {
   ConnectionTool,
   ConnectorContract,
@@ -17,8 +18,7 @@ import {
   connectorConnection,
   futureInstant,
   rawMeter,
-  record,
-  shortExpiry
+  record
 } from "./shared";
 
 export const manualLabels = {
@@ -60,8 +60,13 @@ const MAX_ENTRIES = 10;
 export function parseManualPayload(payload: unknown, now: string): RawMeter[] | null {
   const root = record(payload);
   const entries = root?.["meters"];
-  const expiresAt = shortExpiry(now);
-  if (!Array.isArray(entries) || entries.length === 0 || expiresAt === null) return null;
+  // Both file readers supply the edit time. An explicit import happens now.
+  const stamp = root?.["observedAt"] === undefined ? now : root["observedAt"];
+  if (!Array.isArray(entries) || entries.length === 0 || typeof stamp !== "string") return null;
+  const observed = Math.min(Date.parse(stamp), Date.parse(now));
+  if (!Number.isFinite(observed)) return null;
+  const observedAt = new Date(observed).toISOString();
+  const { expiresAt } = freshnessPolicy({ sourceClass: "manual_entry", observedAt, now });
   const meters: RawMeter[] = [];
   for (const entry of entries.slice(0, MAX_ENTRIES)) {
     const input = record(entry);
@@ -82,7 +87,7 @@ export function parseManualPayload(payload: unknown, now: string): RawMeter[] | 
       resetAt,
       source: "manual_entry",
       precision: "manual",
-      observedAt: now,
+      observedAt,
       expiresAt,
       labels: manualLabels
     }));

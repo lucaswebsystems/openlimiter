@@ -49,7 +49,8 @@ export function RegisterServiceWorker() {
       const hadController = navigator.serviceWorker.controller !== null;
       let reloading = false;
       const update = (): void => {
-        if (!hadController || reloading || reloadedRecently()) return;
+        if (!hadController) return;
+        if (reloading || reloadedRecently()) return;
         reloading = true;
         window.location.reload();
       };

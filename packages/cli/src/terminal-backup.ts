@@ -3,19 +3,19 @@ import path from "node:path";
 import { acquireRefreshLock, writeFileAtomically } from "@openlimiter/core";
 
 /**
- * `drifted` is set once a reinstall absorbed edits the person made after an
- * install. From then on `original` predates those edits, so uninstall may only
- * put OpenLimiter's own keys back. A backup without the field never drifted.
+ * `drifted` rules out a whole file restore. Set it after absorbing edits and
+ * always for profiles, since older installers can absorb edits silently.
  */
 interface Backup { version: 1; original: string | null; installed: string; drifted?: true }
 const backupPath = (file: string): string => `${file}.openlimiter-backup.json`;
 
 export async function readOptional(file: string): Promise<string | null> {
-  try { return await readFile(file, "utf8"); }
+  // Refuse a lossy round trip, including in a profile that uses a local code page.
+  try { return new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(await readFile(file)); }
   catch (error) { if ((error as NodeJS.ErrnoException).code === "ENOENT") return null; throw error; }
 }
 
-async function backup(file: string): Promise<Backup | null> {
+export async function backup(file: string): Promise<Backup | null> {
   const raw = await readOptional(backupPath(file));
   if (raw === null) return null;
   const value = JSON.parse(raw) as Backup;
@@ -24,21 +24,11 @@ async function backup(file: string): Promise<Backup | null> {
   return value;
 }
 
-/** Recover the first configuration, including across reinstalls and state moves. */
-export async function originalConfiguration(file: string, current: string | null): Promise<string | null> {
-  const saved = await backup(file);
-  // When no backup exists the current content is the original.
-  // When a backup exists, always return the preserved original regardless of
-  // whether the host has since edited the file — the original field never
-  // changes once it is written.
-  return saved === null ? current : saved.original;
-}
-
 async function withFileLock<Result>(file: string, action: () => Promise<Result>): Promise<Result> {
   const directory = path.dirname(file);
   const lockName = `.${path.basename(file)}.openlimiter.lock`;
   for (;;) {
-    const lock = await acquireRefreshLock(directory, Date.now(), lockName);
+    const lock = await acquireRefreshLock(directory, Date.now(), lockName, "settings");
     if (lock.ok) {
       try { return await action(); }
       finally { await lock.release(); }
@@ -46,11 +36,6 @@ async function withFileLock<Result>(file: string, action: () => Promise<Result>)
     if (lock.reason === "unavailable") throw new Error("Configuration lock unavailable");
     await new Promise(resolve => setTimeout(resolve, 25));
   }
-}
-
-export async function isOwned(file: string, current: string, marker: boolean): Promise<boolean> {
-  const saved = await backup(file);
-  return marker && saved !== null && saved.installed === current;
 }
 
 /**
@@ -92,8 +77,8 @@ export async function classifyInstallOwnership(
   legacyOpenLimiter: boolean
 ): Promise<InstallOwnershipResult> {
   const saved = await backup(file);
-  if (saved === null) {
-    // No backup at all: either never installed, or the backup was removed.
+  if (saved === null || saved.original === current) {
+    // A full disk can leave the backup in place before the first settings write.
     return { kind: "unowned" };
   }
   if (saved.installed === current) {
@@ -111,83 +96,39 @@ export async function classifyInstallOwnership(
   return { kind: "drifted", original: saved.original };
 }
 
-/**
- * Write `installed` to `file`, updating the backup so that:
- *
- * - When no backup exists yet: `original` is saved and never changed again.
- * - When a backup exists and the host has drifted the file: the backup's
- *   `original` is preserved untouched, and `installed` is updated to the new
- *   content so the next check sees the correct baseline.
- *
- * The concurrency guard re-reads under the lock and refuses if the file
- * changed between the outer read and the write.
- *
- * `priorCurrent` is the content read before the lock was acquired. If the
- * file differs when re-read under the lock, the operation is refused with
- * a "file changed during the operation" error.
- */
-export async function writeOwned(file: string, original: string | null, installed: string): Promise<void> {
+/** Keep the first backup and record edits even if a reinstall leaves the same bytes. */
+export async function writeOwned(
+  file: string, original: string | null, installed: string,
+  options: { patchOnly?: boolean; verify?: (text: string) => boolean } = {}
+): Promise<void> {
   await withFileLock(file, async () => {
     const current = await readOptional(file);
-    // Concurrency guard: refuse if the file changed between the read outside
-    // the lock and this re-read inside it.
     if (current !== original) throw new Error("File changed during the operation, try again");
-    // Nothing to write — file is already what we'd produce.
-    if (current === installed) return;
     const saved = await backup(file);
-
-    // A reinstall keeps the backup's original and any recorded drift.
+    if (saved === null && current === installed) return;
     const next: Backup = saved === null ? { version: 1, original, installed } : { ...saved, installed };
+    if (options.patchOnly || (saved !== null && current !== saved.installed && current !== saved.original)) next.drifted = true;
     if (saved === null) {
-      // Exclusive creation guarantees that a repeated install cannot replace the
-      // original bytes. A write failure leaves the recoverable backup in place.
       await writeFile(backupPath(file), JSON.stringify(next), { flag: "wx", mode: 0o600 });
-    } else {
+    } else if (saved.installed !== installed || saved.drifted !== next.drifted) {
       await writeFileAtomically(backupPath(file), JSON.stringify(next));
     }
-    await writeFileAtomically(file, installed);
-    if (await readFile(file, "utf8") !== installed) throw new Error("File changed during the operation, try again");
-  });
-}
-
-
-/**
- * Write `installed` to `file` when the host has edited it since we last wrote
- * it (drift case). The backup's `original` is preserved; `installed` is updated
- * to the new content.
- *
- * `priorCurrent` is the drifted content read before locking. The concurrency
- * guard inside the lock re-reads and refuses if the file changed again.
- */
-export async function writeDriftedOwned(file: string, priorCurrent: string | null, installed: string): Promise<void> {
-  await withFileLock(file, async () => {
-    const current = await readOptional(file);
-    if (current !== priorCurrent) throw new Error("File changed during the operation, try again");
-    const saved = await backup(file);
-
-    // Preserve the original; update installed to the new content.
-    // Record the drift: `original` now predates the person's edits, so a
-    // later uninstall must not write those bytes back over them.
-    const next: Backup = {
-      version: 1,
-      original: saved !== null ? saved.original : priorCurrent,
-      installed,
-      drifted: true
-    };
-
-    if (current === installed) {
-      // File is already correct but backup.installed may still point to the
-      // first-install content. Update the backup so future drift detection
-      // compares against the current content and correctly sees "owned".
-      if (saved === null || saved.installed !== installed || saved.drifted !== true) {
-        await writeFileAtomically(backupPath(file), JSON.stringify(next));
-      }
-      return;
+    try {
+      if (current !== installed) await writeFileAtomically(file, installed);
+    } catch (error) {
+      // The backup must keep describing the file as it is, or the next try calls our own lines edited.
+      if (saved !== null) await writeFileAtomically(backupPath(file), JSON.stringify(saved)).catch(() => undefined);
+      throw error;
     }
-
-    await writeFileAtomically(backupPath(file), JSON.stringify(next));
-    await writeFileAtomically(file, installed);
-    if (await readFile(file, "utf8") !== installed) throw new Error("File changed during the operation, try again");
+    const written = await readFile(file, "utf8");
+    if (written !== installed) throw new Error("File changed during the operation, try again");
+    if (options.verify && !options.verify(written)) {
+      if (current === null) await rm(file);
+      else await writeFileAtomically(file, current);
+      if (saved === null) await rm(backupPath(file));
+      else await writeFileAtomically(backupPath(file), JSON.stringify(saved));
+      throw new Error("Could not verify the status line, restored the previous settings.");
+    }
   });
 }
 
@@ -209,13 +150,8 @@ export type RestoreResult =
 /**
  * Restore a file to its pre-installation state.
  *
- * When the installed bytes still match the current file, the exact original
- * bytes are written back (or the file is removed if the original was null).
- *
- * When the host has edited the file since we installed (drift), the caller
- * supplies the patched content via `driftedContent`. That content is written
- * to the file so the person's other edits are preserved, and the backup is
- * then removed.
+ * A patch from the current file takes precedence. Shell profiles always use
+ * one, since older installers could absorb edits without recording drift.
  *
  * `current` is the content read before the lock. The guard re-reads under the
  * lock and refuses if the file changed in the meantime.
@@ -232,25 +168,12 @@ export async function restoreOwned(
     const saved = await backup(file);
     if (!(marker && saved !== null)) return { kind: "not_owned" };
 
-    if (!drifted(saved, latest)) {
-      // Clean case: nothing ever drifted, restore exact original bytes.
-      if (saved.original === null) await rm(file);
-      else await writeFileAtomically(file, saved.original);
-      if (await readOptional(file) !== saved.original) return { kind: "concurrent_change", path: file };
-      await rm(backupPath(file));
-      return { kind: "restored_exact" };
-    }
-
-    // Drift case: the host edited the file. Apply the patched content the
-    // caller built from the current file and remove the backup.
-    if (driftedContent !== undefined) {
-      await writeFileAtomically(file, driftedContent);
-      await rm(backupPath(file));
-      return { kind: "restored_drifted" };
-    }
-
-    // Drifted but no patch provided: treat as concurrent change (caller
-    // should have supplied driftedContent if drift was expected).
-    return { kind: "concurrent_change", path: file };
+    if (driftedContent === undefined && drifted(saved, latest)) return { kind: "concurrent_change", path: file };
+    const restored = driftedContent === "" && saved.original === null ? null : driftedContent ?? saved.original;
+    if (restored === null) await rm(file);
+    else await writeFileAtomically(file, restored);
+    if (await readOptional(file) !== restored) return { kind: "concurrent_change", path: file };
+    await rm(backupPath(file));
+    return { kind: driftedContent === undefined ? "restored_exact" : "restored_drifted" };
   });
 }

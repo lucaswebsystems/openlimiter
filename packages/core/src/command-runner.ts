@@ -5,6 +5,8 @@ import { windowsSystemTool } from "./windows-system-tool.js";
 export interface CommandInvocation {
   readonly executable: string;
   readonly arguments: readonly string[];
+  /** Set for cmd.exe: its command string is already quoted, and Node must not escape it again. */
+  readonly windowsVerbatimArguments?: true;
 }
 
 export type CommandRunResult =
@@ -32,18 +34,20 @@ export function isWindowsCommandShim(
 }
 
 /**
- * Quote one value for the command string consumed by cmd.exe.
- * Every value is quoted, and cmd metacharacters and embedded quotes are
- * escaped before the command is handed to the shell.
+ * Quote one value for the command string consumed by cmd.exe, and by the
+ * program a batch file then hands it to with `%*`.
+ *
+ * Everything stays inside double quotes, where cmd reads `& | < > ^ ( ) !`
+ * as plain text, so an embedded quote is doubled: that keeps the quoting
+ * balanced for cmd and is one literal quote for the program. A percent sign is
+ * the one character quotes do not protect; the empty substring `%cd:~,%`
+ * after it leaves cmd no variable name to expand.
  */
 export function quoteWindowsCommandArgument(value: string): string {
   if (/[\0\r\n]/u.test(value)) throw new Error("Invalid command argument");
-  let escaped = "";
-  for (const character of value) {
-    if ("^&|<>()\"!".includes(character)) escaped += "^";
-    if (character === "%") escaped += "%";
-    escaped += character;
-  }
+  const escaped = value
+    .replace(/(\\*)("|$)/gu, (_match, slashes: string, quote: string) => slashes + slashes + quote + quote)
+    .replaceAll("%", "%%cd:~,%");
   return `"${escaped}"`;
 }
 
@@ -62,7 +66,9 @@ export function commandInvocation(
     .join(" ");
   return {
     executable: windowsSystemTool("cmd.exe", environment),
-    arguments: ["/d", "/s", "/c", `"${command}"`]
+    // Extensions on for the percent rule above, delayed expansion off so `!` stays text.
+    arguments: ["/d", "/e:on", "/v:off", "/s", "/c", `"${command}"`],
+    windowsVerbatimArguments: true
   };
 }
 
@@ -84,68 +90,21 @@ export function runCommandWithWindowsShim(
     platform,
     environment
   );
-  if (!isWindowsCommandShim(executable, platform)) {
-    return new Promise((resolve) => {
-      try {
-        execFile(invocation.executable, [...invocation.arguments], commandOptions, (error, stdout, stderr) => {
-          resolve(error === null
-            ? { ok: true, stdout: stdout.toString(), stderr: stderr.toString() }
-            : { ok: false });
-        });
-      } catch {
-        resolve({ ok: false });
-      }
-    });
-  }
-
   return new Promise((resolve) => {
-    let stdout = "";
-    let stderr = "";
-    let exceeded = false;
-    let settled = false;
-    const maxBuffer = typeof commandOptions.maxBuffer === "number" ? commandOptions.maxBuffer : 200 * 1024;
-    const finish = (result: CommandRunResult): void => {
-      if (settled) return;
-      settled = true;
-      resolve(result);
-    };
-    let child;
     try {
-      child = spawn(invocation.executable, [...invocation.arguments], {
-        cwd: commandOptions.cwd,
-        env: commandOptions.env,
-        windowsHide: commandOptions.windowsHide,
-        stdio: ["ignore", "pipe", "pipe"]
+      const child = execFile(invocation.executable, [...invocation.arguments], {
+        ...commandOptions,
+        windowsVerbatimArguments: invocation.windowsVerbatimArguments
+      }, (error, stdout, stderr) => {
+        resolve(error === null
+          ? { ok: true, stdout: stdout.toString(), stderr: stderr.toString() }
+          : { ok: false });
       });
+      // The program behind a shim gets no input: an open pipe could keep it waiting.
+      if (invocation.windowsVerbatimArguments) child.stdin?.destroy();
     } catch {
-      finish({ ok: false });
-      return;
+      resolve({ ok: false });
     }
-    const timeout = typeof commandOptions.timeout === "number"
-      ? setTimeout(() => child.kill(commandOptions.killSignal), commandOptions.timeout)
-      : undefined;
-    child.stdout?.on("data", (chunk: Buffer | string) => {
-      stdout += chunk.toString();
-      if (Buffer.byteLength(stdout) > maxBuffer) {
-        exceeded = true;
-        child.kill(commandOptions.killSignal);
-      }
-    });
-    child.stderr?.on("data", (chunk: Buffer | string) => {
-      stderr += chunk.toString();
-      if (Buffer.byteLength(stderr) > maxBuffer) {
-        exceeded = true;
-        child.kill(commandOptions.killSignal);
-      }
-    });
-    child.once("error", () => {
-      if (timeout !== undefined) clearTimeout(timeout);
-      finish({ ok: false });
-    });
-    child.once("close", (code) => {
-      if (timeout !== undefined) clearTimeout(timeout);
-      finish(code === 0 && !exceeded ? { ok: true, stdout, stderr } : { ok: false });
-    });
   });
 }
 
@@ -165,6 +124,7 @@ export function spawnWithWindowsCommandShim(
   );
   return spawn(invocation.executable, [...invocation.arguments], {
     ...options,
+    windowsVerbatimArguments: invocation.windowsVerbatimArguments,
     cwd: options.cwd ?? trustedHelperWorkingDirectory(platform, environment)
   });
 }

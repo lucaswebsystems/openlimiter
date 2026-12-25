@@ -7,9 +7,9 @@ import { buildProviderDirectory } from "./engine";
 import { BandHorizon } from "./horizon";
 import { ProviderMark } from "./marks";
 import { BROWSER_PROVIDER_STATES, Button, providerMarkCode } from "./pieces";
-import registry from "../../lib/provider-specs.generated.json";
+import registry from "./engine/generated/provider-specs.json";
 import { primaryDownloadHref, type DesktopPlatform } from "@/lib/downloads";
-import { CONNECT_COMMAND } from "@/lib/onboarding";
+import { CONNECT_COMMAND, CONNECT_COMMAND_WINDOWS } from "@/lib/onboarding";
 
 type DetectedPlatform = DesktopPlatform | "unknown";
 
@@ -134,10 +134,12 @@ export function ConnectList() {
   const rows = buildProviderDirectory(registry, { states: BROWSER_PROVIDER_STATES }).filter(
     (row) => row.availability === "ready",
   );
+  const [windows, setWindows] = useState(false);
+  useEffect(() => setWindows(detectDesktopPlatform() === "windows"), []);
 
   return (
     <div className="ol-connect">
-      <CopyCommand command={CONNECT_COMMAND} />
+      <CopyCommand command={windows ? CONNECT_COMMAND_WINDOWS : CONNECT_COMMAND} />
       <ul className="ol-connect-rows">
         {rows.map((row) => (
           <li key={row.key} className="ol-connect-row">
@@ -295,7 +297,7 @@ export function BarsEmpty() {
                 <li>{t("empty.terminal.steps.bars")}</li>
               </ol>
             </div>
-            <CopyCommand command={CONNECT_COMMAND} />
+            <CopyCommand command={selectedPlatform === "windows" ? CONNECT_COMMAND_WINDOWS : CONNECT_COMMAND} />
           </div>
         </section>
       </div>

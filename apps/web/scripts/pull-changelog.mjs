@@ -1,6 +1,7 @@
-import { copyFileSync, existsSync } from "node:fs";
+import { copyFileSync, existsSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
+import semver from "next/dist/compiled/semver/index.js";
 
 /**
  * The changelog page renders the repository root CHANGELOG.md, but the deploy
@@ -14,11 +15,21 @@ const here = dirname(fileURLToPath(import.meta.url));
 const root = join(here, "..", "..", "..", "CHANGELOG.md");
 const local = join(here, "..", "CHANGELOG.md");
 
+/* The upload has no desktop app beside it, so the release number comes from the
+   site's own CURRENT_VERSION, which is what the download buttons offer. */
+const site = readFileSync(join(here, "..", "lib", "site.ts"), "utf8");
+const version = /CURRENT_VERSION = "([^"]+)"/u.exec(site)?.[1];
+const source = readFileSync(existsSync(root) ? root : local, "utf8");
+const newest = source.split(/\r?\n/u)
+  .map((line) => /^## +\[?([^\]\s]+)\]?/u.exec(line.trim())?.[1])
+  .find((entry) => semver.valid(entry));
+if (!semver.valid(version) || !newest || semver.lt(newest, version)) {
+  throw new Error(`CHANGELOG.md has ${newest ?? "no release"}, expected ${version} or newer`);
+}
+
 if (existsSync(root)) {
   copyFileSync(root, local);
   console.log("pull-changelog: copied the root CHANGELOG.md in");
-} else if (existsSync(local)) {
-  console.log("pull-changelog: no root file here, keeping the existing copy");
 } else {
-  console.warn("pull-changelog: no CHANGELOG.md found at all, the page will be empty");
+  console.log("pull-changelog: verified the local copy");
 }

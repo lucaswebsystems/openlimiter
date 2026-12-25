@@ -273,7 +273,7 @@ export function editToml(text: string, table: string[], settings: Record<string,
   const addedContent = dottedRepresentation
     ? added.map(line => `${table.join(".")}.${line}`)
     : added;
-  const insertion = existingTable?.insert ?? text.length;
+  const insertion = existingTable?.insert ?? (dottedRepresentation ? parsed.tables[0]?.start : undefined) ?? text.length;
   const content = existingTable ? added : dottedRepresentation ? addedContent : [`[${table.join(".")}]`, ...added];
   const hasManagedMarker = text.split(/\r?\n/).some(line => line.trim() === "# openlimiter managed");
   if (!hasManagedMarker) edits.push({ start: insertion, end: insertion, text: `\n# openlimiter managed\n${content.join("\n")}\n` });

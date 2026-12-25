@@ -29,9 +29,9 @@ import { PROVIDER_SHORT_TAGS } from "./statusline.js";
 import { MONEY_TAGS } from "./api-spend.js";
 
 import { parseToml, editToml, restoreToml, tomlValue } from "./terminal-toml.js";
-import { installLauncher } from "./terminal-launcher.js";
+import { installLauncher, launcherCommand } from "./terminal-launcher.js";
 import { fallbackLauncherCommand, type FallbackLauncherOptions } from "./terminal-fallback.js";
-import { classifyInstallOwnership, driftedOriginal, isOwned, originalConfiguration, readOptional, restoreOwned, writeDriftedOwned, writeOwned } from "./terminal-backup.js";
+import { backup, classifyInstallOwnership, driftedOriginal, readOptional, restoreOwned, writeOwned } from "./terminal-backup.js";
 
 export const TERMINAL_HOST_NAMES: readonly string[] = [
   "claude",
@@ -147,15 +147,18 @@ async function codexConfigPath(context: TerminalHostContext): Promise<string> {
 const POWERSHELL_PROFILE_TIMEOUT_MILLISECONDS = 5_000;
 
 /** Ask the selected PowerShell, including redirected Documents and PS 7 layouts.
- * A shell that cannot identify its active profile is not a verified target. */
-async function resolvePowerShellProfilePath(
+ * A shell that cannot identify its active profile is not a verified target.
+ * `blocked`: it refuses unsigned profiles, as Windows PowerShell does until its
+ * owner says otherwise, and would greet every new window with a red error. */
+async function resolvePowerShellProfile(
   executable: string,
   runner: CredentialCommandRunner | undefined
-): Promise<string> {
+): Promise<{ file: string; blocked: boolean }> {
   if (!runner) throw new Error("Unsupported shell");
-  const result = await runner(executable, ["-NoProfile", "-NonInteractive", "-Command", "$PROFILE"], POWERSHELL_PROFILE_TIMEOUT_MILLISECONDS);
-  if (!result.ok || !path.isAbsolute(result.stdout.trim())) throw new Error("Unsupported shell");
-  return result.stdout.trim();
+  const result = await runner(executable, ["-NoProfile", "-NonInteractive", "-Command", "$PROFILE; try { Get-ExecutionPolicy } catch { }; exit 0"], POWERSHELL_PROFILE_TIMEOUT_MILLISECONDS);
+  const [file, policy] = result.ok ? result.stdout.trim().split(/\r?\n/) : [];
+  if (file === undefined || !path.isAbsolute(file)) throw new Error("Unsupported shell");
+  return { file, blocked: policy === "Restricted" || policy === "AllSigned" };
 }
 
 export type TerminalConfigReadResult<T> =
@@ -240,13 +243,8 @@ function fallbackLauncherOptions(context: TerminalHostContext): FallbackLauncher
     : { timeoutMilliseconds: context.launcherTimeoutMilliseconds };
 }
 
-async function durableCommand(context: TerminalHostContext, shell: "posix" | "cmd" | "powershell", original: string | null): Promise<string> {
-  const runtime = await installLauncher(context.stateDirectory ?? path.join(context.homeDirectory, ".openlimiter"));
-  return await fallbackLauncherCommand(runtime, shell, original, fallbackLauncherOptions(context));
-}
-
-/** From the start of a path through its last part holding a character cmd splits on or interprets. */
-const CMD_UNSAFE_PREFIX = /^.*[\s&|<>^()%!"][^\\/]*/;
+/** From the start of a path through its last part holding a character cmd, PowerShell or Git Bash could read as its own. */
+const UNSAFE_PREFIX = /^.*[^\p{L}\p{M}\p{N}:\\/._~+-][^\\/]*/u;
 
 /** cmd's own 8.3 name for a path. Verbatim arguments, because Node's default
  * quoting turns the quotes into \" and cmd cannot read that; delayed expansion
@@ -268,28 +266,50 @@ export async function windowsShortPath(
 }
 
 /**
- * Antigravity runs its status line through cmd /c with Go's argument
- * escaping, which turns every quote into \" so cmd cannot find the program.
- * Its Windows command therefore carries no quotes. The launcher command quotes
- * exactly its two paths, which never hold a quote; each is written bare, the
- * part cmd would misread replaced by its 8.3 short name and the rest, ending
- * in openlimiter.ps1, kept so every reader still knows the line as ours.
+ * The same command without quotes, which every Windows shell runs as written.
+ * Antigravity goes through cmd /c with Go's argument escaping, which turns
+ * every quote into \" so cmd cannot find the program. Claude Code goes through
+ * Git Bash, which eats bare backslashes, or without it through PowerShell,
+ * which reads a leading quoted path as text. So each path the launcher quoted
+ * is written bare with forward slashes, the part a shell would misread
+ * replaced by its 8.3 short name and the rest, ending in openlimiter.cjs or
+ * openlimiter.cmd, kept so every reader still knows the line as ours.
  * `null` when no short name makes a path safe.
  */
-async function quoteFreeCommand(
+async function bareCommand(
   command: string,
   shortPath: (longPath: string) => Promise<string | null>
 ): Promise<string | null> {
   const parts = command.split('"');
   for (let index = 1; index < parts.length; index += 2) {
     const part = parts[index]!;
-    const unsafe = CMD_UNSAFE_PREFIX.exec(part)?.[0];
+    // cmd takes the leading slashes of a network path for a switch.
+    if (/^[\\/]{2}/.test(part)) return null;
+    const unsafe = UNSAFE_PREFIX.exec(part)?.[0];
     if (unsafe === undefined) continue;
     const short = (await shortPath(unsafe)) || unsafe;
-    if (CMD_UNSAFE_PREFIX.test(short)) return null;
+    if (UNSAFE_PREFIX.test(short)) return null;
     parts[index] = short + part.slice(unsafe.length);
   }
-  return parts.join("");
+  return parts.join("").replaceAll("\\", "/");
+}
+
+/**
+ * The command that draws the line, without its arguments. On Windows it runs
+ * our Node directly: PowerShell alone takes half a second to start, and the
+ * host waits for it on every redraw. A person who had a line of their own gets
+ * the launcher that draws it when ours is missing or fails, behind a batch file
+ * that starts PowerShell only then.
+ */
+async function drawCommand(context: TerminalHostContext, saved: string | null): Promise<string> {
+  // A table that names no command, as Grok's can, has no line to fall back to.
+  const original = saved?.trim() ? saved : null;
+  const runtime = await installLauncher(context.stateDirectory ?? path.join(context.homeDirectory, ".openlimiter"));
+  const options = fallbackLauncherOptions(context);
+  if (context.platform !== "win32") return await fallbackLauncherCommand(runtime, "posix", original, options);
+  const quick = original === null ? launcherCommand(runtime, "cmd") : await fallbackLauncherCommand(runtime, "batch", original, options);
+  return await bareCommand(quick, context.windowsShortPath ?? windowsShortPath) ??
+    await fallbackLauncherCommand(runtime, "cmd", original, options);
 }
 
 function ownedMarker(text: string, json: boolean): boolean {
@@ -348,20 +368,25 @@ async function changeConfigHost(host: ConfigHost, context: TerminalHostContext, 
         if (!marker || !statusLineIsOurs(host, spec.json, original)) {
           return { ok: false, message: `The status line in ${file} was replaced by something that is not OpenLimiter` };
         }
-        // Host edited the file but kept our marker. Patch the current content
-        // instead of restoring exact bytes: restore the original statusLine
-        // value (or remove it), strip our marker, keep every other key.
+        // Only the command is ours. Keep the options as the person left them.
         let driftedContent: string;
         if (spec.json) {
           const data = JSON.parse(original) as Record<string, unknown>;
-          const restoredOriginalData = firstConfiguration !== null
-            ? JSON.parse(firstConfiguration) as Record<string, unknown>
-            : null;
-          if (restoredOriginalData !== null && "statusLine" in restoredOriginalData) {
-            data["statusLine"] = restoredOriginalData["statusLine"];
-          } else {
-            delete data["statusLine"];
-          }
+          const before = JSON.parse(firstConfiguration ?? "{}") as Record<string, unknown>;
+          const previous = before["statusLine"];
+          const line = data["statusLine"];
+          const options = typeof line === "object" && line !== null ? { ...line } as Record<string, unknown> : {};
+          delete options["command"];
+          const wasObject = typeof previous === "object" && previous !== null && !Array.isArray(previous);
+          if (options["type"] === "command" && !(wasObject && "type" in previous)) delete options["type"];
+          if (wasObject) {
+            if ("command" in previous) options["command"] = previous.command;
+            data["statusLine"] = options;
+          } else if (typeof previous === "string" && Object.keys(options).length) {
+            data["statusLine"] = { type: "command", command: previous, ...options };
+          } else if ("statusLine" in before) data["statusLine"] = previous;
+          // Options that name no command would make the agent refuse the whole file.
+          else delete data["statusLine"];
           delete data["openlimiter managed"];
           driftedContent = JSON.stringify(data, null, 2) + "\n";
         } else if (host === "grok") {
@@ -404,8 +429,6 @@ async function changeConfigHost(host: ConfigHost, context: TerminalHostContext, 
       return { ok: false, message: `The status line in ${file} was replaced by something that is not OpenLimiter` };
     }
 
-    const isDrifted = ownership.kind === "drifted";
-
     // Use backup.original (the pre-install snapshot) to recover the user's
     // original command so wrap logic works correctly on reinstall. In the
     // "unowned" case there is no backup yet, so current content is the original.
@@ -433,12 +456,8 @@ async function changeConfigHost(host: ConfigHost, context: TerminalHostContext, 
     let warning = "";
     if (spec.json) {
       const data = JSON.parse(text) as Record<string, unknown>;
-      let base = await durableCommand(context, context.platform === "win32" ? "cmd" : "posix", userCommand);
-      if (host === "antigravity" && context.platform === "win32") {
-        const bare = await quoteFreeCommand(base, context.windowsShortPath ?? windowsShortPath);
-        if (bare === null) warning = "\nAntigravity cannot run a status line from a path with spaces on this volume.";
-        else base = bare;
-      }
+      const base = await drawCommand(context, userCommand);
+      if (host === "antigravity" && base.includes('"')) warning = "\nAntigravity cannot run a status line from a path with spaces on this volume.";
       const command = `${base} statusline --host ${host}` +
         (!context.wrap || userCommand === null ? "" : ` --wrap ${encodeWrappedStatuslineCommand(userCommand)}`);
       data["openlimiter managed"] = true;
@@ -452,24 +471,14 @@ async function changeConfigHost(host: ConfigHost, context: TerminalHostContext, 
     } else if (host === "codex") {
       updated = editToml(text, ["tui"], { status_line: CODEX_ITEMS, status_line_use_colors: true });
     } else {
-      const base = await durableCommand(context, context.platform === "win32" ? "cmd" : "posix", userCommand);
+      const base = await drawCommand(context, userCommand);
       const command = `${base} statusline --host grok` +
         (context.wrap && typeof userCommand === "string" ? ` --wrap ${encodeWrappedStatuslineCommand(userCommand)}` : "");
       updated = editToml(text, ["ui", "status_line"], { type: "command", command });
     }
 
     await mkdir(path.dirname(file), { recursive: true });
-    if (isDrifted) {
-      // Preserve backup.original; update backup.installed to the new content.
-      // writeDriftedOwned handles the case where updated === current gracefully
-      // (updates backup but skips the file write).
-      await writeDriftedOwned(file, original, updated);
-    } else {
-      // writeOwned re-reads the file under the lock. When updated === text it
-      // returns early (no write needed) but still validates the concurrency
-      // guard so a concurrent change is detected and refused.
-      await writeOwned(file, original, updated);
-    }
+    await writeOwned(file, original, updated, host === "codex" ? { verify: written => statusLineIsOurs(host, false, written) } : {});
     return { ok: true, message: message + warning };
   } catch (error) {
     const msg = error instanceof Error ? error.message : String(error);
@@ -487,16 +496,24 @@ export const installCodex = (context: TerminalHostContext): Promise<TerminalOper
 export const uninstallCodex = (context: TerminalHostContext): Promise<TerminalOperationResult> => changeConfigHost("codex", context, false);
 
 /**
- * Setup's repair for the quoted command 2.1.2 wrote for Antigravity on
- * Windows, which Antigravity never could run: installed again with the same
- * wrap state, which writes it quote free wherever a short name allows.
- * `null` when there is nothing to repair.
+ * Setup's repair for the Windows commands earlier releases wrote: quoted, which
+ * neither Antigravity nor PowerShell could run, and through PowerShell, which
+ * was slow. Installed again with the same wrap state. `null` when there is
+ * nothing to repair.
  */
-export async function repairAntigravityCommand(context: TerminalHostContext): Promise<TerminalOperationResult | null> {
-  const settings = context.platform === "win32" ? await readJsonFile(antigravitySettingsPath(context)) : null;
-  const command = settings === null ? null : claudeLikeStatusLineCommand(settings["statusLine"]);
-  if (command === null || !command.includes('"') || !isOpenLimiterStatuslineCommand(command)) return null;
-  return await installAntigravity({ ...context, wrap: TRAILING_WRAP.test(command) });
+export async function repairWindowsCommand(
+  host: "claude" | "antigravity" | "grok",
+  context: TerminalHostContext
+): Promise<TerminalOperationResult | null> {
+  if (context.platform !== "win32") return null;
+  const file = await HOST_CONFIG[host].path(context);
+  const before = await readOptional(file);
+  const command = host === "grok" ? grokStatusLineCommand(before)
+    : claudeLikeStatusLineCommand((await readJsonFile(file))?.["statusLine"]);
+  if (command === null || !/"|\.ps1\b/i.test(command) || !isOpenLimiterStatuslineCommand(command)) return null;
+  const result = await changeConfigHost(host, { ...context, wrap: TRAILING_WRAP.test(command) }, true);
+  // The warning that Antigravity cannot run this path is said every time.
+  return result.ok && !result.message.includes("\n") && await readOptional(file) === before ? null : result;
 }
 
 function shellSnippets(posixCommand: string, powerShellCommand: string): { starship: string; tmux: string; ohMyPosh: string } {
@@ -519,7 +536,7 @@ class UnsupportedShellError extends Error {
   constructor(readonly shell: string) { super("Unsupported shell"); }
 }
 
-async function shellTarget(context: TerminalHostContext): Promise<{ kind: ShellKind; file: string }> {
+async function shellTarget(context: TerminalHostContext): Promise<{ kind: ShellKind; file: string; blocked?: boolean }> {
   const env = context.environment ?? process.env;
   let executable = env["SHELL"] || "";
   if (!executable && context.platform === "win32" && context.shellRunner) {
@@ -554,7 +571,7 @@ async function shellTarget(context: TerminalHostContext): Promise<{ kind: ShellK
         env
       );
     }
-    return { kind: "powershell", file: await resolvePowerShellProfilePath(executable, context.shellRunner) };
+    return { kind: "powershell", ...await resolvePowerShellProfile(executable, context.shellRunner) };
   }
   if (name !== "") throw new UnsupportedShellError(name);
   throw new Error("Unsupported shell");
@@ -578,18 +595,32 @@ function uniqueShellName(text: string, base: string, powershell: boolean): strin
   }
 }
 
-const MANAGED_SHELL_BLOCK = /(^|\r?\n)# openlimiter managed\r?\n[\s\S]*?\r?\n# end openlimiter managed/g;
+/** Our separator and final newline belong to the block, including in older releases. */
+const SHELL_BLOCK = /(?:\r?\n\r?\n)?^# openlimiter managed\r?\n[\s\S]*?\r?\n# end openlimiter managed(?:\r?\n|$(?![\s\S]))/mu;
+class ShellBlockChangedError extends Error {}
 
-function hasManagedShellBlock(text: string): boolean {
-  return /(?:^|\r?\n)# openlimiter managed\r?\n[\s\S]*?\r?\n# end openlimiter managed/.test(text);
+/** Our block as it stands in the profile, "" without one. An editor may have changed its line ends, never its lines. */
+async function managedShellBlock(file: string, text: string): Promise<string> {
+  if (!ownedMarker(text, false)) return "";
+  const lines = (part: string | undefined): string | undefined => part && SHELL_BLOCK.exec(part)?.[0].replaceAll("\r\n", "\n").trim();
+  const block = SHELL_BLOCK.exec(text)?.[0];
+  if (!block || lines(block) !== lines((await backup(file))?.installed)) throw new ShellBlockChangedError();
+  return block;
 }
 
-function withoutManagedShellBlock(text: string): string {
-  return text.replace(MANAGED_SHELL_BLOCK, "$1");
+/** The profile without our block. A last line that had no end before us gets one when something follows it now. */
+function withoutShellBlock(text: string, block: string): string {
+  if (!block) return text;
+  const at = text.indexOf(block);
+  const before = text.slice(0, at);
+  const after = text.slice(at + block.length);
+  return before + (before && after && !before.endsWith("\n") ? "\n" : "") + after;
 }
 
-function replaceManagedShellBlock(text: string, snippet: string): string {
-  return text.replace(MANAGED_SHELL_BLOCK, `$1${snippet}`);
+function shellFailure(error: unknown, file: string | undefined): TerminalOperationResult {
+  return { ok: false, message: error instanceof ShellBlockChangedError
+    ? `Left ${file} unchanged, because the lines in it from "# openlimiter managed" to "# end openlimiter managed" were edited. Remove them there, then try again.`
+    : "Could not write configuration." };
 }
 
 function shellSnippet(kind: ShellKind, command: string, source = ""): string {
@@ -612,8 +643,9 @@ function shellSnippet(kind: ShellKind, command: string, source = ""): string {
     `if (( ! $+functions[${hook}] )); then`,
     `  ${hook}() { ${command} statusline --host shell; }`,
     "fi",
+    // It adds a function only once, and also when no other tool has set precmd_functions yet.
     "autoload -Uz add-zsh-hook",
-    `if (( \${precmd_functions[(I)${hook}]} == 0 )); then add-zsh-hook precmd ${hook}; fi`, end
+    `add-zsh-hook precmd ${hook}`, end
   ].join("\n");
   const originalPrompt = uniqueShellName(source, "__openlimiter_original_prompt", true);
   const guard = uniqueShellName(source, "__openlimiter_prompt_guard", true);
@@ -628,7 +660,7 @@ function shellSnippet(kind: ShellKind, command: string, source = ""): string {
     // (850, 437...), which turns the UTF-8 bars into mojibake; read it as UTF-8.
     "    $encoding = [Console]::OutputEncoding",
     "    try { [Console]::OutputEncoding = New-Object Text.UTF8Encoding $false } catch { }",
-    `    try { $bar = ${command} statusline --host shell }`,
+    `    try { $bar = ${command} statusline --host shell } catch { }`,
     "    finally { try { [Console]::OutputEncoding = $encoding } catch { } }",
     "    if ($bar) { $bar | ForEach-Object { Write-Host $_ } }",
     `    & $function:global:${originalPrompt}`,
@@ -653,31 +685,28 @@ async function manualShellSnippetPath(context: TerminalHostContext): Promise<str
 }
 
 export async function installShell(context: TerminalHostContext): Promise<TerminalOperationResult> {
+  let file: string | undefined;
   try {
     const target = await shellTarget(context);
+    file = target.file;
+    if (target.blocked) {
+      await uninstallShell(context); // An earlier version may have written it there.
+      return { ok: true, message: "Skipped the shell prompt. PowerShell on this computer does not run profile files. To allow yours, run Set-ExecutionPolicy -Scope CurrentUser RemoteSigned, then openlimiter terminal install shell." };
+    }
     const original = await readOptional(target.file);
     const runtime = await installLauncher(context.stateDirectory ?? path.join(context.homeDirectory, ".openlimiter"));
     const options = fallbackLauncherOptions(context);
     const posixCommand = await fallbackLauncherCommand(runtime, "posix", null, options);
-    const powerShellCommand = await fallbackLauncherCommand(runtime, "powershell", null, options);
+    const powerShellCommand = launcherCommand(runtime, "powershell");
     const command = target.kind === "powershell" ? powerShellCommand : posixCommand;
     const snippets = shellSnippets(posixCommand, powerShellCommand);
-    const alreadyOwned = original !== null && await isOwned(target.file, original, ownedMarker(original, false));
-    const source = withoutManagedShellBlock(original ?? "");
-    const snippet = shellSnippet(target.kind, command, source);
-    const marker = original !== null && ownedMarker(original, false);
-    if (alreadyOwned || (marker && hasManagedShellBlock(original ?? ""))) {
-      const updated = replaceManagedShellBlock(original!, snippet);
-      if (updated !== original) {
-        await writeOwned(target.file, original, updated);
-      }
-    } else if (marker) {
-      return { ok: false, message: `Could not write ${target.file}.` };
-    } else {
-      const updated = (original ?? "") + "\n\n" + snippet + "\n";
-      await mkdir(path.dirname(target.file), { recursive: true });
-      await writeOwned(target.file, original, updated);
-    }
+    const text = original ?? "";
+    const block = await managedShellBlock(target.file, text);
+    const snippet = shellSnippet(target.kind, command, withoutShellBlock(text, block));
+    const replacement = "\n\n" + snippet + "\n";
+    const updated = block ? text.replace(block, () => replacement) : text + replacement;
+    await mkdir(path.dirname(target.file), { recursive: true });
+    await writeOwned(target.file, original, updated, { patchOnly: true });
     const message = [
       "Wired shell prompt integration.", "",
       "Starship snippet (~/.config/starship.toml):", snippets.starship, "",
@@ -690,26 +719,26 @@ export async function installShell(context: TerminalHostContext): Promise<Termin
       const file = await manualShellSnippetPath(context);
       return { ok: true, message: `Skipped ${error.shell} shell. See ${file} for the manual snippet.` };
     }
-    return { ok: false, message: "Could not write configuration." };
+    return shellFailure(error, file);
   }
 }
 
 export async function uninstallShell(context: TerminalHostContext): Promise<TerminalOperationResult> {
+  let file: string | undefined;
   try {
     const target = await shellTarget(context);
+    file = target.file;
     const original = await readOptional(target.file);
-    // originalConfiguration is used here only to validate that no unexpected
-    // state exists; the shell profile does not drift the same way config hosts do.
-    await originalConfiguration(target.file, original);
     if (original !== null) {
-      const marker = ownedMarker(original, false);
-      const result = await restoreOwned(target.file, original, marker);
+      const block = await managedShellBlock(target.file, original);
+      const marker = block !== "";
+      const result = await restoreOwned(target.file, original, marker, withoutShellBlock(original, block));
       if (result.kind === "concurrent_change") return { ok: false, message: `The file ${result.path} changed during the operation, try again` };
       if (marker && result.kind === "not_owned") return { ok: false, message: `Could not update ${target.file}.` };
     }
     return { ok: true, message: "Uninstalled shell prompt integration." };
-  } catch {
-    return { ok: false, message: "Could not write configuration." };
+  } catch (error) {
+    return shellFailure(error, file);
   }
 }
 
@@ -829,7 +858,7 @@ export async function hostStatus(
     try {
       const target = await shellTarget(context);
       const text = await readOptional(target.file);
-      return text !== null && await isOwned(target.file, text, ownedMarker(text, false)) ? STATUS_WIRED : STATUS_NOT_WIRED;
+      return text !== null && await managedShellBlock(target.file, text) ? STATUS_WIRED : STATUS_NOT_WIRED;
     } catch { return STATUS_NOT_WIRED; }
   }
 

@@ -1,7 +1,8 @@
 import { cp, link, mkdir, mkdtemp, open, readFile, realpath, rename, rm, stat, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { spawn } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
+import { existsSync } from "node:fs";
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { acquireRefreshLock, windowsSystemTool } from "@openlimiter/core";
 import { installHost, uninstallHost, hostStatus, STATUS_NOT_WIRED, STATUS_WIRED, validateToml, type TerminalHostContext } from "../src/terminal.js";
@@ -338,6 +339,8 @@ describe("P2 launcher trust and migration", () => {
     await installLauncher(state, compiledLauncherSource);
     await expect(readFile(missing, "utf8")).resolves.toContain("runCli");
     await expect(verifyLauncher(launcher)).resolves.toBeUndefined();
+    // A hard link would keep the owner of the system Node, root on many Macs.
+    expect((await stat(launcher.node)).nlink).toBe(1);
   }, 30_000);
 
   it("leaves a runtime with a matching stamp in place", async () => {
@@ -378,8 +381,8 @@ describe("P2 launcher trust and migration", () => {
 
   it("writes the current runtime path after the state directory moves", async () => {
     const home = await scratch();
-    const firstState = path.join(home, "first state");
-    const secondState = path.join(home, "second state");
+    const firstState = path.join(home, "first-state");
+    const secondState = path.join(home, "second-state");
     const ctx = { ...context(home), stateDirectory: firstState };
     await expect(installHost("claude", ctx)).resolves.toMatchObject({ ok: true });
     const file = path.join(home, ".claude", "settings.json");
@@ -387,7 +390,7 @@ describe("P2 launcher trust and migration", () => {
     await expect(installHost("claude", { ...ctx, stateDirectory: secondState })).resolves.toMatchObject({ ok: true });
     const second = JSON.parse(await readFile(file, "utf8")) as { statusLine: { command: string } };
     expect(second.statusLine.command).not.toBe(first.statusLine.command);
-    expect(second.statusLine.command).toContain(path.join(secondState, "terminal-launchers"));
+    expect(second.statusLine.command).toContain(path.join(secondState, "terminal-").replaceAll("\\", "/"));
   }, 30_000);
 
   it("migrates a legacy OpenLimiter command without wrapping it", async () => {
@@ -526,11 +529,21 @@ describe("P2 shell profiles", () => {
     expect(installed.startsWith(original)).toBe(true);
     expect(installed).toContain(shell === "bash" ? "PROMPT_COMMAND+=" : "add-zsh-hook precmd");
     expect(installed).not.toContain("function prompt");
+    if (existsSync(`/bin/${shell}`)) {
+      // The real shell reads the profile twice, with a local bar, and draws one prompt.
+      const script = path.join(home, "offline");
+      await writeFile(script, installed.replace(/\{ .* statusline --host shell; \}/, "{ echo local bar; }"));
+      const prompt = shell === "bash" ? 'eval "$PROMPT_COMMAND"' : "precmd; for f in $precmd_functions; do $f; done";
+      const drawn = spawnSync(`/bin/${shell}`, [shell === "bash" ? "--norc" : "-f", "-c", `. "$0"; . "$0"; ${prompt}`, script], { encoding: "utf8" });
+      expect(drawn.stderr).toBe("");
+      expect(drawn.stdout).toBe("prior\nlocal bar\n");
+    }
     await writeFile(file, installed + "\n# later user edit\n");
-    expect((await uninstallHost("shell", ctx)).ok).toBe(false);
-    expect(await readFile(file, "utf8")).toBe(installed + "\n# later user edit\n");
-    await writeFile(file, installed);
-    await uninstallHost("shell", ctx);
+    expect((await uninstallHost("shell", ctx)).ok).toBe(true);
+    expect(await readFile(file, "utf8")).toBe(original + "\n# later user edit\n");
+    await writeFile(file, original);
+    expect((await installHost("shell", ctx)).ok).toBe(true);
+    expect((await uninstallHost("shell", ctx)).ok).toBe(true);
     expect(await readFile(file, "utf8")).toBe(original);
   }, 20_000);
   it("11 preserves the PowerShell prompt script and avoids wrapping it twice", async () => {
@@ -566,6 +579,21 @@ describe("P2 shell profiles", () => {
     await uninstallHost("shell", ctx);
     expect(await readFile(file, "utf8")).toBe(original);
   }, 20_000);
+  it("11 leaves a PowerShell that blocks profile files alone, and takes back what an earlier version wrote there", async () => {
+    const home = await scratch(), file = path.join(home, "profile.ps1");
+    await writeFile(file, "# mine\n");
+    let policy = "RemoteSigned";
+    const ctx = { ...context(home, { SHELL: "powershell.exe" }), platform: "win32" as const, shellRunner: async () => ({ ok: true as const, stdout: `${file}\r\n${policy}\r\n` }) };
+    expect((await installHost("shell", ctx)).message).toContain("Wired");
+    expect(await hostStatus("shell", ctx)).toBe(STATUS_WIRED);
+    for (policy of ["Restricted", "AllSigned"]) {
+      const skipped = await installHost("shell", ctx);
+      expect(skipped.ok).toBe(true);
+      expect(skipped.message).toMatch(/^Skipped .*Set-ExecutionPolicy -Scope CurrentUser RemoteSigned/);
+      expect(await readFile(file, "utf8")).toBe("# mine\n");
+      expect(await hostStatus("shell", ctx)).toBe(STATUS_NOT_WIRED);
+    }
+  });
   it.runIf(process.platform === "win32")("11 reads the bar as UTF-8 under a legacy code page and keeps every line", async () => {
     const home = await scratch(), file = path.join(home, "profile.ps1");
     await writeFile(file, "");
@@ -604,7 +632,7 @@ describe("P2 shell profiles", () => {
       ...context(home, { COMSPEC: "cmd.exe" }), platform: "win32",
       shellRunner: async (executable, args) => {
         calls.push(executable);
-        return { ok: true, stdout: args.at(-1) === "$PROFILE" ? file : "pwsh.exe" };
+        return { ok: true, stdout: args.at(-1)!.startsWith("$PROFILE;") ? file : "pwsh.exe" };
       }
     };
     expect((await installHost("shell", ctx)).ok).toBe(true);

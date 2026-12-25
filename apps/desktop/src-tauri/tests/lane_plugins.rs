@@ -10,6 +10,8 @@ mod rail;
 // The Rail reads the production cache boundary even in the mock IPC runtime.
 #[path = "../src/cache_write.rs"]
 mod cache_write;
+#[path = "../src/cli_config.rs"]
+mod cli_config;
 #[path = "../src/connections.rs"]
 mod connections;
 #[path = "../src/credentials.rs"]

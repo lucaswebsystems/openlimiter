@@ -68,32 +68,7 @@
   padding-bottom: env(safe-area-inset-bottom);
 }
 
-/*
-  Installed, the site's chrome is not the application's chrome.
-
-  In a browser tab this route sits under the site header and above the site
-  footer, which is correct: it is a page on a website. Launched from a home
-  screen it is an application, and a marketing header with a blog link in it
-  breaks that the moment it appears. The two elements below are the root
-  layout's own header and footer, which this route does not own and does not
-  modify; it only declines to show them in the one display mode where they do
-  not belong. The dashboard carries its own lockup, so nothing brand bearing is
-  lost.
-*/
 @media (display-mode: standalone) {
-  /* The site header stopped being a nav element when the fold shipped its
-     floating bar, and this selector silently stopped matching: the installed
-     app wore the marketing header under the iPhone status bar, with the
-     bar's margin as a dead gap, until the founder photographed it. Name the
-     class and the element both, so a future rename fails loudly in the
-     capture instead of silently here. */
-  .site-header,
-  body > nav,
-  body > footer,
-  footer {
-    display: none;
-  }
-
   .ol-account-gate form,
   .ol-account-gate button[aria-controls],
   .ol-account-gate [class~="mt-6"] > button:nth-child(3),
@@ -1293,17 +1268,8 @@ body:has(.ol-product-shell) {
     var(--ol-canvas);
 }
 
-body:has(.ol-product-shell) .announce-bar,
-body:has(.ol-product-shell) .site-header,
-body:has(.ol-product-shell) > footer {
-  display: none;
-}
-
-body:has(.ol-product-shell) .page-overlap {
-  min-height: 100svh;
-}
-
 .ol-product-shell {
+  padding-top: max(var(--ol-space-6), env(safe-area-inset-top));
   min-height: 100svh;
   padding-bottom: max(var(--ol-space-6), env(safe-area-inset-bottom));
   color: var(--ol-body);
@@ -1328,14 +1294,8 @@ body:has(.ol-product-shell) .page-overlap {
   padding-right: max(var(--ol-space-5), env(safe-area-inset-right));
 }
 
-/* Product pages hide the site header, so the shell must not keep the site
-   header clearance from .page-overlap (a 112px blank band on a phone). The
-   phone header carries the top inset itself. */
-body:has(.ol-product-shell) .page-overlap > .ol-product-shell {
-  padding-top: max(var(--ol-space-6), env(safe-area-inset-top));
-}
-
-body:has(.ol-product-shell) .page-overlap > .ol-product-shell.ol-phone-shell {
+/* The phone header carries the top inset itself. */
+.ol-product-shell.ol-phone-shell {
   padding-top: 0;
 }
 

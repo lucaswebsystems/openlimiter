@@ -22,7 +22,7 @@ on:
         type: boolean
 
 permissions:
-  contents: write
+  contents: read
 
 # One tag runs one release at a time: a tag push and a manual run for the same
 # tag would otherwise build at once and race to attach to one draft release.
@@ -33,9 +33,16 @@ concurrency:
 jobs:
   build:
     if: ${{ !inputs.verify_existing }}
+    permissions:
+      contents: read
     name: ${{ matrix.label }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 90
+    # Each runner sets only its own output so matrix completion order is immaterial.
+    outputs:
+      linux: ${{ steps.hash.outputs.Linux }}
+      windows: ${{ steps.hash.outputs.Windows }}
+      macos: ${{ steps.hash.outputs.macOS }}
     strategy:
       fail-fast: false
       matrix:
@@ -45,13 +52,13 @@ jobs:
             rust_targets: x86_64-unknown-linux-gnu
             cache_target: x86_64-unknown-linux-gnu
             updater: true
-            args: "--bundles appimage,deb,rpm"
+            args: "--bundles appimage,deb,rpm --config src-tauri/tauri.release.conf.json"
           - os: windows-latest
             label: Windows
             rust_targets: x86_64-pc-windows-msvc
             cache_target: x86_64-pc-windows-msvc
             updater: true
-            args: "--bundles nsis,msi"
+            args: "--bundles nsis,msi --config src-tauri/tauri.release.conf.json"
           - os: macos-latest
             label: macOS universal unsigned
             rust_targets: aarch64-apple-darwin,x86_64-apple-darwin
@@ -63,12 +70,13 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ inputs.tag || github.ref }}
+          persist-credentials: false
 
       - name: Verify checked out release source
         shell: bash
         env:
           RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
-        run: |
+        run: &verify_source |
           set -euo pipefail
           head_commit="$(git rev-parse HEAD)"
           tag_commit="$(git rev-parse "$RELEASE_TAG^{commit}")"
@@ -82,6 +90,13 @@ jobs:
           const version = JSON.parse(readFileSync("apps/desktop/src-tauri/tauri.conf.json", "utf8")).version;
           if (typeof tag !== "string" || !tag.startsWith("v") || version !== tag.replace(/^v/u, "")) {
             throw new Error(`Desktop version ${version} does not match release tag ${tag}`);
+          }
+          // Terminal setup pins npx to CARGO_PKG_VERSION.
+          const cargo = readFileSync("apps/desktop/src-tauri/Cargo.toml", "utf8");
+          const cargoVersion = cargo.split(/^\[/mu).find(section => section.startsWith("package]"))
+            ?.match(/^version\s*=\s*"([^"]+)"/mu)?.[1];
+          if (cargoVersion !== version) {
+            throw new Error(`Desktop crate version ${cargoVersion} does not match release tag ${tag}`);
           }
           console.log(`Release source verified at ${tag}`);
           NODE
@@ -138,30 +153,15 @@ jobs:
           OPENLIMITER_PRO_URL: ${{ vars.OPENLIMITER_PRO_URL }}
         run: node .github/scripts/verify-desktop-release-config.mjs
 
-      - name: Verify updater signing secret encoding
-        if: matrix.updater
+      - name: Build the unsigned installers
         shell: bash
+        working-directory: apps/desktop
         env:
-          TAURI_SIGNING_PRIVATE_KEY: ${{ matrix.updater && secrets.TAURI_SIGNING_PRIVATE_KEY || '' }}
-        run: |
-          node -e 'const key = process.env.TAURI_SIGNING_PRIVATE_KEY || ""; const bytes = Buffer.from(key, "utf8"); if (!bytes.length) throw new Error("Updater signing secret is missing"); if (bytes[0] === 0xef && bytes[1] === 0xbb && bytes[2] === 0xbf) throw new Error("Updater signing secret has a UTF 8 BOM"); if (![...bytes].every((byte) => byte >= 32 && byte <= 126)) throw new Error("Updater signing secret must contain ASCII text only"); console.log("Updater signing secret encoding verified");'
-
-      - name: Build and attach the unsigned installers
-        uses: tauri-apps/tauri-action@944946e3e4cac6603d1fe8f514171e9ecd3c78aa # v1
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          TAURI_SIGNING_PRIVATE_KEY: ${{ matrix.updater && secrets.TAURI_SIGNING_PRIVATE_KEY || '' }}
           OPENLIMITER_SUPABASE_URL: ${{ vars.OPENLIMITER_SUPABASE_URL }}
           OPENLIMITER_SUPABASE_ANON_KEY: ${{ vars.OPENLIMITER_SUPABASE_ANON_KEY }}
           OPENLIMITER_PRO_URL: ${{ vars.OPENLIMITER_PRO_URL }}
           OPENLIMITER_PRO_PUBLIC_KEYS: ${{ vars.OPENLIMITER_PRO_PUBLIC_KEYS }}
-        with:
-          projectPath: apps/desktop
-          tagName: ${{ inputs.tag || github.ref_name }}
-          releaseName: OpenLimiter ${{ inputs.tag || github.ref_name }}
-          releaseDraft: true
-          prerelease: false
-          args: ${{ matrix.args }}
+        run: pnpm exec tauri build ${{ matrix.args }}
 
       - name: Verify the Windows installer installs and launches
         if: matrix.os == 'windows-latest'
@@ -204,45 +204,180 @@ jobs:
             exit 1
           fi
 
-      - name: Upload stable installer aliases
-        shell: pwsh
+      - name: Stage installers and record SHA256
+        id: hash
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir installers
+          root=apps/desktop/src-tauri/target/release/bundle
+          case "$RUNNER_OS" in
+            Windows) cp "$root"/nsis/*.exe "$root"/msi/*.msi installers/ ;;
+            Linux) cp "$root"/appimage/*.AppImage "$root"/deb/*.deb "$root"/rpm/*.rpm installers/ ;;
+            macOS)
+              root=apps/desktop/src-tauri/target/universal-apple-darwin/release/bundle
+              cp "$root"/dmg/*.dmg installers/
+              version="$(node -p 'require("./apps/desktop/src-tauri/tauri.conf.json").version')"
+              tar -czf "installers/OpenLimiter_${version}_universal.app.tar.gz" -C "$root/macos" OpenLimiter.app
+              ;;
+            *) exit 1 ;;
+          esac
+          hashes="$(node .github/scripts/release-hashes.mjs installers)"
+          echo "$RUNNER_OS=$hashes" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: installers-${{ runner.os }}
+          path: installers/
+          if-no-files-found: error
+          compression-level: 0
+
+  sign:
+    needs: build
+    environment: desktop-signing
+    permissions:
+      contents: read
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    outputs:
+      artifact_id: ${{ steps.signed.outputs.artifact-id }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.tag || github.ref }}
+          persist-credentials: false
+
+      - name: Verify checked out release source
+        shell: bash
+        env:
+          RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
+        run: *verify_source
+
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        with:
+          node-version: 24.15.0
+          package-manager-cache: false
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: installers-*
+          merge-multiple: true
+          path: ${{ runner.temp }}/installers
+
+      - name: Check all three build outputs before signing
+        env:
+          LINUX: ${{ needs.build.outputs.linux }}
+          WINDOWS: ${{ needs.build.outputs.windows }}
+          MACOS: ${{ needs.build.outputs.macos }}
+        run: |
+          set -euo pipefail
+          dir="$RUNNER_TEMP/installers"
+          node .github/scripts/release-hashes.mjs "$dir" "$LINUX" "$WINDOWS" "$MACOS"
+          shopt -s nullglob
+          for suffix in AppImage deb rpm exe msi dmg app.tar.gz; do
+            files=("$dir"/*."$suffix")
+            [ "${#files[@]}" -eq 1 ] || { echo "Expected exactly one $suffix file"; exit 1; }
+          done
+          files=("$dir"/*)
+          [ "${#files[@]}" -eq 7 ]
+
+      - name: Require every exact terminal package on npm
+        working-directory: ${{ runner.temp }}
+        env:
+          RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
+        run: |
+          set -euo pipefail
+          version="${RELEASE_TAG#v}"
+          for name in @openlimiter/core @openlimiter/connectors @openlimiter/adapters openlimiter; do
+            if ! actual="$(npm view "${name}@${version}" version)" || [ "$actual" != "$version" ]; then
+              echo "Could not verify ${name}@${version}. Run the npm release first." >&2
+              exit 1
+            fi
+          done
+
+      - uses: pnpm/action-setup@0977fd99725f1db4007ccb2928dbb4e90d06cc86 # v6.0.10
+        with:
+          version: 9.15.0
+
+      - name: Install only the locked Tauri signer
+        run: |
+          set -euo pipefail
+          mkdir "$RUNNER_TEMP/signer"
+          cd "$RUNNER_TEMP/signer"
+          cp "$GITHUB_WORKSPACE/apps/desktop/pnpm-lock.yaml" .
+          echo '{"private":true,"devDependencies":{"@tauri-apps/cli":"2.11.4"}}' > package.json
+          pnpm install --ignore-workspace --frozen-lockfile --ignore-scripts
+
+      - name: Sign the five updater files
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          # The standalone signer prompts even for a key with no password.
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ""
+        run: |
+          set -euo pipefail
+          node -e 'const key = process.env.TAURI_SIGNING_PRIVATE_KEY || ""; const bytes = Buffer.from(key, "utf8"); if (!bytes.length) throw new Error("Updater signing secret is missing"); if (bytes[0] === 0xef && bytes[1] === 0xbb && bytes[2] === 0xbf) throw new Error("Updater signing secret has a UTF 8 BOM"); if (![...bytes].every((byte) => byte >= 32 && byte <= 126)) throw new Error("Updater signing secret must contain ASCII text only"); console.log("Updater signing secret encoding verified");'
+          for file in "$RUNNER_TEMP"/installers/*.{AppImage,deb,rpm,exe,msi}; do
+            "$RUNNER_TEMP"/signer/node_modules/.bin/tauri signer sign "$file"
+          done
+
+      - name: Verify signatures and assemble the updater manifest
+        env:
+          RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
+        run: node .github/scripts/build-desktop-manifest.mjs "$RUNNER_TEMP/installers"
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        id: signed
+        with:
+          name: signed-installers-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/installers/
+          if-no-files-found: error
+          compression-level: 0
+
+  attach:
+    needs: sign
+    permissions:
+      contents: write
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          artifact-ids: ${{ needs.sign.outputs.artifact_id }}
+          merge-multiple: true
+          path: ${{ runner.temp }}/release
+
+      - name: Add stable installer aliases
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/release"
+          cp -- *.exe OpenLimiter-windows-x64-setup.exe
+          cp -- *.msi OpenLimiter-windows-x64.msi
+          cp -- *.AppImage OpenLimiter-linux-x86_64.AppImage
+          cp -- *.deb OpenLimiter-linux-amd64.deb
+          cp -- *.rpm OpenLimiter-linux-x86_64.rpm
+          cp -- *.dmg OpenLimiter-macos-universal.dmg
+          files=(*)
+          [ "${#files[@]}" -eq 19 ]
+
+      - name: Attach only to a draft
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
-          RELEASE_REPO: ${{ github.repository }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ inputs.tag || github.ref_name }}
         run: |
-          $ErrorActionPreference = 'Stop'
-          $bundleRoot = 'apps/desktop/src-tauri/target/release/bundle'
-          $installers = switch ($env:RUNNER_OS) {
-            'Windows' {
-              @{ Directory = 'nsis'; Pattern = '*.exe'; Name = 'OpenLimiter-windows-x64-setup.exe' }
-              @{ Directory = 'msi'; Pattern = '*.msi'; Name = 'OpenLimiter-windows-x64.msi' }
-            }
-            'Linux' {
-              @{ Directory = 'appimage'; Pattern = '*.AppImage'; Name = 'OpenLimiter-linux-x86_64.AppImage' }
-              @{ Directory = 'deb'; Pattern = '*.deb'; Name = 'OpenLimiter-linux-amd64.deb' }
-              @{ Directory = 'rpm'; Pattern = '*.rpm'; Name = 'OpenLimiter-linux-x86_64.rpm' }
-            }
-            'macOS' {
-              $bundleRoot = 'apps/desktop/src-tauri/target/universal-apple-darwin/release/bundle'
-              @{ Directory = 'dmg'; Pattern = '*.dmg'; Name = 'OpenLimiter-macos-universal.dmg' }
-            }
-            default { throw "Unsupported runner: $env:RUNNER_OS" }
-          }
-          $staging = Join-Path $env:RUNNER_TEMP 'openlimiter-stable-installers'
-          New-Item -ItemType Directory -Path $staging -Force | Out-Null
-          [string[]]$uploads = foreach ($installer in $installers) {
-            $sourceDirectory = Join-Path $bundleRoot $installer.Directory
-            $files = @(Get-ChildItem -LiteralPath $sourceDirectory -Filter $installer.Pattern -File)
-            if ($files.Count -ne 1) {
-              throw "Expected exactly one $($installer.Pattern) in $sourceDirectory, found $($files.Count)"
-            }
-            $destination = Join-Path $staging $installer.Name
-            Copy-Item -LiteralPath $files[0].FullName -Destination $destination -Force
-            $destination
-          }
-          & gh release upload $env:RELEASE_TAG @uploads --repo $env:RELEASE_REPO --clobber
-          if ($LASTEXITCODE -ne 0) { throw 'Stable installer upload failed' }
+          set -euo pipefail
+          cd "$RUNNER_TEMP/release"
+          drafts="$(gh api --paginate "repos/$GH_REPO/releases?per_page=100" |
+            jq -r --arg tag "$TAG" '.[] | select(.tag_name == $tag) | .draft')"
+          case "$drafts" in
+            '') gh release create "$TAG" --draft --verify-tag --title "OpenLimiter ${TAG#v}" --notes "" ;;
+            true) ;;
+            *) echo "Refusing to change a public or ambiguous release" >&2; exit 1 ;;
+          esac
+          [ "$(gh release view "$TAG" --json isDraft --jq .isDraft)" = true ]
+          gh release upload "$TAG" ./* --clobber
+          uploaded="$(gh release view "$TAG" --json assets --jq '.assets[].name' | sort)"
+          diff -u <(printf '%s\n' * | sort) <(printf '%s\n' "$uploaded")
 
   verify_existing:
     if: ${{ inputs.verify_existing }}
@@ -267,28 +402,13 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ inputs.tag || github.ref }}
+          persist-credentials: false
 
       - name: Verify checked out release source
         shell: bash
         env:
           RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
-        run: |
-          set -euo pipefail
-          head_commit="$(git rev-parse HEAD)"
-          tag_commit="$(git rev-parse "$RELEASE_TAG^{commit}")"
-          if [ "$head_commit" != "$tag_commit" ]; then
-            echo "Checked out commit $head_commit does not match $RELEASE_TAG at $tag_commit" >&2
-            exit 1
-          fi
-          node --input-type=module <<'NODE'
-          import { readFileSync } from "node:fs";
-          const tag = process.env.RELEASE_TAG;
-          const version = JSON.parse(readFileSync("apps/desktop/src-tauri/tauri.conf.json", "utf8")).version;
-          if (typeof tag !== "string" || !tag.startsWith("v") || version !== tag.replace(/^v/u, "")) {
-            throw new Error(`Desktop version ${version} does not match release tag ${tag}`);
-          }
-          console.log(`Release source verified at ${tag}`);
-          NODE
+        run: *verify_source
 
       - name: Install Linux launch dependency
         if: matrix.os == 'ubuntu-22.04'
@@ -344,8 +464,8 @@ jobs:
           fi
 
   verify_updater_manifest:
-    if: ${{ always() && !cancelled() && (needs.build.result == 'success' || inputs.verify_existing) }}
-    needs: [build]
+    if: ${{ always() && !cancelled() && (needs.attach.result == 'success' || inputs.verify_existing) }}
+    needs: [attach]
     name: Verify updater manifest excludes unsigned macOS
     runs-on: ubuntu-22.04
     timeout-minutes: 10
@@ -353,28 +473,13 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ inputs.tag || github.ref }}
+          persist-credentials: false
 
       - name: Verify checked out release source
         shell: bash
         env:
           RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
-        run: |
-          set -euo pipefail
-          head_commit="$(git rev-parse HEAD)"
-          tag_commit="$(git rev-parse "$RELEASE_TAG^{commit}")"
-          if [ "$head_commit" != "$tag_commit" ]; then
-            echo "Checked out commit $head_commit does not match $RELEASE_TAG at $tag_commit" >&2
-            exit 1
-          fi
-          node --input-type=module <<'NODE'
-          import { readFileSync } from "node:fs";
-          const tag = process.env.RELEASE_TAG;
-          const version = JSON.parse(readFileSync("apps/desktop/src-tauri/tauri.conf.json", "utf8")).version;
-          if (typeof tag !== "string" || !tag.startsWith("v") || version !== tag.replace(/^v/u, "")) {
-            throw new Error(`Desktop version ${version} does not match release tag ${tag}`);
-          }
-          console.log(`Release source verified at ${tag}`);
-          NODE
+        run: *verify_source
 
       - name: Download the assembled updater manifest and its assets
         env:

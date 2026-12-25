@@ -4,6 +4,7 @@ import { useTranslations } from "next-intl";
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { SiteLink } from "./site-link";
+import { GitHubLink } from "./github-link";
 
 /**
  * The phone header's menu.
@@ -40,7 +41,7 @@ export function NavSheet({
   themeToggle,
 }: {
   links: readonly SheetLink[];
-  /** Rows that are not plain navigation: Sponsor, GitHub and the like. */
+  /** Additional external links. */
   extras: readonly SheetLink[];
   themeToggle: ReactNode;
 }) {
@@ -189,6 +190,7 @@ export function NavSheet({
                 {link.label}
               </a>
             ))}
+            <GitHubLink className={rowClass} onClick={close} />
             <div className="mt-1 flex items-center justify-between gap-3 border-t border-hairline pt-3">
               <span className="px-3 text-sm text-muted">{common("theme.label")}</span>
               {themeToggle}

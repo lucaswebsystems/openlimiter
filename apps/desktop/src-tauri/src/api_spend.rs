@@ -621,10 +621,15 @@ fn contract_spend_samples(
         if rows.len() >= limit {
             break;
         }
-        let source = document
+        // Keeping local history after removal does not keep upload consent.
+        let Some(source) = document
             .sources
             .iter()
-            .find(|candidate| candidate.id == sample.source_id);
+            .find(|candidate| candidate.id == sample.source_id
+                && candidate.provider == sample.provider && candidate.enabled)
+        else {
+            continue;
+        };
         let Some(mut row) = contract_spend_sample(source, sample) else {
             continue;
         };
@@ -662,21 +667,18 @@ fn contract_spend_samples(
 ///   spend, and the contract carries balances in a list this envelope does
 ///   not send. DeepSeek has no hosted contract at all and stays local.
 fn contract_spend_sample(
-    source: Option<&ApiSpendSource>,
+    source: &ApiSpendSource,
     sample: &ApiSpendSample,
 ) -> Option<crate::account::ApiSpendSample> {
     let provider = contract_provider(sample.provider)?;
     let spend_usd = contract_amount(sample.spend_usd.as_deref()?)?;
-    let budget_usd = match source
-        .and_then(|value| value.budget_usd.as_deref())
+    let budget_usd = match source.budget_usd.as_deref()
         .or(sample.budget_usd.as_deref())
     {
         Some(text) => Some(contract_amount(text)?),
         None => None,
     };
-    let key_label = source
-        .map(|value| value.key_label.as_str())
-        .unwrap_or(sample.key_label.as_str());
+    let key_label = source.key_label.as_str();
     let labelled = key_label.chars().count();
     let month_shaped = sample.month.len() == 10
         && sample.month.ends_with("-01")
@@ -2532,6 +2534,16 @@ mod tests {
         document.sources.push(spend_source);
         document.samples.push(sample);
         document
+    }
+
+    #[test]
+    fn sync_consent_keeps_removed_and_disabled_source_history_local() {
+        let mut document = openrouter_document();
+        document.sources[0].enabled = false;
+        assert!(contract_spend_samples(&document, 8).is_empty(), "disabled source uploaded");
+        document.sources.clear();
+        assert!(contract_spend_samples(&document, 8).is_empty(), "removed source uploaded");
+        assert_eq!(document.samples.len(), 1);
     }
 
     #[test]

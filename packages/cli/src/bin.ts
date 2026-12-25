@@ -34,6 +34,9 @@ async function promptChoice(question: string): Promise<string> {
 const runtime = runtimeDependencies();
 
 const argumentsList = process.argv.slice(2);
+// A host runs this on every redraw, with no limit of its own: a missing line beats a stuck process.
+// Ending with an error lets the launcher draw the line a person had before.
+if (argumentsList[0] === "statusline") setTimeout(() => process.exit(process.stdout.bytesWritten ? 0 : 1), 5_000).unref();
 const wrapIndex = argumentsList.indexOf("--wrap");
 const wrapperRequested = argumentsList[0] === "statusline" && wrapIndex !== -1;
 const wrapped = wrapperRequested
@@ -60,7 +63,8 @@ if (wrapperRequested && wrapped === null) {
   });
   if (result.stdout.length > 0) process.stdout.write(result.stdout);
   if (result.stderr.length > 0) process.stderr.write(result.stderr);
-  process.exitCode = result.exitCode;
+  // The person's own command ran, however it ended: an error here would make the launcher run it once more.
+  process.exitCode = 0;
 } else {
   /*
    * Ctrl C is wired to an abort signal only for the commands that poll for

@@ -297,7 +297,7 @@ async function inspectTab(page, id, width, height, shots) {
     /* The stub's terminal runtime 2.0.3 is older than this build, and the
        command names this build, never the 2.1.0 the stamp read reports. */
     const update = page.locator('#tab-panel-usage [data-provider-card][data-provider="CLAUDE"] .q-runtime-notice pre');
-    if (await update.textContent() !== `npx -y openlimiter@${config.version} terminal install claude`) throw new Error("the Usage tab's Claude card does not offer the runtime update");
+    if ((await update.textContent()).replace("npx.cmd", "npx") !== `npx -y openlimiter@${config.version} terminal install claude`) throw new Error("the Usage tab's Claude card does not offer the runtime update");
   }
   const findings = await page.evaluate(({ panelId, tabId }) => {
     const panel = document.querySelector(panelId);
@@ -847,7 +847,7 @@ try {
   server.listen(0, "127.0.0.1");
   await once(server, "listening");
   const origin = `http://127.0.0.1:${server.address().port}`;
-  browser = await chromium.launch({ headless: true, executablePath, env: process.env });
+  browser = await chromium.launch({ headless: true, executablePath, env: process.env, ignoreDefaultArgs: ["--hide-scrollbars"] }); // The real window shows them.
   process.stdout.write(`Chromium ${browser.version()}, exact desktop CSP\n`);
   const shotsArgument = process.argv.find(argument => argument.startsWith("--shots="));
   const shots = shotsArgument ? path.resolve(shotsArgument.slice("--shots=".length)) : null;
@@ -1006,6 +1006,7 @@ try {
     if (await page.locator("#first-run button:visible").evaluateAll((nodes) => nodes.filter((node) => node.id !== "first-run-continue" && !node.closest(".first-run-action")).length)) {
       findings.push("the first run has a second way out");
     }
+    if (await page.evaluate(() => innerWidth !== document.documentElement.clientWidth)) findings.push("a second scrollbar stands beside the first run");
     const suffix = theme === "dark" ? "" : `-${theme}`;
     if (shots) await page.screenshot({ path: path.join(shots, `firstrun-${width}x${height}${suffix}.png`) });
     /* The Codex device code counts down under itself, and Cancel ends the

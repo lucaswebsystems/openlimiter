@@ -32,6 +32,7 @@ function entitlement(overrides: Partial<ProEntitlement> = {}): ProEntitlement {
     trialEndsAt: IN_TEN_DAYS,
     currentPeriodEnd: null,
     cancelAtPeriodEnd: false,
+    hasSubscription: false,
     pastDueUntil: null,
     activeDeviceCount: 1,
     deviceCap: 5,
@@ -112,6 +113,12 @@ describe("which controls a state offers", () => {
     expect(proCanManageBilling("trial")).toBe(false);
     expect(proCanManageBilling("none")).toBe(false);
     expect(proCanManageBilling("expired")).toBe(false);
+  });
+
+  it("knows a plan bought during the trial", () => {
+    const bought = entitlementOf({ plan_state: "trialing", trial_ends_at: IN_TEN_DAYS, has_subscription: true });
+    expect(proCanUpgrade("trial", bought?.hasSubscription)).toBe(false);
+    expect(proCanManageBilling("trial", bought?.hasSubscription)).toBe(true);
   });
 });
 

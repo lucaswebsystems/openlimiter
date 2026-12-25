@@ -1,15 +1,11 @@
 /**
  * The paired phone's credential pair, and the renewal that keeps it alive.
  *
- * A successful pairing hands the phone two secrets in one answer: a read token
- * with a 24 hour life, and a refresh credential shown exactly once. Neither
- * secret is ever kept anywhere this browser's own JavaScript can read it
- * again. The moment this module has them, on the approving poll's response,
- * it hands them to the same-origin route handlers under app/app/pair/api,
- * which set them as HttpOnly, Secure, SameSite=Strict cookies scoped to that
- * one path. From then on this module, and every screen built on it, only ever
- * asks those routes to renew or to read; it never sees the token or the
- * credential again.
+ * An approved poll gives the phone a read token and a refresh credential.
+ * The claiming phone can recover the same pair until it confirms receipt
+ * or the code expires. The session route stores them as HttpOnly, Secure,
+ * SameSite=Strict cookies scoped to /app/pair/api before confirmation.
+ * Later reads and renewals use those cookies without exposing either secret.
  *
  * What stays in this browser's local storage is a small, non-secret pairing
  * marker: a device label and the read token's own expiry. Neither one grants
@@ -419,13 +415,17 @@ async function postJson(path: string, body?: unknown): Promise<{ status: number;
  * received leaves memory for storage of any kind, and it goes straight to a
  * same-origin route that stores it as an HttpOnly cookie. The non-secret
  * marker (label, read token expiry) is written locally only after that route
- * confirms the cookies are set.
+ * confirms the cookies are set and the server accepts any required receipt.
  */
-export async function establishPhoneSession(pair: PhonePair, label: string): Promise<boolean> {
+export async function establishPhoneSession(
+  pair: PhonePair,
+  label: string,
+  receipt?: { deadline: number; confirm(current: () => boolean): Promise<boolean> },
+): Promise<boolean> {
   invalidatePhoneRequests();
   const replacement = crypto.randomUUID();
   pendingReplacement = replacement;
-  writePairingReplacementLease(replacement);
+  writePairingReplacementLease(replacement, receipt?.deadline);
   const current = phoneRequestGuard();
   const answer = await postJson("/app/pair/api/session", {
     token: pair.token,
@@ -433,7 +433,9 @@ export async function establishPhoneSession(pair: PhonePair, label: string): Pro
     refresh_credential: pair.refreshCredential,
     refresh_expires_at: pair.refreshExpiresAt,
   });
-  if (!current() || answer.status !== 200) {
+  const saved = current() && answer.status === 200;
+  const confirmed = saved && (!receipt || await receipt.confirm(current).catch(() => false));
+  if (!confirmed || !current()) {
     clearPairingReplacementLease(replacement);
     if (pendingReplacement === replacement) pendingReplacement = null;
     return false;
@@ -556,12 +558,13 @@ function pairingReplacementLease(): PairingReplacementLease | null {
       ? lease as PairingReplacementLease : null;
   } catch { return null; }
 }
-function writePairingReplacementLease(replacement: string): void {
+function writePairingReplacementLease(replacement: string, deadline = 0): void {
   try {
     window.localStorage.setItem(PHONE_PAIRING_PENDING_KEY, JSON.stringify({
       owner: pairingOwner(),
       replacement,
-      expiresAt: Date.now() + PHONE_PAIRING_LEASE_MILLISECONDS,
+      // Other tabs must wait through receipt retries before recovering the cookies.
+      expiresAt: Math.max(Date.now() + PHONE_PAIRING_LEASE_MILLISECONDS, deadline),
     } satisfies PairingReplacementLease));
   } catch { /* This tab still fences its own reads in memory. */ }
 }

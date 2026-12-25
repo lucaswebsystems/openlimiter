@@ -17,13 +17,13 @@ import Link from "next/link";
 import { useTranslations } from "next-intl";
 import {
   PROVIDER_ROW_TAG,
-  buildProviderDirectory,
   defineProviderRowElement,
   setProviderRowData,
   type ProviderAccountRowView,
-  type ProviderDirectoryRow,
-} from "./engine";
-import registry from "../../lib/provider-specs.generated.json";
+} from "./engine/generated/ui/provider-row";
+import { buildProviderDirectory, type ProviderDirectoryRow } from "./engine/generated/ui/provider-connect";
+/* Provider rows already load this registry to determine recognition order. */
+import registry from "./engine/generated/provider-specs.json";
 import { ProviderMark } from "./marks";
 import {
   moveVisibleCard,
@@ -647,35 +647,7 @@ export function BackGlyph() {
 
 /* --------------------------------------------------------------- skeletons */
 
-export function SkeletonRows({ count = 4 }: { count?: number }) {
-  return (
-    <div aria-hidden="true" className="ol-telemetry-table">
-      {Array.from({ length: count }, (_unused, index) => (
-        <div
-          key={"row-skeleton" + String(index)}
-          className="ol-row-skeleton"
-        >
-          <div className="ol-row-skeleton-identity">
-            <span className="ol-skeleton block h-8 w-8" />
-            <span className="space-y-2">
-              <span className="ol-skeleton block h-3 w-24" />
-              <span className="ol-skeleton block h-2 w-16" />
-            </span>
-          </div>
-          <div className="ol-row-skeleton-windows">
-            {[0, 1].map((window) => (
-              <span key={"window-skeleton" + String(window)} className="space-y-2">
-                <span className="ol-skeleton block h-2.5 w-20" />
-                <span className="ol-skeleton block h-3 w-16" />
-                <span className="ol-skeleton block h-1.5 w-full" />
-              </span>
-            ))}
-          </div>
-        </div>
-      ))}
-    </div>
-  );
-}
+export { SkeletonRows } from "./skeleton-rows";
 
 /* ---------------------------------------------------------- provider directory */
 

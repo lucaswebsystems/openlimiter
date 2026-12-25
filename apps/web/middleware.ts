@@ -73,7 +73,7 @@ export default function middleware(request: NextRequest): NextResponse {
     return NextResponse.redirect(url);
   }
 
-  const chosen = request.cookies.get(LOCALE_COOKIE)?.value;
+  const chosen = pathname === "/" ? request.cookies.get(LOCALE_COOKIE)?.value : undefined;
 
   /*
     The returning reader, at the bare root only.
@@ -86,7 +86,7 @@ export default function middleware(request: NextRequest): NextResponse {
     openlimiter.com/docs/cli is sharing the English page, and a cookie on the
     machine at the other end is not a reason to serve something else.
   */
-  if (pathname === "/" && isLocale(chosen) && chosen !== DEFAULT_LOCALE) {
+  if (isLocale(chosen) && chosen !== DEFAULT_LOCALE) {
     const url = request.nextUrl.clone();
     url.pathname = `/${chosen}`;
     return NextResponse.redirect(url);
@@ -105,6 +105,6 @@ export const config = {
     font buys nothing and costs a hop.
   */
   matcher: [
-    "/((?!_next/|api/|.*\\..*|icon|apple-icon|opengraph-image|twitter-image|sitemap\\.xml|robots\\.txt).*)",
+    "/((?!(?:app|blog)(?:/|$)|_next/|api/|.*\\..*|icon|apple-icon|opengraph-image|twitter-image|sitemap\\.xml|robots\\.txt).*)",
   ],
 };

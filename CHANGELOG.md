@@ -2,6 +2,46 @@
 
 All notable project changes appear in this file.
 
+## [2.1.15]
+
+Signing in from the terminal works. openlimiter login opens the approval page, says plainly that this terminal will upload its readings, and signs in once you approve it. A sign in that the server did not confirm is reported and leaves your earlier one in place.
+
+Pairing a phone works from start to finish. The desktop shows the code, and a connection that drops on the way is picked up again by the same phone without using up a second place for a device.
+
+OpenLimiter now sends the Pro trial, Checkout, Manage billing, Get key and Docs links to your browser. Before, a press did nothing, and Checkout even said it was open.
+
+On the website, buying Pro during the trial now shows Manage billing. Before, the page offered the purchase again.
+
+Signing in to a Codex account from the desktop works. OpenLimiter now recognizes the page and the code the codex command prints.
+
+Sync off means off. The choice now holds on the desktop and in the terminal, down to a single tool you switched off. When the setting cannot be read, nothing is uploaded, and an upload that was still waiting is dropped. The terminal has its own switch: openlimiter sync off and openlimiter sync on. Turning sync off also signs out terminals from 2.1.14 or earlier, because they do not know this switch. Switching off the usage check for Claude stops one that is already under way, too.
+
+The bar above your PowerShell prompt is no longer added when Windows blocks PowerShell profile files, which is how a new computer comes. It could not run there, and every new window opened with a red error. OpenLimiter now says how to allow it, and takes the lines back out when you run openlimiter again.
+
+On a Mac the bar above your prompt works in zsh, the shell every new Mac opens. Before, most people got an error in each new window and no bar. Run openlimiter once and it is repaired.
+
+On Windows OpenLimiter gives you npx.cmd openlimiter@latest to copy, because PowerShell on a new computer refuses plain npx.
+
+The desktop window no longer scrolls when everything fits, and its scrollbars are slim and match the theme.
+
+On Windows the status line draws about three times faster, and it appears in Claude Code on computers without Git for Windows, where it never did. Run openlimiter once, or use Set up in the desktop app, and a line you already have switches over.
+
+On Windows OpenLimiter finds the tools you installed with npm. Before, the command listed them as not installed and could not add its hooks to them.
+
+The status line and the shell prompt install on a Mac that has Node from nodejs.org. OpenLimiter now keeps its own copy of Node instead of a link to the one the system owns.
+
+A reading you typed by hand keeps the date you typed it, so an old number no longer looks new or steers advice.
+
+The saved readings look after themselves: a damaged file is repaired by the next reading, two programs saving at the same moment no longer lose each other's numbers or give up on the save, and an older version of OpenLimiter can no longer erase readings from tools it does not know.
+
+Taking OpenLimiter out of your shell prompt or out of the status line of Claude Code removes only what OpenLimiter wrote. Lines you added to your profile and options you changed since the install stay. If the lines OpenLimiter wrote were edited, it leaves the file alone and tells you which lines to remove.
+
+Spending on OpenRouter keeps your key and your account balance apart. Mixed up, the two could upload spending that never happened.
+
+A reading that could not be saved is reported and read again after a minute.
+
+The phone page loads about 40 percent less code, the web app about 15 percent less, and both work offline after the first visit.
+
 ## [2.1.14]
 
 Signing in works on Windows again. A sign in session, a Google one especially, is longer than the 1,280 characters Windows lets one saved credential hold, so saving it failed with a storage error. Long values are now saved in parts, and the phone receives your bars once you sign in.

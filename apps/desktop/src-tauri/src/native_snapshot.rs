@@ -227,6 +227,27 @@ fn is_canonical_iso(value: &str) -> bool {
         .is_some_and(|canonical| canonical == value)
 }
 
+/// The cache can carry a later provider without interpreting its payload.
+/// Keep this envelope in sync with cache.ts opaque.
+pub(crate) fn opaque_entry(entry: &Value, suppression: bool) -> bool {
+    let code = entry["provider"].as_str().unwrap_or("");
+    let stamp = if suppression { "suppressedAt" } else { "observedAt" };
+    !PROVIDER_CODES.contains(&code)
+        && safe_identifier(code, true, 32)
+        && entry.get("accountId").is_none_or(|id| id.as_str().is_some_and(|s| safe_identifier(s, false, 64)))
+        && entry[stamp].as_str().is_some_and(is_canonical_iso)
+        && if suppression {
+            entry["reason"] == "drift"
+        } else {
+            entry["meter"].as_str().is_some_and(|s| safe_identifier(s, true, 32))
+                && entry["value"].as_f64().is_some_and(|value| {
+                    let max = if entry["unit"] == "PERCENT" { 100.0 } else { MAX_VALUE };
+                    (0.0..=max).contains(&value)
+                })
+        }
+        && entry.to_string().len() <= 16_384
+}
+
 pub(crate) fn normalize_snapshot(mut row: Snapshot) -> Option<Snapshot> {
     let provider_ok = PROVIDER_CODES.contains(&row.provider.as_str());
     let window_ok = ["rolling", "fixed", "lifetime", "unknown"].contains(&row.window.kind.as_str())
@@ -388,6 +409,19 @@ pub(crate) fn normalize_snapshot(mut row: Snapshot) -> Option<Snapshot> {
     Some(row)
 }
 
+fn read_suppression(entry: &Value) -> Option<Suppression> {
+    let suppression: Suppression = serde_json::from_value(entry.clone()).ok()?;
+    (suppression.reason == "drift"
+        && PROVIDER_CODES.contains(&suppression.provider.as_str())
+        && is_canonical_iso(&suppression.suppressed_at)
+        && suppression.account_id.as_deref().is_none_or(|account| safe_identifier(account, false, 64)))
+        .then_some(suppression)
+}
+
+pub(crate) fn valid_suppression(entry: &Value) -> bool {
+    read_suppression(entry).is_some() || opaque_entry(entry, true)
+}
+
 fn read_document(text: Option<&str>) -> Result<(Vec<Snapshot>, Vec<Suppression>), CacheWriteError> {
     read_document_for_surface(text, false)
 }
@@ -424,22 +458,14 @@ fn read_document_for_surface(
         .collect();
     let suppressions = match root.get("suppressions") {
         None | Some(Value::Null) => Vec::new(),
-        Some(Value::Array(entries)) if entries.len() <= MAX_CACHE_ENTRIES => {
+        Some(Value::Array(entries)) if entries.len() <= MAX_CACHE_ENTRIES * 2 => {
             let mut read = Vec::with_capacity(entries.len());
             for entry in entries {
-                let suppression: Suppression =
-                    serde_json::from_value(entry.clone()).map_err(|_| CacheWriteError::NotJson)?;
-                let valid = suppression.reason == "drift"
-                    && PROVIDER_CODES.contains(&suppression.provider.as_str())
-                    && is_canonical_iso(&suppression.suppressed_at)
-                    && suppression
-                        .account_id
-                        .as_deref()
-                        .is_none_or(|account| safe_identifier(account, false, 64));
-                if !valid {
-                    return Err(CacheWriteError::NotJson);
-                }
-                read.push(suppression);
+                read.push(read_suppression(entry).ok_or(CacheWriteError::NotJson)?);
+            }
+            let main = read.iter().filter(|entry| crate::cache_write::legacy(&entry.provider)).count();
+            if main.max(read.len() - main) > MAX_CACHE_ENTRIES {
+                return Err(CacheWriteError::NotJson);
             }
             read
         }
@@ -629,7 +655,12 @@ fn fold_read(
                 .cmp(&left_ms)
                 .then_with(|| identity(left).cmp(&identity(right)))
         });
-        rows.truncate(MAX_CACHE_ENTRIES);
+        let mut counts = [0, 0];
+        rows.retain(|row| {
+            let count = &mut counts[usize::from(crate::cache_write::legacy(&row.provider))];
+            *count += 1;
+            *count <= MAX_CACHE_ENTRIES
+        });
         rows.sort_by_key(identity);
     }
     if suppressions.len() > MAX_CACHE_ENTRIES {
@@ -638,7 +669,12 @@ fn fold_read(
             let right_ms = epoch_ms_from_rfc3339(&right.suppressed_at).unwrap_or(0);
             right_ms.cmp(&left_ms).then(Ordering::Equal)
         });
-        suppressions.truncate(MAX_CACHE_ENTRIES);
+        let mut counts = [0, 0];
+        suppressions.retain(|entry| {
+            let count = &mut counts[usize::from(crate::cache_write::legacy(&entry.provider))];
+            *count += 1;
+            *count <= MAX_CACHE_ENTRIES
+        });
     }
     let mut document = Map::new();
     document.insert(
@@ -841,7 +877,9 @@ pub fn purge_connection_rows(
     account_id: &str,
 ) -> Result<usize, CacheWriteError> {
     for round in 0..2 {
-        let begun = writer.begin()?;
+        let (begun, opaque_removed) = writer.begin_retaining(|row| {
+            row["provider"] != provider || row["accountId"] != account_id
+        })?;
         let mut document: Value = match begun.text.as_deref() {
             None => serde_json::json!({"version": 3, "snapshots": []}),
             Some(text) => match serde_json::from_str(text) {
@@ -863,28 +901,22 @@ pub fn purge_connection_rows(
             writer.abort(begun.generation);
             return Err(CacheWriteError::NotJson);
         };
+        let keep = |row: &Value| row["provider"] != provider || row["accountId"] != account_id;
         let before = rows.len();
-        rows.retain(|row| {
-            row.get("provider").and_then(Value::as_str) != Some(provider)
-                || row.get("accountId").and_then(Value::as_str) != Some(account_id)
-        });
-        let removed = before - rows.len();
-        let authoritative_all = writer
+        rows.retain(keep);
+        let removed = before - rows.len() + opaque_removed;
+        let mut authoritative = writer
             .directory()
             .ok()
             .and_then(|directory| fsx::bounded_read(&directory.join(AUTHORITATIVE_CACHE_FILE_NAME)))
             .and_then(|raw| serde_json::from_str::<Value>(&raw).ok())
-            .and_then(|document| document.get("snapshots").and_then(Value::as_array).cloned())
-            .unwrap_or_default()
-            .into_iter()
-            .filter_map(|row| serde_json::from_value::<Snapshot>(row).ok())
-            .collect::<Vec<_>>();
-        let authoritative_rows = authoritative_all
-            .iter()
-            .filter(|row| row.provider != provider || row.account_id.as_deref() != Some(account_id))
-            .cloned()
-            .collect::<Vec<_>>();
-        let authoritative_removed = authoritative_all.len() - authoritative_rows.len();
+            .unwrap_or_default();
+        let authoritative_removed = authoritative.get_mut("snapshots").and_then(Value::as_array_mut)
+            .map_or(0, |rows| {
+                let before = rows.len();
+                rows.retain(keep);
+                before - rows.len()
+            });
         if removed == 0 && authoritative_removed == 0 {
             writer.abort(begun.generation);
             return Ok(0);
@@ -896,7 +928,12 @@ pub fn purge_connection_rows(
                 return Err(CacheWriteError::Io);
             }
         };
-        match writer.commit_with_authoritative_replacement(&text, &authoritative_rows, begun.generation) {
+        let result = if authoritative_removed == 0 {
+            writer.commit(&text, begun.generation)
+        } else {
+            writer.commit_with_authoritative_replacement(&text, &authoritative, begun.generation)
+        };
+        match result {
             Ok(()) => return Ok(removed + authoritative_removed),
             Err(CacheWriteError::Busy | CacheWriteError::StaleGeneration) if round == 0 => {}
             Err(error) => return Err(error),
@@ -906,16 +943,23 @@ pub fn purge_connection_rows(
 }
 
 pub fn prune_cache(writer: &CacheWriter, now: u64) -> Result<usize, CacheWriteError> {
-    let begun = writer.begin()?;
+    CacheWriter::retry_stale(|| prune_cache_once(writer, now))
+}
+
+fn prune_cache_once(writer: &CacheWriter, now: u64) -> Result<usize, CacheWriteError> {
+    let (begun, opaque_removed) = writer.begin_retaining(|row| {
+        row["observedAt"].as_str().and_then(epoch_ms_from_rfc3339)
+            .is_some_and(|at| at >= now.saturating_sub(crate::data_rules::RETENTION_MS))
+    })?;
     let result = (|| {
         let (mut rows, suppressions) = read_document_for_surface(begun.text.as_deref(), true)?;
         let before = rows.len();
         rows.retain(|row| crate::data_rules::retained(row, now));
-        if rows.len() == before {
+        if rows.len() == before && opaque_removed == 0 {
             writer.abort(begun.generation);
             return Ok(0);
         }
-        let count = before - rows.len();
+        let count = before - rows.len() + opaque_removed;
         let text =
             serde_json::json!({ "version": 3, "snapshots": rows, "suppressions": suppressions })
                 .to_string();

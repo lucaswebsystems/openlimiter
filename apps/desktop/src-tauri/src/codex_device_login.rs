@@ -33,7 +33,7 @@
 //! Nothing here ever reads, copies, moves or rewrites a credential file. The
 //! only thing this module looks for is whether one appeared.
 
-use std::io::{BufRead, BufReader};
+use std::io::{BufRead, BufReader, Read};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::{Arc, Mutex};
@@ -41,7 +41,6 @@ use std::time::{Duration, Instant};
 
 use serde::Serialize;
 use tauri::State;
-use url::Url;
 
 use crate::cache_write::CacheWriter;
 use crate::codex_oauth::CodexOauthRuntime;
@@ -67,11 +66,10 @@ pub const LOGIN_TIMEOUT_SECONDS: u64 = 180;
 /// only means the command that started it waits longer.
 pub const START_TIMEOUT_SECONDS: u64 = 20;
 
-/// Codex 0.153.3 prints this device login origin and path. Keep the accepted
-/// destination pinned to the CLI's documented output shape, because the
-/// child's text is untrusted and must not choose a browser destination.
-const CODEX_DEVICE_LOGIN_ORIGIN: &str = "https://auth.openai.com";
-const CODEX_DEVICE_LOGIN_PATH_PREFIX: &str = "/device";
+/// The one page Codex sends a person to, the same in its source from 0.100.0
+/// to 0.177.4. The child's text is untrusted and must not choose a browser
+/// destination, so nothing but this exact address is taken from it.
+const CODEX_DEVICE_LOGIN_URL: &str = "https://auth.openai.com/codex/device";
 
 /// The file the client writes when the login succeeded.
 const CREDENTIAL_FILE: &str = "auth.json";
@@ -82,13 +80,13 @@ const CREDENTIAL_FILE: &str = "auth.json";
 /// and only two things are ever taken out of it.
 const MAX_SCANNED_LINES: usize = 64;
 
-/// The most characters of one output line kept.
+/// The most bytes of one output line kept.
 const MAX_LINE_BYTES: usize = 512;
 
 /// What went wrong, in closed kinds a window can render.
 ///
 /// No variant carries a path, a command line or a line of the child's output.
-/// A person who cannot sign in needs to know which of these six things
+/// A person who cannot sign in needs to know which of these things
 /// happened, and nothing from inside another product's stderr helps them.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -97,6 +95,8 @@ pub enum DeviceLoginFailure {
     NotInstalled,
     /// The installed client is older than the one that has this subcommand.
     TooOld,
+    /// Neither package metadata nor the executable gave a version.
+    VersionUnreadable,
     /// The managed folder could not be created.
     Storage,
     /// The client could not be started.
@@ -147,38 +147,24 @@ pub struct DeviceLoginStart {
     pub expires_in_seconds: u64,
 }
 
-/// Whether a version string clears the floor.
-///
-/// Read off a client this process does not own, so anything that is not three
-/// numbers is refused rather than interpreted generously. A client that will
-/// not say its version is treated as too old, because the alternative is
-/// offering an action that fails in a way nobody can read.
-pub fn version_is_supported(value: &str) -> bool {
-    let trimmed = value.trim().trim_start_matches('v');
-    let head = trimmed.split(['-', '+', ' ']).next().unwrap_or_default();
-    let mut parts = head.split('.');
-    let Some(Ok(major)) = parts.next().map(str::parse::<u64>) else {
-        return false;
-    };
-    let Some(Ok(minor)) = parts.next().map(str::parse::<u64>) else {
-        return false;
-    };
-    let Some(Ok(patch)) = parts.next().map(str::parse::<u64>) else {
-        return false;
-    };
-    if parts.next().is_some() {
-        return false;
-    }
-    (major, minor, patch) >= MINIMUM_CODEX_VERSION
+fn version_numbers(value: &str) -> Option<(u64, u64, u64)> {
+    let value = value.strip_prefix('v').unwrap_or(value);
+    if !value.bytes().all(|b| b.is_ascii_digit() || b == b'.') { return None; }
+    let mut parts = value.split('.');
+    let version = (
+        parts.next()?.parse().ok()?,
+        parts.next()?.parse().ok()?,
+        parts.next()?.parse().ok()?,
+    );
+    parts.next().is_none().then_some(version)
 }
 
 /// The user code and the address, taken out of the client's own output.
 ///
 /// Both are bounded and validated: the code is short and alphanumeric with
-/// hyphens, and the address must be an https URL. A line that carries neither
-/// is passed over. A line that carries something claiming to be a URL over
-/// plain HTTP is refused outright, because a device code typed into an
-/// unencrypted page is a device code somebody else can read.
+/// hyphens, and the address must be the one page above. A line that carries
+/// neither is passed over. Codex prints the address first, so a word before
+/// it is never the code: a warning on its error stream can start with one.
 pub fn scan_line(line: &str, code: &mut Option<String>, url: &mut Option<String>) {
     let mut untrusted_url = false;
     scan_line_with_url_guard(line, code, url, &mut untrusted_url);
@@ -190,60 +176,44 @@ fn scan_line_with_url_guard(
     url: &mut Option<String>,
     untrusted_url: &mut bool,
 ) {
-    let line = line.get(..MAX_LINE_BYTES).unwrap_or(line);
+    if line.len() > MAX_LINE_BYTES { return; }
+    let line = without_colours(line);
+    if code.is_none() && url.is_some() && is_user_code(line.trim()) {
+        *code = Some(line.trim().to_string());
+        return;
+    }
     for token in line.split_whitespace() {
         let token = token.trim_matches(|character: char| {
             matches!(character, '"' | '\'' | ',' | '.' | ')' | '(' | ':')
         });
         if url.is_none() && token.starts_with("https://") && token.len() <= 256 {
-            if expected_device_url(token) {
+            if token == CODEX_DEVICE_LOGIN_URL {
                 *url = Some(token.to_string());
             } else {
                 *untrusted_url = true;
             }
             continue;
         }
-        if code.is_none() && is_user_code(token) {
-            *code = Some(token.to_string());
-        }
     }
 }
 
-fn expected_device_url(value: &str) -> bool {
-    let Ok(url) = Url::parse(value) else {
-        return false;
-    };
-    url.scheme() == "https"
-        && url.host_str() == Some(CODEX_DEVICE_LOGIN_ORIGIN.strip_prefix("https://").unwrap())
-        && url.port().is_none()
-        && url.username().is_empty()
-        && url.password().is_none()
-        && (url.path() == CODEX_DEVICE_LOGIN_PATH_PREFIX
-            || url
-                .path()
-                .strip_prefix(CODEX_DEVICE_LOGIN_PATH_PREFIX)
-                .is_some_and(|suffix| suffix.starts_with('/')))
+/// Codex colours the address and the code even when its output is a pipe:
+/// `ESC [ 94 m` in front of each and `ESC [ 0 m` behind.
+fn without_colours(line: &str) -> String {
+    let mut parts = line.split('\u{1b}');
+    let mut plain = parts.next().unwrap_or_default().to_string();
+    for part in parts {
+        plain.push_str(part.split_once('m').map_or("", |(_, text)| text));
+    }
+    plain
 }
 
-/// Whether a token looks like a device user code.
-///
-/// Short, uppercase letters and digits with optional hyphens, and at least one
-/// letter, which is what keeps a version number or a port from being mistaken
-/// for a code.
-fn is_user_code(token: &str) -> bool {
-    let length = token.chars().count();
-    if !(6..=16).contains(&length) {
-        return false;
-    }
-    let mut letters = 0_usize;
-    for character in token.chars() {
-        if character.is_ascii_uppercase() {
-            letters += 1;
-        } else if !character.is_ascii_digit() && character != '-' {
-            return false;
-        }
-    }
-    letters > 0
+/// A warning on the other stream can arrive between the address and code.
+fn is_user_code(line: &str) -> bool {
+    let Some((left, right)) = line.split_once('-') else { return false };
+    left.len() == 4 && matches!(right.len(), 4 | 5)
+        && left.bytes().chain(right.bytes()).all(|b| b.is_ascii_uppercase() || b.is_ascii_digit())
+        && line.bytes().any(|b| b.is_ascii_uppercase())
 }
 
 /// Where one managed login keeps the client's own configuration.
@@ -429,6 +399,12 @@ pub struct DeviceLoginSession {
     cancelled: Mutex<bool>,
 }
 
+impl Drop for DeviceLoginSession {
+    fn drop(&mut self) {
+        self.cancel();
+    }
+}
+
 impl DeviceLoginSession {
     /// Start a login and read the code and the address out of its output.
     ///
@@ -478,13 +454,14 @@ impl DeviceLoginSession {
         let requested_home = managed_home(session_id).ok_or(DeviceLoginFailure::Storage)?;
         let home = prepare_managed_home(&requested_home)?;
         // Other app instances must not classify a live login's empty home as a leftover.
-        // Kept on disk after a crash, because absence of a process is not proof of ownership.
         std::fs::OpenOptions::new()
             .write(true)
             .create_new(true)
-            .open(home.join(".openlimiter-login"))
+            .open(home.join(crate::startup_cleanup::LOGIN_MARKER))
             .map_err(|_| DeviceLoginFailure::Storage)?;
-        let mut child = runner.start(&home)?;
+        let mut child = runner.start(&home).inspect_err(|_| {
+            crate::startup_cleanup::remove_login_home(&home, None);
+        })?;
         /* A separate, much shorter deadline than the login's own. The client
         prints its code within a second of starting, so twenty is generous, and
         the alternative is the command that started it waiting on a child that
@@ -509,6 +486,7 @@ impl DeviceLoginSession {
         with nothing watching it is a process nobody knows about. */
         let (Some(user_code), Some(verification_url)) = (code, url) else {
             child.stop();
+            crate::startup_cleanup::remove_login_home(&home, None);
             return Err(if untrusted_url {
                 DeviceLoginFailure::UntrustedUrl
             } else {
@@ -567,6 +545,7 @@ impl DeviceLoginSession {
                 self.stop_child();
                 return DeviceLoginState::Complete { quota: None };
             }
+            crate::startup_cleanup::remove_login_home(&self.home, None);
             return DeviceLoginState::Failed {
                 reason: DeviceLoginFailure::NoCode,
             };
@@ -580,6 +559,7 @@ impl DeviceLoginSession {
             *cancelled = true;
         }
         self.stop_child();
+        crate::startup_cleanup::remove_login_home(&self.home, None);
     }
 
     /// Stop the client without marking this login as somebody's own
@@ -597,13 +577,7 @@ impl DeviceLoginSession {
         }
     }
 
-    /// The folder this login owns, for the reader that will use it later.
-    ///
-    /// Nothing in the product build asks yet: the reader picks the folder up
-    /// through ordinary detection on the next pass, exactly as it picks up a
-    /// login somebody made themselves. It is here because the session is what
-    /// knows the answer, and the tests hold it to that.
-    #[cfg_attr(not(test), allow(dead_code))]
+    /// The folder to register before reading this login.
     pub fn home(&self) -> &Path {
         &self.home
     }
@@ -678,12 +652,7 @@ fn arm_deadline_timer(
 /// The real runner.
 pub struct SystemDeviceLoginRunner {
     executable: PathBuf,
-}
-
-impl SystemDeviceLoginRunner {
-    pub fn new(executable: PathBuf) -> Self {
-        Self { executable }
-    }
+    version: Option<String>,
 }
 
 fn device_login_command(executable: &Path) -> Command {
@@ -711,13 +680,12 @@ fn device_login_command(executable: &Path) -> Command {
 
 /// Send one stream's lines until it ends or nobody is listening.
 ///
-/// Bounded on both counts: a line longer than the bound is truncated rather
-/// than held in memory, and the loop stops the moment the receiver is gone,
-/// which is what a killed child leaves behind.
+/// Overlong lines still count towards the scan limit.
 fn forward_lines<R: std::io::Read>(stream: R, sender: &std::sync::mpsc::Sender<String>) {
-    for line in BufReader::new(stream).lines().map_while(Result::ok) {
-        let bounded = line.get(..MAX_LINE_BYTES).unwrap_or(&line).to_string();
-        if sender.send(bounded).is_err() {
+    for mut line in BufReader::new(stream).lines().map_while(Result::ok) {
+        // A partial line cannot establish either the full URL or the code.
+        if line.len() > MAX_LINE_BYTES { line = String::new(); }
+        if sender.send(line).is_err() {
             return;
         }
     }
@@ -759,6 +727,7 @@ impl DeviceLoginChild for SystemChild {
 
 impl DeviceLoginRunner for SystemDeviceLoginRunner {
     fn start(&self, home: &Path) -> Result<Box<dyn DeviceLoginChild>, DeviceLoginFailure> {
+        check_version(self.version.as_deref(), || probe_version(&self.executable))?;
         let mut command = device_login_command(&self.executable);
         command
             /* The client's own configuration variable, pointed at a folder
@@ -851,6 +820,50 @@ impl OpenDeviceLogin {
     }
 }
 
+// Only an explicit sign in may run the validated native client. The first run
+// after an update can take seconds while the system scans a large executable.
+fn probe_version(executable: &Path) -> Option<String> {
+    let (reader, writer) = std::io::pipe().ok()?;
+    let mut command = Command::new(executable);
+    suppress_window(&mut command);
+    let mut child = command.arg("--version").stdin(Stdio::null())
+        .stdout(writer.try_clone().ok()?).stderr(writer).spawn().ok()?;
+    drop(command);
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let (send, receive) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let mut output = String::new();
+        let _ = send.send(reader.take(4097).read_to_string(&mut output)
+            .ok().filter(|size| *size <= 4096).map(|_| output));
+    });
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) if status.success() => return receive.recv_timeout(
+                deadline.saturating_duration_since(Instant::now())).ok().flatten(),
+            Ok(Some(_)) => return None,
+            Ok(None) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(10)),
+            _ => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return None;
+            }
+        }
+    }
+}
+
+fn check_version(
+    stated: Option<&str>,
+    probe: impl FnOnce() -> Option<String>,
+) -> Result<(), DeviceLoginFailure> {
+    let version = stated
+        .and_then(|value| value.trim().split(['-', '+', ' ']).next())
+        .and_then(version_numbers)
+        .or_else(|| probe()?.split_whitespace().find_map(version_numbers))
+        .ok_or(DeviceLoginFailure::VersionUnreadable)?;
+    if version < MINIMUM_CODEX_VERSION { return Err(DeviceLoginFailure::TooOld); }
+    Ok(())
+}
+
 /// Start a Codex device login and hand the window the code and the address.
 #[tauri::command]
 pub async fn codex_device_login_start(
@@ -861,16 +874,11 @@ pub async fn codex_device_login_start(
     let executable = detection
         .client_executable(DetectedProviderId::Codex)
         .ok_or(DeviceLoginFailure::NotInstalled)?;
-    /* A client that will not say its version reads as too old, because the
-    subcommand is not there in every build and an action that fails with
-    another product's error message is worse than an action that is not
-    offered. */
-    let stated = detection.client_version(DetectedProviderId::Codex);
-    if !stated.as_deref().is_some_and(version_is_supported) {
-        return Err(DeviceLoginFailure::TooOld);
-    }
     let session_id = uuid::Uuid::new_v4().simple().to_string();
-    let runner = SystemDeviceLoginRunner::new(executable);
+    let runner = SystemDeviceLoginRunner {
+        executable,
+        version: detection.client_version(DetectedProviderId::Codex),
+    };
     let (session, start) = start_on_blocking_thread(
         runner,
         session_id.clone(),
@@ -1100,8 +1108,8 @@ mod tests {
 
     fn started_lines() -> [&'static str; 2] {
         [
-            "Open https://auth.openai.com/device",
-            "Your code is BDXK-9QTZ",
+            "Open https://auth.openai.com/codex/device",
+            "BDXK-9QTZ",
         ]
     }
 
@@ -1110,9 +1118,65 @@ mod tests {
     }
 
     #[test]
+    fn repair_version_without_metadata_asks_the_client() {
+        assert_eq!(check_version(None, || Some("codex-cli 0.177.4\n".into())), Ok(()));
+        assert_eq!(check_version(Some("0.153.2"), || panic!()), Err(DeviceLoginFailure::TooOld));
+        for answer in [None, Some("unknown".to_string()), Some("0.177.4-failed".to_string())] {
+            let failure = check_version(None, || answer).unwrap_err();
+            assert_eq!(serde_json::to_value(failure).unwrap(), "version_unreadable");
+        }
+    }
+
+    #[test]
+    fn repair_only_a_code_line_after_the_address_counts() {
+        let (mut code, mut url) = (None, None);
+        scan_line(CODEX_DEVICE_LOGIN_URL, &mut code, &mut url);
+        for line in ["WARNING: proceeding", "Your code is BDXK-9QTZ", "WARNING", "1234-5678",
+                     "-ABCDE", "ABCDE-", "AB-CD-EF", "abcd-1234"] {
+            scan_line(line, &mut code, &mut url);
+            assert_eq!(code, None, "{line}");
+        }
+        scan_line("  \u{1b}[94mBDXK-9QTZR\u{1b}[0m", &mut code, &mut url);
+        assert_eq!(code.as_deref(), Some("BDXK-9QTZR"));
+    }
+
+    #[test]
+    fn repair_a_split_character_cannot_extend_the_line() {
+        let line = format!("{}é {CODEX_DEVICE_LOGIN_URL}", " ".repeat(MAX_LINE_BYTES - 1));
+        let (tx, rx) = std::sync::mpsc::channel();
+        forward_lines(line.as_bytes(), &tx);
+        assert!(rx.recv().unwrap().len() <= MAX_LINE_BYTES);
+        let mut url = None;
+        scan_line(&line, &mut None, &mut url);
+        assert_eq!(url, None);
+    }
+
+    #[test]
+    fn repair_an_unsuccessful_attempt_leaves_no_home() {
+        let id = session_id();
+        assert_eq!(DeviceLoginSession::start(&silent_runner(), &id, Instant::now()).err(),
+            Some(DeviceLoginFailure::NoCode));
+        assert!(!managed_home(&id).unwrap().exists(), "no code");
+        let (session, _) = DeviceLoginSession::start(&runner(&started_lines(), false), &id, Instant::now()).unwrap();
+        drop(session);
+        assert!(!managed_home(&id).unwrap().exists(), "dropped attempt");
+        for cancel in [true, false] {
+            let (session, _) = DeviceLoginSession::start(
+                &runner(&[CODEX_DEVICE_LOGIN_URL, "BDXK-9QTZR"], false), &session_id(), Instant::now()
+            ).unwrap();
+            if cancel {
+                session.cancel();
+            } else {
+                assert_eq!(session.state(session.deadline), DeviceLoginState::TimedOut);
+            }
+            assert!(!session.home().exists());
+        }
+    }
+
+    #[test]
     fn only_a_client_new_enough_to_have_the_subcommand_is_offered_it() {
         for supported in ["0.153.3", "0.153.4", "0.154.0", "1.0.0", "v0.153.3"] {
-            assert!(version_is_supported(supported), "{supported} was refused");
+            assert!(check_version(Some(supported), || None).is_ok(), "{supported} was refused");
         }
         for refused in [
             "0.153.2",
@@ -1123,7 +1187,7 @@ mod tests {
             "not a version",
             "0.153.3.1",
         ] {
-            assert!(!version_is_supported(refused), "{refused} was accepted");
+            assert!(check_version(Some(refused), || None).is_err(), "{refused} was accepted");
         }
     }
 
@@ -1132,13 +1196,45 @@ mod tests {
         let mut code = None;
         let mut url = None;
         scan_line(
-            "Open https://auth.openai.com/device and enter",
+            "Open https://auth.openai.com/codex/device and enter",
             &mut code,
             &mut url,
         );
-        scan_line("Your code is BDXK-9QTZ", &mut code, &mut url);
-        assert_eq!(url.as_deref(), Some("https://auth.openai.com/device"));
+        scan_line("BDXK-9QTZ", &mut code, &mut url);
+        assert_eq!(url.as_deref(), Some("https://auth.openai.com/codex/device"));
         assert_eq!(code.as_deref(), Some("BDXK-9QTZ"));
+    }
+
+    /// What `codex login --device-auth` 0.177.4 really wrote on 2026-12-24,
+    /// with the code replaced and the warning first, as its streams arrive.
+    #[test]
+    fn the_real_codex_prompt_gives_its_address_and_its_code() {
+        let (_, start) = DeviceLoginSession::start(
+            &runner(
+                &[
+                    "WARNING: proceeding, even though we could not create PATH aliases",
+                    "",
+                    "Welcome to Codex [v\u{1b}[90m0.177.4\u{1b}[0m]",
+                    "\u{1b}[90mOpenAI's command-line coding agent\u{1b}[0m",
+                    "",
+                    "Follow these steps to sign in with ChatGPT using device code authorization:",
+                    "",
+                    "1. Open this link in your browser and sign in to your account",
+                    "   \u{1b}[94mhttps://auth.openai.com/codex/device\u{1b}[0m",
+                    "",
+                    "2. Enter this one-time code \u{1b}[90m(expires in 15 minutes)\u{1b}[0m",
+                    "   \u{1b}[94mBDXK-9QTZR\u{1b}[0m",
+                    "",
+                    "\u{1b}[90mContinue only if you started this login in Codex.\u{1b}[0m",
+                ],
+                false,
+            ),
+            &session_id(),
+            Instant::now(),
+        )
+        .unwrap();
+        assert_eq!(start.verification_url, "https://auth.openai.com/codex/device");
+        assert_eq!(start.user_code, "BDXK-9QTZR");
     }
 
     /// A code typed into an unencrypted page is a code somebody else can read,
@@ -1147,7 +1243,7 @@ mod tests {
     fn plain_http_and_lookalikes_are_refused() {
         let mut code = None;
         let mut url = None;
-        scan_line("Open http://auth.openai.com/device", &mut code, &mut url);
+        scan_line("Open http://auth.openai.com/codex/device", &mut code, &mut url);
         scan_line("codex 0.153.3 starting", &mut code, &mut url);
         scan_line("listening on 127.0.0.1:1455", &mut code, &mut url);
         assert_eq!(url, None);
@@ -1164,10 +1260,10 @@ mod tests {
             &mut url,
         );
         assert_eq!(url, None);
-        assert_eq!(code.as_deref(), Some("BDXK-9QTZ"));
+        assert_eq!(code, None);
 
         let stub = runner(
-            &["Open https://example.com/device", "Your code is BDXK-9QTZ"],
+            &["Open https://example.com/device", "BDXK-9QTZ"],
             false,
         );
         assert_eq!(
@@ -1300,7 +1396,7 @@ mod tests {
         let stub = runner(
             &[
                 "codex 0.153.3 starting",
-                "Open http://auth.openai.com/device",
+                "Open http://auth.openai.com/codex/device",
                 "listening on 127.0.0.1:1455",
             ],
             false,
@@ -1497,8 +1593,8 @@ mod tests {
     fn success_is_the_credential_appearing_and_nothing_else() {
         let stub = runner(
             &[
-                "Open https://auth.openai.com/device",
-                "Your code is BDXK-9QTZ",
+                "Open https://auth.openai.com/codex/device",
+                "BDXK-9QTZ",
             ],
             true,
         );
@@ -1506,7 +1602,7 @@ mod tests {
         let (session, start) = DeviceLoginSession::start(&stub, &session_id(), Instant::now())
             .expect("a started login");
         assert_eq!(start.user_code, "BDXK-9QTZ");
-        assert_eq!(start.verification_url, "https://auth.openai.com/device");
+        assert_eq!(start.verification_url, "https://auth.openai.com/codex/device");
         assert_eq!(start.expires_in_seconds, LOGIN_TIMEOUT_SECONDS);
         /* Nothing has been written yet, so it is still waiting. */
         assert_eq!(session.state(Instant::now()), DeviceLoginState::Pending);
@@ -1535,8 +1631,8 @@ mod tests {
     fn the_start_reports_the_lifetime_that_is_left_not_the_whole_timeout() {
         let stub = runner(
             &[
-                "Open https://auth.openai.com/device",
-                "Your code is BDXK-9QTZ",
+                "Open https://auth.openai.com/codex/device",
+                "BDXK-9QTZ",
             ],
             false,
         );
@@ -1557,8 +1653,8 @@ mod tests {
     fn cancel_stops_the_client_and_the_state_says_so() {
         let stub = runner(
             &[
-                "Open https://auth.openai.com/device",
-                "Your code is BDXK-9QTZ",
+                "Open https://auth.openai.com/codex/device",
+                "BDXK-9QTZ",
             ],
             false,
         );
@@ -1575,8 +1671,8 @@ mod tests {
     fn the_deadline_ends_it_and_takes_the_client_with_it() {
         let stub = runner(
             &[
-                "Open https://auth.openai.com/device",
-                "Your code is BDXK-9QTZ",
+                "Open https://auth.openai.com/codex/device",
+                "BDXK-9QTZ",
             ],
             false,
         );
@@ -1596,8 +1692,8 @@ mod tests {
     fn a_credential_written_at_the_deadline_still_counts() {
         let stub = runner(
             &[
-                "Open https://auth.openai.com/device",
-                "Your code is BDXK-9QTZ",
+                "Open https://auth.openai.com/codex/device",
+                "BDXK-9QTZ",
             ],
             false,
         );
@@ -1619,8 +1715,8 @@ mod tests {
     fn the_backend_timer_ends_a_login_nobody_polls_again() {
         let stub = runner(
             &[
-                "Open https://auth.openai.com/device",
-                "Your code is BDXK-9QTZ",
+                "Open https://auth.openai.com/codex/device",
+                "BDXK-9QTZ",
             ],
             false,
         );
@@ -1634,7 +1730,10 @@ mod tests {
         .expect("a started login");
         /* Nothing here ever calls session.state() again: the timer is the
         only thing watching the clock from here on. */
-        std::thread::sleep(Duration::from_millis(200));
+        let limit = Instant::now() + Duration::from_secs(10);
+        while !stopped.load(Ordering::SeqCst) && Instant::now() < limit {
+            std::thread::sleep(Duration::from_millis(5));
+        }
         assert!(stopped.load(Ordering::SeqCst));
         drop(session);
     }
@@ -1647,8 +1746,8 @@ mod tests {
         let dir = TempDir::new();
         let stub = runner(
             &[
-                "Open https://auth.openai.com/device",
-                "Your code is BDXK-9QTZ",
+                "Open https://auth.openai.com/codex/device",
+                "BDXK-9QTZ",
             ],
             false,
         );
@@ -1679,8 +1778,8 @@ mod tests {
     fn cancel_open_stops_whatever_is_open_with_no_session_id_in_hand() {
         let stub = runner(
             &[
-                "Open https://auth.openai.com/device",
-                "Your code is BDXK-9QTZ",
+                "Open https://auth.openai.com/codex/device",
+                "BDXK-9QTZ",
             ],
             false,
         );
@@ -1703,6 +1802,7 @@ mod tests {
         for failure in [
             DeviceLoginFailure::NotInstalled,
             DeviceLoginFailure::TooOld,
+            DeviceLoginFailure::VersionUnreadable,
             DeviceLoginFailure::Storage,
             DeviceLoginFailure::Spawn,
             DeviceLoginFailure::NoCode,

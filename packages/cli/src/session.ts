@@ -8,7 +8,7 @@
  * platform that has file modes. On Windows the containing directory receives
  * a verified, protected owner only ACL before any credential bytes are written.
  */
-import { lstat, realpath, unlink } from "node:fs/promises";
+import { lstat, realpath, rename, unlink } from "node:fs/promises";
 import path from "node:path";
 import {
   canonicalJson,
@@ -21,7 +21,9 @@ import {
 } from "@openlimiter/core";
 import type { CredentialCommandRunner } from "@openlimiter/core";
 
-export const SESSION_FILE_NAME = "openlimiter-session.json";
+const LEGACY_SESSION_FILE_NAME = "openlimiter-session.json";
+export const SESSION_FILE_NAME = "openlimiter-cli-session.json";
+const LEGACY_SESSION_WARNING = "The old login could not be removed, so an older terminal may still sync.";
 export const SESSION_LOCK_NAME = "openlimiter-session.lock";
 export const SESSION_LOCK_WAIT_MILLISECONDS = 10_000;
 
@@ -96,12 +98,8 @@ function validInstant(value: unknown): value is string {
  * is signed in" as an ordinary case, and a hand edited or half written file is
  * one more way to reach it, not a new failure mode.
  */
-export async function readSession(
-  directory = resolveStateDirectory()
-): Promise<HubSession | null> {
-  const result = await readJsonFileSafely(path.join(directory, SESSION_FILE_NAME));
-  if (!result.ok || !isRecord(result.value)) return null;
-  const value = result.value;
+function parseSession(value: unknown): HubSession | null {
+  if (!isRecord(value)) return null;
   if (value["version"] !== 1) return null;
   const token = value["token"];
   const expiresAt = value["expiresAt"];
@@ -120,6 +118,57 @@ export async function readSession(
     return null;
   }
   return { version: 1, token, expiresAt, refreshCredential, refreshExpiresAt, deviceId, accountLabel };
+}
+
+export async function readSession(
+  directory = resolveStateDirectory(),
+  owned?: () => Promise<boolean>
+): Promise<HubSession | null> {
+  const target = path.join(directory, SESSION_FILE_NAME);
+  const current = await readJsonFileSafely(target);
+  if (current.ok) return parseSession(current.value);
+  if (current.reason !== "missing") return null;
+  const old = path.join(directory, LEGACY_SESSION_FILE_NAME);
+  if (!(await lstat(old).catch(() => null))?.isFile()) return null;
+  // A normal read takes no lock. Migration rechecks both names under it.
+  if (!owned) return withSessionLock(directory, held => readSession(directory, held));
+  const legacy = await readJsonFileSafely(old);
+  const session = legacy.ok ? parseSession(legacy.value) : null;
+  if (!session || !await owned()) return null;
+  try {
+    await rename(old, target);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return null;
+    throw legacySessionError(directory);
+  }
+  return session;
+}
+
+export async function sessionMatches(directory: string, expected: HubSession, owned: () => Promise<boolean>): Promise<boolean> {
+  const current = await readJsonFileSafely(path.join(directory, SESSION_FILE_NAME));
+  return current.ok && canonicalJson(parseSession(current.value)) === canonicalJson(expected) && await owned();
+}
+
+function legacySessionError(directory: string): StorageDiagnosticError {
+  return new StorageDiagnosticError({ kind: "storage_unavailable", directory,
+    action: "check the old login file" }, LEGACY_SESSION_WARNING);
+}
+
+export async function removeLegacySession(directory: string, owned?: () => Promise<boolean>): Promise<void> {
+  // Off preserves a usable login, but only after an older renewal has finished.
+  if (!owned) {
+    return withSessionLock(directory, async held => {
+      await readSession(directory, held).catch(() => null);
+      await removeLegacySession(directory, held);
+    }).catch(() => { throw legacySessionError(directory); });
+  }
+  // Unlink the entry itself even when the contents cannot be read.
+  if (!await owned()) throw legacySessionError(directory);
+  try {
+    await unlink(path.join(directory, LEGACY_SESSION_FILE_NAME));
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw legacySessionError(directory);
+  }
 }
 
 /**
@@ -219,6 +268,7 @@ export interface WriteSessionOptions {
   readonly directory?: string;
   readonly platform: NodeJS.Platform;
   readonly windowsAclRunner?: CredentialCommandRunner;
+  readonly owned?: () => Promise<boolean>;
 }
 
 /**
@@ -244,11 +294,11 @@ export async function writeSession(
       : SESSION_SECURITY_NOTE_POSIX,
     ...session
   };
-  await writeFileAtomically(target, canonicalJson(documented));
+  await writeFileAtomically(target, canonicalJson(documented), options.owned);
 }
 
 /** One cross process transaction for renewal, revocation and sync cursors. */
-export async function withSessionLock<T>(directory: string, action: () => Promise<T>): Promise<T> {
+export async function withSessionLock<T>(directory: string, action: (owned: () => Promise<boolean>) => Promise<T>): Promise<T> {
   const startedAt = Date.now();
   const lockPath = path.join(directory, SESSION_LOCK_NAME);
   for (;;) {
@@ -282,16 +332,24 @@ export async function withSessionLock<T>(directory: string, action: () => Promis
       continue;
     }
     try {
-      return await action();
+      return await action(lock.stillOwned);
     } finally {
       await lock.release();
     }
   }
 }
 
-/** Forget the session. `logout` is this and nothing else. */
-export async function deleteSession(directory = resolveStateDirectory()): Promise<void> {
-  await unlink(path.join(directory, SESSION_FILE_NAME)).catch(() => undefined);
+/** A revoked login must not be restored by the next legacy migration. */
+export async function deleteSession(directory = resolveStateDirectory(), owned?: () => Promise<boolean>): Promise<void> {
+  if (!owned) return withSessionLock(directory, held => deleteSession(directory, held));
+  try {
+    await removeLegacySession(directory, owned);
+  } finally {
+    if (!await owned()) throw legacySessionError(directory);
+    await unlink(path.join(directory, SESSION_FILE_NAME)).catch(error => {
+      if (error.code !== "ENOENT") throw error;
+    });
+  }
 }
 
 /** How long before expiry this build renews, rather than waiting to lapse. */

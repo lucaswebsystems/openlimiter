@@ -37,7 +37,6 @@
     "runtimeMissing": "Die Terminal Laufzeit ist nicht installiert.",
     "runtimeOutdated": "Diese Terminal Laufzeit ist älter als OpenLimiter.",
     "runtimeNewer": "Diese Terminal Laufzeit ist neuer als OpenLimiter.",
-    "runtimeInstall": "npx -y openlimiter@{version} terminal install {host}",
     "claudeRuntimeUpdate": "Für die Wochenlimits muss die Statuszeile in deinem Terminal aktualisiert werden.",
     "appearance": "Erscheinungsbild",
     "alerts": "Benachrichtigungen",
@@ -975,7 +974,7 @@
       "npm": {
         "name": "Globale Installation von npm",
         "summary": "Empfohlen für das Kommandozeilen Tool. Installier das veröffentlichte Paket global, dann führ openlimiter aus jedem Verzeichnis aus.",
-        "requirement": "Node 24 oder neuer, und npm.",
+        "requirement": "Node 24 oder neuer, und npm. Wenn PowerShell meldet, dass das Ausführen von Skripts deaktiviert ist, gib npm.cmd und openlimiter.cmd ein.",
         "hrefLabel": "npm Paket ansehen"
       },
       "source": {
@@ -1065,6 +1064,7 @@
             },
             "intro": "Führen Sie das Tool ohne Argumente aus. Es führt überall durch dieselben drei Schritte: anmelden, verbinden und auswählen, wo Balken erscheinen.",
             "terminalLabel": "terminal",
+            "windows": "Wenn PowerShell meldet, dass das Ausführen von Skripts deaktiviert ist, geben Sie stattdessen <code>npx.cmd openlimiter@latest</code> ein oder erlauben Sie Skripts für Ihr Konto mit <code>{policy}</code>.",
             "steps": "Bei der Anmeldung erscheinen ein kurzer Code und ein Link zu <code>openlimiter.com/app/cli</code>. Das Terminal sieht nie ein Passwort. Mit der Eingabetaste können Sie überspringen und bleiben abgemeldet. Beim Verbinden werden alle vorhandenen Agenten geprüft. Jede Zeile zeigt <code>use current login</code>, <code>sign in</code> oder <code>install</code>. Die Anmeldung von Codex kann direkt gestartet werden. Anschließend werden die unterstützten Terminalprogramme aufgelistet und die ausgewählten eingerichtet.",
             "wiring": "Mit <code>openlimiter terminal</code> öffnen Sie den letzten Schritt erneut. <code>openlimiter terminal show</code> und <code>openlimiter terminal hide</code> bestimmen, welche verbundenen Anbieter Balken zeigen. <code>openlimiter terminal status</code> zeigt die Einrichtung. Programme, Format und Aktualitätszeichen erklärt der <docs>Agentenkontext</docs>.",
             "install": "Eine dauerhafte Installation funktioniert genauso: <code>npm install -g openlimiter</code>, danach <code>openlimiter</code> ausführen."
@@ -1702,7 +1702,7 @@
           "cache-behaviour": {
             "title": "Wie sich der Cache verhält",
             "bullets": {
-              "oneFile": "Ein Schema, eine Datei, ein Lock. Es gibt keine konkurrierenden Statusdateien, die abzugleichen wären.",
+              "oneFile": "Neue Anbieter nutzen eine eigene Datei, damit ältere Versionen ihre Messwerte nicht löschen. Für beide Dateien gilt dieselbe Sperre.",
               "readers": "Reader nehmen den Lock nie. Ein Reader öffnet die Datei, validiert diesen offenen Descriptor, und liest durch ihn hindurch, ein nach der Prüfung getauschter Pfad kann die Bytes also nicht umleiten.",
               "writers": "Writer nehmen den Lock, und das Lesen, das Zusammenführen und das Schreiben passieren alle innerhalb davon. Ein Lock, der älter als fünf Sekunden ist, gilt als aufgegeben und wird zurückerobert.",
               "atomic": "Jeder Austausch wird vor dem Umbenennen auf stabilen Speicher geschrieben, ein Reader sieht also entweder den vorherigen oder den neuen Inhalt, nie eine unvollständige Datei."
@@ -2508,6 +2508,7 @@
     "cliPage": {
       "title": "In einem Terminal anmelden",
       "lead": "Geben Sie den achtstelligen Code ein, der in Ihrem Terminal angezeigt wird.",
+      "access": "Mit Ihrer Zustimmung darf dieses Terminal Nutzungswerte und Kosten für APIs an Ihr Konto senden, bis Sie dort openlimiter logout ausführen.",
       "codeLabel": "Terminal Code",
       "codePlaceholder": "ABCDEFGH",
       "deviceLabel": "Terminal: {label}",

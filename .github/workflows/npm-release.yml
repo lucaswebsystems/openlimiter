@@ -14,17 +14,20 @@ on:
 
 permissions:
   contents: read
-  id-token: write
 
 jobs:
-  publish:
-    name: Publish public packages
+  prepare:
+    name: Prepare public packages
     if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
-    environment: npm
+    outputs:
+      hashes: ${{ steps.pack.outputs.hashes }}
+      artifact_id: ${{ steps.archives.outputs.artifact-id }}
     steps:
       - name: Check out source
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
 
       - name: Install pnpm
         uses: pnpm/action-setup@0977fd99725f1db4007ccb2928dbb4e90d06cc86
@@ -35,11 +38,7 @@ jobs:
         uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
         with:
           node-version: 24.15.0
-          registry-url: https://registry.npmjs.org
           package-manager-cache: false
-
-      - name: Install the reviewed npm client
-        run: npm install --global npm@12.0.2
 
       - name: Verify owner authorization and versions
         env:
@@ -98,20 +97,91 @@ jobs:
       - name: Inspect the CLI archive
         run: pnpm --filter openlimiter release:inspect
 
-      - name: Plan remaining package publications
-        id: release_plan
+      - name: Pack the exact archives and record SHA256
+        id: pack
         env:
           EXPECTED_VERSION: ${{ inputs.version }}
+        run: |
+          set -euo pipefail
+          destination="${RUNNER_TEMP}/openlimiter-packages"
+          mkdir -p "${destination}"
+          for package in core connectors adapters cli; do
+            pnpm --dir "packages/${package}" pack --pack-destination "${destination}"
+          done
+          test -f "${destination}/openlimiter-core-${EXPECTED_VERSION}.tgz"
+          test -f "${destination}/openlimiter-connectors-${EXPECTED_VERSION}.tgz"
+          test -f "${destination}/openlimiter-adapters-${EXPECTED_VERSION}.tgz"
+          test -f "${destination}/openlimiter-${EXPECTED_VERSION}.tgz"
+          hashes="$(node .github/scripts/release-hashes.mjs "$destination")"
+          echo "hashes=$hashes" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        id: archives
+        with:
+          name: npm-archives-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/openlimiter-packages/*.tgz
+          if-no-files-found: error
+          compression-level: 0
+
+  publish:
+    name: Publish public packages
+    needs: prepare
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    environment: npm
+    permissions:
+      contents: read
+      id-token: write
+    env:
+      EXPECTED_VERSION: ${{ inputs.version }}
+      DIST_TAG: ${{ contains(inputs.version, '-') && 'beta' || 'latest' }}
+    steps:
+      # Let the bundled npm client request OIDC without configuring registry auth.
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
+        with:
+          node-version: 24.15.0
+          package-manager-cache: false
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          artifact-ids: ${{ needs.prepare.outputs.artifact_id }}
+          merge-multiple: true
+          path: ${{ runner.temp }}/openlimiter-packages
+
+      - name: Verify all four archives before any registry change
+        env:
+          HASHES: ${{ needs.prepare.outputs.hashes }}
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/openlimiter-packages"
+          files=(*)
+          [ "${#files[@]}" -eq 4 ]
+          for name in @openlimiter/core @openlimiter/connectors @openlimiter/adapters openlimiter; do
+            file="${name/@openlimiter\//openlimiter-}-${EXPECTED_VERSION}.tgz"
+            hash="$(jq -er --arg file "$file" '.[$file]' <<< "$HASHES")"
+            [[ "$hash" =~ ^[0-9a-f]{64}$ ]]
+            printf '%s  %s\n' "$hash" "$file" | sha256sum --check --strict -
+            tar -xOzf "$file" package/package.json |
+              jq -e --arg name "$name" --arg version "$EXPECTED_VERSION" '.name == $name and .version == $version'
+          done
+
+      - name: Plan remaining package publications
+        id: release_plan
         run: |
           set -euo pipefail
 
           export NPM_GLOBAL_ROOT="$(npm root --global)"
           node <<'NODE'
           const { execFileSync } = require("node:child_process");
-          const { appendFileSync } = require("node:fs");
+          const { createHash } = require("node:crypto");
+          const { appendFileSync, readFileSync } = require("node:fs");
           const { join } = require("node:path");
-          // Use the semver implementation shipped with the reviewed npm client.
+          // Check the bundled client before relying on trusted publishing.
           const semver = require(join(process.env.NPM_GLOBAL_ROOT, "npm/node_modules/semver"));
+          const npm = execFileSync("npm", ["--version"], { encoding: "utf8" }).trim();
+          if (semver.lt(process.versions.node, "22.14.0") || semver.lt(npm, "11.5.1")) {
+            throw new Error("Trusted publishing requires Node 22.14.0 and npm 11.5.1 or newer");
+          }
           const version = process.env.EXPECTED_VERSION;
           if (!semver.valid(version)) throw new Error(`Invalid release version: ${version}`);
           for (const [id, name] of [
@@ -136,60 +206,38 @@ jobs:
             const newer = versions.find((value) => semver.gt(value, version));
             if (newer) throw new Error(`${name} already has newer version ${newer}; refusing ${version}`);
             const published = versions.includes(version);
+            if (published) {
+              const spec = `${name}@${version}`;
+              const value = execFileSync("npm", ["view", spec, "dist.integrity", "--json"], { encoding: "utf8" });
+              const integrity = JSON.parse(value.trim() || "null");
+              const file = name.replace("@openlimiter/", "openlimiter-") + "-" + version + ".tgz";
+              const archive = readFileSync(join(process.env.RUNNER_TEMP, "openlimiter-packages", file));
+              if (integrity !== "sha512-" + createHash("sha512").update(archive).digest("base64")) {
+                throw new Error(`Registry integrity mismatch for ${spec}. Restore the original archive or release a new version.`);
+              }
+            }
             console.log(`${name}@${version}: ${published ? "already published, skipping" : "pending"}`);
             appendFileSync(process.env.GITHUB_OUTPUT, `${id}=${!published}\n`);
           }
           NODE
 
-      - name: Pack the exact archives
-        env:
-          EXPECTED_VERSION: ${{ inputs.version }}
-        run: |
-          set -euo pipefail
-
-          destination="${RUNNER_TEMP}/openlimiter-packages"
-          mkdir -p "${destination}"
-
-          for package in core connectors adapters cli; do
-            pnpm --dir "packages/${package}" pack --pack-destination "${destination}"
-          done
-
-          test -f "${destination}/openlimiter-core-${EXPECTED_VERSION}.tgz"
-          test -f "${destination}/openlimiter-connectors-${EXPECTED_VERSION}.tgz"
-          test -f "${destination}/openlimiter-adapters-${EXPECTED_VERSION}.tgz"
-          test -f "${destination}/openlimiter-${EXPECTED_VERSION}.tgz"
-
       - name: Publish core
         if: steps.release_plan.outputs.core == 'true'
-        env:
-          EXPECTED_VERSION: ${{ inputs.version }}
-          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
-        run: npm publish "${RUNNER_TEMP}/openlimiter-packages/openlimiter-core-${EXPECTED_VERSION}.tgz" --access public --provenance
+        run: npm publish "${RUNNER_TEMP}/openlimiter-packages/openlimiter-core-${EXPECTED_VERSION}.tgz" --access public --ignore-scripts --tag "$DIST_TAG"
 
       - name: Publish connectors
         if: steps.release_plan.outputs.connectors == 'true'
-        env:
-          EXPECTED_VERSION: ${{ inputs.version }}
-          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
-        run: npm publish "${RUNNER_TEMP}/openlimiter-packages/openlimiter-connectors-${EXPECTED_VERSION}.tgz" --access public --provenance
+        run: npm publish "${RUNNER_TEMP}/openlimiter-packages/openlimiter-connectors-${EXPECTED_VERSION}.tgz" --access public --ignore-scripts --tag "$DIST_TAG"
 
       - name: Publish adapters
         if: steps.release_plan.outputs.adapters == 'true'
-        env:
-          EXPECTED_VERSION: ${{ inputs.version }}
-          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
-        run: npm publish "${RUNNER_TEMP}/openlimiter-packages/openlimiter-adapters-${EXPECTED_VERSION}.tgz" --access public --provenance
+        run: npm publish "${RUNNER_TEMP}/openlimiter-packages/openlimiter-adapters-${EXPECTED_VERSION}.tgz" --access public --ignore-scripts --tag "$DIST_TAG"
 
       - name: Publish CLI
         if: steps.release_plan.outputs.cli == 'true'
-        env:
-          EXPECTED_VERSION: ${{ inputs.version }}
-          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
-        run: npm publish "${RUNNER_TEMP}/openlimiter-packages/openlimiter-${EXPECTED_VERSION}.tgz" --access public --provenance
+        run: npm publish "${RUNNER_TEMP}/openlimiter-packages/openlimiter-${EXPECTED_VERSION}.tgz" --access public --ignore-scripts --tag "$DIST_TAG"
 
       - name: Verify every exact version is published
-        env:
-          EXPECTED_VERSION: ${{ inputs.version }}
         run: |
           set -euo pipefail
           # The registry can lag a publish by minutes (2.0.3, 2.0.4 and 2.1.0

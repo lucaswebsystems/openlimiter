@@ -35,7 +35,7 @@ export const REVOKED_SENTENCE = "Signed out on the hub, run openlimiter login";
 
 /** The sentence a login code the hub already consumed prints, word for word. */
 export const CODE_CONSUMED_SENTENCE = "That code was already used, run openlimiter login again";
-export const DELIVERY_UNCONFIRMED_SENTENCE = "The server could not confirm delivery, but the session is usable.";
+export const DELIVERY_UNCONFIRMED_SENTENCE = "Delivery was not confirmed. Run openlimiter login again.";
 
 /** Extra polls past the hub's own stated lifetime, before this build gives up. */
 export const LOGIN_SAFETY_MARGIN_POLLS = 5;
@@ -57,18 +57,8 @@ function isInstant(value: unknown): value is string {
 }
 
 function isExpectedVerificationUrl(value: string): boolean {
-  try {
-    const parsed = new URL(value);
-    return parsed.protocol === "https:" &&
-      parsed.origin === HUB_VERIFICATION_ORIGIN &&
-      parsed.pathname === HUB_VERIFICATION_PATH &&
-      parsed.username === "" &&
-      parsed.password === "" &&
-      parsed.search === "" &&
-      parsed.hash === "";
-  } catch {
-    return false;
-  }
+  return value === HUB_VERIFICATION_ORIGIN + HUB_VERIFICATION_PATH ||
+    value === HUB_VERIFICATION_ORIGIN + "/app/cli";
 }
 
 function serverMessage(body: string, secrets: readonly string[] = []): string | null {
@@ -269,11 +259,12 @@ export interface DeviceLoginOptions {
   readonly openBrowser?: (url: string) => void;
   readonly open: boolean;
   /** Persist an approved session before the hub is told that delivery succeeded. */
-  readonly storeSession?: (session: HubSession) => Promise<void>;
+  readonly storeSession?: (session: HubSession) => Promise<void | (() => Promise<void>)>;
 }
 
 export type DeviceLoginResult =
   | { readonly kind: "signed_in"; readonly session: HubSession; readonly deliveryConfirmed: boolean }
+  | { readonly kind: "delivery_refused" }
   | { readonly kind: "cancelled" }
   | { readonly kind: "denied"; readonly message?: string }
   | { readonly kind: "expired"; readonly message?: string }
@@ -283,6 +274,7 @@ export type DeviceLoginResult =
 
 type DeliveryAcknowledgement =
   | { readonly kind: "confirmed" }
+  | { readonly kind: "refused" }
   | { readonly kind: "unconfirmed" }
   | { readonly kind: "error"; readonly message: string };
 
@@ -313,10 +305,10 @@ async function acknowledgeDelivery(
       intervalSeconds = Math.min(MAX_RETRY_INTERVAL_SECONDS, intervalSeconds * 2);
       continue;
     }
-    if (isAborted(signal) || Date.now() >= deadline) return { kind: "unconfirmed" };
-    if (reply.status === 403 || reply.status === 404 || reply.status === 410) {
-      return { kind: "unconfirmed" };
+    if (reply.status >= 400 && reply.status < 500 && reply.status !== 408 && reply.status !== 429) {
+      return { kind: "refused" };
     }
+    if (isAborted(signal) || Date.now() >= deadline) return { kind: "unconfirmed" };
     if (reply.status >= 200 && reply.status < 300) {
       const parsed = parseHubJson(reply.body);
       return parsed?.["status"] === "consumed"
@@ -494,8 +486,9 @@ export async function runDeviceLogin(options: DeviceLoginOptions): Promise<Devic
       deviceId: poll.deviceId,
       accountLabel: accountLabelFromToken(poll.token, poll.deviceId)
     };
+    let restore: void | (() => Promise<void>);
     try {
-      await options.storeSession?.(session);
+      restore = await options.storeSession?.(session);
     } catch (error) {
       if (error instanceof StorageDiagnosticError) {
         return { kind: "storage_error", message: error.message, diagnostic: error.diagnostic };
@@ -513,6 +506,10 @@ export async function runDeviceLogin(options: DeviceLoginOptions): Promise<Devic
       signal
     );
     if (acknowledgement.kind === "error") return acknowledgement;
+    if (acknowledgement.kind === "refused") {
+      await restore?.();
+      return { kind: "delivery_refused" };
+    }
     return { kind: "signed_in", session, deliveryConfirmed: acknowledgement.kind === "confirmed" };
     }
     return { kind: "expired" };

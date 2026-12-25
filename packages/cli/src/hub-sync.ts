@@ -20,25 +20,117 @@
  * retried, never fought.
  */
 import { randomUUID, createHash } from "node:crypto";
+import { lstat, unlink } from "node:fs/promises";
 import path from "node:path";
 import {
+  PROVIDER_CODES,
   canonicalJson,
   freshness,
+  opaqueAccountId,
   prepareStateDirectory,
+  projectSnapshots,
   readJsonFileSafely,
   resolveStateDirectory,
+  withStateLock,
   writeFileAtomically,
   isSnapshotDisplayEligible,
   type Snapshot
 } from "@openlimiter/core";
 import { parseHubJson, syncSnapshotsRequest, type HubTransport } from "./hub.js";
-import { withSessionLock } from "./session.js";
+import { removeLegacySession, withSessionLock } from "./session.js";
 
 export const SYNC_CURSOR_FILE_NAME = "openlimiter-sync-cursor.json";
 export const OPENROUTER_BASELINE_FILE_NAME = "openlimiter-openrouter-baseline.json";
 const SYNC_ATTEMPT_FILE_NAME = "openlimiter-sync-attempt.json";
+const SYNC_CONSENT_FILE_NAME = "sync-consent.json";
+const DESKTOP_SCAN_FILE_NAME = "detection-policy.json";
+
+// A dangling link can look missing to open on Windows. Only absence is a default.
+async function syncFile(directory: string, name: string, limit?: number): Promise<unknown> {
+  const file = path.join(directory, name);
+  const result = await readJsonFileSafely(file, limit);
+  if (result.ok) return result.value;
+  if (result.reason === "missing") {
+    try { await lstat(file); } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") return undefined;
+    }
+  }
+  return null;
+}
+
+async function syncChoice(directory: string): Promise<{ enabled: boolean; resetDesktop: boolean } | null | undefined> {
+  const value = await syncFile(directory, SYNC_CONSENT_FILE_NAME, 1024);
+  if (value === undefined) {
+    // Only the desktop writes these files. Its choice may still be in the
+    // keyring, including on installations that predate the saved scan.
+    for (const marker of [DESKTOP_SCAN_FILE_NAME, "connections.json", "autostart.json", "notifications-v2.json", "provider-switches.json"]) {
+      try {
+        await lstat(path.join(directory, marker));
+        return undefined;
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== "ENOENT") return null;
+      }
+    }
+    return { enabled: true, resetDesktop: false };
+  }
+  if (!isRecord(value) || value["version"] !== 1 || typeof value["enabled"] !== "boolean" ||
+      (value["resetDesktop"] !== undefined && typeof value["resetDesktop"] !== "boolean") ||
+      Object.keys(value).some((key) => !["version", "enabled", "resetDesktop"].includes(key))) return null;
+  return { enabled: value["enabled"], resetDesktop: value["resetDesktop"] === true };
+}
+
+export async function readSyncConsent(directory: string): Promise<boolean | null | undefined> {
+  const choice = await syncChoice(directory);
+  return choice && choice.enabled;
+}
+
+async function cursorFile(directory: string): Promise<unknown> {
+  const file = path.join(directory, SYNC_CURSOR_FILE_NAME);
+  try {
+    if (!(await lstat(file)).isFile()) throw new Error("Unsafe sync cursor");
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return undefined;
+    throw error;
+  }
+  const result = await readJsonFileSafely(file);
+  if (result.ok) return result.value;
+  if (result.reason === "corrupt") return null;
+  throw new Error("Unreadable sync cursor");
+}
+
+async function checkCursor(directory: string, owned: () => Promise<boolean>, discardPending: boolean): Promise<void> {
+  const raw = await cursorFile(directory);
+  if (raw === undefined) return;
+  if (!isRecord(raw) || raw["version"] !== 1 || typeof raw["deviceId"] !== "string" ||
+      !isSafeSequence(raw["sequence"])) {
+    // A missing cursor restarts at zero and reconciles with the hub.
+    if (!await owned()) throw new Error("Lost settings lock");
+    await unlink(path.join(directory, SYNC_CURSOR_FILE_NAME));
+    return;
+  }
+  if (!discardPending) return;
+  const cursor = normalizeCursor(raw, raw["deviceId"]);
+  await saveCursor(directory, cursorSettled(cursor, cursor.sequence), owned);
+}
+
+export async function setSyncConsent(directory: string, enabled: boolean): Promise<void> {
+  const cleared = await withStateLock(directory, async (owned) => {
+    const before = await syncChoice(directory);
+    // The terminal cannot clear the desktop keyring itself. Keep the reset
+    // until the desktop acknowledges it, even across an immediate off and on.
+    const resetDesktop = !enabled || !before?.enabled || before.resetDesktop;
+    if (enabled) await checkCursor(directory, owned, !before?.enabled);
+    await writeFileAtomically(path.join(directory, SYNC_CONSENT_FILE_NAME),
+      canonicalJson({ version: 1, enabled, resetDesktop }), owned);
+    return enabled || await checkCursor(directory, owned, true).then(() => true, () => false);
+  });
+  // Sync takes the session lock first. Never wait for it under the settings lock.
+  if (!enabled) await removeLegacySession(directory);
+  if (!cleared) throw new Error("Could not clear the sync cursor");
+}
 
 export async function syncIsDue(directory: string, now: string): Promise<boolean> {
+  if (await readSyncConsent(directory) !== true) return false;
   const result = await readJsonFileSafely(path.join(directory, SYNC_ATTEMPT_FILE_NAME));
   const at = result.ok && isRecord(result.value) ? result.value["at"] : undefined;
   const age = typeof at === "string" ? Date.parse(now) - Date.parse(at) : NaN;
@@ -60,7 +152,7 @@ export const SYNC_SCHEMA_VERSION = 2;
  * inside a command a status line depends on. See `acquire/identity.ts` in the
  * core package for the same choice, made for the same reason.
  */
-export const SYNC_CLIENT_VERSION = "2.1.14";
+export const SYNC_CLIENT_VERSION = "2.1.15";
 
 /** Most rows one envelope may carry, usage and spend counted together. */
 export const SYNC_MAX_ROWS = 128;
@@ -235,7 +327,7 @@ interface OpenrouterBaseline {
 }
 
 interface OpenrouterBaselineDocument {
-  readonly version: 1;
+  readonly version: 2;
   readonly accounts: Readonly<Record<string, OpenrouterBaseline>>;
 }
 
@@ -244,18 +336,19 @@ function isSafeUsage(value: unknown): value is number {
 }
 
 function readOpenrouterBaselines(value: unknown): Map<string, OpenrouterBaseline> {
-  if (!isRecord(value) || value["version"] !== 1 || !isRecord(value["accounts"])) {
+  // Version 1 used one total for both the key and the account. Neither can inherit it.
+  if (!isRecord(value) || value["version"] !== 2 || !isRecord(value["accounts"])) {
     return new Map();
   }
   const result = new Map<string, OpenrouterBaseline>();
-  for (const [accountId, raw] of Object.entries(value["accounts"])) {
-    if (!ACCOUNT_ID_PATTERN.test(accountId) || !isRecord(raw)) continue;
+  for (const [sourceId, raw] of Object.entries(value["accounts"])) {
+    if (!ACCOUNT_ID_PATTERN.test(sourceId) || !isRecord(raw)) continue;
     const totalUsage = raw["totalUsage"];
     const month = raw["month"];
     const observedAt = raw["observedAt"];
     if (!isSafeUsage(totalUsage) || typeof month !== "string" || !/^\d{4}-\d{2}$/u.test(month) ||
         typeof observedAt !== "string" || !Number.isFinite(Date.parse(observedAt))) continue;
-    result.set(accountId, { totalUsage, month, observedAt });
+    result.set(sourceId, { totalUsage, month, observedAt });
   }
   return result;
 }
@@ -270,11 +363,11 @@ async function saveOpenrouterBaselines(
   baselines: ReadonlyMap<string, OpenrouterBaseline>
 ): Promise<void> {
   const accounts: Record<string, OpenrouterBaseline> = {};
-  for (const [accountId, baseline] of baselines) accounts[accountId] = baseline;
+  for (const [sourceId, baseline] of baselines) accounts[sourceId] = baseline;
   await prepareStateDirectory(directory);
   await writeFileAtomically(
     path.join(directory, OPENROUTER_BASELINE_FILE_NAME),
-    canonicalJson({ version: 1, accounts } satisfies OpenrouterBaselineDocument)
+    canonicalJson({ version: 2, accounts } satisfies OpenrouterBaselineDocument)
   );
 }
 
@@ -283,7 +376,7 @@ async function saveOpenrouterBaselines(
  *
  * Fixed windows spanning the observation's complete calendar month establish
  * monthly spending directly. OpenRouter lifetime readings use a local per
- * account baseline and contribute only the delta since that reading. Other
+ * source baseline and contribute only the delta since that reading. Other
  * lifetime credits and rolling windows stay local. The source period ends at
  * the observation, never at the upload.
  * `usedAmount`, `limitAmount` and `currency` travel together or not at all
@@ -303,8 +396,20 @@ export async function apiSpendSamplesFromSnapshots(
   let baselinesChanged = false;
   for (const snapshot of snapshots) {
     if (!SYNC_API_SPEND_PROVIDERS.has(snapshot.provider)) continue;
-    const isOpenrouterLifetime = snapshot.provider === "OPENROUTER" && snapshot.window.kind === "lifetime";
-    if (isOpenrouterLifetime) {
+    const accountId = accountIdOf(snapshot);
+    if (accountId === null) continue;
+    const openrouter = snapshot.provider === "OPENROUTER";
+    const sourceId = stableSourceId(snapshot.provider + ":" + accountId + (openrouter ? ":" + snapshot.meter : ""));
+    // The site groups spend by provider, account and period, without the source id.
+    const balance = openrouter && snapshot.meter === "ACCOUNT_BALANCE";
+    const source = {
+      source_id: sourceId,
+      account_id: balance ? "account-" + sourceId : accountId,
+      provider: snapshot.provider,
+      key_label: balance ? (snapshot.accountLabel ? snapshot.accountLabel + " (account)" : "Account")
+        : snapshot.accountLabel ?? (openrouter && snapshot.meter === "KEY_LIMIT" ? "Key" : accountId)
+    };
+    if (openrouter && snapshot.window.kind === "lifetime") {
       if (
         snapshot.usedAmount === undefined ||
         snapshot.limitAmount === undefined ||
@@ -313,13 +418,13 @@ export async function apiSpendSamplesFromSnapshots(
         !isSafeUsage(snapshot.limitAmount) ||
         snapshot.currency !== "USD"
       ) continue;
-      const accountId = accountIdOf(snapshot);
       const month = utcMonth(snapshot.observedAt);
-      if (accountId === null || month === null) continue;
+      if (month === null) continue;
       baselines ??= await loadOpenrouterBaselines(directory);
-      const previous = baselines.get(accountId);
+      const previous = baselines.get(sourceId);
+      if (previous && Date.parse(snapshot.observedAt) <= Date.parse(previous.observedAt)) continue;
       if (previous === undefined || previous.month !== month || snapshot.usedAmount < previous.totalUsage) {
-        baselines.set(accountId, {
+        baselines.set(sourceId, {
           totalUsage: snapshot.usedAmount,
           month,
           observedAt: snapshot.observedAt
@@ -331,10 +436,7 @@ export async function apiSpendSamplesFromSnapshots(
         continue;
       }
       rows.push({
-        source_id: stableSourceId(snapshot.provider + ":" + accountId),
-        account_id: accountId,
-        provider: snapshot.provider,
-        key_label: snapshot.accountLabel ?? accountId,
+        ...source,
         month: monthStartDate(snapshot.observedAt),
         spend_usd: snapshot.usedAmount - previous.totalUsage,
         budget_usd: snapshot.limitAmount,
@@ -362,13 +464,8 @@ export async function apiSpendSamplesFromSnapshots(
     }
     if (!Number.isFinite(snapshot.usedAmount) || snapshot.usedAmount < 0) continue;
     if (!Number.isFinite(snapshot.limitAmount) || snapshot.limitAmount < 0) continue;
-    const accountId = accountIdOf(snapshot);
-    if (accountId === null) continue;
     rows.push({
-      source_id: stableSourceId(snapshot.provider + ":" + accountId),
-      account_id: accountId,
-      provider: snapshot.provider,
-      key_label: snapshot.accountLabel ?? accountId,
+      ...source,
       month: monthStartDate(snapshot.observedAt),
       spend_usd: snapshot.usedAmount,
       budget_usd: snapshot.limitAmount,
@@ -473,12 +570,11 @@ function normalizeCursor(value: unknown, deviceId: string): SyncCursor {
 }
 
 async function loadCursor(directory: string, deviceId: string): Promise<SyncCursor> {
-  const result = await readJsonFileSafely(path.join(directory, SYNC_CURSOR_FILE_NAME));
-  return normalizeCursor(result.ok ? result.value : null, deviceId);
+  return normalizeCursor(await cursorFile(directory), deviceId);
 }
 
-async function saveCursor(directory: string, cursor: SyncCursor): Promise<void> {
-  await writeFileAtomically(path.join(directory, SYNC_CURSOR_FILE_NAME), canonicalJson(cursor));
+async function saveCursor(directory: string, cursor: SyncCursor, owned: () => Promise<boolean>): Promise<void> {
+  await writeFileAtomically(path.join(directory, SYNC_CURSOR_FILE_NAME), canonicalJson(cursor), owned);
 }
 
 function cursorAwaiting(cursor: SyncCursor, envelope: SyncEnvelope): SyncCursor {
@@ -576,10 +672,11 @@ export interface RunSyncOptions {
   readonly deviceId: string;
   readonly snapshots: readonly Snapshot[];
   /** Set only when the caller already owns the session lock. */
-  readonly sessionLockHeld?: boolean;
+  readonly sessionOwned?: () => Promise<boolean>;
 }
 
 export type SyncResult =
+  | { readonly kind: "off" | "unreadable" | "providers_unreadable" }
   | { readonly kind: "nothing_to_sync" }
   | { readonly kind: "accepted"; readonly rows: number; readonly tier: string | null }
   | { readonly kind: "revoked" }
@@ -587,17 +684,94 @@ export type SyncResult =
   | { readonly kind: "sequence_mismatch" }
   | { readonly kind: "unavailable" };
 
+// Only a complete, recent scan can vouch for detected accounts. Switches
+// and pauses are explicit choices and do not expire with the scan.
+async function syncSnapshots({ directory, snapshots, now }: RunSyncOptions): Promise<Snapshot[] | null> {
+  const [disabled, connections, policy] = await Promise.all([
+    syncFile(directory, "provider-switches.json"),
+    syncFile(directory, "connections.json"),
+    syncFile(directory, DESKTOP_SCAN_FILE_NAME, 65_536)
+  ]);
+  const codes: readonly string[] = PROVIDER_CODES.filter((code) => code !== "MANUAL");
+  const allowed = new Set(codes);
+  if (disabled !== undefined) {
+    if (!Array.isArray(disabled)) return null;
+    for (const id of disabled) {
+      if (typeof id !== "string" || !/^[a-z0-9_]+$/u.test(id)) return null;
+      allowed.delete(id.toUpperCase());
+    }
+  }
+  const active = new Map<string, Set<string>>();
+  let scannedAt = Infinity;
+  if (policy !== undefined) {
+    if (!isRecord(policy) || !isRecord(policy["accounts"]) || !isSafeSequence(policy["scanned_at"]) ||
+        Object.keys(policy).length !== 2) return null;
+    for (const [code, ids] of Object.entries(policy["accounts"])) {
+      if (!Array.isArray(ids) || ids.length > 128 || !ids.every((id) =>
+        typeof id === "string" && id.length > 0 && Buffer.byteLength(id) <= 512 && !/\p{Cc}/u.test(id))) return null;
+      if (codes.includes(code)) active.set(code, new Set(ids));
+    }
+    const age = Date.parse(now) - policy["scanned_at"];
+    if (active.size !== codes.length || !(age >= 0 && age < 7 * 86_400_000)) active.clear();
+    else scannedAt = policy["scanned_at"];
+  }
+  const localRead = (row: Snapshot) => row.writer === "cli" && row.provenance?.sourceKind === "remote_api" &&
+    row.provenance.observedVia === "remote_http" && Date.parse(row.observedAt) > scannedAt &&
+    Date.parse(row.observedAt) <= Date.parse(now);
+  const paused = new Set<string>();
+  const userPaused = new Set<string>();
+  if (connections !== undefined) {
+    if (!isRecord(connections) || connections["version"] !== 4 || !Array.isArray(connections["connections"]) ||
+        connections["connections"].length > 100) return null;
+    for (const record of connections["connections"]) {
+      if (!isRecord(record) || typeof record["provider_id"] !== "string" || typeof record["id"] !== "string" ||
+          (record["pause_reason"] != null && typeof record["pause_reason"] !== "string") ||
+          (record["codex_account_id"] != null && typeof record["codex_account_id"] !== "string")) return null;
+      const code = record["provider_id"].toUpperCase();
+      if (!allowed.has(code)) continue;
+      // A reading carries the record's own id or the id of the login behind it.
+      const login = code === "CODEX" && typeof record["codex_account_id"] === "string"
+        ? opaqueAccountId("CODEX", record["codex_account_id"]) : null;
+      for (const id of login === null ? [record["id"]] : [record["id"], login]) {
+        if (record["pause_reason"] == null) active.get(code)?.add(id);
+        // Only a person's own pause outranks a login found on this computer.
+        else if (record["pause_reason"] === "paused_by_user") userPaused.add(code + ":" + id);
+        else if (!active.get(code)?.has(id)) paused.add(code + ":" + id);
+      }
+      // Only the desktop can open the other logins to learn their id, so the
+      // scan alone cannot tell which readings this connection vouches for.
+      if (record["pause_reason"] == null && login === null && code !== "OPENROUTER") active.delete(code);
+    }
+  }
+  for (const row of snapshots) {
+    if (row.provider === "ANTIGRAVITY" && row.accountId && row.provenance?.sourceKind === "statusline_payload" &&
+        row.provenance.observedVia === "antigravity_cli_statusline") active.get(row.provider)?.add(row.accountId);
+  }
+  return snapshots.flatMap(row => {
+    const key = row.provider + ":" + (row.accountId ?? "default");
+    if (!allowed.has(row.provider) || row.availability !== undefined || userPaused.has(key)) return [];
+    // Vouch for this reading only, never other cached meters on the same login.
+    const local = row.accountId && localRead(row);
+    if (!local && paused.has(key)) return [];
+    return projectSnapshots([row], now, local ? undefined : active).snapshots;
+  });
+}
+
 /**
  * One upload, on the version 2 contract, with the same three way ending the
  * hub's cursor rule requires: accepted advances the cursor, a reply that
  * never arrived leaves the same upload pending for the next run, and a
  * conflict names the hub's own sequence and is retried once.
  */
-async function runSyncLocked(options: RunSyncOptions): Promise<SyncResult> {
-  const usageSamples = usageSamplesFromSnapshots(options.snapshots, options.now);
+async function runSyncLocked(options: RunSyncOptions, sessionOwned: () => Promise<boolean>): Promise<SyncResult> {
+  const consent = await readSyncConsent(options.directory);
+  if (consent !== true) return { kind: consent === false ? "off" : "unreadable" };
+  const snapshots = await syncSnapshots(options);
+  if (snapshots === null) return { kind: "providers_unreadable" };
+  const usageSamples = usageSamplesFromSnapshots(snapshots, options.now);
   const room = Math.max(0, SYNC_MAX_ROWS - usageSamples.length);
   const apiSpendSamples = (await apiSpendSamplesFromSnapshots(
-    options.snapshots,
+    snapshots,
     options.now,
     options.directory
   )).slice(0, room);
@@ -617,24 +791,52 @@ async function runSyncLocked(options: RunSyncOptions): Promise<SyncResult> {
       usageSamples,
       apiSpendSamples
     );
-    resumed = null;
-    cursor = cursorAwaiting(cursor, envelope);
-    await saveCursor(options.directory, cursor);
     const request = syncSnapshotsRequest(options.environment, options.token, envelope);
     if (request === null) return { kind: "rejected" };
     let reply;
-    try {
-      reply = await options.transport(request);
-    } catch {
-      try {
-        /* The first failure is a lost reply, not a refusal, so the exact
-           same bytes go again under the same event id. */
-        reply = await options.transport(request);
-      } catch {
-        return { kind: "unavailable" };
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      // Start the request under the settings lock, but never wait for the
+      // network there. Off can clear either cursor while a reply is missing.
+      const started = await withStateLock(options.directory, async (owned) => {
+        const current = await syncSnapshots(options);
+        if (current === null) return { kind: "providers_unreadable" } as const;
+        if (canonicalJson(current) !== canonicalJson(snapshots)) return { kind: "nothing_to_sync" } as const;
+        if (resumed || attempt > 0) {
+          const saved = await loadCursor(options.directory, options.deviceId);
+          if (saved.pendingEventId !== envelope.event_id) return { kind: "nothing_to_sync" } as const;
+        }
+        if (!resumed && attempt === 0) {
+          const canWrite = async () => await sessionOwned() && await owned();
+          try {
+            await saveCursor(options.directory, cursorAwaiting(cursor, envelope), canWrite);
+          } catch (error) {
+            if (!await canWrite()) return { kind: "unavailable" } as const;
+            throw error;
+          }
+        }
+        if (!await sessionOwned()) return { kind: "unavailable" } as const;
+        const choice = await readSyncConsent(options.directory);
+        if (choice !== true) return { kind: choice === false ? "off" : "unreadable" } as const;
+        if (!await owned()) return { kind: "unavailable" } as const;
+        return { kind: "sent", reply: options.transport(request).catch(() => null) } as const;
+      });
+      if (started.kind !== "sent") {
+        // Reacquire after a lost lock. Another writer may already have moved on.
+        await withStateLock(options.directory, async (owned) => {
+          const saved = await loadCursor(options.directory, options.deviceId);
+          if (saved.pendingEventId === envelope.event_id) {
+            await saveCursor(options.directory, cursorSettled(saved, saved.sequence), owned);
+          }
+        });
+        return started;
       }
+      reply = await started.reply;
+      if (reply) break;
     }
+    if (!reply) return { kind: "unavailable" };
+    resumed = null;
     if (reply.status === 401) return { kind: "revoked" };
+    if (!await sessionOwned()) return { kind: "unavailable" };
     const outcome = classifySyncReply(
       reply.status,
       parseHubJson(reply.body) ?? {},
@@ -642,23 +844,23 @@ async function runSyncLocked(options: RunSyncOptions): Promise<SyncResult> {
       cursor.sequence
     );
     if (outcome.kind === "sequence_mismatch") {
-      await saveCursor(options.directory, cursorSettled(cursor, cursor.sequence));
+      await saveCursor(options.directory, cursorSettled(cursor, cursor.sequence), sessionOwned);
       return { kind: "sequence_mismatch" };
     }
     if (outcome.kind === "accepted") {
       cursor = cursorSettled(cursor, outcome.sequence);
-      await saveCursor(options.directory, cursor);
+      await saveCursor(options.directory, cursor, sessionOwned);
       return { kind: "accepted", rows: usageSamples.length + apiSpendSamples.length, tier: outcome.tier };
     }
     if (outcome.kind === "reconcile") {
       cursor = cursorSettled(cursor, outcome.sequence);
-      await saveCursor(options.directory, cursor);
+      await saveCursor(options.directory, cursor, sessionOwned);
       if (round === 0) continue;
       return { kind: "rejected" };
     }
     if (outcome.kind === "rejected") {
       cursor = cursorSettled(cursor, cursor.sequence);
-      await saveCursor(options.directory, cursor);
+      await saveCursor(options.directory, cursor, sessionOwned);
       return { kind: "rejected" };
     }
     /* Unavailable: the cursor stays exactly as awaiting left it, so the next
@@ -669,8 +871,8 @@ async function runSyncLocked(options: RunSyncOptions): Promise<SyncResult> {
 }
 
 export async function runSync(options: RunSyncOptions): Promise<SyncResult> {
-  if (options.sessionLockHeld === true) return await runSyncLocked(options);
-  return await withSessionLock(options.directory, async () => await runSyncLocked(options));
+  if (options.sessionOwned) return runSyncLocked(options, options.sessionOwned);
+  return withSessionLock(options.directory, owned => runSyncLocked(options, owned));
 }
 
 /** The state directory's default, exported so a caller need not repeat it. */

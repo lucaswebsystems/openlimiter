@@ -18,7 +18,6 @@ import {
   mergeSnapshots,
   projectSnapshots,
   normalizeMeters,
-  normalizeMetersReport,
   providerMeterLabel as sharedProviderMeterLabel,
   providerMeterPresentation,
   providerMeterRank as sharedProviderMeterRank,
@@ -43,6 +42,7 @@ import {
   type SnapshotSourceKind,
   type SnapshotState,
 } from "./generated/core";
+import { normalizeReadings } from "./readings";
 import {
   antigravityFixture,
   claudeFixture,
@@ -211,9 +211,8 @@ export function parseQuotaText(text: string, now: string): ParseResult {
     return { ok: false, reason: "not_json", failures: [] };
   }
   if (Array.isArray(document)) {
-    const report = normalizeMetersReport(document as RawMeter[]);
-    const failures = rejectionsAsFailures(report.rejected);
-    const snapshots = report.snapshots.filter(isSnapshotDisplayEligible);
+    const { snapshots, rejected } = normalizeReadings(document);
+    const failures = rejectionsAsFailures(rejected);
     return snapshots.length === 0
       ? { ok: false, reason: "no_meters", failures }
       : {
@@ -231,9 +230,8 @@ export function parseQuotaText(text: string, now: string): ParseResult {
     meters.push(...parsed);
     recognised.push(parser.label);
   }
-  const report = normalizeMetersReport(meters);
-  const failures = rejectionsAsFailures(report.rejected);
-  const snapshots = report.snapshots.filter(isSnapshotDisplayEligible);
+  const { snapshots, rejected } = normalizeReadings(meters);
+  const failures = rejectionsAsFailures(rejected);
   return snapshots.length === 0
     ? { ok: false, reason: "no_meters", failures }
     : { ok: true, snapshots, recognised, failures };

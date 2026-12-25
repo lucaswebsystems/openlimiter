@@ -3,6 +3,7 @@ export const FIRST_RUN_STORAGE_KEY = "openlimiter-first-run-complete-v1";
    the first bar, and "dismissed" or "done" settles it for good. */
 export const ACCOUNT_OFFER_STORAGE_KEY = "openlimiter-account-offer-v1";
 
+import { FAILURE_SENTENCES } from "./backend.js";
 import {
   configureProvider,
   readRemovedProviders,
@@ -401,6 +402,7 @@ export const CODEX_DEVICE_LINK_FALLBACK =
 export function codexSentence(kind) {
   if (kind === "complete") return "Codex is connected.";
   if (kind === "untrusted_url") return CODEX_DEVICE_LINK_FALLBACK;
+  if (kind === "too_old" || kind === "version_unreadable") return FAILURE_SENTENCES[kind];
   if (kind === "cancelled") return "Sign in cancelled, and nothing changed.";
   if (kind === "timed_out") return "The sign in ran out of time, and nothing changed.";
   return "The sign in did not complete, and nothing changed.";
@@ -433,7 +435,7 @@ export async function runCodexSignIn(deps) {
 
   const started = await deps.start();
   if (started?.ok !== true) {
-    const kind = started?.kind === "untrusted_url" ? "untrusted_url" : "failed";
+    const kind = ["untrusted_url", "too_old", "version_unreadable"].includes(started?.kind) ? started.kind : "failed";
     return { kind: "failed", sentence: codexSentence(kind) };
   }
 
@@ -583,7 +585,7 @@ export function firstRunCopyStrings() {
   ]) {
     strings.push(claudeLine(signals));
   }
-  for (const kind of ["complete", "cancelled", "timed_out", "failed", "unknown"]) {
+  for (const kind of ["complete", "cancelled", "timed_out", "failed", "too_old", "version_unreadable", "unknown"]) {
     strings.push(codexSentence(kind));
   }
   for (const platform of ["Win32", "MacIntel", "Linux x86_64"]) {
@@ -740,7 +742,10 @@ async function startCodexSignIn(provider, options, disclosure, said, button, flo
   said.textContent = "";
 
   const steps = element("div", "first-run-device");
-  const url = element("p", "first-run-command", "");
+  const url = element("a", "first-run-command", "");
+  url.setAttribute("target", "_blank");
+  url.setAttribute("draggable", "false");
+  url.setAttribute("rel", "noopener noreferrer");
   url.classList.add("mono");
   const code = element("p", "first-run-code", "");
   code.classList.add("mono");
@@ -763,6 +768,7 @@ async function startCodexSignIn(provider, options, disclosure, said, button, flo
     now: options.now,
     onStarted: (started) => {
       url.textContent = started.verificationUrl;
+      url.setAttribute("href", started.verificationUrl);
       code.textContent = started.userCode;
       said.textContent = "Open this page and enter the code.";
       const paint = () => { countdown.textContent = codexCountdown(started.endsAt - options.now()); };

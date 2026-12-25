@@ -1,4 +1,5 @@
 import path from "node:path";
+import { readFile, writeFile } from "node:fs/promises";
 import type { NextConfig } from "next";
 import createNextIntlPlugin from "next-intl/plugin";
 
@@ -36,6 +37,22 @@ const nextConfig: NextConfig = {
    * default and nothing changes for them.
    */
   distDir: process.env.OL_DIST_DIR ?? ".next",
+
+  // The two lazy views never appear in the prerendered shell. Publish only
+  // their static dependencies, without the rest of the server manifest.
+  compiler: {
+    async runAfterProductionCompile({ distDir, projectDir }) {
+      const manifest = JSON.parse(await readFile(path.join(distDir, "react-loadable-manifest.json"), "utf8"));
+      const assets = new Set<string>();
+      for (const view of ["dashboard", "device-view"]) {
+        const key = Object.keys(manifest).find(name => name.replaceAll("\\", "/") === `app/app/surface.tsx -> ./${view}`);
+        const files = key && manifest[key].files;
+        if (!Array.isArray(files) || !files.length) throw new Error("Missing app dependencies for " + view);
+        for (const file of files) assets.add("/_next/" + file);
+      }
+      await writeFile(path.join(projectDir, "public/app-assets.json"), JSON.stringify([...assets]));
+    },
+  },
 
   /**
    * Lets app/global-not-found.tsx own the 404 for a request that matched no
@@ -110,6 +127,8 @@ const nextConfig: NextConfig = {
    */
   async redirects() {
     return [
+      { source: "/device", destination: "/app/cli", permanent: false },
+      { source: "/:locale(en|pt-BR|es|de|ja)/device", destination: "/app/cli", permanent: false },
       /* Stripe returns a finished checkout to /app/billing, which is the
          address the hosted functions were built with and is not a page here.
          The portal is where every billing state is drawn, so the return lands

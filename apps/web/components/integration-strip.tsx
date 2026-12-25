@@ -12,6 +12,7 @@ import {
   type ToolMarkProps,
 } from "./tool-marks";
 import { Chip, SectionHeading, VIEWPORT_BLEED } from "./ui";
+import { StripCopy } from "./strip-copy";
 import { reveal } from "@/lib/motion";
 
 /**
@@ -360,15 +361,7 @@ function Row({
         {cards.map((card) => (
           <Card key={card.name} card={card} />
         ))}
-        {/* The seamless second copy. It is duplicate content, so it is hidden
-            from assistive technology, and under reduced motion, where the track
-            wraps instead of sliding, it is removed from the layout entirely by
-            the rule in globals.css rather than doubling the block. */}
-        <div className="strip-clone contents" aria-hidden="true">
-          {cards.map((card) => (
-            <Card key={`${card.name}-clone`} card={card} />
-          ))}
-        </div>
+        <StripCopy />
       </div>
     </div>
   );

@@ -3,7 +3,7 @@ import type { ReactNode } from "react";
 import { AboutCard } from "@/components/about-card";
 import { BrandLockup } from "@/components/brand";
 import { DeviceFrame } from "@/components/device-frame";
-import { Faq, faqItems } from "@/components/faq";
+import { Faq } from "@/components/faq";
 import { Hero } from "@/components/hero";
 import { IntegrationStrip } from "@/components/integration-strip";
 import { JsonLd } from "@/components/json-ld";
@@ -13,7 +13,6 @@ import { SiteLink } from "@/components/site-link";
 import { SHELL } from "@/components/ui";
 import { WorksWith } from "@/components/works-with";
 import {
-  faqPageSchema,
   organizationSchema,
   softwareApplicationSchema,
   websiteSchema,
@@ -37,11 +36,7 @@ import { type LocaleParams, pageLocale } from "@/i18n/params";
  * FULL_BLEED to cancel the shell's padding rather than inventing a width of its
  * own. There is no other exception anywhere on the page.
  *
- * Four structured data blocks open the page: who publishes it, what site it is,
- * what the software is, and the questions further down. They are built in
- * lib/jsonld.ts from the same constants the rest of the site reads, and the
- * questions are the very array the FAQ section renders, so nothing here can
- * describe a page that is not the one below it.
+ * The FAQ carries its own structured data on the visible questions below.
  */
 
 /**
@@ -110,17 +105,11 @@ function SectionBand({ children }: { children: ReactNode }) {
 export default async function Home({ params }: LocaleParams) {
   const locale = await pageLocale(params);
 
-  /* The questions, read once and handed to the structured data. The FAQ section
-     below reads the same namespace, so the answer a crawler parses and the
-     answer a reader opens are the same string. See components/faq.tsx. */
-  const faq = await getTranslations("faq");
-
   return (
     <main id="main">
       <JsonLd data={organizationSchema()} />
       <JsonLd data={await websiteSchema(locale)} />
       <JsonLd data={await softwareApplicationSchema(locale)} />
-      <JsonLd data={faqPageSchema(faqItems(faq), locale)} />
       <Hero />
       <DeviceFrame />
       <BridgeBand />
@@ -139,7 +128,7 @@ export default async function Home({ params }: LocaleParams) {
             <DocsLine />
           </SectionBand>
           <SectionBand>
-            <Faq />
+            <Faq locale={locale} />
           </SectionBand>
           {/* Price last, after every question a reader could have had. It keeps
               its own anchor, which the header button and the pricing links in

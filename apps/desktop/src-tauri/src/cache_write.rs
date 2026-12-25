@@ -5,8 +5,10 @@ use std::sync::Mutex;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::Serialize;
+use serde_json::{json, Value};
 
 use crate::fsx;
+use crate::native_snapshot::{opaque_entry, valid_suppression, MAX_CACHE_ENTRIES, PROVIDER_CODES};
 
 /// The lock holding handshake over the CLI owned snapshot cache.
 ///
@@ -15,23 +17,9 @@ use crate::fsx;
 /// commit to replace the file atomically. The handshake methods remain
 /// directly testable, but are no longer registered as webview commands.
 ///
-/// Possession is continuous, not checked. `begin` keeps the lock file's
-/// handle OPEN from acquisition through commit, exactly as the core's own
-/// holder does: `acquireLock` returns an open handle
-/// (`packages/core/src/cache.ts:262-279`) that `withCacheLock` holds across
-/// the whole mutation and closes only in its finally
-/// (`packages/core/src/cache.ts:305-319`). On Windows the handle is opened
-/// with share mode none, so while it lives no other process can read, write,
-/// rename or delete the lock file: reclaim by a CLI watchdog is physically
-/// impossible mid handshake, and the process dying closes the handle so the
-/// stale window reclaims naturally. On Unix, where an open handle cannot
-/// stop an unlink, commit re proves possession THROUGH the held handle by
-/// comparing its device and inode with what the lock path names at that
-/// moment; a reclaimed or replaced lock fails the comparison and the commit
-/// lands as a typed rejection. The instant between that proof and the rename
-/// is the residual the core protocol itself carries in `releaseLock`
-/// (`packages/core/src/cache.ts:281-288`); the Windows share mode closes
-/// even that.
+/// The shared directory lock can expire even during a flush. Check its
+/// owner stamp immediately before each replacement so the caller can retry
+/// the merge from the new owner's files.
 ///
 /// The generation stamp closes the ABA race on the session level: a merge
 /// superseded by a newer `begin`, or a commit presenting the wrong stamp,
@@ -41,7 +29,18 @@ use crate::fsx;
 /// mirrors. If the core protocol changes, this module changes with it.
 /// Mirrors `CACHE_FILE_NAME`, `packages/core/src/cache.ts:19`.
 pub const CACHE_FILE_NAME: &str = "openlimiter-cache.json";
+pub const PROVIDER_CACHE_FILE_NAME: &str = "openlimiter-providers.json";
 pub const AUTHORITATIVE_CACHE_FILE_NAME: &str = "openlimiter-authoritative.json";
+
+// Frozen at 2.1.14. Only these codes can survive a merge by that release.
+pub(crate) const LEGACY_PROVIDER_CODES: &[&str] = &[
+    "CLAUDE", "OPENROUTER", "CODEX", "ANTIGRAVITY", "GEMINI_CLI",
+    "OPENCODE", "GROK", "KIMI", "CURSOR", "MANUAL",
+];
+
+pub(crate) fn legacy(provider: &str) -> bool {
+    LEGACY_PROVIDER_CODES.contains(&provider)
+}
 
 /// Mirrors `CACHE_LOCK_NAME`, `packages/core/src/cache.ts:20`.
 pub const CACHE_LOCK_NAME: &str = "openlimiter.lock";
@@ -111,14 +110,140 @@ impl fmt::Display for CacheWriteError {
 }
 
 impl From<fsx::FsFailure> for CacheWriteError {
-    fn from(_: fsx::FsFailure) -> Self {
-        CacheWriteError::Io
+    fn from(error: fsx::FsFailure) -> Self {
+        match error {
+            fsx::FsFailure::LostLock => CacheWriteError::StaleGeneration,
+            _ => CacheWriteError::Io,
+        }
     }
 }
 
 struct PendingWrite {
     generation: u64,
     token: String,
+    files: CacheFiles,
+}
+
+#[derive(Default)]
+struct CacheFile {
+    original: Option<Value>,
+    error: Option<CacheWriteError>,
+}
+
+impl CacheFile {
+    fn read(&mut self, path: &Path, extra: bool) -> Option<String> {
+        let text = match fsx::bounded_read_result(path, MAX_JSON_FILE_BYTES) {
+            Ok(text) => text,
+            Err(fsx::ReadFailure::Missing) => return None,
+            Err(_) => {
+                self.error = Some(CacheWriteError::Io);
+                return None;
+            }
+        };
+        self.error = Some(CacheWriteError::NotJson);
+        let document: Value = serde_json::from_str(&text).ok()?;
+        let rows = document["snapshots"].as_array()?;
+        let hidden = match &document["suppressions"] {
+            Value::Null => &[][..],
+            Value::Array(entries) => entries.as_slice(),
+            _ => return None,
+        };
+        if document.get("version").is_some_and(|v| !matches!(v.as_u64(), Some(1 | 2 | 3)))
+            || rows.len().max(hidden.len()) > MAX_CACHE_ENTRIES
+            || !hidden.iter().all(valid_suppression)
+            || extra && rows.iter().chain(hidden).any(|entry| entry["provider"].as_str().is_some_and(legacy))
+        {
+            return None;
+        }
+        self.error = None;
+        self.original = Some(document);
+        Some(text)
+    }
+
+    fn replace(&self, path: &Path, document: &Value, extra: bool, owned: &dyn Fn() -> bool) -> Result<(), CacheWriteError> {
+        let count = |key: &str| document[key].as_array().map_or(0, Vec::len);
+        let size = count("snapshots").max(count("suppressions"));
+        if size > MAX_CACHE_ENTRIES {
+            return Err(CacheWriteError::TooLarge);
+        }
+        if self.original.as_ref() == Some(document) {
+            return Ok(());
+        }
+        // Readings come back on the next read, so a torn document is replaced.
+        // One that could not be opened at all never is.
+        match self.error {
+            Some(CacheWriteError::Io) if size == 0 => return Ok(()),
+            Some(error) if error != CacheWriteError::NotJson => return Err(error),
+            _ => {}
+        }
+        if extra && size == 0 {
+            if self.original.is_some() || self.error == Some(CacheWriteError::NotJson) {
+                fsx::reject_symlink(path)?;
+                if !owned() {
+                    return Err(CacheWriteError::StaleGeneration);
+                }
+                fs::remove_file(path).map_err(|_| CacheWriteError::Io)?;
+            }
+            return Ok(());
+        }
+        let text = document.to_string();
+        if text.len() as u64 > MAX_JSON_FILE_BYTES {
+            return Err(CacheWriteError::TooLarge);
+        }
+        fsx::atomic_write_guarded(path, &text, owned)?;
+        Ok(())
+    }
+}
+
+/// Unknown entries stay with the write session, outside the native fold and every surface.
+#[derive(Default)]
+struct CacheFiles {
+    main: CacheFile,
+    extra: CacheFile,
+    rows: Vec<Value>,
+    hidden: Vec<Value>,
+}
+
+impl CacheFiles {
+    fn read(&mut self, directory: &Path) -> Option<String> {
+        let main = self.main.read(&directory.join(CACHE_FILE_NAME), false);
+        self.extra.read(&directory.join(PROVIDER_CACHE_FILE_NAME), true);
+        let mut view = self.main.original.as_ref().or(self.extra.original.as_ref())?.clone();
+        for (key, opaque) in [("snapshots", &mut self.rows), ("suppressions", &mut self.hidden)] {
+            let mut visible = Vec::new();
+            let main = self.main.original.as_ref().and_then(|doc| doc[key].as_array());
+            let moved = self.extra.original.as_ref().and_then(|doc| doc[key].as_array());
+            for (rows, copies) in [(main, moved), (moved, None)] {
+                let Some(entries) = rows else { continue };
+                for entry in entries {
+                    // A stop between renames can leave a migrated entry in both files.
+                    if !entry["provider"].as_str().is_some_and(legacy)
+                        && copies.is_some_and(|other| other.contains(entry))
+                    {
+                        continue;
+                    }
+                    if entry["provider"].as_str().is_some_and(|code| PROVIDER_CODES.contains(&code)) {
+                        visible.push(entry.clone());
+                    } else if opaque_entry(entry, key == "suppressions") {
+                        opaque.push(entry.clone());
+                    }
+                }
+            }
+            if key == "snapshots" || !visible.is_empty() {
+                view[key] = Value::Array(visible);
+            } else {
+                view.as_object_mut()?.remove(key);
+            }
+        }
+        if Some(&view) == self.main.original.as_ref() {
+            return main;
+        }
+        Some(view.to_string())
+    }
+}
+
+pub(crate) fn read_shared_cache(directory: &Path) -> Option<String> {
+    CacheFiles::default().read(directory)
 }
 
 /// One account's weekly set a successful poll read in full: the provider,
@@ -126,7 +251,8 @@ struct PendingWrite {
 pub(crate) type WeeklySet<'a> = (&'a str, Option<&'a str>, u64);
 
 enum AuthoritativeMutation<'a> {
-    Rows(&'a [crate::native_snapshot::Snapshot], bool),
+    Rows(&'a [crate::native_snapshot::Snapshot]),
+    Replacement(&'a Value),
     WeeklySet(&'a [crate::native_snapshot::Snapshot], WeeklySet<'a>),
 }
 
@@ -176,24 +302,8 @@ fn reclaim_stale_lock(lock_path: &Path) -> bool {
     if now.saturating_sub(started_at) < LOCK_STALE_MILLISECONDS {
         return false;
     }
-    let displaced = lock_path.with_extension(format!("reclaim.{}", uuid::Uuid::new_v4()));
-    if fs::rename(lock_path, &displaced).is_err() {
-        return false;
-    }
-    let still_observed = if owner.is_none() {
-        !displaced.join("owner.json").exists()
-    } else {
-        fs::read_to_string(displaced.join("owner.json"))
-            .ok()
-            .and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok())
-            .and_then(|value| value.get("token").and_then(serde_json::Value::as_str).map(str::to_owned))
-            .zip(owner.as_ref().and_then(|value| value.get("token").and_then(serde_json::Value::as_str).map(str::to_owned)))
-            .is_some_and(|(observed, expected)| observed == expected)
-    };
-    if still_observed {
-        let _ = fs::remove_dir_all(displaced);
-    }
-    true
+    let token = owner.as_ref().and_then(|value| value.get("token")?.as_str());
+    crate::cli_config::reclaim(lock_path, token)
 }
 
 /// Open the lock file exclusively, keeping every other process out where the
@@ -234,6 +344,7 @@ fn acquire_lock(lock_path: &Path, generation: u64) -> Result<PendingWrite, Cache
                 return Ok(PendingWrite {
                     generation,
                     token,
+                    files: CacheFiles::default(),
                 });
             }
             Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
@@ -282,9 +393,7 @@ fn still_possessed(session: &PendingWrite, lock_path: &Path) -> bool {
 /// comparison then keeps a lock that changed hands in that closing instant
 /// strictly alone.
 fn release_session(lock_path: &Path, session: PendingWrite) {
-    if still_possessed(&session, lock_path) {
-        let _ = fs::remove_dir_all(lock_path);
-    }
+    crate::cli_config::release(lock_path, &session.token);
 }
 
 impl CacheWriter {
@@ -297,12 +406,16 @@ impl CacheWriter {
         directory: &Path,
         incoming: &[crate::native_snapshot::Snapshot],
         set: Option<WeeklySet<'_>>,
+        owned: &dyn Fn() -> bool,
     ) -> Result<(), CacheWriteError> {
+        if incoming.is_empty() && set.is_none() {
+            return Ok(());
+        }
         let file = directory.join(AUTHORITATIVE_CACHE_FILE_NAME);
-        fsx::reject_symlink(&file)?;
-        let mut document = fsx::bounded_read(&file)
-            .and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok())
-            .unwrap_or_else(|| serde_json::json!({"version": 3, "snapshots": []}));
+        let mut before = CacheFile::default();
+        before.read(&file, false);
+        let mut document = before.original.clone()
+            .unwrap_or_else(|| json!({"version": 3, "snapshots": []}));
         let rows = document
             .get_mut("snapshots")
             .and_then(serde_json::Value::as_array_mut)
@@ -347,11 +460,28 @@ impl CacheWriter {
             }
         }
         document["version"] = serde_json::json!(3);
-        fsx::atomic_write(&file, &document.to_string())?;
-        Ok(())
+        before.replace(&file, &document, false, owned)
+    }
+
+    pub(crate) fn retry_stale<T>(mut merge: impl FnMut() -> Result<T, CacheWriteError>) -> Result<T, CacheWriteError> {
+        match merge() {
+            Err(CacheWriteError::StaleGeneration) => merge(),
+            result => result,
+        }
     }
 
     pub(crate) fn record_availability(
+        &self,
+        provider: &str,
+        account: Option<&str>,
+        availability: &str,
+        retry_at: Option<u64>,
+        now: u64,
+    ) -> Result<(), CacheWriteError> {
+        Self::retry_stale(|| self.record_availability_once(provider, account, availability, retry_at, now))
+    }
+
+    fn record_availability_once(
         &self,
         provider: &str,
         account: Option<&str>,
@@ -453,6 +583,13 @@ impl CacheWriter {
     /// ours and its generation goes stale, because the webview asking to
     /// begin again is the webview abandoning the merge it never committed.
     pub fn begin(&self) -> Result<CacheWriteBegin, CacheWriteError> {
+        self.begin_retaining(|_| true).map(|(begun, _)| begun)
+    }
+
+    pub(crate) fn begin_retaining(
+        &self,
+        keep: impl Fn(&Value) -> bool,
+    ) -> Result<(CacheWriteBegin, usize), CacheWriteError> {
         let directory = self.directory()?;
         let mut inner = self.inner.lock().map_err(|_| CacheWriteError::Io)?;
         let lock_path = directory.join(CACHE_LOCK_NAME);
@@ -462,11 +599,14 @@ impl CacheWriter {
         fsx::ensure_private_dir(directory)?;
         fsx::reject_symlink(&lock_path)?;
         let generation = inner.next_generation;
-        let session = acquire_lock(&lock_path, generation)?;
-        let text = fsx::bounded_read(&directory.join(CACHE_FILE_NAME));
+        let mut session = acquire_lock(&lock_path, generation)?;
+        let text = session.files.read(directory);
+        let count = session.files.rows.len();
+        session.files.rows.retain(keep);
+        let removed = count - session.files.rows.len();
         inner.next_generation += 1;
         inner.pending = Some(session);
-        Ok(CacheWriteBegin { text, generation })
+        Ok((CacheWriteBegin { text, generation }, removed))
     }
 
     /// Verify the generation, prove possession through the held handle,
@@ -489,7 +629,7 @@ impl CacheWriter {
         self.commit_parts(
             text,
             generation,
-            Some(AuthoritativeMutation::Rows(authoritative, false)),
+            Some(AuthoritativeMutation::Rows(authoritative)),
             || {},
         )
     }
@@ -513,13 +653,13 @@ impl CacheWriter {
     pub(crate) fn commit_with_authoritative_replacement(
         &self,
         text: &str,
-        authoritative: &[crate::native_snapshot::Snapshot],
+        authoritative: &Value,
         generation: u64,
     ) -> Result<(), CacheWriteError> {
         self.commit_parts(
             text,
             generation,
-            Some(AuthoritativeMutation::Rows(authoritative, true)),
+            Some(AuthoritativeMutation::Replacement(authoritative)),
             || {},
         )
     }
@@ -579,7 +719,6 @@ impl CacheWriter {
         before the first thing that can fail. */
         let session = inner.pending.take().expect("the session was just verified");
         let lock_path = directory.join(CACHE_LOCK_NAME);
-        gap();
         if !still_possessed(&session, &lock_path) {
             /* The watchdog reclaimed this lock while the webview merged and
             another writer may already have written. The merge is stale and
@@ -587,21 +726,25 @@ impl CacheWriter {
             is not ours to remove. */
             return Err(CacheWriteError::StaleGeneration);
         }
-        let outcome = Self::replace_cache(directory, text).and_then(|()| {
+        let gap = std::cell::Cell::new(Some(gap));
+        let owned = || {
+            if let Some(interrupt) = gap.take() {
+                interrupt();
+            }
+            still_possessed(&session, &lock_path)
+        };
+        let outcome = Self::replace_cache(directory, text, &session.files, &owned).and_then(|()| {
             if let Some(mutation) = authoritative {
                 match mutation {
-                    AuthoritativeMutation::Rows(rows, replace) => {
-                        if replace {
-                            let file = directory.join(AUTHORITATIVE_CACHE_FILE_NAME);
-                            fsx::reject_symlink(&file)?;
-                            let document = serde_json::json!({ "version": 3, "snapshots": rows });
-                            fsx::atomic_write(&file, &document.to_string())?;
-                        } else {
-                            Self::replace_authoritative_rows(directory, rows, None)?;
-                        }
+                    AuthoritativeMutation::Rows(rows) => {
+                        Self::replace_authoritative_rows(directory, rows, None, &owned)?;
+                    }
+                    AuthoritativeMutation::Replacement(document) => {
+                        let file = directory.join(AUTHORITATIVE_CACHE_FILE_NAME);
+                        fsx::atomic_write_guarded(&file, &document.to_string(), &owned)?;
                     }
                     AuthoritativeMutation::WeeklySet(rows, set) => {
-                        Self::replace_authoritative_rows(directory, rows, Some(set))?;
+                        Self::replace_authoritative_rows(directory, rows, Some(set), &owned)?;
                     }
                 }
             }
@@ -611,14 +754,51 @@ impl CacheWriter {
         outcome
     }
 
-    fn replace_cache(directory: &Path, text: &str) -> Result<(), CacheWriteError> {
+    fn replace_cache(directory: &Path, text: &str, files: &CacheFiles, owned: &dyn Fn() -> bool) -> Result<(), CacheWriteError> {
         if text.len() as u64 > MAX_JSON_FILE_BYTES {
             return Err(CacheWriteError::TooLarge);
         }
         let mut document: serde_json::Value =
             serde_json::from_str(text).map_err(|_| CacheWriteError::NotJson)?;
-        if let Some(rows) = document.get_mut("snapshots").and_then(|v| v.as_array_mut()) {
+        if let Some(hidden) = document.get("suppressions").filter(|v| !v.is_null()) {
+            if !hidden.as_array().is_some_and(|entries| entries.iter().all(valid_suppression)) {
+                return Err(CacheWriteError::NotJson);
+            }
+        }
+        let mut extra = json!({ "version": 3, "snapshots": [] });
+        for (key, opaque) in [("snapshots", &files.rows), ("suppressions", &files.hidden)] {
+            let mut entries = Vec::new();
+            if let Some(values) = document.get_mut(key).and_then(Value::as_array_mut) {
+                values.retain(|entry| {
+                    let code = entry["provider"].as_str().unwrap_or("");
+                    if legacy(code) {
+                        return true;
+                    }
+                    if PROVIDER_CODES.contains(&code) || opaque_entry(entry, key == "suppressions") {
+                        entries.push(entry.clone());
+                    }
+                    false
+                });
+                if key == "suppressions" && values.is_empty() {
+                    document.as_object_mut().unwrap().remove(key);
+                }
+            }
+            entries.extend_from_slice(opaque);
+            if !entries.is_empty() {
+                extra[key] = Value::Array(entries);
+            }
+        }
+        for (part, before) in [(&mut document, &files.main), (&mut extra, &files.extra)] {
+            if before.original.as_ref() == Some(part) {
+                continue;
+            }
+            let Some(rows) = part.get_mut("snapshots").and_then(Value::as_array_mut) else {
+                continue;
+            };
             for row in rows {
+                if !row["provider"].as_str().is_some_and(|code| PROVIDER_CODES.contains(&code)) {
+                    continue;
+                }
                 let source = row.get("source").and_then(|v| v.as_str()).unwrap_or("");
                 if !matches!(
                     source,
@@ -642,10 +822,9 @@ impl CacheWriter {
                 }
             }
         }
-        let file = directory.join(CACHE_FILE_NAME);
-        fsx::reject_symlink(&file)?;
-        fsx::atomic_write(&file, &document.to_string())?;
-        Ok(())
+        // Secure any misplaced rows before replacing the legacy document.
+        files.extra.replace(&directory.join(PROVIDER_CACHE_FILE_NAME), &extra, true, owned)?;
+        files.main.replace(&directory.join(CACHE_FILE_NAME), &document, false, owned)
     }
 }
 
@@ -675,6 +854,81 @@ mod tests {
 
     fn lock_path(dir: &TempDir) -> PathBuf {
         dir.path().join(CACHE_LOCK_NAME)
+    }
+
+    #[test]
+    fn a_reclaim_during_flush_preserves_the_successors_merge() {
+        let dir = TempDir::new();
+        let writer = writer(&dir);
+        let session = writer.begin().unwrap();
+        let result = writer.commit_with_gap(r#"{"version":3,"snapshots":[]}"#, session.generation, || {
+            if fs::read_dir(dir.path()).unwrap().flatten().any(|entry| entry.path().extension().is_some_and(|ext| ext == "tmp")) {
+                fs::remove_dir_all(lock_path(&dir)).unwrap();
+                fs::write(cache_path(&dir), r#"{"foreign":true}"#).unwrap();
+            }
+        });
+        assert_eq!(result, Err(CacheWriteError::StaleGeneration));
+        assert_eq!(fs::read_to_string(cache_path(&dir)).unwrap(), r#"{"foreign":true}"#);
+    }
+
+    #[test]
+    fn a_torn_empty_main_document_is_repaired() {
+        let dir = TempDir::new();
+        let writer = writer(&dir);
+        fs::write(cache_path(&dir), "{").unwrap();
+        let session = writer.begin().unwrap();
+        let empty = json!({"version":3, "snapshots":[]});
+        writer.commit(&empty.to_string(), session.generation).unwrap();
+        assert_eq!(fs::read_to_string(cache_path(&dir)).unwrap(), empty.to_string());
+    }
+
+    #[test]
+    fn a_torn_document_is_replaced_by_the_next_reading() {
+        let dir = TempDir::new();
+        let writer = writer(&dir);
+        let fixture: Value = serde_json::from_str(include_str!(
+            "../../../../packages/core/fixtures/cache-providers.json"
+        )).unwrap();
+        let mut row = fixture["row"].clone();
+        row["provider"] = json!("CODEX");
+        let poll = [serde_json::from_value(row.clone()).unwrap()];
+        for torn in ["", "{", r#"{"version":9,"snapshots":[]}"#] {
+            for name in [CACHE_FILE_NAME, AUTHORITATIVE_CACHE_FILE_NAME, PROVIDER_CACHE_FILE_NAME] {
+                fs::write(dir.path().join(name), torn).unwrap();
+            }
+            let session = writer.begin().unwrap();
+            assert!(session.text.is_none());
+            let doc = json!({ "version": 3, "snapshots": [row, fixture["row"]] });
+            writer.commit_with_authoritative(&doc.to_string(), &poll, session.generation).unwrap();
+            for (name, code) in [(CACHE_FILE_NAME, "CODEX"), (AUTHORITATIVE_CACHE_FILE_NAME, "CODEX"), (PROVIDER_CACHE_FILE_NAME, "HERMES")] {
+                assert!(fs::read_to_string(dir.path().join(name)).unwrap().contains(code), "{name} stayed torn");
+            }
+        }
+    }
+
+    #[test]
+    fn unchanged_provider_and_poll_documents_keep_their_edit_times() {
+        let dir = TempDir::new();
+        let writer = writer(&dir);
+        let fixture: Value = serde_json::from_str(include_str!(
+            "../../../../packages/core/fixtures/cache-providers.json"
+        )).unwrap();
+        let mut row = fixture["row"].clone();
+        row["provider"] = json!("CODEX");
+        let doc = json!({ "version": 3, "snapshots": [row, fixture["opaque"]] });
+        let poll = [serde_json::from_value(row).unwrap()];
+        let generation = writer.begin().unwrap().generation;
+        writer.commit_with_authoritative(&doc.to_string(), &poll, generation).unwrap();
+        let names = [CACHE_FILE_NAME, PROVIDER_CACHE_FILE_NAME, AUTHORITATIVE_CACHE_FILE_NAME];
+        let old = UNIX_EPOCH + std::time::Duration::from_secs(1000);
+        for name in names {
+            fs::OpenOptions::new().write(true).open(dir.path().join(name)).unwrap().set_modified(old).unwrap();
+        }
+        let session = writer.begin().unwrap();
+        writer.commit_with_authoritative(session.text.as_deref().unwrap(), &poll, session.generation).unwrap();
+        for name in names {
+            assert_eq!(fs::metadata(dir.path().join(name)).unwrap().modified().unwrap(), old, "{name}");
+        }
     }
 
     #[test]

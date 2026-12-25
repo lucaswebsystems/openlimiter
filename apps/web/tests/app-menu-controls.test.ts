@@ -31,6 +31,32 @@ afterEach(() => {
 });
 
 describe("application menu controls", () => {
+  it("leaves view caching to the installer on first control", async () => {
+    vi.stubEnv("NODE_ENV", "production");
+    vi.spyOn(document, "readyState", "get").mockReturnValue("complete");
+    Object.defineProperty(window, "isSecureContext", { configurable: true, value: true });
+    const worker = Object.assign(new EventTarget(), {
+      controller: null, register: async () => ({ update: vi.fn() }),
+    });
+    Object.defineProperty(navigator, "serviceWorker", { configurable: true, value: worker });
+    const fetch = vi.fn().mockResolvedValue(new Response());
+    const resources = vi.fn(() => []);
+    const previous = location.href;
+    try {
+      history.replaceState(null, "", "/app");
+      vi.stubGlobal("fetch", fetch);
+      vi.stubGlobal("performance", Object.assign(Object.create(performance), { getEntriesByType: resources }));
+      mounted = render(createElement(RegisterServiceWorker));
+      worker.dispatchEvent(new Event("controllerchange"));
+      await flush();
+      expect(resources).not.toHaveBeenCalled();
+      expect(fetch).not.toHaveBeenCalled();
+    } finally {
+      vi.unstubAllGlobals();
+      history.replaceState(null, "", previous);
+    }
+  });
+
   it("registers the scoped worker and checks for a deployed update", async () => {
     vi.stubEnv("NODE_ENV", "production");
     vi.spyOn(document, "readyState", "get").mockReturnValue("complete");

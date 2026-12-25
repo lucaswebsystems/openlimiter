@@ -24,6 +24,7 @@ import {
 import { canonicalJson } from "../normalizer.js";
 import type { Snapshot, SnapshotWriter } from "../types.js";
 import { DESKTOP_OWNERSHIP_SECONDS } from "./cadence.js";
+import { ACQUISITION_PROVIDERS } from "./credentials.js";
 
 /**
  * How old the cache may be before a render starts a refresh behind itself.
@@ -176,8 +177,10 @@ export function shouldStartRefresh(
   staleSeconds = CACHE_REFRESH_STALE_SECONDS,
   claudePoll = false
 ): RefreshDecision {
-  const providers = [...new Set(snapshots.map((row) => row.provider))];
-  if (providers.length === 0) return { refresh: true };
+  if (snapshots.length === 0) return { refresh: true };
+  const providers = ACQUISITION_PROVIDERS.filter(provider =>
+    provider !== "ANTIGRAVITY" && snapshots.some(row => row.provider === provider));
+  if (providers.length === 0) return { refresh: false, reason: "fresh" };
   const decisions = providers.map((provider) => {
     const all = snapshots.filter((row) => row.provider === provider);
     const leased = provider === "CLAUDE" && claudePoll;
@@ -249,10 +252,13 @@ export type RefreshLockResult =
 export async function acquireRefreshLock(
   directory = resolveStateDirectory(),
   nowMilliseconds = Date.now(),
-  name = REFRESH_LOCK_NAME
+  name = REFRESH_LOCK_NAME,
+  parent: "state" | "settings" = "state"
 ): Promise<RefreshLockResult> {
   try {
-    await prepareStateDirectory(directory);
+    // Settings can live in the person's home. Refuse links without changing its permissions.
+    if (parent === "state") await prepareStateDirectory(directory);
+    else if (!(await lstat(directory)).isDirectory()) return { ok: false, reason: "unavailable" };
   } catch {
     return { ok: false, reason: "unavailable" };
   }

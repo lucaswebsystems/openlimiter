@@ -21,7 +21,7 @@ import {
 } from "../cache.js";
 import { canonicalJson } from "../normalizer.js";
 import type { ProviderCode } from "../types.js";
-import type { AcquisitionOutcome } from "./transport.js";
+import { ACQUISITION_OUTCOMES, type AcquisitionOutcome } from "./transport.js";
 
 /** The ordinary interval between two reads of one provider. */
 export const ACQUISITION_INTERVAL_SECONDS = 900;
@@ -97,7 +97,7 @@ export function backoffSecondsFor(
      way in fifteen minutes, so that outcome waits a day like a refusal does.
      Retrying it on the ordinary interval would be ninety six pointless requests
      a day against an answer that cannot change until we change. */
-  const base = outcome === "rate_limited" || outcome === "remote_error" || outcome === "transport"
+  const base = outcome === "rate_limited" || outcome === "remote_error" || outcome === "transport" || outcome === "save_failed"
     ? retryPolicy({ attemptCount, retryAfter: null, now: "1970-01-01T00:00:00.000Z", jitterSeconds: 0, layer: "policy" }).localDelaySeconds
     : outcome === "unauthorized" || outcome === "blocked" || outcome === "identity_refused" || outcome === "quota_unavailable"
       ? ACQUISITION_BLOCKED_BACKOFF_SECONDS
@@ -177,19 +177,6 @@ function isIsoInstant(value: unknown): value is string {
   return Number.isFinite(parsed) && new Date(parsed).toISOString() === value;
 }
 
-const outcomeNames = new Set<string>([
-  "ok",
-  "unauthorized",
-  "rate_limited",
-  "blocked",
-  "remote_error",
-  "transport",
-  "too_large",
-  "drift",
-  "identity_refused",
-  "not_running"
-]);
-
 /** Providers a schedule document may name, bounded so a file cannot grow forever. */
 export const MAX_SCHEDULE_ENTRIES = 32;
 
@@ -220,7 +207,7 @@ export async function readAcquisitionSchedule(
     const nextAttemptAt = entry["nextAttemptAt"];
     const outcome = entry["outcome"];
     if (!isIsoInstant(lastAttemptAt) || !isIsoInstant(nextAttemptAt)) continue;
-    if (typeof outcome !== "string" || !outcomeNames.has(outcome)) continue;
+    if (!(ACQUISITION_OUTCOMES as readonly unknown[]).includes(outcome)) continue;
     schedule[key] = {
       ...(typeof entry["refusalRevision"] === "string" && /^[a-f0-9]{64}$/u.test(entry["refusalRevision"]) ? { refusalRevision: entry["refusalRevision"] } : {}),
       ...(typeof entry["attempts"] === "number" && Number.isSafeInteger(entry["attempts"]) ? { attempts: Math.max(0, entry["attempts"]) } : {}),
@@ -266,6 +253,7 @@ export const ACQUISITION_OUTCOME_SENTENCE:
   blocked: "the provider refused this client, so this one is waiting a day",
   remote_error: "the provider could not answer this time",
   transport: "this machine could not reach the provider",
+  save_failed: "could not save the reading on this machine",
   too_large: "the provider's answer was larger than this build accepts",
   drift: "the provider answered in a shape this build does not understand",
   identity_refused: "the provider serves this reading only to its own tools",

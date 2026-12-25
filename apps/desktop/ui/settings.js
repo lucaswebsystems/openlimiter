@@ -26,6 +26,7 @@ import {
   installUpdate,
   notificationSettings,
   openDownloadPage,
+  openLink,
   proStatus,
   proService,
   setAutostart,
@@ -53,6 +54,17 @@ export const ALERTS_EN = Object.freeze({
 });
 
 export const MENU_EN = Object.freeze({ tools: "Tools", preset: "Theme preset", agentAlerts: "Agent alerts" });
+
+export function paintSyncChoice(input, label, keepOff, status) {
+  const unreadable = status.syncUnreadable === true;
+  input.checked = !unreadable && status.syncEnabled === true;
+  label.textContent = status.legacySyncWarning ? "An older terminal may still sync."
+    : unreadable ? "Could not read the sync setting." : "Sync usage percentages";
+  // A person must be able to confirm off without first turning sync on.
+  keepOff.textContent = "Keep sync off";
+  keepOff.hidden = !unreadable && !status.legacySyncWarning;
+}
+
 export const CAPTIONS_EN = Object.freeze({
   title: say("terminalCaptions"),
   short: say("terminalCaptionsShort"),
@@ -73,11 +85,6 @@ export const TRIAL_EN = Object.freeze({
 });
 
 export const TRIAL_URL = "https://openlimiter.com/app?trial=1";
-
-/** Open the fixed web trial flow with the desktop's existing safe link shape. */
-export function openTrialInBrowser(url = TRIAL_URL) {
-  return window.open(url, "_blank", "noopener,noreferrer");
-}
 
 /** Where a platform with no installer in the release manifest gets the release. */
 export const DOWNLOAD_URL = "https://openlimiter.com/download";
@@ -199,7 +206,7 @@ export function desktopTrialMarkup(state, { busy = false, complete = false, erro
 export function createDesktopTrial(
   api = { accountStatus, proService },
   changed = () => {},
-  openBrowser = openTrialInBrowser,
+  openBrowser = openLink,
 ) {
   let account = null;
   let result = null;
@@ -212,8 +219,8 @@ export function createDesktopTrial(
       ? { kind: "started" } : desktopTrialState(account, result),
     busy, complete, error,
   });
-  async function refresh(afterStart = false) {
-    if (busy && !afterStart) return;
+  async function refresh() {
+    if (busy) return;
     const request = ++revision;
     const next = await api.accountStatus();
     const hosted = next.ok && next.value?.signedIn === true
@@ -223,22 +230,26 @@ export function createDesktopTrial(
     if (account?.email !== nextAccount?.email) { complete = false; error = null; }
     account = nextAccount;
     result = hosted;
-    if (account?.signedIn !== true) { complete = false; error = null; }
+    if (account?.signedIn !== true) complete = false;
+    if (desktopTrialState(account, result).kind !== "offer") error = null;
     changed(snapshot());
   }
   async function start() {
     if (busy || complete || snapshot().state.kind !== "offer") return;
+    // A focus refresh already in flight must not remove the retry button.
+    revision += 1;
     busy = true;
     error = null;
     changed(snapshot());
     try {
-      if (openBrowser(TRIAL_URL) === null) error = TRIAL_EN.unavailable;
+      if (!(await openBrowser(TRIAL_URL)).ok) error = TRIAL_EN.unavailable;
     } catch {
       error = TRIAL_EN.unavailable;
     } finally {
       busy = false;
       changed(snapshot());
     }
+    if (error === null) await refresh();
   }
   return { refresh, start, snapshot };
 }

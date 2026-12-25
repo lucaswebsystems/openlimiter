@@ -13,15 +13,16 @@ import {
 } from "@/lib/device-snapshots";
 import {
   initialPairState,
+  newPairProof,
   pairCodeFromFragment,
   pairDeviceMeta,
+  pairHash,
   PAIRING_POLL_MILLISECONDS,
   PAIRING_TTL_SECONDS,
   pairShouldPoll,
   pairStateAfterClaim,
   pairStateAfterPoll,
   pairStateAfterTimeout,
-  pairUserAgentHash,
   type PairState,
 } from "@/lib/pairing";
 import {
@@ -35,7 +36,7 @@ import {
 import type { ProEntitlement } from "@/lib/pro";
 import { createPhoneSessionRuntime } from "@/lib/session-runtime";
 import { serialPoll } from "@/lib/serial-poll";
-import { claimPairingCode, pollPairingClaim } from "@/lib/pro-device";
+import { claimPairingCode, pollPairingClaim, type ClaimDevice } from "@/lib/pro-device";
 import { PROVIDER_CODES, buildProviderAccountRows, parseQuotaText } from "../engine";
 import { visibleQuotaSnapshots } from "../live-usage";
 import { DollarRow, ProviderRows, SkeletonRows, observationAgeMinutes } from "../pieces";
@@ -495,8 +496,6 @@ export function PairFlow({ lockup = null }: { lockup?: ReactNode }) {
   const t = useTranslations("hub");
   const defaultLabel = t("pairPage.defaultLabel");
   const [state, setState] = useState<PairState>(initialFragmentState);
-  const stateRef = useRef(state);
-  stateRef.current = state;
   const [remaining, setRemaining] = useState<number | null>(null);
   /* Non-null means: show the paired screen under this label. Set either by a
      fresh approval or by finding a still valid pairing on a returning visit;
@@ -505,38 +504,45 @@ export function PairFlow({ lockup = null }: { lockup?: ReactNode }) {
   const [pairedLabel, setPairedLabel] = useState<string | null>(null);
   const [pairedBars, setPairedBars] = useState<unknown>(null);
   const [checkingExisting, setCheckingExisting] = useState(() => state.phase !== "claiming");
-  const claimStarted = useRef(false);
-  /* Opened from the home screen icon, where no scan can bring a fragment. */
+  const attempt = useRef<{ proof: string; device: ClaimDevice } | null>(null);
 
-  /*
-   * The claim itself, for a freshly scanned or typed code only.
-   *
-   * The fragment was already read and stripped by the initializer above; this
-   * effect only makes the network call, guarded so React's development mode
-   * double invocation cannot claim the same code twice.
-   */
+  /* A retry waits on the same proof and deadline. Only a new scan or typed
+     code enters claiming again. */
   useEffect(() => {
-    if (state.phase !== "claiming" || state.code === null) return;
-    if (claimStarted.current) return;
-    claimStarted.current = true;
+    if (state.phase !== "waiting") attempt.current = null;
+    if (state.code === null || state.claimId !== null ||
+      (state.phase !== "claiming" && state.phase !== "waiting")) return;
     const code = state.code;
+    const deadline = state.expiresAt ?? Math.floor(Date.now() / 1_000) + PAIRING_TTL_SECONDS;
     let live = true;
-    void (async () => {
-      const meta = browserMeta();
-      const device = pairDeviceMeta(meta);
-      const hash = await pairUserAgentHash(navigator.userAgent);
-      const response = await claimPairingCode(code, {
-        ...device,
-        user_agent_hash: hash,
-      });
-      if (live) {
-        setState((current) => pairStateAfterClaim(current, response.body, response.status));
+    const claim = async () => {
+      if (!attempt.current) {
+        const hash = await pairHash(navigator.userAgent);
+        if (!live) return;
+        attempt.current = {
+          proof: newPairProof(),
+          device: { ...pairDeviceMeta(browserMeta()), user_agent_hash: hash },
+        };
       }
-    })();
+      if (Date.now() >= deadline * 1_000) {
+        setState(pairStateAfterTimeout);
+        return;
+      }
+      const response = await claimPairingCode(code, attempt.current.device, attempt.current.proof);
+      if (!live) return;
+      const next = pairStateAfterClaim(state, response.body, response.status);
+      setState(next.phase === "waiting"
+        ? { ...next, expiresAt: Math.min(next.expiresAt ?? deadline, deadline) }
+        : next);
+    };
+    let timer: number | undefined;
+    if (state.phase === "claiming") void claim();
+    else timer = window.setTimeout(claim, state.pollInterval);
     return () => {
       live = false;
+      window.clearTimeout(timer);
     };
-  }, [state.phase, state.code]);
+  }, [state]);
 
   /*
    * A returning visit, with no code in the fragment at all.
@@ -550,7 +556,7 @@ export function PairFlow({ lockup = null }: { lockup?: ReactNode }) {
    * successful read means there is nothing to offer but a fresh scan.
    */
   useEffect(() => {
-    if (state.phase === "claiming") return;
+    if (state.phase !== "noCode") return;
     let live = true;
     void (async () => {
       const meta = readPhonePairMeta();
@@ -560,7 +566,7 @@ export function PairFlow({ lockup = null }: { lockup?: ReactNode }) {
         setCheckingExisting(false);
         return;
       }
-      if (state.phase === "noCode" && hasHubSession()) {
+      if (hasHubSession()) {
         window.location.replace("/app");
         return;
       }
@@ -579,68 +585,93 @@ export function PairFlow({ lockup = null }: { lockup?: ReactNode }) {
     };
   }, [state.phase, defaultLabel]);
 
-  /*
-    Ask the server whether the desktop has answered, until it has or time is up.
-
-    The interval comes off the state rather than from a constant, so a refused
-    poll actually slows the next one down: `pairStateAfterPoll` answers a 429
-    with a new state carrying twice the gap, this effect sees a state it has not
-    seen before, and the timer is rebuilt at the new rate. A poll that is merely
-    waiting returns the same object, so the steady state rebuilds nothing.
-  */
+  /* A lost confirmation retries the receipt alone. The credentials stay in cookies. */
   useEffect(() => {
-    if (state.phase !== "waiting" || state.claimId === null) return;
+    if (state.phase !== "waiting" || state.claimId === null || state.expiresAt === null) return;
     const claimId = state.claimId;
+    const deadline = state.expiresAt * 1_000;
+    let waiting = state;
     let live = true;
+    let resume: (() => void) | undefined;
+    let timer: number | undefined;
+    // Keep refusals in the same serial request. Restarting serialPoll would poll immediately.
+    const ask = async (receipt?: string, current?: () => boolean) => {
+      while (live && pairShouldPoll(waiting) && (!current || current())) {
+        const { body, status } = await pollPairingClaim(claimId, attempt.current?.proof, receipt);
+        if (!live) return null;
+        const next = pairStateAfterPoll(waiting, body, status);
+        if (next.phase !== "waiting" || next.pollInterval === PAIRING_POLL_MILLISECONDS) {
+          return { next, body, status };
+        }
+        waiting = next;
+        await new Promise<void>((resolve) => {
+          resume = resolve;
+          timer = window.setTimeout(resolve, next.pollInterval);
+        });
+      }
+      return null;
+    };
     const poll = serialPoll(async () => {
+      const answer = await ask();
       if (!live) return;
-      if (!pairShouldPoll(stateRef.current)) {
+      if (!answer) {
         setState(pairStateAfterTimeout);
         return;
       }
-      const response = await pollPairingClaim(claimId);
-      if (live) {
-        const next = pairStateAfterPoll(stateRef.current, response.body, response.status);
-        const pair = next.phase === "approved" && next.session === null
-          ? phonePairOf(response.body)
-          : null;
-        setState(next.phase === "approved" && pair === null ? { ...next, phase: "error", session: null } : next);
-        if (pair !== null) {
-          const label = pairDeviceMeta(browserMeta()).name;
-          void establishPhoneSession(pair, label)
-            .then((ok) => {
-              if (ok) setPairedLabel(label);
-              else setState((current) => ({ ...current, phase: "error" }));
-            })
-            .catch(() => {
-              setState((current) => ({ ...current, phase: "error" }));
-            })
-            .finally(() => {
-              pair.token = "";
-              pair.refreshCredential = "";
-            });
+      const { next, body } = answer;
+      if (next.phase !== "approved") {
+        if (next.phase !== "waiting") setState(next);
+        return;
+      }
+      const pair = phonePairOf(body);
+      const label = pairDeviceMeta(browserMeta()).name;
+      try {
+        if (!pair) throw new Error("Invalid delivery");
+        const confirm = body && typeof body === "object" &&
+          "confirmation_required" in body && body.confirmation_required === true;
+        const saved = await establishPhoneSession(pair, label, confirm ? {
+          deadline,
+          async confirm(current) {
+            const receipt = await pairHash(pair.token);
+            pair.token = "";
+            pair.refreshCredential = "";
+            const result = await ask(receipt, current);
+            return result?.status === 200 && result.body !== null && typeof result.body === "object" &&
+              "status" in result.body && result.body.status === "delivered";
+          },
+        } : undefined);
+        if (!live) return;
+        if (!saved) throw new Error("Session unavailable");
+        setState(next);
+        setPairedLabel(label);
+      } catch {
+        if (live) setState((current) => ({ ...current, phase: "error" }));
+      } finally {
+        if (pair) {
+          pair.token = "";
+          pair.refreshCredential = "";
         }
       }
-    }, state.pollInterval);
+    }, PAIRING_POLL_MILLISECONDS);
     return () => {
       live = false;
+      window.clearTimeout(timer);
+      resume?.();
       poll.stop();
     };
-  }, [state.phase, state.claimId, state.pollInterval, state.expiresAt]);
+  }, [state]);
 
   /* The countdown under the code, so waiting has a visible end. */
   useEffect(() => {
-    if (state.phase !== "waiting") {
+    if (state.phase !== "waiting" || state.expiresAt === null) {
       setRemaining(null);
       return;
     }
     const expires = state.expiresAt;
     const tick = () => {
-      setRemaining(
-        expires === null
-          ? PAIRING_TTL_SECONDS
-          : Math.max(0, Math.ceil(expires - Date.now() / 1_000)),
-      );
+      const seconds = Math.max(0, Math.ceil(expires - Date.now() / 1_000));
+      if (seconds === 0) setState(pairStateAfterTimeout);
+      setRemaining(seconds);
     };
     tick();
     const timer = window.setInterval(tick, 1_000);
@@ -657,7 +688,6 @@ export function PairFlow({ lockup = null }: { lockup?: ReactNode }) {
         onUnpaired={() => {
           setPairedLabel(null);
           setPairedBars(null);
-          claimStarted.current = false;
           setRemaining(null);
           setCheckingExisting(false);
           setState(initialPairState(""));
@@ -695,7 +725,6 @@ export function PairFlow({ lockup = null }: { lockup?: ReactNode }) {
         action={t("pairPage.codeEntry.pair")}
         onCode={(code) => {
           /* The same claim a scanned fragment starts, from the same state. */
-          claimStarted.current = false;
           setState(initialPairState(`code=${code}`));
         }}
       />

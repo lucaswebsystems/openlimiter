@@ -931,7 +931,13 @@ fn load_document(directory: Option<&PathBuf>) -> Result<RequestPolicyDocument, (
             Err(_) => Err(()),
         };
     };
-    let document: RequestPolicyDocument = serde_json::from_str(&text).map_err(|_| ())?;
+    let mut document: serde_json::Value = serde_json::from_str(&text).map_err(|_| ())?;
+    // Someone who goes back from a newer version may still have waits for tools
+    // this one does not know. They must not stop the tools it does know.
+    if let Some(providers) = document.get_mut("providers").and_then(|all| all.as_object_mut()) {
+        providers.retain(|name, _| DetectedProviderId::from_saved(name).is_some());
+    }
+    let document: RequestPolicyDocument = serde_json::from_value(document).map_err(|_| ())?;
     validate_document(&document)?;
     Ok(document)
 }
@@ -1608,6 +1614,17 @@ mod tests {
         let document = load_document(Some(&dir.path().to_path_buf())).expect("shared policy");
         assert!(document.providers.contains_key(&DetectedProviderId::Codex));
         assert!(document.providers.contains_key(&DetectedProviderId::Grok));
+    }
+
+    #[test]
+    fn a_wait_for_a_tool_only_a_newer_version_knows_stops_no_other_tool() {
+        let dir = TempDir::new();
+        std::fs::write(
+            dir.path().join(REQUEST_POLICY_FILE_NAME),
+            format!(r#"{{"version":{REQUEST_POLICY_VERSION},"providers":{{"a_newer_tool":{{"next_request_at":1}}}}}}"#),
+        )
+        .unwrap();
+        assert!(policy(&dir).begin(DetectedProviderId::Claude, "claude-account", NOW).is_ok());
     }
 
     #[test]

@@ -1,0 +1,25 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "links",
+  "description": "The web pages the main window may open in the person's own browser: OpenLimiter's site, Stripe's hosted Checkout and billing portal, and each provider's page for keys, setup and sign in. The opener plugin sends every link in the window through this list, so an address that is not here does nothing when it is pressed.",
+  "windows": ["main"],
+  "permissions": [
+    {
+      "identifier": "opener:allow-open-url",
+      "allow": [
+        { "url": "https://openlimiter.com/*" },
+        { "url": "https://checkout.stripe.com/*" },
+        { "url": "https://billing.stripe.com/*" },
+        { "url": "https://openrouter.ai/*" },
+        { "url": "https://platform.openai.com/*" },
+        { "url": "https://auth.openai.com/codex/device" },
+        { "url": "https://console.anthropic.com/*" },
+        { "url": "https://console.x.ai" },
+        { "url": "https://console.x.ai/*" },
+        { "url": "https://platform.moonshot.ai/*" },
+        { "url": "https://platform.deepseek.com/*" },
+        { "url": "https://opencode.ai/*" }
+      ]
+    }
+  ]
+}

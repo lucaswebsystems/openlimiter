@@ -22,6 +22,8 @@ export const ONBOARDED_METADATA_KEY = "openlimiter_onboarded";
 
 /** The command a terminal reader runs. A literal, so it is never translated. */
 export const CONNECT_COMMAND = "npx openlimiter@latest";
+/** On Windows npx is a script, and PowerShell on a new computer refuses scripts. This one runs in every shell there. */
+export const CONNECT_COMMAND_WINDOWS = "npx.cmd openlimiter@latest";
 
 /** Where this browser records that an account has been through the flow. */
 export function onboardedStorageKey(userId: string): string {

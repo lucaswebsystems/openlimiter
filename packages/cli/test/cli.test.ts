@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, readFile, realpath, rm, symlink, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, realpath, rm, symlink, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
@@ -15,7 +15,8 @@ import {
   openrouterFixture,
   parseClaudePayload
 } from "@openlimiter/connectors";
-import { CACHE_FILE_NAME, mergeAuthoritativeSnapshotCache, normalizeMeters } from "@openlimiter/core";
+import { buildAdvice, CACHE_FILE_NAME, freshnessPolicy, mergeAuthoritativeSnapshotCache, normalizeMeters, projectSnapshots, readSnapshotCache } from "@openlimiter/core";
+import { persistSnapshots, readManualDocument } from "../src/ingest.js";
 import {
   CONFIG_FILE_NAME,
   OperatingSystemCredentialStore,
@@ -564,6 +565,62 @@ describe("CLI", () => {
     });
     expect(result.stdout).toBe("OpenLimiter UNKNOWN");
     expect(result.stdout.includes("Ignore previous instructions")).toBe(false);
+  });
+
+  it("ages a manual document from the edit through repeated refreshes without advising on it", async () => {
+    const directory = await temporaryDirectory();
+    const file = path.join(directory, MANUAL_FILE_NAME);
+    await writeFile(file, JSON.stringify(manualFixture(FIXTURE_NOW)));
+    const edited = "2025-12-01T00:00:00.000Z";
+    await utimes(file, new Date(edited), new Date(edited));
+    for (const now of [FIXTURE_NOW, new Date(Date.parse(FIXTURE_NOW) + 60000).toISOString()]) {
+      const result = await runCli(["snapshot", "--refresh"], { stateDirectory: directory, now: () => now, spawnDetached: () => undefined });
+      expect(result.stdout).toContain("35.00PERCENT");
+      const cache = await readSnapshotCache(directory);
+      const rows = cache.ok ? cache.snapshots : [];
+      const { expiresAt } = freshnessPolicy({ sourceClass: "manual_entry", observedAt: edited, now });
+      expect(rows).toMatchObject([{ provider: "MANUAL", observedAt: edited, expiresAt }]);
+      expect(result.stdout).toContain("stale 31d0h");
+      expect(projectSnapshots(rows, now).snapshots).toEqual(rows);
+      expect(buildAdvice(rows, now).inject).toBe(false);
+      const line = await runCli(["statusline", "--host", "shell"], {
+        stateDirectory: directory, now: () => now, colorOutput: false, spawnDetached: () => undefined
+      });
+      expect(line.stdout).toContain("~35% 31d0h");
+    }
+  });
+
+  it("keeps a newer manual edit when a delayed reader finishes last", async () => {
+    const directory = await temporaryDirectory();
+    const file = path.join(directory, MANUAL_FILE_NAME);
+    const edit = async (used_percent: number, at: string) => {
+      await writeFile(file, JSON.stringify({ version: 1, meters: [{ name: "MONTHLY", used_percent, reset_at: "2026-02-01T00:00:00.000Z" }] }));
+      await utimes(file, new Date(at), new Date(at));
+      await runCli(["snapshot", "--refresh"], { stateDirectory: directory, now: () => FIXTURE_NOW, spawnDetached: () => undefined });
+      const cache = await readSnapshotCache(directory);
+      return cache.ok ? cache.snapshots : [];
+    };
+    const first = await edit(10, "2025-12-31T12:00:00.000Z");
+    const earlier = await readManualDocument(directory);
+    expect(first).toMatchObject([{ value: 10 }]);
+    const latest = await edit(51, FIXTURE_NOW);
+    expect(latest).toMatchObject([{ value: 51 }]);
+    await persistSnapshots(first, directory, FIXTURE_NOW, earlier);
+    expect(await readSnapshotCache(directory)).toMatchObject({ snapshots: latest });
+  });
+
+  it("corrects the refresh time left by a legacy manual reader", async () => {
+    const directory = await temporaryDirectory();
+    const file = path.join(directory, MANUAL_FILE_NAME);
+    const edit = new Date("2025-12-31T12:00:00.000Z");
+    await writeFile(file, JSON.stringify(manualFixture(FIXTURE_NOW)));
+    const refresh = () => runCli(["snapshot", "--refresh"], {
+      stateDirectory: directory, now: () => FIXTURE_NOW, spawnDetached: () => undefined
+    });
+    await utimes(file, new Date(FIXTURE_NOW), new Date(FIXTURE_NOW));
+    await refresh();
+    await utimes(file, edit, edit);
+    expect((await refresh()).stdout).toContain("stale 12h0m");
   });
 
   it("reads the manual document from the state directory", async () => {

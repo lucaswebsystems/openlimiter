@@ -39,6 +39,7 @@ import {
   runAcquisition,
   spawnDetachedRefresh,
   trustedHelperWorkingDirectory,
+  withStateLock,
   writeAcquisitionSchedule,
   windowsSystemTool,
   type AcquisitionProvider,
@@ -171,7 +172,7 @@ import { readApiSpend } from "./api-spend.js";
 import {
   TERMINAL_HOST_NAMES,
   installHost,
-  repairAntigravityCommand,
+  repairWindowsCommand,
   terminalHide,
   terminalShow,
   terminalStatusTable,
@@ -192,10 +193,13 @@ import {
   isAborted,
   runDeviceLogin
 } from "./hub-auth.js";
-import { runSync, syncIsDue, recordSyncAttempt } from "./hub-sync.js";
+import { readSyncConsent, recordSyncAttempt, runSync, setSyncConsent, syncIsDue } from "./hub-sync.js";
 import {
   deleteSession,
   readSession,
+  removeLegacySession,
+  sessionMatches,
+  SESSION_FILE_NAME,
   StorageDiagnosticError,
   applyWindowsOwnerOnlyAcl,
   writeSession,
@@ -682,7 +686,8 @@ async function refresh(
   const persisted = await persistSnapshots(
     report.snapshots,
     dependencies.stateDirectory,
-    now
+    now,
+    manualFromDisk ? manual : undefined
   );
   return { snapshots: persisted.merged, failures };
 }
@@ -983,10 +988,11 @@ async function refreshCommand(
       settled.ok ? settled.snapshots.filter((row) => row.provider === spec.provider) : [], now
     ));
     if (specs.length === 0) {
-      await triggerSyncAfterRefresh(dependencies, now);
+      const notices = await triggerSyncAfterRefresh(dependencies, now);
       return succeed([
         ACQUISITION_HEADER,
-        "SKIPPED the desktop app refreshed this cache inside the last interval"
+        "SKIPPED the desktop app refreshed this cache inside the last interval",
+        ...notices
       ].join(NEWLINE));
     }
     /* A round that got this far is proof a refresh can start on this machine. */
@@ -1016,12 +1022,7 @@ async function refreshCommand(
         return;
       }
       if (!report.ok) return;
-      try {
-        await persistAcquiredReport(report, dependencies.stateDirectory, now);
-      } catch {
-        /* One provider's write failing is that provider's problem. The rest of
-           the round still has readings worth keeping. */
-      }
+      await persistAcquiredReport(report, dependencies.stateDirectory, now);
     };
     const result = await runAcquisition(specs, {
       stateDirectory: dependencies.stateDirectory ?? resolveStateDirectory(),
@@ -1052,10 +1053,11 @@ async function refreshCommand(
      * already runs off the status line's own path (`startRefreshBehind` spawns
      * it detached and never waits), so nothing here can add to a render.
      */
-    await triggerSyncAfterRefresh(dependencies, now);
+    const notices = await triggerSyncAfterRefresh(dependencies, now);
     return succeed([
       ACQUISITION_HEADER,
-      ...result.rows.map((row) => acquisitionLine(row, merged))
+      ...result.rows.map((row) => acquisitionLine(row, merged)),
+      ...notices
     ].join(NEWLINE));
   } catch {
     return fail(EXIT_FAILURE, "openlimiter refresh: the refresh did not complete.");
@@ -1149,7 +1151,7 @@ const help = [
   "openlimiter login [--open]",
   "openlimiter logout",
   "openlimiter whoami",
-  "openlimiter sync",
+  "openlimiter sync [on|off]",
   "openlimiter init",
   "openlimiter snapshot [--refresh]",
   "openlimiter statusline [--host claude|antigravity|grok|codex|shell]",
@@ -1181,7 +1183,7 @@ const help = [
   "statusline and ingest read JSON from standard input when it is piped in.",
   "openlimiter with no arguments runs setup: sign in, connect, show bars in.",
   "login opens the device code sign in; sync uploads one round to the hub when",
-  "a session exists, and refresh triggers it automatically after itself.",
+  "signed in with sync on. Refresh also syncs unless you run openlimiter sync off.",
   "refresh reads the logins your provider tools already stored on this machine",
   "and asks each provider for its own usage, at most once every 15 minutes, or",
   "about every 5 minutes for the Claude usage request once it is on. It stands",
@@ -1402,7 +1404,8 @@ async function doctorCommand(
   const lines = [
     doctorRows(snapshots, environment, now),
     await acquisitionDoctorRows(dependencies, snapshots, now),
-    "CACHE " + status + " DROPPED " + String(dropped)
+    "CACHE " + status + " DROPPED " + String(dropped),
+    "SESSION " + SESSION_FILE_NAME
   ];
   const category = cacheFailureCategory(cached);
   if (category !== null) {
@@ -2105,13 +2108,19 @@ async function terminalCommand(
 
 /* ------------------------------------------------------------------- hub */
 
-async function persistLoginSession(dependencies: CliDependencies, session: HubSession): Promise<void> {
+async function persistLoginSession(dependencies: CliDependencies, session: HubSession): Promise<() => Promise<void>> {
   const directory = dependencies.stateDirectory ?? resolveStateDirectory();
-  await withSessionLock(directory, async () => await writeSession(session, {
-    directory,
-    platform: dependencies.platform,
-    ...(dependencies.windowsAclRunner === undefined ? {} : { windowsAclRunner: dependencies.windowsAclRunner })
-  }));
+  const previous = await withSessionLock(directory, async (owned) => {
+    const saved = await readSession(directory, owned);
+    await removeLegacySession(directory, owned);
+    await persistSession(dependencies, session, owned);
+    return saved;
+  });
+  return () => withSessionLock(directory, async (owned) => {
+    if (!await sessionMatches(directory, session, owned)) return;
+    if (previous) await persistSession(dependencies, previous, owned);
+    else await deleteSession(directory, owned);
+  });
 }
 
 /**
@@ -2138,9 +2147,11 @@ async function loginCommand(
     storeSession: async (session) => await persistLoginSession(dependencies, session)
   });
   if (outcome.kind === "signed_in") {
-    if (!outcome.deliveryConfirmed) return succeed(DELIVERY_UNCONFIRMED_SENTENCE);
-    return succeed("Signed in as " + outcome.session.accountLabel + ".");
+    if (!outcome.deliveryConfirmed) return fail(EXIT_FAILURE, DELIVERY_UNCONFIRMED_SENTENCE);
+    const choice = await readSyncConsent(dependencies.stateDirectory ?? resolveStateDirectory());
+    return succeed("Signed in as " + outcome.session.accountLabel + "." + (choice === undefined ? NEWLINE + SYNC_UNKNOWN : ""));
   }
+  if (outcome.kind === "delivery_refused") return fail(EXIT_FAILURE, DELIVERY_UNCONFIRMED_SENTENCE);
   if (outcome.kind === "cancelled") return fail(EXIT_FAILURE, "openlimiter login: cancelled.");
   if (outcome.kind === "denied") {
     return fail(EXIT_FAILURE, outcome.message === undefined
@@ -2162,7 +2173,7 @@ async function loginCommand(
 /** Forget the stored session. Nothing on the hub is asked to do anything. */
 async function logoutCommand(dependencies: CliDependencies): Promise<CliResult> {
   const directory = dependencies.stateDirectory ?? resolveStateDirectory();
-  await withSessionLock(directory, async () => await deleteSession(directory));
+  await withSessionLock(directory, owned => deleteSession(directory, owned));
   return succeed("Signed out.");
 }
 
@@ -2173,17 +2184,25 @@ async function whoamiCommand(dependencies: CliDependencies): Promise<CliResult> 
   return succeed(["Account: " + session.accountLabel, "Device: " + session.deviceId].join(NEWLINE));
 }
 
-/** Persist a session that renewal freshened, using the caller's own options. */
-async function persistRenewedSession(
+async function persistSession(
   dependencies: CliDependencies,
-  session: HubSession
+  session: HubSession,
+  owned: () => Promise<boolean>
 ): Promise<void> {
   await writeSession(session, {
+    owned,
     ...(dependencies.stateDirectory === undefined ? {} : { directory: dependencies.stateDirectory }),
     platform: dependencies.platform,
     ...(dependencies.windowsAclRunner === undefined ? {} : { windowsAclRunner: dependencies.windowsAclRunner })
   });
 }
+
+const SYNC_ON = "Sync is on.";
+const SYNC_OFF = "Sync is off. To turn it on, run openlimiter sync on.";
+const SYNC_UNREADABLE = "Could not read the sync setting.";
+const SYNC_UNKNOWN = "Open the desktop app once or run openlimiter sync on.";
+const PROVIDERS_UNREADABLE = "Could not read provider settings.";
+const SYNC_SAVE_FAILED = "Could not save the sync setting.";
 
 /**
  * Build and upload one sync envelope, from the CLI's own explicit command.
@@ -2193,27 +2212,49 @@ async function persistRenewedSession(
  * is refreshed first, and a hub side revocation ends the session rather than
  * being treated as an ordinary network failure.
  */
-async function syncCommand(dependencies: CliDependencies, now: string): Promise<CliResult> {
-  return await withSessionLock(dependencies.stateDirectory ?? resolveStateDirectory(),
-    async () => await syncCommandLocked(dependencies, now));
+async function syncCommand(dependencies: CliDependencies, now: string, args: readonly string[] = []): Promise<CliResult> {
+  const directory = dependencies.stateDirectory ?? resolveStateDirectory();
+  if (args.length !== 0) {
+    if (args.length !== 1 || (args[0] !== "on" && args[0] !== "off")) return fail(EXIT_USAGE, "openlimiter sync [on|off]");
+    try {
+      await setSyncConsent(directory, args[0] === "on");
+      return succeed(args[0] === "on" ? SYNC_ON : SYNC_OFF);
+    } catch (error) {
+      if (error instanceof StorageDiagnosticError) return fail(EXIT_FAILURE, error.message);
+      return fail(EXIT_FAILURE, SYNC_SAVE_FAILED);
+    }
+  }
+  return await withSessionLock(directory, owned => syncCommandLocked(dependencies, now, owned));
 }
 
-async function syncCommandLocked(dependencies: CliDependencies, now: string): Promise<CliResult> {
+async function syncCommandLocked(dependencies: CliDependencies, now: string, owned: () => Promise<boolean>): Promise<CliResult> {
   const directory = dependencies.stateDirectory ?? resolveStateDirectory();
-  const session = await readSession(directory);
+  const session = await readSession(directory, owned);
+  const choice = await readSyncConsent(directory);
+  if (choice === false) return succeed(SYNC_OFF);
+  if (choice === undefined) return fail(EXIT_FAILURE, SYNC_UNKNOWN);
+  if (choice === null) return fail(EXIT_FAILURE, SYNC_UNREADABLE);
+  await recordSyncAttempt(directory, now);
   if (session === null) {
     return fail(EXIT_FAILURE, "openlimiter sync: not signed in, run openlimiter login.");
   }
-  await recordSyncAttempt(directory, now);
-  const renewal = await ensureFreshSession(session, now, dependencies.environment, dependencies.hubTransport);
+  const started = await withStateLock(directory, async held => {
+    const latest = await readSyncConsent(directory);
+    if (latest !== true) return latest;
+    if (!await owned() || !await held()) return null;
+    return { renewal: ensureFreshSession(session, now, dependencies.environment, dependencies.hubTransport) };
+  });
+  if (started === false) return succeed(SYNC_OFF);
+  if (!started) return fail(EXIT_FAILURE, started === null ? SYNC_UNREADABLE : SYNC_UNKNOWN);
+  const renewal = await started.renewal;
   if (renewal.kind === "revoked") {
-    await deleteSession(directory);
+    if (await sessionMatches(directory, session, owned)) await deleteSession(directory, owned);
     return fail(EXIT_FAILURE, REVOKED_SENTENCE);
   }
   if (renewal.kind === "error") {
     return fail(EXIT_FAILURE, "openlimiter sync: could not renew the session, try again.");
   }
-  if (renewal.kind === "renewed") await persistRenewedSession(dependencies, renewal.session);
+  if (renewal.kind === "renewed") await persistSession(dependencies, renewal.session, () => sessionMatches(directory, session, owned));
   const active = renewal.session;
   const snapshots = await cachedSnapshots(dependencies.stateDirectory);
   const result = await runSync({
@@ -2224,16 +2265,19 @@ async function syncCommandLocked(dependencies: CliDependencies, now: string): Pr
     token: active.token,
     deviceId: active.deviceId,
     snapshots,
-    sessionLockHeld: true
+    sessionOwned: () => sessionMatches(directory, active, owned)
   });
   if (result.kind === "accepted") {
     return succeed(
       "Synced: accepted, tier " + (result.tier ?? "free") + ", rows " + String(result.rows) + "."
     );
   }
+  if (result.kind === "off") return succeed(SYNC_OFF);
+  if (result.kind === "unreadable") return fail(EXIT_FAILURE, SYNC_UNREADABLE);
+  if (result.kind === "providers_unreadable") return fail(EXIT_FAILURE, PROVIDERS_UNREADABLE);
   if (result.kind === "nothing_to_sync") return succeed("openlimiter sync: nothing to sync yet.");
   if (result.kind === "revoked") {
-    await deleteSession(directory);
+    if (await sessionMatches(directory, active, owned)) await deleteSession(directory, owned);
     return fail(EXIT_FAILURE, REVOKED_SENTENCE);
   }
   if (result.kind === "rejected") {
@@ -2251,20 +2295,20 @@ async function syncCommandLocked(dependencies: CliDependencies, now: string): Pr
  * Called only from `refreshCommand`, which already runs off the status line's
  * own path (see `startRefreshBehind`): a round started from a status line
  * spawns this whole command detached and never waits on it, so nothing here
- * can add to the milliseconds a render takes. Every failure is swallowed: a
- * refresh that could not sync still refreshed, and a hub that is unconfigured,
- * unreachable or has revoked this device is not this command's business to
- * report.
+ * can add to the milliseconds a render takes. Report unreadable local choices
+ * without failing the refresh or printing a hub error.
  */
 async function triggerSyncAfterRefresh(
   dependencies: CliDependencies,
   now: string
-): Promise<void> {
+): Promise<string[]> {
   try {
-    await syncCommand(dependencies, now);
+    const result = await syncCommand(dependencies, now);
+    if (result.stderr === SYNC_UNREADABLE || result.stderr === PROVIDERS_UNREADABLE) return [result.stderr];
   } catch {
     /* A refresh that could not sync still refreshed. */
   }
+  return [];
 }
 
 /* -------------------------------------------------------------- setup */
@@ -2309,8 +2353,8 @@ async function setupSignInStep(dependencies: CliDependencies): Promise<string[]>
     open: false,
     storeSession: async (session) => await persistLoginSession(dependencies, session)
   });
-  if (outcome.kind === "signed_in") {
-    add(outcome.deliveryConfirmed
+  if (outcome.kind === "signed_in" || outcome.kind === "delivery_refused") {
+    add(outcome.kind === "signed_in" && outcome.deliveryConfirmed
       ? "Signed in as " + outcome.session.accountLabel + "."
       : DELIVERY_UNCONFIRMED_SENTENCE);
   } else if (outcome.kind === "cancelled") {
@@ -2493,7 +2537,7 @@ async function setupShowBarsStep(dependencies: CliDependencies): Promise<string[
       await installLauncher(context.stateDirectory ?? path.join(context.homeDirectory, ".openlimiter"));
       // Rewrite the managed prompt block so an old hook picks up hook fixes.
       const shell = host === "shell" ? await installHost("shell", context) : null;
-      const repaired = host === "antigravity" ? await repairAntigravityCommand(context)
+      const repaired = host !== "shell" ? await repairWindowsCommand(host as "claude" | "antigravity" | "grok", context)
         : shell?.ok === false ? shell : null;
       const line = host + ": " + (repaired?.message ?? "already wired, status line runtime updated.");
       lines.push(line);
@@ -2540,6 +2584,7 @@ export async function runCli(
   const command = argumentsList[0] ?? "setup";
   const now = dependencies.now();
   try {
+    if (command === "sync" && argumentsList[1] === "off") return await syncCommand(dependencies, now, argumentsList.slice(1));
     /* The first 2.1.7 run moves a recorded legacy on into the one store of
        truth, before anything reads the switch or the cache. */
     if (["setup", "sync", "snapshot", "statusline", "config", "hook", "status", "refresh", "doctor", "export"].includes(command)) {
@@ -2559,7 +2604,7 @@ export async function runCli(
     if (command === "login") return await loginCommand(dependencies, argumentsList);
     if (command === "logout") return await logoutCommand(dependencies);
     if (command === "whoami") return await whoamiCommand(dependencies);
-    if (command === "sync") return await syncCommand(dependencies, now);
+    if (command === "sync") return await syncCommand(dependencies, now, argumentsList.slice(1));
     if (command === "init") return await initCommand(dependencies);
     if (command === "snapshot") {
       return await snapshotCommand(dependencies, argumentsList, now);
