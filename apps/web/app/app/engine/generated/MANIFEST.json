@@ -34,7 +34,7 @@
     "adapters/claude-code.ts": "781a03a27d96d34d",
     "ui/provider-connect.ts": "a8998d7ef357cae6",
     "ui/provider-row.ts": "36dad3bd8d8c7431",
-    "ui/tokens.css": "0c5cf7f910d43677",
+    "ui/tokens.css": "d439402518a83920",
     "provider_specs/provider-specs.json": "cfaa75fea1210a41"
   }
 }

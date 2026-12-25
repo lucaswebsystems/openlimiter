@@ -134,10 +134,10 @@ describe("shared theme behavior", () => {
 describe("global layout contract", () => {
   it("keeps the historical site palette while retaining shared desktop tokens", () => {
     assert.ok(
-      tokens.includes('--ol-font-heading: var(--ol-font-baloo, "Baloo 2")')
+      tokens.includes('--ol-font-heading: ui-sans-serif, system-ui')
     );
     assert.ok(
-      globals.includes('--ol-font-heading: var(--ol-font-baloo, "Baloo 2")')
+      globals.includes('--ol-font-heading: ui-sans-serif, system-ui')
     );
     assert.ok(globals.includes("--ol-announce: var(--ol-accent-solid)"));
     assert.match(
