@@ -122,6 +122,7 @@ fn map_account_failure(error: crate::account::AccountFailure) -> ProFailure {
         | crate::account::AccountFailure::Authentication { .. }
         | crate::account::AccountFailure::OauthRejected
         | crate::account::AccountFailure::OauthFlowExpired
+        | crate::account::AccountFailure::LoginReplaced
         | crate::account::AccountFailure::UserBanned
         | crate::account::AccountFailure::SignupDisabled
         | crate::account::AccountFailure::ProviderDisabled

@@ -60,6 +60,7 @@ import { initEmailCode } from "./email-code.js";
    the screen with every tool's step rather than nothing at all. */
 import {
   BACKEND_ABSENT,
+  accountCancelLogin,
   accountLogout,
   accountOauth,
   accountOauthReopen,
@@ -253,6 +254,8 @@ let signInBusy = false;
 
 /** Counts the attempts, so a late answer never ends a later one. */
 let signInAttempt = 0;
+let signInCloseTimer = null;
+let cancellingLogin = null;
 
 /** The control that started the attempt in flight. It carries the spinner. */
 let signInPressed = null;
@@ -328,6 +331,8 @@ function showSignedIn(sentence) {
 
 /** The body at rest: nothing said, nothing typed, every control live. */
 function resetSignInBody() {
+  if (signInCloseTimer !== null) window.clearTimeout(signInCloseTimer);
+  signInCloseTimer = null;
   stopReopenTimer();
   setSignInBusy(false);
   setSignInStatus(null, "");
@@ -388,6 +393,8 @@ elements.signIn?.addEventListener("keydown", (event) => {
 /* Every way out ends here: Not now, the backdrop, Escape and a finished
    sign in all close the dialog. */
 elements.signIn?.addEventListener("close", () => {
+  signInAttempt += 1;
+  if (signInBusy) cancellingLogin = accountCancelLogin();
   resetSignInBody();
   restoreFocus(signInOpener);
   signInOpener = null;
@@ -409,6 +416,12 @@ async function runSignIn(action, provider, working, pressed) {
   const attempt = ++signInAttempt;
   setSignInBusy(true, pressed);
   setSignInStatus("working", working, slot);
+  // A late close command must not cancel the next attempt.
+  if (cancellingLogin) {
+    await cancellingLogin;
+    if (attempt !== signInAttempt) return { ok: false, displayed: false };
+    cancellingLogin = null;
+  }
   if (provider !== null) {
     /* A browser tab gets its time. After that the link is offered again, for
        a tab that was closed or lost, and only while the attempt still waits. */
@@ -418,12 +431,17 @@ async function runSignIn(action, provider, working, pressed) {
     }, REOPEN_AFTER_MILLISECONDS);
   }
   const result = await action();
+  if (attempt !== signInAttempt) {
+    /* Closed in the very moment it was saved: the broker knows who is signed in. */
+    if (result.ok && result.value?.signedIn === true) {
+      void accountStatus().then((status) => { if (status.ok) applyAccountState(status.value); });
+    }
+    return { ...result, displayed: false };
+  }
   stopReopenTimer();
   /* The email went out: a step done, and nobody signed in yet. */
   const emailed = result.ok && result.value === null;
   if (!result.ok || result.value?.signedIn !== true) {
-    /* The sheet was put away, opened again and is busy with something newer. */
-    if (signInBusy && attempt !== signInAttempt) return { ...result, displayed: false };
     setSignInBusy(false);
     if (emailed) {
       setSignInStatus(null, "");
@@ -441,7 +459,7 @@ async function runSignIn(action, provider, working, pressed) {
   setSignInBusy(false);
   showSignedIn(signedInSentence(result.value.email));
   void refresh();
-  window.setTimeout(closeSignIn, SIGNED_IN_DWELL_MILLISECONDS);
+  signInCloseTimer = window.setTimeout(closeSignIn, SIGNED_IN_DWELL_MILLISECONDS);
   return { ok: true, displayed: true };
 }
 
@@ -471,11 +489,7 @@ document.addEventListener("click", (event) => {
   }
 });
 
-/* Not now, the backdrop and Escape all put the sheet away, mid flight too: a
-   provider sign in can sit for minutes on a browser tab and nobody is held
-   in a dialog for it. An attempt already talking to the service still lands;
-   a session that arrives late is applied to the window all the same, and a
-   second attempt started meanwhile is answered by the broker as busy. */
+/* The backdrop ends the attempt just like Escape and Not now. */
 elements.signIn?.addEventListener("click", (event) => {
   if (event.target === elements.signIn) closeSignIn();
 });
@@ -483,8 +497,9 @@ elements.signIn?.addEventListener("click", (event) => {
 /* The link again, for a tab that was closed or lost. The attempt in flight
    keeps waiting either way; only the browser is asked to open once more. */
 elements.signInReopen?.addEventListener("click", () => {
+  const attempt = signInAttempt;
   void accountOauthReopen().then((result) => {
-    if (!result.ok) setSignInStatus("error", REOPEN_FAILED);
+    if (!result.ok && attempt === signInAttempt) setSignInStatus("error", REOPEN_FAILED);
   });
 });
 
@@ -558,6 +573,7 @@ elements.menuWhatsNew = document.getElementById("menu-whats-new");
 elements.menuWhatsNew?.addEventListener("click", () => { void openWhatsNew(); });
 
 elements.menuLogout?.addEventListener("click", () => {
+  signInAttempt += 1;
   /* The native command owns the whole sign out: it still needs the device id
      here to give this device's place back. */
   void accountLogout().then((result) => {

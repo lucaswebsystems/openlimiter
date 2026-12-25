@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
+import { runInNewContext } from "node:vm";
 
 import {
   CHECKING_CODE,
@@ -304,8 +305,40 @@ test("in flight, the pressed control keeps its fill and carries the spinner", ()
   /* After ten seconds the link is offered again, only while the attempt waits. */
   assert.match(html(), /id="account-oauth-reopen"[^>]*hidden>Open the link again</u);
   assert.match(source, /if \(signInBusy\) offerReopen\(true\);[\s\S]*?\}, REOPEN_AFTER_MILLISECONDS\)/u);
-  assert.match(source, /const result = await action\(\);\s*stopReopenTimer\(\);/u);
+  assert.match(source, /const result = await action\(\);\s*if \(attempt !== signInAttempt\) \{[\s\S]*?\n  \}\s*stopReopenTimer\(\);/u);
   assert.match(source, /accountOauthReopen\(\)/u);
+});
+
+test("a browser login finishing after a new email login cannot apply or sync", async () => {
+  const source = app();
+  const browser = Promise.withResolvers();
+  const events = [];
+  let close;
+  const sheet = {
+    elements: { signIn: { addEventListener: (_, fn) => { close = fn; } } },
+    signInAttempt: 0, signInBusy: false, signInOpener: null, cancellingLogin: null,
+    setSignInBusy: (value) => { sheet.signInBusy = value; },
+    resetSignInBody: () => { sheet.signInBusy = false; },
+    accountCancelLogin: async () => events.push("closed"),
+    applyAccountState: (status) => events.push(status.email),
+    accountStatus: async () => ({ ok: true, value: { signedIn: true, email: "kept" } }),
+    syncConfigured: () => events.push("sync"),
+    emailCode: { forget() {} }, window: { setTimeout() {} },
+    REOPEN_AFTER_MILLISECONDS: 1, SIGNED_IN_DWELL_MILLISECONDS: 1,
+    refresh() {}, refreshEntitlement() {}, setSignInStatus() {}, stopReopenTimer() {},
+    restoreFocus() {}, showSignedIn() {}, signedInSentence() {}, closeSignIn() {},
+  };
+  runInNewContext(source.slice(source.indexOf('elements.signIn?.addEventListener("close"'),
+    source.indexOf("function continueWith")), sheet);
+  const old = sheet.runSignIn(() => browser.promise, "github");
+  close();
+  const success = (email) => ({ ok: true, value: { signedIn: true, email } });
+  await sheet.runSignIn(() => success("new"), null);
+  browser.resolve(success("old"));
+  await old;
+  await new Promise(setImmediate);
+  // The window asks the broker who is signed in, and never applies the late answer.
+  assert.deepEqual(events, ["closed", "new", "sync", "kept"]);
 });
 
 test("the arrival is one check and the address, with nothing live underneath", () => {

@@ -855,6 +855,19 @@ function pendingLogin(overrides = {}) {
   return { ...h, poll };
 }
 
+test("cancel after registration shows Codex connected while the first reading waits", async () => {
+  const h = pendingLogin({ codexDeviceLoginCancel: () => ({ ok: true, value: { kind: "complete" } }) });
+  const panel = await h.open("CODEX");
+  await click(panel, "Cancel");
+  assert.equal(panel.querySelector(".q-fstatus").textContent, "Connected");
+  assert.ok(btn(panel, "Read now"));
+  assert.equal(btn(panel, "Try again"), undefined);
+  h.poll.resolve({ ok: true, value: { kind: "complete" } });
+  await settle();
+  assert.doesNotMatch(panel.textContent, /cancelled/u);
+  assert.equal(h.callsFor("codexDeviceLoginCancel").length, 1);
+});
+
 test("the chooser starts Codex once, and the code button copies before opening only the trusted page", async () => {
   const held = deferred();
   const h = pendingLogin({ openLink: () => held.promise });

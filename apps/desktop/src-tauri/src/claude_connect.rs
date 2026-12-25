@@ -628,13 +628,16 @@ fn prepare_preflight(
     }
 }
 
-pub fn preflight(input: ClaudeConnectInput) -> ClaudePreflightVerdict {
-    let claude = claude_directory(
+pub(crate) fn configured_directory() -> Option<PathBuf> {
+    claude_directory(
         crate::state::non_empty("CLAUDE_CONFIG_DIR"),
         crate::state::home(),
-    );
+    )
+}
+
+pub fn preflight(input: ClaudeConnectInput) -> ClaudePreflightVerdict {
     prepare_preflight(
-        claude.as_deref(),
+        configured_directory().as_deref(),
         input.configured_cli_path.as_deref(),
         &SystemCliRuntime,
         statusline_wrapper_enabled(),

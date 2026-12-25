@@ -679,15 +679,22 @@ export function initConnections({ api = backend, onMetersChanged, repaint, now =
       task.device = null;
       task.cancel = null;
     };
-    task.cancel = () => {
+    task.cancel = async () => {
       if (stopped) return;
       stopped = true;
-      if (task.device) void cancel(task.device.sessionId);
-      clear();
       attempts.delete(task.code);
       progress.delete(task.code);
+      const answer = task.device ? await cancel(task.device.sessionId) : null;
+      clear();
       task.busy = false;
-      task.note = "Sign in cancelled, and nothing changed.";
+      if (answer?.value?.kind === "complete") {
+        task.state = "found";
+        task.note = say("connected");
+        if (!isProviderConfigured(task.code)) configureProvider(task.code);
+        void onMetersChanged();
+      } else {
+        task.note = answer?.ok === false ? failure(answer) : "Sign in cancelled, and nothing changed.";
+      }
       if (active(task)) {
         current = { ...task };
         paint(current);

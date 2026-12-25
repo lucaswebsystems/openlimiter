@@ -20,6 +20,8 @@ const MAX_PROFILE_DIRECTORIES: usize = 32;
 /// How far a walk over the application's own folders goes. The start up clean up shares it.
 pub(crate) const MAX_DIRECTORY_ENTRIES: usize = 4096;
 const MAX_MANAGED_CODEX_ACCOUNTS: usize = 32;
+// Older desktop and terminal logins keep their original marker after success.
+pub(crate) const PENDING_LOGIN_MARKER: &str = ".openlimiter-pending";
 const MAX_ACCOUNTS_PER_FILE: usize = 16;
 const MAX_TOKEN_BYTES: usize = 4_096;
 const MAX_IDENTITY_BYTES: usize = 512;
@@ -684,7 +686,7 @@ fn candidate_paths(provider: DetectedProviderId, context: &DiscoveryContext) -> 
             );
         }
         DetectedProviderId::Codex => {
-            // The first credential for an account wins, including a repeat login.
+            // A fresh device login takes precedence among live credentials.
             push_candidate(&mut paths, context.completed_codex_home.as_deref(), &["auth.json"], Credential);
             push_candidate(
                 &mut paths,
@@ -1116,6 +1118,11 @@ fn managed_codex_candidates(root: Option<&Path>, completed: Option<&Path>) -> Ve
             continue;
         }
         let auth = path.join("auth.json");
+        if !fs::symlink_metadata(path.join(PENDING_LOGIN_MARKER))
+            .is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound)
+        {
+            continue;
+        }
         if !fs::symlink_metadata(&auth).is_ok_and(|m| m.is_file() && m.len() > 0) || is_reparse_point(&auth) {
             continue;
         }
@@ -2616,7 +2623,9 @@ fn scan_enabled_inventory(
                     message: stale.then(|| reopen_message(provider)),
                 };
                 let key = (provider, account_id.clone());
-                if !accounts.contains_key(&account_id) {
+                if accounts.get(&account_id).is_none_or(|old| {
+                    old.auth_state == DetectedAuthState::Stale && !stale
+                }) {
                     accounts.insert(account_id.clone(), public);
                     credentials.insert(
                         key,
@@ -2970,22 +2979,21 @@ impl DetectionStore {
         parent replacement and read a different account tree. */
         let mut context = self.context.clone();
         context.managed_codex_root = Some(resolved_root);
+        let marker = resolved_home.join(PENDING_LOGIN_MARKER);
         context.completed_codex_home = Some(resolved_home);
         let next =
             scan_enabled_inventory(&context, crate::connections::now_epoch_ms(), &self.switches);
-        let report = self.merge_inventory(next);
+        if !next.credentials.contains_key(&(DetectedProviderId::Codex, account_id.clone())) {
+            return None;
+        }
+        match fs::symlink_metadata(&marker) {
+            Ok(meta) if meta.is_file() && meta.len() == 0 && !is_reparse_point(&marker) => fs::remove_file(marker).ok()?,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            _ => return None,
+        }
+        self.merge_inventory(next);
         *gate = Some(Instant::now());
-        report
-            .providers
-            .iter()
-            .find(|provider| provider.provider_id == DetectedProviderId::Codex)
-            .is_some_and(|provider| {
-                provider
-                    .accounts
-                    .iter()
-                    .any(|account| account.account_id == account_id)
-            })
-            .then_some(account_id)
+        Some(account_id)
     }
 
     /// The version of this provider's installed client, when the installation
@@ -3025,12 +3033,13 @@ impl DetectionStore {
         self.inventory
             .read()
             .map(|inventory| {
-                inventory
-                    .credentials
-                    .keys()
-                    .filter(|(found, _)| *found == provider)
-                    .map(|(_, account)| account.clone())
-                    .collect()
+                let Some(found) = inventory.report.providers.iter().find(|p| p.provider_id == provider) else {
+                    return Vec::new();
+                };
+                // Collectors apply their account cap after skipping covered accounts.
+                let mut accounts: Vec<_> = found.accounts.iter().collect();
+                accounts.sort_by_key(|account| account.auth_state == DetectedAuthState::Stale);
+                accounts.into_iter().map(|account| account.account_id.clone()).collect()
             })
             .unwrap_or_default()
     }
@@ -3064,6 +3073,7 @@ impl DetectionStore {
         if reference.provider != provider || reference.account_id != account_id {
             return Err(DetectedCredentialError::NotFound);
         }
+        let mut failure = DetectedCredentialError::Unreadable;
         for parsed in parse_credential_source(provider, &reference.source) {
             if opaque_account_id(provider, &parsed.identity_material) != account_id {
                 continue;
@@ -3072,7 +3082,8 @@ impl DetectionStore {
                 .expires_at_ms
                 .is_some_and(|expiry| expiry <= crate::connections::now_epoch_ms())
             {
-                return Err(DetectedCredentialError::Stale);
+                failure = DetectedCredentialError::Stale;
+                continue;
             }
             return Ok(DetectedSecret {
                 credential_revision: token_digest(&parsed.token),
@@ -3080,7 +3091,7 @@ impl DetectionStore {
                 provider_account_id: parsed.provider_account_id,
             });
         }
-        Err(DetectedCredentialError::Unreadable)
+        Err(failure)
     }
 
     pub fn mark_stale(&self, provider: DetectedProviderId, account_id: &str) {
@@ -4634,6 +4645,52 @@ pub(crate) mod tests {
             .accounts
             .iter()
             .all(|entry| entry.identity_quality == IdentityQuality::JwtSubject));
+    }
+
+    #[test]
+    fn a_live_codex_profile_replaces_an_expired_duplicate() {
+        let dir = TempDir::new();
+        for (profile, exp) in [(".codex", 1), (".codex-work", 4_000_000_000u64)] {
+            let token = jwt(&format!(r#"{{"sub":"same","exp":{exp}}}"#));
+            write(&dir.path().join(profile).join("auth.json"),
+                &format!(r#"{{"tokens":{{"access_token":"{token}"}}}}"#));
+        }
+        let store = DetectionStore::for_test_home(dir.path(), 1_800_000_000_000);
+        let codex = DetectedProviderId::Codex;
+        let ids = store.account_ids(codex);
+        assert_eq!(ids.len(), 1);
+        assert_eq!(provider(&store.report(), codex).accounts[0].auth_state, DetectedAuthState::Ready);
+        assert!(store.read_credential(codex, &ids[0]).is_ok());
+    }
+
+    #[test]
+    fn a_live_codex_profile_in_the_same_file_is_read() {
+        let dir = TempDir::new();
+        let account = |expiry: u64| serde_json::json!({
+            "tokens": {"account_id":"same", "access_token":jwt(&format!(r#"{{"exp":{expiry}}}"#))}
+        });
+        write(&dir.path().join(".codex/auth.json"),
+            &serde_json::json!({"accounts": [account(1), account(4_000_000_000)]}).to_string());
+        let store = DetectionStore::for_test_home(dir.path(), 1_800_000_000_000);
+        let codex = DetectedProviderId::Codex;
+        assert!(store.read_credential(codex, &opaque_account_id(codex, "same")).is_ok());
+    }
+
+    #[test]
+    fn codex_free_slot_prefers_live_profiles_in_stable_order() {
+        let dir = TempDir::new();
+        let codex = DetectedProviderId::Codex;
+        let mut users = ["one", "two", "three"];
+        users.sort_by_key(|user| opaque_account_id(codex, user));
+        for (i, user) in users.iter().enumerate() {
+            let exp = if i == 0 { 1 } else { 4_000_000_000u64 };
+            let token = jwt(&format!(r#"{{"sub":"{user}","exp":{exp}}}"#));
+            write(&dir.path().join(format!(".codex-{i}")).join("auth.json"),
+                &format!(r#"{{"tokens":{{"access_token":"{token}"}}}}"#));
+        }
+        let store = DetectionStore::for_test_home(dir.path(), 1_800_000_000_000);
+        let [expired, first, second] = users.map(|user| opaque_account_id(codex, user));
+        assert_eq!(store.account_ids(codex), [first, second, expired]);
     }
 
     #[test]

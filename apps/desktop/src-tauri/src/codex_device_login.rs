@@ -388,12 +388,13 @@ pub struct DeviceLoginSession {
     home: PathBuf,
     child: Mutex<Box<dyn DeviceLoginChild>>,
     deadline: Instant,
-    cancelled: Mutex<bool>,
+    outcome: Mutex<DeviceLoginState>,
 }
 
 impl Drop for DeviceLoginSession {
     fn drop(&mut self) {
-        self.cancel();
+        self.stop_child();
+        crate::startup_cleanup::remove_login_home(&self.home, None);
     }
 }
 
@@ -448,7 +449,7 @@ impl DeviceLoginSession {
         std::fs::OpenOptions::new()
             .write(true)
             .create_new(true)
-            .open(home.join(crate::startup_cleanup::LOGIN_MARKER))
+            .open(home.join(crate::provider_detection::PENDING_LOGIN_MARKER))
             .map_err(|_| DeviceLoginFailure::Storage)?;
         let mut child = runner.start(&home).inspect_err(|_| {
             crate::startup_cleanup::remove_login_home(&home, None);
@@ -488,7 +489,7 @@ impl DeviceLoginSession {
             home,
             child: Mutex::new(child),
             deadline,
-            cancelled: Mutex::new(false),
+            outcome: Mutex::new(DeviceLoginState::Pending),
         });
         // Startup uses part of the same deadline the window counts down.
         let left = deadline.saturating_duration_since(Instant::now());
@@ -509,8 +510,10 @@ impl DeviceLoginSession {
     /// this login owns. Not an exit code, which another product is free to
     /// change, and not a line of output, which is another product's prose.
     pub fn state(&self, now: Instant) -> DeviceLoginState {
-        if self.cancelled.lock().is_ok_and(|value| *value) {
-            return DeviceLoginState::Cancelled;
+        if let Ok(outcome) = self.outcome.lock() {
+            if *outcome != DeviceLoginState::Pending {
+                return outcome.clone();
+            }
         }
         if credential_written(&self.home) {
             self.stop_child();
@@ -541,13 +544,28 @@ impl DeviceLoginSession {
         DeviceLoginState::Pending
     }
 
-    /// Stop the login and say so from here on.
-    pub fn cancel(&self) {
-        if let Ok(mut cancelled) = self.cancelled.lock() {
-            *cancelled = true;
+    // Registration and cancellation decide the outcome before the quota read.
+    fn register(&self, detection: &DetectionStore) -> Result<Option<String>, DeviceLoginFailure> {
+        let mut outcome = self.outcome.lock().map_err(|_| DeviceLoginFailure::Storage)?;
+        if *outcome == DeviceLoginState::Cancelled {
+            return Ok(None);
         }
+        let id = detection.register_managed_account(self.home()).ok_or(DeviceLoginFailure::Storage)?;
+        *outcome = DeviceLoginState::Complete { quota: None };
+        Ok(Some(id))
+    }
+
+    pub fn cancel(&self) -> DeviceLoginState {
+        let mut outcome = self.outcome.lock().unwrap_or_else(|e| e.into_inner());
+        if *outcome != DeviceLoginState::Pending {
+            return outcome.clone();
+        }
+        *outcome = DeviceLoginState::Cancelled;
         self.stop_child();
+        // Nobody else knows this login, so a cancelled one leaves nothing to sign in with.
+        let _ = std::fs::remove_file(self.home.join(CREDENTIAL_FILE));
         crate::startup_cleanup::remove_login_home(&self.home, None);
+        DeviceLoginState::Cancelled
     }
 
     /// Stop the client without marking this login as somebody's own
@@ -881,15 +899,14 @@ pub async fn codex_device_login_status(
         Some((_, session)) => {
             let state = session.state(Instant::now());
             if matches!(&state, DeviceLoginState::Complete { .. }) {
-                let home = session.home().to_path_buf();
-                let account_id = tauri::async_runtime::spawn_blocking(move || {
+                let Some(account_id) = tauri::async_runtime::spawn_blocking(move || {
                     use tauri::Manager;
-                    app.state::<DetectionStore>()
-                        .register_managed_account(&home)
+                    session.register(app.state::<DetectionStore>().inner())
                 })
                 .await
-                .map_err(|_| DeviceLoginFailure::Storage)?
-                .ok_or(DeviceLoginFailure::Storage)?;
+                .map_err(|_| DeviceLoginFailure::Storage)?? else {
+                    return Ok(DeviceLoginState::Cancelled);
+                };
                 let (outcome, _) = crate::codex_oauth::collect_account_guarded(
                     &detection,
                     &runtime,
@@ -912,15 +929,17 @@ pub async fn codex_device_login_status(
 }
 
 /// Stop the open login.
-#[tauri::command]
-pub fn codex_device_login_cancel(session_id: String, open: tauri::State<'_, OpenDeviceLogin>) {
-    if let Ok(mut held) = open.open.lock() {
-        if held.as_ref().is_some_and(|(id, _)| *id == session_id) {
-            if let Some((_, session)) = held.take() {
-                session.cancel();
-            }
-        }
+#[tauri::command(async)]
+pub fn codex_device_login_cancel(session_id: String, open: tauri::State<'_, OpenDeviceLogin>) -> DeviceLoginState {
+    let mut held = open.open.lock().unwrap_or_else(|e| e.into_inner());
+    let Some((_, session)) = held.as_ref().filter(|(id, _)| *id == session_id) else {
+        return DeviceLoginState::Cancelled;
+    };
+    let outcome = session.cancel();
+    if outcome == DeviceLoginState::Cancelled {
+        held.take();
     }
+    outcome
 }
 
 #[cfg(test)]
@@ -1554,6 +1573,37 @@ mod tests {
     }
 
     #[test]
+    fn cancelling_before_registration_keeps_a_written_login_out_of_scans() {
+        let (session, _) = DeviceLoginSession::start(
+            &runner(&started_lines(), true), &session_id(), Instant::now()).unwrap();
+        std::fs::write(session.home().join(CREDENTIAL_FILE),
+            r#"{"tokens":{"access_token":"test-access","account_id":"test-account"}}"#).unwrap();
+        assert!(matches!(session.state(Instant::now()), DeviceLoginState::Complete { .. }));
+        session.cancel();
+        assert!(!session.home().exists(), "a cancelled login left its credential");
+        let store = DetectionStore::for_test_home(&crate::state::state_directory().unwrap(), 1_800_000_000_000);
+        assert_eq!(session.register(&store).unwrap(), None);
+        assert!(store.account_ids(crate::provider_detection::DetectedProviderId::Codex).is_empty(),
+            "cancelled login was discovered");
+    }
+
+    #[test]
+    fn cancelling_after_registration_reports_the_connection() {
+        let (session, _) = DeviceLoginSession::start(
+            &runner(&started_lines(), true), &session_id(), Instant::now()).unwrap();
+        std::fs::write(session.home().join(CREDENTIAL_FILE),
+            r#"{"tokens":{"access_token":"test-access","account_id":"test-account"}}"#).unwrap();
+        let home = crate::state::state_directory().unwrap();
+        let store = DetectionStore::for_test_home(&home, 1_800_000_000_000);
+        let codex = crate::provider_detection::DetectedProviderId::Codex;
+        assert!(store.account_ids(codex).is_empty());
+        assert!(matches!(session.state(Instant::now()), DeviceLoginState::Complete { .. }));
+        let id = session.register(&store).unwrap().unwrap();
+        assert_eq!(session.cancel(), DeviceLoginState::Complete { quota: None });
+        assert_eq!(DetectionStore::for_test_home(&home, 1_800_000_000_000).account_ids(codex), [id]);
+    }
+
+    #[test]
     fn success_is_the_credential_appearing_and_nothing_else() {
         let stub = runner(
             &[
@@ -1648,7 +1698,7 @@ mod tests {
         assert_eq!(session.state(waiting), DeviceLoginState::Pending);
         assert!(!stopped.load(Ordering::SeqCst));
         assert!(session.child.try_lock().is_ok());
-        assert!(session.cancelled.try_lock().is_ok());
+        assert!(session.outcome.try_lock().is_ok());
         let after = started + Duration::from_secs(LOGIN_TIMEOUT_SECONDS + 1);
         assert_eq!(session.state(after), DeviceLoginState::TimedOut);
         assert!(stopped.load(Ordering::SeqCst));
@@ -1724,7 +1774,7 @@ mod tests {
             home: dir.path().to_path_buf(),
             child: Mutex::new(stub.start(dir.path()).expect("a started client")),
             deadline: Instant::now(),
-            cancelled: Mutex::new(false),
+            outcome: Mutex::new(DeviceLoginState::Pending),
         });
         // Establish completion before arming the timer. Writing a fixture
         // after starting a 20 ms timer races the filesystem and scheduler.
