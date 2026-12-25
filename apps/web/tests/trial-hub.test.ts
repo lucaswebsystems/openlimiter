@@ -122,7 +122,7 @@ function fakeClient(): unknown {
         if (options?.body?.action === "start_trial") {
           trialCalls += 1;
           expect(fn).toBe("pro-service");
-          expect(options.body).toEqual({ action: "start_trial" });
+          expect(options.body).toEqual({ action: "start_trial", locale: "en" });
           if (trialRefused) return { data: null, error: { context: { status: 409 } } };
           entitlementRow = { plan_state: "trialing", trial_ends_at: IN_TEN_DAYS };
           return { data: { entitlement: entitlementRow }, error: null };
@@ -207,6 +207,7 @@ describe("the header", () => {
     press(view.container.querySelector(".ol-header-trial button"));
     await flush(3);
     expect(view.container.querySelector(".ol-header-trial [role=alert]")?.textContent).toBe(trial.error.alreadyUsed);
+    expect(view.container.querySelector(".ol-header-trial a")?.getAttribute("href")).toBe("/pro");
     expect(view.container.querySelector(".ol-header-trial button")).toBeNull();
     expect(view.container.querySelector(".ol-header-trial [role=status]")).toBeNull();
   });
@@ -388,6 +389,15 @@ describe("the alerts gate", () => {
 });
 
 describe("the deep link the tray opens", () => {
+  it.each(["expired", "canceled"])("takes a returning %s account to the plan from a trial link", async plan_state => {
+    entitlementRow = { plan_state };
+    window.history.replaceState(null, "", "/app?trial=1");
+    const view = await open();
+    expect(starters(view)).toHaveLength(0);
+    expect(view.container.querySelector(".ol-trial-card a")?.getAttribute("href")).toBe("/pro");
+    expect(trialCalls).toBe(0);
+  });
+
   it("lands straight in the wizard and takes the parameter out of the address", async () => {
     window.history.replaceState(null, "", "/app?trial=1");
     const view = await open();

@@ -61,6 +61,8 @@ export interface ProEntitlement {
   trialEndsAt: string | null;
   currentPeriodEnd: string | null;
   cancelAtPeriodEnd: boolean;
+  /** A plan is already bought, even while the trial still runs. */
+  hasSubscription: boolean;
   pastDueUntil: string | null;
   activeDeviceCount: number;
   deviceCap: number;
@@ -205,6 +207,7 @@ export function entitlementOf(value: unknown): ProEntitlement | null {
     trialEndsAt: text(row.trial_ends_at),
     currentPeriodEnd: text(row.current_period_end),
     cancelAtPeriodEnd: row.cancel_at_period_end === true,
+    hasSubscription: row.has_subscription === true,
     pastDueUntil: text(row.past_due_until),
     activeDeviceCount: Number.isFinite(active) ? active : 0,
     deviceCap: Number.isFinite(cap) && cap > 0 ? cap : 5,
@@ -289,25 +292,10 @@ export async function readExpiredProSummary(
     : { ok: true, value: summary };
 }
 
-/** A Stripe Checkout session for one interval. The caller redirects to `url`. */
-export async function startProCheckout(
-  client: SupabaseClient,
-  interval: ProBillingInterval,
-): Promise<ProResult<string>> {
-  const result = await call<Record<string, unknown>>(client, "create-checkout", { interval });
-  if (!result.ok) return result;
-  const url = text(result.value.url);
-  return url === null ? { ok: false, reason: "unavailable" } : { ok: true, value: url };
-}
-
-/** A Stripe Customer Portal session. The caller redirects to `url`. */
-export async function openProBilling(client: SupabaseClient): Promise<ProResult<string>> {
-  const result = await call<Record<string, unknown>>(client, "customer-portal", {
-    action: "manage",
-  });
-  if (!result.ok) return result;
-  const url = text(result.value.url);
-  return url === null ? { ok: false, reason: "unavailable" } : { ok: true, value: url };
+/** A previous render cannot tell us who is signed in after a wait. */
+export async function currentProSession(client: SupabaseClient) {
+  const result = await client.auth.getSession().catch(() => null);
+  return result && !result.error ? result.data.session : null;
 }
 
 /** Revoke one device grant. The device's next hosted read returns 401. */
@@ -371,13 +359,14 @@ export function proTrialDaysLeft(
 }
 
 /** Whether the portal offers checkout at all for this plan. */
-export function proCanUpgrade(state: ProAccessState): boolean {
+export function proCanUpgrade(state: ProAccessState, hasSubscription = false): boolean {
+  if (hasSubscription) return false;
   return state === "none" || state === "trial" || state === "expired";
 }
 
 /** Whether the portal offers the billing portal for this plan. */
-export function proCanManageBilling(state: ProAccessState): boolean {
-  return state === "active" || state === "pastDue";
+export function proCanManageBilling(state: ProAccessState, hasSubscription = false): boolean {
+  return hasSubscription || state === "active" || state === "pastDue";
 }
 
 /** What a checkout return says, read from a location search string. */

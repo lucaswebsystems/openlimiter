@@ -88,10 +88,10 @@ function verifierKey(nonce: string): string {
  * False when the browser would not keep it. The sign in cannot finish without
  * it, so nobody is sent to OpenRouter on that answer.
  */
-export function storeOpenRouterVerifier(nonce: string, verifier: string): boolean {
+export function storeOpenRouterVerifier(nonce: string, verifier: string, userId: string): boolean {
   if (typeof window === "undefined") return false;
   try {
-    window.sessionStorage.setItem(verifierKey(nonce), verifier);
+    window.sessionStorage.setItem(verifierKey(nonce), JSON.stringify({ verifier, userId }));
     return true;
   } catch {
     return false;
@@ -99,13 +99,16 @@ export function storeOpenRouterVerifier(nonce: string, verifier: string): boolea
 }
 
 /** Read the verifier back and remove it in the same call. Never read twice. */
-export function takeOpenRouterVerifier(nonce: string): string | null {
+export function takeOpenRouterVerifier(nonce: string): { verifier: string; userId: string } | null {
   if (typeof window === "undefined") return null;
   try {
     const key = verifierKey(nonce);
     const value = window.sessionStorage.getItem(key);
-    if (value !== null) window.sessionStorage.removeItem(key);
-    return value;
+    if (value === null) return null;
+    window.sessionStorage.removeItem(key);
+    const { verifier, userId } = JSON.parse(value);
+    return typeof verifier === "string" && verifier && typeof userId === "string" && userId
+      ? { verifier, userId } : null;
   } catch {
     return null;
   }

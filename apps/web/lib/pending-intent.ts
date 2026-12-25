@@ -2,7 +2,7 @@ import { isLocale, type Locale } from "@/i18n/locales";
 import { cleanCliCode, validateCliCode } from "./cli-login";
 
 const KEY = "openlimiter-pending-intent";
-// Local storage also covers an email link returning in a new tab. No action is auto approved.
+// A provider return belongs to this tab. Other links can still open in another tab.
 export const INTENT_TTL_MS = 10 * 60_000;
 /** Every address outside the app that a sign in may come back to. Nothing else is ever followed. */
 const RETURN_PATHS = ["/pro", "/pro?plan=month", "/pro?plan=year", "/pro?data=delete"] as const;
@@ -15,7 +15,11 @@ let memory: string | null = null;
 function write(value: StoredIntent): boolean {
   const text = JSON.stringify(value);
   try {
-    window.localStorage.setItem(KEY, text);
+    if (value.kind === "return") window.sessionStorage.setItem(KEY, text);
+    else {
+      try { window.sessionStorage.removeItem(KEY); } catch { /* Shared storage can still work. */ }
+      window.localStorage.setItem(KEY, text);
+    }
     memory = null;
     return true;
   } catch {
@@ -30,8 +34,11 @@ export function rememberIntent(intent: Intent, userId: string | null = null): bo
 }
 
 export function pendingIntent(userId?: string | null): Intent | null {
+  let tab = memory;
+  try { tab ??= window.sessionStorage.getItem(KEY); } catch { /* Only shared links can remain. */ }
   try {
-    const value = JSON.parse(memory ?? window.localStorage.getItem(KEY) ?? "null");
+    const value = JSON.parse(tab ?? window.localStorage.getItem(KEY) ?? "null");
+    if (tab === null && value?.kind === "return") return null;
     if (!value || !Number.isFinite(value.expiresAt) || value.expiresAt <= Date.now() ||
         value.expiresAt > Date.now() + INTENT_TTL_MS) {
       clearIntent();
@@ -64,5 +71,6 @@ export function pendingIntent(userId?: string | null): Intent | null {
 
 export function clearIntent(): void {
   memory = null;
+  try { window.sessionStorage.removeItem(KEY); } catch { /* Nothing persisted. */ }
   try { window.localStorage.removeItem(KEY); } catch { /* Nothing persisted. */ }
 }

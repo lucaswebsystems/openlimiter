@@ -1,5 +1,5 @@
 import type { SupabaseClient } from "@/lib/account-sdk";
-import { callProFunction, entitlementOf, proAccessState, readProAccount, type ProEntitlement } from "./pro";
+import { callProFunction, currentProSession, entitlementOf, proAccessState, readProAccount, type ProBillingInterval, type ProEntitlement } from "./pro";
 
 /**
  * The trial, and the checkout address it may lead to.
@@ -68,8 +68,10 @@ export function trialFailureForStatus(status: number | null, code: string | null
  */
 export async function startProTrial(
   client: SupabaseClient,
+  /** The language on screen, for the mail about this trial. */
+  locale: string,
 ): Promise<TrialResult<ProEntitlement | null>> {
-  const body: Record<string, unknown> = { action: "start_trial" };
+  const body: Record<string, unknown> = { action: "start_trial", locale };
   const result = await callProFunction<Record<string, unknown>>(client, "pro-service", body);
   if (!result.ok) {
     const reason = trialFailureForStatus(result.status, result.code);
@@ -100,6 +102,25 @@ export function isAllowedCheckoutUrl(url: unknown): boolean {
   } catch {
     return false;
   }
+}
+
+/** Only the account that asked Stripe for a link may follow it. */
+export async function openProPayment(
+  client: SupabaseClient, action: ProBillingInterval | "billing", current: (id: string) => boolean,
+): Promise<"opened" | "changed" | "failed"> {
+  const owner = await currentProSession(client);
+  if (!owner) return "changed";
+  const userId = owner.user.id;
+  if (!current(userId)) return "changed";
+  const billing = action === "billing";
+  const result = await callProFunction<{ url?: unknown }>(client, billing ? "customer-portal" : "create-checkout",
+    billing ? { action: "manage" } : { interval: action }, { headers: { Authorization: `Bearer ${owner.access_token}` } });
+  const session = await currentProSession(client);
+  if (session?.user.id !== userId || !current(userId)) return "changed";
+  const url = result.ok && result.value.url;
+  if (typeof url !== "string" || !url || (!billing && !isAllowedCheckoutUrl(url))) return "failed";
+  window.location.assign(url);
+  return "opened";
 }
 
 /* ------------------------------------------------------------ pure decisions */

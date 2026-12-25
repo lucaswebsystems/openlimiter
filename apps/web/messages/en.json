@@ -684,43 +684,6 @@
     "compatibilityNote": "Product names, logos, brands, and other trademarks featured or referred to within OpenLimiter are the property of their respective trademark holders. These trademark holders are not affiliated with OpenLimiter, our products, or our website. They do not sponsor or endorse OpenLimiter. Use of them does not imply any affiliation with or endorsement by them.",
     "manualNote": "Every tool on this page can be metered today. Connect it from the desktop application, or, under Advanced, write the numbers down with manual entry or pipe a payload in with ingest from any script you control. Either way it lands in the same snapshot as a connector."
   },
-  "runsWhere": {
-    "title": "Runs where you work",
-    "lead": "Windows, macOS and Linux, from a terminal, a statusline, a prompt hook or a script, and in any browser through the web app. One local cache, read by whatever you point at it.",
-    "screenshotsNote": "Screenshots of the web app at phone size, against the project's synthetic fixtures, declared here in words rather than stamped over the pictures. The same reading opens in the <webApp>web app</webApp> and installs to a home screen. Native mobile applications are planned and not built."
-  },
-  "webApp": {
-    "title": "Web app",
-    "status": "live",
-    "lead": "A browser is the one surface every device already has. This one runs the same engine as the command line tool, parsed entirely in the tab, with nothing to install before it works. Sign in and it shows the percentages your own devices synced; a phone paired by QR reads the same rows.",
-    "facts": {
-      "sameEngine": {
-        "title": "The same engine, in the tab",
-        "detail": "Not a second implementation. The core, the connectors and the adapter are mirrored from the command line tool into the browser bundle, so a reading here and a reading in a terminal cannot disagree."
-      },
-      "handDocument": {
-        "title": "Sign in, or hand it a document",
-        "detail": "Signed in, it shows the bounded percentages your own devices synced. You can also paste or drop what openlimiter export prints, and that parsing happens in the tab: a document you hand it is never uploaded."
-      },
-      "offline": {
-        "title": "Installs, and works offline",
-        "detail": "Add it to a phone or desktop home screen and it opens like an application. A service worker keeps it working with no network at all, because it never needed one."
-      }
-    },
-    "openApp": "Open the web app",
-    "howToProduce": "How to produce a document"
-  },
-  "cliTranscript": {
-    "captions": {
-      "demo": "The bundled fixtures, one schema",
-      "statusline": "Statusline, bars where you already look",
-      "statuslineNarrow": "One row, worst providers kept",
-      "statuslinePlain": "The 0.1.0 line, on request",
-      "statuslineAllMeters": "Every meter, one cell each",
-      "config": "The statusline section, as it ships",
-      "hook": "Agent context, bounded by construction"
-    }
-  },
   "scriptable": {
     "title": "Fully scriptable",
     "lead": "Everything the tool knows, it will print. A table for you, one line for a statusline, a bounded block for an agent, or plain JSON for anything else.",
@@ -737,29 +700,6 @@
       "formerly": "{name}, formerly {formerly}",
       "formerlyPlanned": "{name}, formerly {formerly}, planned",
       "planned": "{name}, planned"
-    }
-  },
-  "agentContext": {
-    "title": "Read, bound, hand over",
-    "lead": "A block injected into a prompt is an injection surface. This one carries enum codes, bounded numbers and timestamps, and it says so about itself in its own opening tag.",
-    "captured": "Captured {date}",
-    "guarantees": {
-      "providerTextNeverCrosses": {
-        "title": "Provider text never crosses",
-        "detail": "Parsers keep known numbers and known timestamps. Labels, messages, account text, markup and unknown fields are discarded before anything reaches policy code, so no provider's prose can become an instruction to your agent."
-      },
-      "enumCodesOnly": {
-        "title": "Enum codes only",
-        "detail": "The advice engine emits provider codes, reason codes, bounded percentages, freshness codes and timestamps. The adapter validates every one of them again on the way out."
-      },
-      "silenceBeatsGuess": {
-        "title": "Silence beats a guess",
-        "detail": "If every provider is unknown, the hook injects nothing at all. It reads the local cache, makes no network request, and exits 0 whatever happens."
-      },
-      "adviceNotRouting": {
-        "title": "Advice, not routing",
-        "detail": "OpenLimiter tells your agent what is left and what that suggests. It does not switch providers for you, does not bypass a limit, and does not touch how anything authenticates. The decision stays yours."
-      }
     }
   },
   "faq": {

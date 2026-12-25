@@ -116,14 +116,14 @@ export function OpenRouterCallbackView({
         setPhase("error");
         return;
       }
-      const verifier = nonce === null ? null : takeOpenRouterVerifier(nonce);
-      if (code === null || verifier === null) {
+      const request = nonce === null ? null : takeOpenRouterVerifier(nonce);
+      if (code === null || request === null || request.userId !== session.user.id) {
         setPhase("error");
         return;
       }
       /* What is stored now, so a lost answer can be checked against it later. */
       const [exchange, known] = await Promise.all([
-        exchangeOpenRouterCode(code, verifier), listCloudKeys(syncClient),
+        exchangeOpenRouterCode(code, request.verifier), listCloudKeys(syncClient),
       ]);
       if (!exchange.ok) {
         setPhase("error");
@@ -133,7 +133,7 @@ export function OpenRouterCallbackView({
         provider: "openrouter",
         label: "OpenRouter",
         key: exchange.key,
-      }, known.ok ? known.value : null);
+      }, known.ok ? known.value : null, request.userId);
       setPhase(stored.ok ? "success" : stored.reason === "unconfirmed" ? "unconfirmed" : "error");
     })();
   }, [callback, session, syncClient]);

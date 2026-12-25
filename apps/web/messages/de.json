@@ -684,43 +684,6 @@
     "compatibilityNote": "Produktnamen, Logos, Marken und andere Warenzeichen, die in OpenLimiter verwendet werden oder auf die verwiesen wird, sind Eigentum der jeweiligen Markeninhaber. Diese Markeninhaber sind nicht mit OpenLimiter, unseren Produkten oder unserer Website verbunden. Sie sponsern oder unterstützen OpenLimiter nicht. Die Verwendung begründet keine Zugehörigkeit oder Befürwortung.",
     "manualNote": "Jedes Tool auf dieser Seite lässt sich schon heute in den Meter aufnehmen. Verbinde es über die Desktop Anwendung, oder trag unter Erweitert die Zahlen per manual entry ein, oder leite eine Payload per ingest aus einem beliebigen Skript ein, das du kontrollierst. So oder so landet es im selben Snapshot wie ein Connector."
   },
-  "runsWhere": {
-    "title": "Läuft, wo du arbeitest",
-    "lead": "Windows, macOS und Linux, aus einem Terminal, einer Statusline, einem Prompt Hook oder einem Skript, und in jedem Browser über die Web App. Ein lokaler Cache, ausgelesen von allem, was du darauf ansetzt.",
-    "screenshotsNote": "Das sind Screenshots der Web App in Handygröße, gegen die synthetischen Fixtures des Projekts, hier in Worten erklärt statt über die Bilder gestempelt. Dieselbe Ansicht öffnet sich in jedem Browser bei der <webApp>Web App</webApp>, die sich auf einen Startbildschirm installiert. Native iOS und Android Anwendungen sind geplant und noch nicht gebaut."
-  },
-  "webApp": {
-    "title": "Web App",
-    "status": "live",
-    "lead": "Ein Browser ist die eine Oberfläche, die jedes Gerät schon hat. Dieser führt dieselbe Engine aus wie das Kommandozeilenwerkzeug, vollständig im Tab ausgewertet, und es ist nichts zu installieren. Melde dich an, und er zeigt die Prozentwerte, die deine eigenen Geräte synchronisiert haben; ein per QR gekoppeltes Telefon liest dieselben Zeilen.",
-    "facts": {
-      "sameEngine": {
-        "title": "Dieselbe Engine, im Tab",
-        "detail": "Keine zweite Implementierung. Der Core, die Connectors und der Adapter werden vom Kommandozeilen Tool eins zu eins in das Browser Bundle gespiegelt, sodass sich ein Wert hier und ein Wert im Terminal nicht widersprechen können."
-      },
-      "handDocument": {
-        "title": "Anmelden oder ein Dokument übergeben",
-        "detail": "Angemeldet zeigt er die begrenzten Prozentwerte, die deine eigenen Geräte synchronisiert haben. Du kannst auch einfügen oder ablegen, was openlimiter export ausgibt, und diese Auswertung passiert im Tab: ein Dokument, das du übergibst, wird nie hochgeladen."
-      },
-      "offline": {
-        "title": "Installiert sich, und funktioniert offline",
-        "detail": "Leg sie auf den Startbildschirm eines Handys oder Desktops, und sie öffnet sich wie eine Anwendung. Ein Service Worker hält sie ganz ohne Netzwerk am Laufen, weil sie nie eins brauchte."
-      }
-    },
-    "openApp": "Web App öffnen",
-    "howToProduce": "Wie man ein Dokument erzeugt"
-  },
-  "cliTranscript": {
-    "captions": {
-      "demo": "Die mitgelieferten Fixtures, ein Schema",
-      "statusline": "Statusline, Balken dort, wo du ohnehin hinschaust",
-      "statuslineNarrow": "Eine Zeile, schlechteste Provider behalten",
-      "statuslinePlain": "Die 0.1.0 Zeile, auf Wunsch",
-      "statuslineAllMeters": "Jeder Meter, eine Zelle je Stück",
-      "config": "Der Statusline Abschnitt, wie ausgeliefert",
-      "hook": "Agent context, begrenzt von Anfang an"
-    }
-  },
   "scriptable": {
     "title": "Vollständig skriptbar",
     "lead": "Alles, was das Tool weiß, gibt es auch aus. Eine Tabelle für dich, eine Zeile für eine Statusline, ein begrenzter Block für einen Agenten, oder einfaches JSON für alles andere.",
@@ -737,29 +700,6 @@
       "formerly": "{name}, früher {formerly}",
       "formerlyPlanned": "{name}, früher {formerly}, geplant",
       "planned": "{name}, geplant"
-    }
-  },
-  "agentContext": {
-    "title": "Lesen, begrenzen, übergeben",
-    "lead": "Ein Block, der in einen Prompt injiziert wird, ist eine Angriffsfläche für Injection. Dieser trägt Enum Codes, begrenzte Zahlen und Zeitstempel, und er sagt das im eigenen öffnenden Tag auch selbst.",
-    "captured": "Aufgenommen {date}",
-    "guarantees": {
-      "providerTextNeverCrosses": {
-        "title": "Provider Text kommt nie durch",
-        "detail": "Parser behalten bekannte Zahlen und bekannte Zeitstempel. Labels, Meldungen, Kontotext, Markup und unbekannte Felder werden verworfen, bevor irgendetwas den Policy Code erreicht, sodass kein Provider Text zu einer Anweisung an deinen Agenten werden kann."
-      },
-      "enumCodesOnly": {
-        "title": "Nur Enum Codes",
-        "detail": "Die Advice Engine gibt Provider Codes, Reason Codes, begrenzte Prozentwerte, Aktualitäts Codes und Zeitstempel aus. Der Adapter validiert jeden davon auf dem Weg hinaus noch einmal."
-      },
-      "silenceBeatsGuess": {
-        "title": "Schweigen schlägt Raten",
-        "detail": "Ist jeder Provider unknown, injiziert der Hook gar nichts. Er liest den lokalen Cache, stellt keine Netzwerkanfrage, und beendet sich mit 0, egal was passiert."
-      },
-      "adviceNotRouting": {
-        "title": "Empfehlung, kein Routing",
-        "detail": "OpenLimiter sagt deinem Agenten, was übrig ist und was das nahelegt. Es wechselt keine Provider für dich, umgeht kein Limit und rührt nicht an, wie irgendetwas sich authentifiziert. Die Entscheidung bleibt bei dir."
-      }
     }
   },
   "faq": {

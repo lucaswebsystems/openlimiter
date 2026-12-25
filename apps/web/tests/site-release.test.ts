@@ -10,6 +10,12 @@ vi.mock("next-intl/server", () => ({
 }));
 
 describe("2.0 site release", () => {
+  it("drops the retired home sections from the catalog", () => {
+    for (const key of ["agentContext", "runsWhere", "webApp", "cliTranscript"]) {
+      expect(en).not.toHaveProperty(key);
+    }
+  });
+
   it("uses the six aliases published by L8.2, with no version in their names", () => {
     expect(CURRENT_VERSION).toBe("2.1.15");
     const links = [primaryDownloadHref("windows"), downloadAssetHref("windows", "msi"),

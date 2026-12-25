@@ -11,6 +11,19 @@ vi.mock("next-intl", async () => {
 
 afterEach(() => { vi.unstubAllGlobals(); window.sessionStorage.clear(); });
 
+it.each(["throw", "ignore"])("leaves reload to the person when writes %s", (mode) => {
+  const reload = vi.fn();
+  vi.stubGlobal("location", { reload });
+  vi.spyOn(Storage.prototype, "setItem").mockImplementation(() => {
+    if (mode === "throw") throw new Error("refused");
+  });
+  const view = render(createElement(AppError));
+  expect(reload).not.toHaveBeenCalled();
+  view.container.querySelector("button")!.click();
+  expect(reload).toHaveBeenCalledOnce();
+  view.unmount();
+});
+
 it("loads again by itself once, then leaves it to the person", async () => {
   const reload = vi.fn();
   vi.stubGlobal("location", { reload });

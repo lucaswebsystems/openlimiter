@@ -153,6 +153,15 @@ describe("the forecast", () => {
     expect(rule(60, "2026-12-24T17:59:00Z")).toBeNull();
     expect(rule(60, "2026-12-26T00:00:00Z", "2026-12-24T16:00:00Z")).toBeNull();
   });
+  it.each(["from", "to"] as const)("keeps the chart but refuses a pace marked stale at %s", async (end) => {
+    const pair = pace(60, "2026-12-26T00:00:00Z");
+    const { client } = service(() => history(line([["2026-12-24", 60]], {
+      pace: { ...pair, [end]: { ...pair[end], stale: true } },
+    })));
+    const root = await open(client);
+    expect(bars(root)).toHaveLength(1);
+    expect(root.textContent).not.toContain("At this pace");
+  });
   it("is one sentence on the screen for each answer", async () => {
     const { client } = service(() => history(
       line([["2026-12-24", 60]], { pace: pace(60, "2026-12-26T00:00:00Z") }),

@@ -3,6 +3,5 @@
   "docs.pages.agent-context.sections.agents.rows.codex.name": {"digest":"ddbfd197b92c3bb5d1ee83abce68818050424ae8a057cf136ac563381a9ab598","locales":["de","es","ja","pt-BR"],"reason":"Product name, never translated."},
   "docs.pages.agent-context.sections.agents.rows.kimi.name": {"digest":"a56a2e3486ac88a2dd923a2033c7947bf2f45f56213cf889aa92c8c2ccf9f5ed","locales":["de","es","ja","pt-BR"],"reason":"Product name, never translated."},
   "common.routes.webApp": {"digest":"f2dc406dd2f38bf86b69dcdab49cb4a495f696e5d0e00da6191996068fc64aa8","locales":["pt-BR"],"reason":"Brazilian Portuguese uses the English name, and the rest of the catalog does too."},
-  "webApp.title": {"digest":"f2dc406dd2f38bf86b69dcdab49cb4a495f696e5d0e00da6191996068fc64aa8","locales":["pt-BR"],"reason":"Brazilian Portuguese uses the English name, and the rest of the catalog does too."},
   "download.targets.web-app.name": {"digest":"f2dc406dd2f38bf86b69dcdab49cb4a495f696e5d0e00da6191996068fc64aa8","locales":["pt-BR"],"reason":"Brazilian Portuguese uses the English name, and the rest of the catalog does too."}
 }
