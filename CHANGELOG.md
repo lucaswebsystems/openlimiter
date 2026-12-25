@@ -16,6 +16,8 @@ Sync off means off. The choice now holds on the desktop and in the terminal, dow
 
 On Windows the status line draws about three times faster, and it appears in Claude Code on computers without Git for Windows, where it never did. Run openlimiter once, or use Set up in the desktop app, and a line you already have switches over.
 
+On Windows OpenLimiter finds the tools you installed with npm. Before, the command listed them as not installed and could not add its hooks to them.
+
 The status line and the shell prompt install on a Mac that has Node from nodejs.org. OpenLimiter now keeps its own copy of Node instead of a link to the one the system owns.
 
 A reading you typed by hand keeps the date you typed it, so an old number no longer looks new or steers advice.
