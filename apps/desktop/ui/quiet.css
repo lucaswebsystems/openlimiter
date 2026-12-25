@@ -955,7 +955,7 @@ button.q-addrow {
   padding: 0 var(--ol-space-4);
   border: 0;
   border-top: 1px solid var(--ol-hairline);
-  border-radius: 0;
+  border-radius: 0 0 calc(var(--ol-radius-sm) - 1px) calc(var(--ol-radius-sm) - 1px);
   background: transparent;
   box-shadow: none;
   color: var(--ol-soft);
@@ -963,6 +963,12 @@ button.q-addrow {
   font-size: var(--ol-text-label);
   font-weight: var(--ol-weight-semibold);
   cursor: pointer;
+}
+
+/* Alone in its card, it has all four corners and no line above. */
+:empty + button.q-addrow {
+  border-top: 0;
+  border-radius: calc(var(--ol-radius-sm) - 1px);
 }
 
 button.q-addrow:hover {

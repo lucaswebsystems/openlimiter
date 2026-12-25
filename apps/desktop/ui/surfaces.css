@@ -1200,6 +1200,7 @@ select.field:focus-visible {
   color: var(--muted);
   font-size: var(--ol-text-caption);
   line-height: var(--ol-leading-body);
+  text-wrap: balance;
 }
 
 .sign-in-body {
